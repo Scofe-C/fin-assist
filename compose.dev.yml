@@ -1,0 +1,167 @@
+# 本地全栈开发。唯一支持的运行方式，Windows/Linux 一致。
+#
+#   docker compose -f compose.dev.yml up --build
+#   docker compose -f compose.dev.yml down -v
+#
+# 6 个 service：postgres · redis · web-api · web-ui · streamer · worker
+# 外加 migrate（one-shot）与 mailhog（仅开发）。
+#
+# 镜像发布（GHCR / multi-arch / tag 策略 / 引用已发布镜像的 compose.yml）在 Block 08。
+
+name: fin-assist
+
+x-backend-env: &backend-env
+  env_file: [.env]
+  environment:
+    PYTHONUNBUFFERED: "1"
+
+services:
+  # ── 基础设施 ──────────────────────────────────────────────────────────
+  postgres:
+    # PG 17：alert_state 的 UNIQUE NULLS NOT DISTINCT 需要 15+（02-database.md:276）
+    # TODO(digest): 用 digest pin 替换 tag
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: fin
+      POSTGRES_PASSWORD: fin
+      POSTGRES_DB: fin
+      # 容器内 initdb 的 locale，和业务无关，但不设会在 alpine 上告警
+      POSTGRES_INITDB_ARGS: "--encoding=UTF8"
+    ports: ["5432:5432"]
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U fin -d fin"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  redis:
+    # --save "" ：无持久化。冷启动 = INSUFFICIENT_DATA，不是 0（01 §4 第 3 条）
+    image: redis:7-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    ports: ["6379:6379"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  mailhog:
+    # 开发用 MailHog 收邮件，不发真实邮件。UI: http://localhost:8025
+    # 备注：MailHog 上游已归档；如需维护中的替代品，axllent/mailpit 是 drop-in
+    # （同样 1025/8025）。dev-only 工具，暂不换。
+    image: mailhog/mailhog:latest
+    ports:
+      - "1025:1025"   # SMTP
+      - "8025:8025"   # Web UI
+
+  # ── one-shot ─────────────────────────────────────────────────────────
+  # 独立 service 而非放 entrypoint：多副本同时启动跑 migration 会打架。
+  # 目前只有一个副本，但这个形状成本为零，事后改要动 entrypoint 和编排两处。
+  migrate:
+    build: { context: ., dockerfile: Dockerfile }
+    image: fin-backend:dev
+    <<: *backend-env
+    command: ["alembic", "upgrade", "head"]
+    restart: "no"
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  # ── 应用 ─────────────────────────────────────────────────────────────
+  web-api:
+    build: { context: ., dockerfile: Dockerfile }
+    image: fin-backend:dev
+    <<: *backend-env
+    # --reload：开发热重载，配合下面的源码挂载
+    command:
+      ["uvicorn", "app.api.main:app", "--host", "0.0.0.0", "--port", "8000", "--reload"]
+    ports: ["8000:8000"]
+    volumes:
+      - ./app:/app/app:ro
+      - ./migrations:/app/migrations:ro
+      - ./alembic.ini:/app/alembic.ini:ro
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis:    { condition: service_healthy }
+      migrate:  { condition: service_completed_successfully }
+    healthcheck:
+      # /healthz 是 liveness，不查依赖。镜像里没有 curl，用 python 打。
+      test:
+        - CMD
+        - python
+        - -c
+        - |
+          import sys, urllib.request
+          sys.exit(0 if urllib.request.urlopen("http://localhost:8000/healthz", timeout=3).status == 200 else 1)
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+  streamer:
+    build: { context: ., dockerfile: Dockerfile }
+    image: fin-backend:dev
+    <<: *backend-env
+    command: ["python", "-m", "app.services.streamer"]
+    volumes:
+      - ./app:/app/app:ro
+    depends_on:
+      redis:   { condition: service_healthy }
+      migrate: { condition: service_completed_successfully }
+    healthcheck:
+      # exec 探针读 Redis 心跳。不给这个进程加 HTTP 服务器。
+      test: ["CMD", "python", "-m", "app.health.probe", "streamer"]
+      interval: 15s
+      timeout: 10s
+      retries: 3
+      start_period: 20s
+
+  worker:
+    build: { context: ., dockerfile: Dockerfile }
+    image: fin-backend:dev
+    <<: *backend-env
+    command: ["python", "-m", "app.services.worker"]
+    volumes:
+      - ./app:/app/app:ro
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis:    { condition: service_healthy }
+      migrate:  { condition: service_completed_successfully }
+    healthcheck:
+      test: ["CMD", "python", "-m", "app.health.probe", "worker"]
+      interval: 15s
+      timeout: 10s
+      retries: 3
+      start_period: 20s
+
+  web-ui:
+    build: { context: ./frontend, dockerfile: Dockerfile }
+    image: fin-frontend:dev
+    environment:
+      # 服务端 fetch 用的内部地址。INTERNAL_API_TOKEN 永不进浏览器，
+      # 所以这里绝不能加 NEXT_PUBLIC_ 前缀。
+      API_BASE_URL: http://web-api:8000
+      INTERNAL_API_TOKEN: ${INTERNAL_API_TOKEN:-}
+      NODE_ENV: production
+    ports: ["3000:3000"]
+    volumes:
+      # node_modules 用 named volume 而非 bind mount —— Windows bind mount 极慢
+      - node_modules:/app/node_modules
+    depends_on:
+      web-api: { condition: service_healthy }
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - |
+          fetch("http://localhost:3000/api/health").then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+volumes:
+  pgdata:
+  node_modules:

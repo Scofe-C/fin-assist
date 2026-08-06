@@ -1,0 +1,7 @@
+# pnpm 10+ 把「允许哪些依赖跑 postinstall」从 package.json 挪到了这里。
+# 默认全部阻止（供应链防护），需要显式批准的才放行。
+#
+# unrs-resolver 是 eslint-plugin-import 的原生解析器，postinstall 里展开
+# 对应平台的二进制。不批准它 eslint 起不来。
+allowBuilds:
+  unrs-resolver: true

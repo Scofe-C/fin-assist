@@ -1,0 +1,9 @@
+@import "tailwindcss";
+
+/* 数字右对齐 + 等宽字体：纵向扫描时小数点对齐才能比大小（06-frontend.md §5）。
+   .num 是所有金额/比率/数量单元格的类。 */
+@utility num {
+  font-variant-numeric: tabular-nums;
+  font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospace;
+  text-align: right;
+}

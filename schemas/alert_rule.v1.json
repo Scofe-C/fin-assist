@@ -1,0 +1,110 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fin-assist.local/schemas/alert_rule.v1.json",
+  "title": "alert_rule.spec v1",
+  "description": "alert_rule.spec 的形状。规则类型固定四种，不多不少 —— 刻意不做通用表达式求值器（沙箱逃逸风险 + 无法穷举测试 + 无止境 scope creep）。见 docs/blocks/02-database.md §5。",
+  "type": "object",
+  "required": ["type", "notify"],
+  "unevaluatedProperties": false,
+  "properties": {
+    "type": {
+      "enum": [
+        "drawdown_from_ref",
+        "vol_normalized_drop",
+        "limit_proximity",
+        "metric_threshold"
+      ]
+    },
+    "notify": { "$ref": "#/$defs/notify" }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "type": { "const": "drawdown_from_ref" } } },
+      "then": { "$ref": "#/$defs/drawdown_from_ref" }
+    },
+    {
+      "if": { "properties": { "type": { "const": "vol_normalized_drop" } } },
+      "then": { "$ref": "#/$defs/vol_normalized_drop" }
+    },
+    {
+      "if": { "properties": { "type": { "const": "limit_proximity" } } },
+      "then": { "$ref": "#/$defs/limit_proximity" }
+    },
+    {
+      "if": { "properties": { "type": { "const": "metric_threshold" } } },
+      "then": { "$ref": "#/$defs/metric_threshold" }
+    }
+  ],
+  "$defs": {
+    "notify": {
+      "type": "object",
+      "description": "所有 rule type 共用。",
+      "required": ["channel", "cooldown_minutes", "max_per_trading_day"],
+      "additionalProperties": false,
+      "properties": {
+        "channel": { "enum": ["email"] },
+        "cooldown_minutes": { "type": "integer", "minimum": 0 },
+        "max_per_trading_day": { "type": "integer", "minimum": 1 },
+        "renotify_on_worsening_by": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "description": "处于 FIRING 且 cooldown 已过时，只有指标比 alert_state.last_notified_metric 又恶化了该幅度才再通知。趋势类默认 0.10，个股不设。"
+        }
+      }
+    },
+    "drawdown_from_ref": {
+      "required": ["ref", "threshold_pct", "sustain_seconds", "hysteresis_pct"],
+      "properties": {
+        "ref": { "enum": ["prev_close", "day_open", "cost_basis", "trailing_high_n"] },
+        "trailing_high_n": { "type": "integer", "minimum": 2 },
+        "threshold_pct": { "type": "number", "exclusiveMinimum": 0, "maximum": 1 },
+        "sustain_seconds": { "type": "integer", "minimum": 0 },
+        "hysteresis_pct": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "description": "必须 > 0。缺了它价格在阈值上下震荡会产生 FIRING↔RESOLVED 抖动。"
+        }
+      }
+    },
+    "vol_normalized_drop": {
+      "required": ["vol_estimator", "z_threshold", "sustain_seconds"],
+      "properties": {
+        "vol_estimator": { "enum": ["ewma", "garch11"] },
+        "z_threshold": { "type": "number", "exclusiveMinimum": 0 },
+        "sustain_seconds": { "type": "integer", "minimum": 0 },
+        "hysteresis_abs": { "type": "number", "exclusiveMinimum": 0 }
+      }
+    },
+    "limit_proximity": {
+      "description": "A股专用，v2。stock_zh_a_spot_em 直接返回涨停价/跌停价。",
+      "required": ["within_pct_of_limit_down"],
+      "properties": {
+        "within_pct_of_limit_down": { "type": "number", "exclusiveMinimum": 0, "maximum": 1 },
+        "sustain_seconds": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "metric_threshold": {
+      "description": "组合级/大盘趋势（Block 07）。一种覆盖 portfolio_metric 的全部指标。用 hysteresis_abs（绝对量）而非 hysteresis_pct：这些指标不都是比率，相关系数 0.75 → 0.70 的滞回用绝对量表达才自然。",
+      "required": ["metric", "scope", "comparator", "threshold", "sustain_seconds", "hysteresis_abs"],
+      "properties": {
+        "metric": {
+          "enum": [
+            "avg_pairwise_corr",
+            "hhi",
+            "top1_weight",
+            "portfolio_sigma_ann",
+            "beta_vs_benchmark",
+            "var95_1d",
+            "es95_1d",
+            "benchmark_sigma_percentile"
+          ]
+        },
+        "scope": { "enum": ["portfolio", "benchmark"] },
+        "comparator": { "enum": ["gt", "lt", "gte", "lte"] },
+        "threshold": { "type": "number" },
+        "sustain_seconds": { "type": "integer", "minimum": 0 },
+        "hysteresis_abs": { "type": "number", "exclusiveMinimum": 0 }
+      }
+    }
+  }
+}
