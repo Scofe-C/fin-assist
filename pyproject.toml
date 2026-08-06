@@ -1,0 +1,52 @@
+[project]
+name = "fin-assist"
+version = "0.1.0"
+description = "Personal finance assistant - portfolio ledger, event-driven risk alerts, evaluable LLM agent"
+requires-python = "==3.12.*"
+
+# 版本 pin 到 patch 级，禁止 ^ / ~（CLAUDE.md Stack）。
+# 这些 == 是 `uv lock` 解出的实际版本回填的，不是凭记忆写的。
+# [Verified: uv export 2026-08-05]
+dependencies = [
+    "fastapi==0.141.1",
+    "uvicorn[standard]==0.52.1",
+    "pydantic==2.13.4",
+    "pydantic-settings==2.14.2",
+    "psycopg[binary,pool]==3.3.4",
+    "alembic==1.19.0",
+    "redis==8.1.0",
+]
+
+# 刻意不在 Unit 1 引入：
+#   exchange-calendars  -> 拖进 pandas + numpy，与 backend < 400MB 预算冲突，Unit 2 单独议
+#   websockets          -> streamer 的事（Unit 3）；uvicorn[standard] 已自带一份
+#   numpy / arch        -> risk_model 的事（Block 03）
+
+[dependency-groups]
+dev = [
+    "pytest==9.1.1",
+    "pytest-asyncio==1.4.0",
+    "pytest-cov==7.1.0",
+    "hypothesis==6.165.2",
+    "import-linter==2.13",
+    "ruff==0.16.1",
+    "httpx==0.28.1",
+]
+
+[tool.uv]
+# 应用而非库：不构建/安装自身，`app` 直接从 cwd 导入。
+package = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+markers = [
+    "slow: 慢测试，默认 CI 不跑",
+]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
