@@ -45,6 +45,16 @@ async def db_available() -> bool:
     return True
 
 
+@pytest.fixture
+def db_url(db_available: bool) -> str:
+    """For the rare test that needs its own connections (concurrency).
+
+    conn.info.dsn is not a substitute: psycopg strips the password from it, so
+    reconnecting with it fails authentication.
+    """
+    return target_url()
+
+
 @pytest_asyncio.fixture
 async def conn(db_available: bool) -> AsyncIterator[psycopg.AsyncConnection]:
     """One connection per test, rolled back at the end.

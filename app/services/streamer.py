@@ -1,4 +1,4 @@
-"""streamer -- in Unit 1 this is a heartbeat placeholder with no WS logic.
+"""streamer -- in Unit 1/2 this is a heartbeat placeholder with no WS logic.
 
 Real responsibilities (Unit 3):
   Finnhub WS and Binance WS long connections -> Redis lp:{instrument_id} and

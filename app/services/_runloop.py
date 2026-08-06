@@ -1,61 +1,67 @@
 """Shared shell for long-running processes: heartbeat, dependency tolerance,
-graceful shutdown.
+graceful shutdown, and composing several loops in one process.
 
-In Unit 1 both streamer and worker are nothing but this shell. Factoring it out
-is not speculative abstraction -- from day one both processes need identical
-"write a heartbeat / survive a dependency blip / handle SIGTERM / shut down
-cleanly" behaviour, and any divergence there shows up as intermittent dirty
-state on container restart.
+streamer runs one loop; worker runs three (heartbeat, scheduler, queue
+consumer). Factoring the shell out is not speculative abstraction -- both
+processes need identical "write a heartbeat / survive a dependency blip /
+handle SIGTERM / shut down cleanly" behaviour, and any divergence shows up as
+intermittent dirty state on container restart.
 
-A dependency outage must not kill the process. The first version had no try
-block, and `docker stop redis` took streamer down with it. But Block 01
-section 4 treats "Redis has no persistence, every key is gone after a restart"
-as an expected event -- a cold start degrades to INSUFFICIENT_DATA, it does not
-kill anything. The correct behaviour is: process alive, heartbeat stopped,
-probe reports unhealthy. "The process died" and "the process is alive but not
-functioning" are two different failure states and must stay separately
-observable.
+Two properties this file exists to guarantee:
+
+1. **A dependency outage must not kill the process.** The first version had no
+   try block and `docker stop redis` took streamer down with it. But Redis runs
+   with no persistence, so losing every key is an *expected* event -- a cold
+   start degrades to INSUFFICIENT_DATA. The correct behaviour is: process
+   alive, heartbeat stopped, probe unhealthy. "The process died" and "the
+   process is alive but not functioning" are different failure states and must
+   stay separately observable.
+
+2. **One sick loop must not take down its siblings.** Each loop gets its own
+   backoff. A worker whose database is unreachable should still be writing
+   heartbeats, because that is what distinguishes "Postgres is down" from
+   "the worker is down" -- and those need different responses.
 """
 
 from __future__ import annotations
 
 import asyncio
-import logging
 import signal
 from collections.abc import Awaitable, Callable
 
 from app.health.heartbeat import beat
-from app.logging_setup import configure
+from app.logging_setup import configure, get_logger
 from app.settings import get_settings
 from app.store.redis import close_client, open_client
 from app.tracing import new_traceparent, set_current
 
-log = logging.getLogger(__name__)
+log = get_logger(__name__)
 
-Tick = Callable[[], Awaitable[None]]
+Body = Callable[[], Awaitable[None]]
 
-# Backoff ceiling while a dependency is unavailable. No unbounded exponential
-# backoff: this is a single-user system, and once Redis is back we want to
+# Backoff ceiling while a dependency is unavailable. Not unbounded exponential:
+# this is a single-user system, and once the dependency is back we want to
 # reconnect within seconds rather than wait out a window that grew to minutes.
 MAX_BACKOFF_SECONDS = 30
 
 
-def _install_signal_handlers(stopping: asyncio.Event) -> None:
+def install_signal_handlers(stopping: asyncio.Event) -> None:
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGTERM, signal.SIGINT):
         try:
             loop.add_signal_handler(sig, stopping.set)
         except NotImplementedError:
-            # Windows' ProactorEventLoop has no add_signal_handler. Running
-            # bare on Windows falls back to the default behaviour; inside the
-            # container (Linux) the branch above is taken.
+            # Windows' ProactorEventLoop has no add_signal_handler. Running bare
+            # on Windows falls back to the default; in the container (Linux) the
+            # branch above is taken.
             signal.signal(sig, lambda *_: stopping.set())
 
 
-async def _sleep_or_stop(stopping: asyncio.Event, seconds: int) -> None:
+async def sleep_or_stop(stopping: asyncio.Event, seconds: int) -> None:
     """Sleep, but wake immediately on a stop signal.
 
-    Without this, SIGTERM would have to wait out a full period.
+    Without this, SIGTERM would have to wait out a full period, and the
+    container's ten-second grace window would expire into a SIGKILL.
     """
     try:
         await asyncio.wait_for(stopping.wait(), timeout=seconds)
@@ -63,54 +69,102 @@ async def _sleep_or_stop(stopping: asyncio.Event, seconds: int) -> None:
         pass
 
 
-async def run(role: str, tick: Tick | None = None) -> None:
+async def resilient_loop(
+    name: str,
+    stopping: asyncio.Event,
+    body: Body,
+    interval_seconds: int,
+) -> None:
+    """Run `body` every interval until stopped, absorbing every failure.
+
+    Each iteration gets a fresh traceparent, so one tick's log lines can be
+    grepped out on their own.
+    """
+    consecutive_failures = 0
+
+    while not stopping.is_set():
+        set_current(new_traceparent())
+        try:
+            await body()
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001  no dependency failure kills a loop
+            consecutive_failures += 1
+            backoff = min(interval_seconds * consecutive_failures, MAX_BACKOFF_SECONDS)
+            log.warning(
+                "loop iteration failed, backing off",
+                extra={
+                    "loop": name,
+                    "consecutive_failures": consecutive_failures,
+                    "backoff_s": backoff,
+                    "error": f"{type(exc).__name__}: {exc}",
+                },
+            )
+            await sleep_or_stop(stopping, backoff)
+            continue
+
+        if consecutive_failures:
+            log.info(
+                "loop recovered",
+                extra={"loop": name, "after_failures": consecutive_failures},
+            )
+            consecutive_failures = 0
+
+        await sleep_or_stop(stopping, interval_seconds)
+
+
+def _heartbeat_body(role: str, ttl_seconds: int) -> Body:
+    async def body() -> None:
+        client = await open_client()
+        await beat(client, role, ttl_seconds=ttl_seconds)
+
+    return body
+
+
+LoopFactory = Callable[[asyncio.Event], Awaitable[None]]
+
+
+async def run(
+    role: str,
+    tick: Body | None = None,
+    loops: tuple[LoopFactory, ...] = (),
+) -> None:
+    """Run the process: heartbeat plus any extra loops, until SIGTERM.
+
+    `tick` runs alongside the heartbeat on the heartbeat's cadence; `loops` are
+    independent coroutines that receive the stopping event and own their own
+    pacing.
+    """
     configure()
     settings = get_settings()
     interval = settings.heartbeat_interval_seconds
     ttl = interval * settings.heartbeat_stale_factor
 
     stopping = asyncio.Event()
-    _install_signal_handlers(stopping)
+    install_signal_handlers(stopping)
 
-    log.info("process started", extra={"role": role, "heartbeat_interval_s": interval})
-    consecutive_failures = 0
+    heartbeat = _heartbeat_body(role, ttl)
+
+    async def heartbeat_and_tick() -> None:
+        await heartbeat()
+        if tick is not None:
+            await tick()
+
+    log.info(
+        "process started",
+        extra={"role": role, "heartbeat_interval_s": interval, "extra_loops": len(loops)},
+    )
 
     try:
-        while not stopping.is_set():
-            set_current(new_traceparent())
-            try:
-                client = await open_client()
-                await beat(client, role, ttl_seconds=ttl)
-                if tick is not None:
-                    await tick()
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:  # noqa: BLE001  no dependency failure kills us
-                consecutive_failures += 1
-                # Drop the bad connection so the next pass rebuilds it;
-                # otherwise redis-py keeps holding a dead socket.
-                await close_client()
-                backoff = min(interval * consecutive_failures, MAX_BACKOFF_SECONDS)
-                log.warning(
-                    "dependency unavailable, backing off",
-                    extra={
-                        "role": role,
-                        "consecutive_failures": consecutive_failures,
-                        "backoff_s": backoff,
-                        "error": f"{type(exc).__name__}: {exc}",
-                    },
-                )
-                await _sleep_or_stop(stopping, backoff)
-                continue
-
-            if consecutive_failures:
-                log.info(
-                    "dependency recovered",
-                    extra={"role": role, "after_failures": consecutive_failures},
-                )
-                consecutive_failures = 0
-
-            await _sleep_or_stop(stopping, interval)
+        # gather rather than TaskGroup: TaskGroup cancels every sibling on the
+        # first exception, and each loop here is already responsible for
+        # absorbing its own failures. A loop that still escapes is a bug worth
+        # surfacing, but not worth taking the heartbeat down with it.
+        await asyncio.gather(
+            resilient_loop("heartbeat", stopping, heartbeat_and_tick, interval),
+            *(factory(stopping) for factory in loops),
+        )
     finally:
+        stopping.set()
         await close_client()
         log.info("process stopped", extra={"role": role})

@@ -6,8 +6,8 @@ Health contract:
   GET /healthz  always 200 {"status":"ok"}, checks no dependency -- liveness
   GET /readyz   200 when Postgres, Redis and the alembic head all check out;
                 otherwise 503 with application/problem+json listing failures
-  GET /metrics  deferred to Unit 2 (queue depth and DEFAULT-partition row
-                counts only mean something once the queue exists)
+  GET /metrics  Prometheus text exposition; queue depth, oldest queued job,
+                DEFAULT-partition rows, outbox backlog, heartbeat ages
 """
 
 from __future__ import annotations
@@ -17,8 +17,9 @@ from contextlib import asynccontextmanager
 from typing import Any
 
 from fastapi import FastAPI, Request, Response
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, PlainTextResponse
 
+from app.api import metrics as metrics_module
 from app.health.readiness import run_all
 from app.store.db import close_pool, open_pool
 from app.store.redis import close_client, open_client
@@ -96,3 +97,15 @@ async def readyz() -> Response:
             checks=payload,
         )
     return JSONResponse(status_code=200, content={"status": "ready", "checks": payload})
+
+
+@app.get(
+    "/metrics",
+    summary="Prometheus text exposition of queue depth, partition and outbox gauges",
+    response_class=PlainTextResponse,
+)
+async def metrics() -> Response:
+    return PlainTextResponse(
+        content=await metrics_module.render(),
+        media_type=metrics_module.CONTENT_TYPE,
+    )

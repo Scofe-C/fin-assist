@@ -104,6 +104,6 @@ async def test_stop_signal_interrupts_the_sleep(fast_settings: None) -> None:
     started = loop.time()
     loop.call_later(0.1, stopping.set)
 
-    await _runloop._sleep_or_stop(stopping, seconds=30)
+    await _runloop.sleep_or_stop(stopping, seconds=30)
 
     assert loop.time() - started < 5, "the stop signal did not interrupt the sleep"
