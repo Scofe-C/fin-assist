@@ -1,17 +1,20 @@
-"""按月 RANGE 分区的 SQL 构造。
+"""SQL builders for monthly RANGE partitions.
 
-docs/blocks/02-database.md §13：
-    结论：plain Postgres，按月 RANGE 分区，不引入 TimescaleDB。
-    daily_bar / minute_bar 各带一个 DEFAULT 分区兜底（否则超范围插入直接报错）
-    一个每月的 ensure_partitions job 预建未来 3 个月，约 30 行。
-    不引入 pg_partman——一个依赖换 30 行代码不值得
-    运维告警：DEFAULT 分区行数 > 0 说明预建失败
+Block 02 section 13:
+    Plain Postgres, monthly RANGE partitions, no TimescaleDB.
+    daily_bar and minute_bar each get a DEFAULT partition as a backstop
+    (without one, an out-of-range insert errors outright).
+    A monthly ensure_partitions job pre-creates three months ahead, about 30
+    lines. No pg_partman -- one dependency is not worth 30 lines of code.
+    Ops alert: a DEFAULT partition with rows in it means pre-creation failed.
 
-这个模块被两处用：003_timeseries migration 建初始分区，以及 Unit 2 的
-ensure_partitions job。抽出来是因为两处必须生成**完全一样**的分区名和边界——
-名字对不上会导致 job 反复尝试创建已存在的分区。
+Two callers use this: the 003_timeseries migration builds the initial
+partitions, and Unit 2's ensure_partitions job maintains them. It is factored
+out because both must produce byte-identical partition names and bounds -- a
+mismatch would have the job repeatedly trying to create partitions that
+already exist.
 
-纯函数，不做任何 I/O。
+Pure functions, no I/O.
 """
 
 from __future__ import annotations
@@ -19,7 +22,7 @@ from __future__ import annotations
 from collections.abc import Iterator
 from datetime import date
 
-# 分区键的类型决定边界字面量怎么写
+# The partition key type decides how the bound literals are written.
 KEY_DATE = "date"
 KEY_TIMESTAMPTZ = "timestamptz"
 
@@ -43,7 +46,7 @@ def add_months(d: date, months: int) -> date:
 
 
 def months_between(start: date, end: date) -> Iterator[date]:
-    """左闭右开，逐月产出月初。"""
+    """Yield the first of each month, half-open [start, end)."""
     cur = month_start(start)
     stop = month_start(end)
     while cur < stop:

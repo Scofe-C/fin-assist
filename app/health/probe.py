@@ -1,9 +1,9 @@
-"""compose healthcheck 用的 exec 探针。
+"""Exec probe used by the compose healthcheck.
 
     python -m app.health.probe streamer
     python -m app.health.probe worker
 
-退出码 0 = 健康，1 = 不健康，2 = 用法错误。
+Exit 0 = healthy, 1 = unhealthy, 2 = usage error.
 """
 
 from __future__ import annotations
@@ -22,21 +22,22 @@ async def check(role: str) -> tuple[bool, str]:
     try:
         client = await open_client()
         elapsed = await age(client, role)
-    except Exception as exc:  # noqa: BLE001  探针不该因异常类型不同而行为不同
-        return False, f"{role}: 无法读取心跳（{type(exc).__name__}: {exc}）"
+    except Exception as exc:  # noqa: BLE001  a probe should not vary by error type
+        return False, f"{role}: cannot read heartbeat ({type(exc).__name__}: {exc})"
     finally:
         await close_client()
 
     if elapsed is None:
-        return False, f"{role}: 没有心跳记录（进程未启动，或已被 kill）"
+        return False, f"{role}: no heartbeat recorded (not started, or killed)"
     if elapsed.total_seconds() > tolerance:
-        return False, f"{role}: 心跳已停滞 {elapsed.total_seconds():.0f}s，容忍上限 {tolerance}s"
-    return True, f"{role}: 健康，上次心跳 {elapsed.total_seconds():.0f}s 前"
+        stalled = f"{elapsed.total_seconds():.0f}"
+        return False, f"{role}: heartbeat stalled {stalled}s, limit {tolerance}s"
+    return True, f"{role}: healthy, last beat {elapsed.total_seconds():.0f}s ago"
 
 
 def main(argv: list[str]) -> int:
     if len(argv) != 2 or argv[1] not in ROLES:
-        print(f"用法：python -m app.health.probe {{{'|'.join(ROLES)}}}", file=sys.stderr)
+        print(f"usage: python -m app.health.probe {{{'|'.join(ROLES)}}}", file=sys.stderr)
         return 2
     healthy, message = asyncio.run(check(argv[1]))
     print(message, file=sys.stdout if healthy else sys.stderr)

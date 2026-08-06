@@ -1,12 +1,14 @@
-# 本地全栈开发。唯一支持的运行方式，Windows/Linux 一致。
+# Local full stack. The only supported way to run this, identical on Windows
+# and Linux.
 #
 #   docker compose -f compose.dev.yml up --build
 #   docker compose -f compose.dev.yml down -v
 #
-# 6 个 service：postgres · redis · web-api · web-ui · streamer · worker
-# 外加 migrate（one-shot）与 mailhog（仅开发）。
+# Six services: postgres, redis, web-api, web-ui, streamer, worker.
+# Plus migrate (one-shot) and mailhog (development only).
 #
-# 镜像发布（GHCR / multi-arch / tag 策略 / 引用已发布镜像的 compose.yml）在 Block 08。
+# Image publishing (GHCR, multi-arch, tag strategy, and a compose.yml that
+# references published images) is Block 08.
 
 name: fin-assist
 
@@ -16,16 +18,17 @@ x-backend-env: &backend-env
     PYTHONUNBUFFERED: "1"
 
 services:
-  # ── 基础设施 ──────────────────────────────────────────────────────────
+  # -- infrastructure ---------------------------------------------------------
   postgres:
-    # PG 17：alert_state 的 UNIQUE NULLS NOT DISTINCT 需要 15+（02-database.md:276）
-    # [Verified: docker buildx imagetools inspect, 2026-08-05]
+    # PG 17: alert_state's UNIQUE NULLS NOT DISTINCT needs 15+.
+    # Digest-pinned; verified with docker buildx imagetools inspect.
     image: postgres:17-alpine@sha256:742f40ea20b9ff2ff31db5458d127452988a2164df9e17441e191f3b72252193
     environment:
       POSTGRES_USER: fin
       POSTGRES_PASSWORD: fin
       POSTGRES_DB: fin
-      # 容器内 initdb 的 locale，和业务无关，但不设会在 alpine 上告警
+      # initdb locale inside the container; unrelated to the business, but
+      # omitting it produces a warning on alpine.
       POSTGRES_INITDB_ARGS: "--encoding=UTF8"
     ports: ["5432:5432"]
     volumes:
@@ -37,7 +40,8 @@ services:
       retries: 12
 
   redis:
-    # --save "" ：无持久化。冷启动 = INSUFFICIENT_DATA，不是 0（01 §4 第 3 条）
+    # --save "" : no persistence. A cold start means INSUFFICIENT_DATA, not 0
+    # (Block 01 section 4, clause 3).
     image: redis:7-alpine@sha256:e7723ff73d963f5cc6d9c4643ea3d989527a402a319239054e9472a7fb9219a2
     command: ["redis-server", "--save", "", "--appendonly", "no"]
     ports: ["6379:6379"]
@@ -48,17 +52,20 @@ services:
       retries: 12
 
   mailhog:
-    # 开发用 MailHog 收邮件，不发真实邮件。UI: http://localhost:8025
-    # 备注：MailHog 上游已归档；如需维护中的替代品，axllent/mailpit 是 drop-in
-    # （同样 1025/8025）。dev-only 工具，暂不换。
+    # Development mail sink; no real mail is ever sent. UI: http://localhost:8025
+    # Note: MailHog upstream is archived. axllent/mailpit is a maintained
+    # drop-in on the same ports (1025/8025) if this ever becomes a problem.
+    # Dev-only tool, so not worth switching yet.
     image: mailhog/mailhog:v1.0.1@sha256:8d76a3d4ffa32a3661311944007a415332c4bb855657f4f6c57996405c009bea
     ports:
       - "1025:1025"   # SMTP
       - "8025:8025"   # Web UI
 
-  # ── one-shot ─────────────────────────────────────────────────────────
-  # 独立 service 而非放 entrypoint：多副本同时启动跑 migration 会打架。
-  # 目前只有一个副本，但这个形状成本为零，事后改要动 entrypoint 和编排两处。
+  # -- one-shot ---------------------------------------------------------------
+  # A separate service rather than an entrypoint step: multiple replicas
+  # starting at once would fight over the migration. There is only one replica
+  # today, but this shape costs nothing now and changing it later means
+  # touching both the entrypoint and the orchestration.
   migrate:
     build: { context: ., dockerfile: Dockerfile }
     image: fin-backend:dev
@@ -66,22 +73,23 @@ services:
     command: ["alembic", "upgrade", "head"]
     restart: "no"
     volumes:
-      # 和 web-api 挂同样的源码。不挂的话改了 migration 必须重 build 镜像，
-      # 而 `up -d` 默认用缓存镜像——症状是 migration 明明改了却没生效，
-      # 且完全不报错。这个坑实际发生过一次。
+      # Same source mounts as web-api. Without them, editing a migration
+      # requires rebuilding the image -- and `up -d` uses the cached image by
+      # default, so the symptom is a migration that visibly changed but did not
+      # take effect, with no error at all. This has already happened once.
       - ./migrations:/app/migrations:ro
       - ./alembic.ini:/app/alembic.ini:ro
       - ./app:/app/app:ro
     depends_on:
       postgres: { condition: service_healthy }
 
-  # ── 应用 ─────────────────────────────────────────────────────────────
+  # -- application ------------------------------------------------------------
   web-api:
     build: { context: ., dockerfile: Dockerfile }
     image: fin-backend:dev
     <<: *backend-env
     restart: unless-stopped
-    # --reload：开发热重载，配合下面的源码挂载
+    # --reload for development, paired with the source mounts below
     command:
       ["uvicorn", "app.api.main:app", "--host", "0.0.0.0", "--port", "8000", "--reload"]
     ports: ["8000:8000"]
@@ -94,7 +102,8 @@ services:
       redis:    { condition: service_healthy }
       migrate:  { condition: service_completed_successfully }
     healthcheck:
-      # /healthz 是 liveness，不查依赖。镜像里没有 curl，用 python 打。
+      # /healthz is liveness and checks no dependency. The image has no curl,
+      # so python does the request.
       test:
         - CMD
         - python
@@ -119,7 +128,7 @@ services:
       redis:   { condition: service_healthy }
       migrate: { condition: service_completed_successfully }
     healthcheck:
-      # exec 探针读 Redis 心跳。不给这个进程加 HTTP 服务器。
+      # Exec probe reading the Redis heartbeat. This process gets no HTTP server.
       test: ["CMD", "python", "-m", "app.health.probe", "streamer"]
       interval: 15s
       timeout: 10s
@@ -150,14 +159,15 @@ services:
     image: fin-frontend:dev
     restart: unless-stopped
     environment:
-      # 服务端 fetch 用的内部地址。INTERNAL_API_TOKEN 永不进浏览器，
-      # 所以这里绝不能加 NEXT_PUBLIC_ 前缀。
+      # Internal address for server-side fetches. INTERNAL_API_TOKEN never
+      # reaches the browser, so it must never get a NEXT_PUBLIC_ prefix.
       API_BASE_URL: http://web-api:8000
       INTERNAL_API_TOKEN: ${INTERNAL_API_TOKEN:-}
       NODE_ENV: production
     ports: ["3000:3000"]
     volumes:
-      # node_modules 用 named volume 而非 bind mount —— Windows bind mount 极慢
+      # node_modules as a named volume, not a bind mount -- bind mounts are
+      # extremely slow on Windows.
       - node_modules:/app/node_modules
     depends_on:
       web-api: { condition: service_healthy }

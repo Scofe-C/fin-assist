@@ -1,0 +1,155 @@
+"""Run every local check in one command. Same behaviour on Windows and Linux.
+
+    uv run python scripts/check_all.py
+    uv run python scripts/check_all.py --fast     # skip anything needing services
+
+CI is dormant until the backend is mostly built out (Block 08), so this script
+is the real gate right now.
+
+Three outcomes, deliberately kept distinct: PASS, FAIL, and SKIP. A skipped
+check is never reported as a pass. That distinction is the whole point --
+during Unit 1 a contract fixture swallowed every exception into pytest.skip,
+which disguised a genuine driver bug as "no Postgres running" and printed a
+green "14 skipped". Absent and OK must not share a representation, in test
+output exactly as much as in the domain model.
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from urllib.parse import urlparse
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+FRONTEND = REPO_ROOT / "frontend"
+
+PASS, FAIL, SKIP = "PASS", "FAIL", "SKIP"
+
+DEFAULT_TEST_DB = "postgresql://fin:fin@localhost:5432/fin"
+
+
+@dataclass
+class Result:
+    name: str
+    status: str
+    duration_ms: int  # int, not float -- the no-float gate applies here too
+    note: str = ""
+
+
+def postgres_reachable(url: str) -> bool:
+    """TCP-level probe only. Cheap, and enough to decide whether to run the
+    contract suite; the suite itself reports any deeper failure."""
+    parsed = urlparse(url)
+    host, port = parsed.hostname or "localhost", parsed.port or 5432
+    try:
+        with socket.create_connection((host, port), timeout=2):
+            return True
+    except OSError:
+        return False
+
+
+def run(name: str, cmd: list[str], cwd: Path | None = None) -> Result:
+    started = time.monotonic_ns()
+    env = {**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"}
+    proc = subprocess.run(
+        cmd, cwd=cwd or REPO_ROOT, env=env, capture_output=True, text=True, encoding="utf-8"
+    )
+    elapsed_ms = (time.monotonic_ns() - started) // 1_000_000
+    if proc.returncode == 0:
+        return Result(name, PASS, elapsed_ms)
+
+    print(f"\n{'=' * 70}\nFAIL: {name}\n{'=' * 70}")
+    sys.stdout.write(proc.stdout or "")
+    sys.stderr.write(proc.stderr or "")
+    return Result(name, FAIL, elapsed_ms, f"exit {proc.returncode}")
+
+
+def skipped(name: str, why: str) -> Result:
+    return Result(name, SKIP, 0, why)
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument(
+        "--fast",
+        action="store_true",
+        help="skip checks that need Postgres or node_modules",
+    )
+    args = ap.parse_args()
+
+    uv = shutil.which("uv") or "uv"
+    results: list[Result] = []
+
+    # -- static checks: no services, no network --------------------------------
+    results.append(run("ruff", [uv, "run", "ruff", "check", "."]))
+    results.append(
+        run("no float money", [uv, "run", "python", "scripts/check_no_float_money.py"])
+    )
+    results.append(
+        run("ascii source", [uv, "run", "python", "scripts/check_ascii_source.py"])
+    )
+    results.append(run("import-linter", [uv, "run", "lint-imports"]))
+    results.append(
+        run("openapi drift", [uv, "run", "python", "scripts/check_openapi_drift.py"])
+    )
+    results.append(run("skill format", [uv, "run", "python", "scripts/check_skills.py"]))
+
+    # -- unit tests: must pass with zero services running -----------------------
+    results.append(run("pytest unit", [uv, "run", "pytest", "tests/unit", "-q"]))
+
+    # -- contract tests: need a real Postgres ----------------------------------
+    test_db = os.environ.get("TEST_DATABASE_URL") or DEFAULT_TEST_DB
+    if args.fast:
+        results.append(skipped("pytest contract", "--fast"))
+    elif not postgres_reachable(test_db):
+        results.append(
+            skipped("pytest contract", f"no Postgres at {test_db} (docker compose up -d)")
+        )
+    else:
+        env_before = os.environ.get("TEST_DATABASE_URL")
+        os.environ["TEST_DATABASE_URL"] = test_db
+        results.append(run("pytest contract", [uv, "run", "pytest", "tests/contract", "-q"]))
+        if env_before is None:
+            os.environ.pop("TEST_DATABASE_URL", None)
+
+    # -- frontend --------------------------------------------------------------
+    eslint = FRONTEND / "node_modules" / ".bin" / ("eslint.cmd" if os.name == "nt" else "eslint")
+    if args.fast:
+        results.append(skipped("eslint", "--fast"))
+    elif not eslint.exists():
+        results.append(skipped("eslint", "frontend/node_modules missing (pnpm install)"))
+    else:
+        results.append(run("eslint", [str(eslint), "."], cwd=FRONTEND))
+
+    # -- summary ---------------------------------------------------------------
+    width = max(len(r.name) for r in results)
+    print(f"\n{'=' * 70}")
+    for r in results:
+        secs, tenths = r.duration_ms // 1000, r.duration_ms % 1000 // 100
+        timing = "     -" if r.status == SKIP else f"{secs:3d}.{tenths}s"
+        note = f"  {r.note}" if r.note else ""
+        print(f"  {r.status:4}  {r.name:<{width}}  {timing}{note}")
+
+    failed = [r for r in results if r.status == FAIL]
+    skips = [r for r in results if r.status == SKIP]
+    total_ms = sum(r.duration_ms for r in results)
+    print(f"{'=' * 70}")
+    print(
+        f"{len(results) - len(failed) - len(skips)} passed, "
+        f"{len(failed)} failed, {len(skips)} skipped  "
+        f"({total_ms // 1000}.{total_ms % 1000 // 100}s)"
+    )
+    if skips:
+        print("Skipped checks did NOT pass -- they did not run.")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

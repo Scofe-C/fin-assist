@@ -1,7 +1,8 @@
 @import "tailwindcss";
 
-/* 数字右对齐 + 等宽字体：纵向扫描时小数点对齐才能比大小（06-frontend.md §5）。
-   .num 是所有金额/比率/数量单元格的类。 */
+/* Numbers are right-aligned in a monospace face: scanning a column vertically
+   only works for comparison when the decimal points line up (Block 06).
+   .num is the class for every money, ratio and quantity cell. */
 @utility num {
   font-variant-numeric: tabular-nums;
   font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospace;

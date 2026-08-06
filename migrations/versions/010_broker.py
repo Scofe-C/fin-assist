@@ -1,16 +1,20 @@
-"""010_broker — broker_snapshot · reconciliation（v1.5）。
+"""010_broker -- broker_snapshot, reconciliation (v1.5).
 
-docs/blocks/02-database.md §11。DDL only。
+Design doc: Block 02 section 11. DDL only.
 
-对账永不覆盖 txn。差异通过插入新 txn 解决，resolved_by_txn_id 留痕，
-append-only 不破。
+Reconciliation never overwrites txn. A difference is resolved by inserting a
+new txn, with resolved_by_txn_id recording the link. Append-only holds.
 
-diff_class='cost_basis_method' 默认 status='accepted'：我们用平均成本法，
-美国券商默认 FIFO，成本基准会系统性不一致。这不是 bug 是口径差异。
+diff_class='cost_basis_method' defaults to status='accepted': we use average
+cost, US brokers default to FIFO, so cost basis will differ systematically.
+That is not a bug, it is a definitional difference, so it is auto-classified as
+known-and-acceptable and does not bother the user. Every other class needs a
+decision.
 
-broker_value / computed_value 用裸 numeric(38,18) 而非 qty DOMAIN，
-因为同一列既装数量也装成本基准（field 决定语义），两者精度诉求相同但语义不同。
-这是文档原文的选择，照抄。
+broker_value and computed_value use bare numeric(38,18) rather than the qty
+DOMAIN because one column holds both quantities and cost bases (field decides
+which) -- same precision requirement, different semantics. This follows the
+design doc as written.
 
 Revision ID: 010_broker
 Revises: 009_news

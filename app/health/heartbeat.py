@@ -1,11 +1,12 @@
-"""长驻进程的心跳写入与判读。
+"""Heartbeat writing and reading for long-running processes.
 
-Redis key: hb:{role} → Hash {beat_at, pid}
-  beat_at  RFC3339 UTC 字符串。全链路 UTC + tz-aware（CLAUDE.md Conventions）。
+Redis key: hb:{role} -> Hash {beat_at, pid}
+  beat_at   RFC3339 UTC string. Everything is UTC and tz-aware.
 
-Unit 1 里 streamer 的心跳只代表「循环还在转」。Unit 3 起 streamer 会另外维护
-last_tick_age——「连接活着但 90 秒没收到 tick」是一种独立故障态，
-和「进程死了」必须分开表示（01-infra-scheduling.md §1）。
+In Unit 1 the streamer heartbeat only means "the loop is still turning". From
+Unit 3 the streamer additionally tracks last_tick_age -- "connected but no tick
+for 90 seconds" is a distinct failure mode from "the process is dead", and the
+two must not share a representation.
 """
 
 from __future__ import annotations
@@ -25,15 +26,17 @@ def key(role: str) -> str:
 async def beat(client: Redis, role: str, ttl_seconds: int) -> None:
     now = datetime.now(UTC).isoformat()
     await client.hset(key(role), mapping={"beat_at": now, "pid": str(os.getpid())})
-    # TTL 兜底：进程被 kill -9 后 key 自然消失，探针读到 miss 即判不健康
+    # TTL as a backstop: after kill -9 the key expires on its own, so the probe
+    # sees a miss rather than a stale-but-present heartbeat.
     await client.expire(key(role), ttl_seconds)
 
 
 async def age(client: Redis, role: str) -> timedelta | None:
-    """返回距上次心跳的时长；没有心跳记录时返回 None。
+    """Time since the last heartbeat, or None if there is no record.
 
-    None 与 timedelta(0) 不是一回事：前者是「不知道」，后者是「刚刚才跳过」。
-    调用方必须分开处理（CLAUDE.md：缺失与零永不共用一个表示）。
+    None and timedelta(0) are not the same thing: the first means "unknown",
+    the second means "beat just now". Callers must treat them differently --
+    absent and zero never share a representation.
     """
     beat_at = await client.hget(key(role), "beat_at")
     if beat_at is None:

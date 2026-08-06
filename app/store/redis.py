@@ -1,12 +1,15 @@
-"""Redis 客户端工厂。
+"""Redis client factory.
 
-Redis 的三条安全条款（01-infra-scheduling.md §4），本文件只是连接层，
-真正的 last-price 契约在 Unit 3：
-  1. 单写者：只有 streamer 写 lp:*，其余进程只读
-  2. Redis 是唯一 last-price 源，Postgres 不存 last-price
-  3. 冷启动 = INSUFFICIENT_DATA，不是 0（无持久化，重启后 key 全空）
+The three Redis safety clauses (Block 01 section 4) live above this file --
+this module is only the connection layer, and the real last-price contract
+lands in Unit 3:
 
-lp:{instrument_id} 的 Lua CAS upsert 脚本同样在 Unit 3。
+  1. Single writer: only streamer writes lp:*; every other process reads.
+  2. Redis is the only last-price source. Postgres does not store last price.
+  3. A cold start is INSUFFICIENT_DATA, not 0. There is no persistence, so
+     every key is gone after a restart.
+
+The Lua CAS upsert for lp:{instrument_id} also lands in Unit 3.
 """
 
 from __future__ import annotations
@@ -32,10 +35,11 @@ async def open_client() -> Redis:
 
 
 async def close_client() -> None:
-    """关闭并丢弃客户端。
+    """Close and discard the client.
 
-    连接已经坏掉时 aclose() 自己也可能抛——但这里是**清理路径**，
-    清理失败不该盖住真正的故障原因，也不该阻止重连。所以吞掉并继续。
+    aclose() can itself raise when the connection is already broken -- but this
+    is the cleanup path, and a failure here must not mask the real error or
+    block reconnection. So it is swallowed.
     """
     global _client
     if _client is not None:
@@ -48,5 +52,5 @@ async def close_client() -> None:
 
 def get_client() -> Redis:
     if _client is None:
-        raise RuntimeError("Redis 客户端尚未打开，先 await open_client()")
+        raise RuntimeError("redis client is not open; await open_client() first")
     return _client

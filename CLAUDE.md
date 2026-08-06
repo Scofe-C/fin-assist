@@ -5,6 +5,14 @@
 **这份文件只放全局不变量。** 每个 block 的实现细节在 `docs/blocks/`，
 改设计只改对应的 block 文档，不改这里。路由索引见 `docs/blocks/00-index.md`。
 
+> ⚠️ **`docs/` 与 `MEMORY.md` 不在版本控制里**（见 `.gitignore`）。它们是本地私有的
+> 设计推导与状态账本。新克隆的仓库里没有 `docs/blocks/`，本文件里所有指向它的引用
+> 都会指空——换机器时手工拷贝过去。只有这份 `CLAUDE.md` 跟着仓库走。
+>
+> **代码库默认语言是英文**（注释 / docstring / 日志 / 测试消息 / 门禁输出），
+> 由 `scripts/check_ascii_source.py` 强制。中文只出现在三处：本文件、`docs/`、
+> `MEMORY.md`。前端 UI 的中英双语是 Block 06 的 i18n，与代码库语言无关。
+
 差异化定位：不是又一个 portfolio tracker（Ghostfolio/Wealthfolio 已做透），
 也不是又一个 multi-agent 分析 demo（TradingAgents 已做透），而是
 **真实持仓账本 + 冻结版本化评测 + 成本可核算的单 agent**。

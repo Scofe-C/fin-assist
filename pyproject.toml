@@ -4,9 +4,9 @@ version = "0.1.0"
 description = "Personal finance assistant - portfolio ledger, event-driven risk alerts, evaluable LLM agent"
 requires-python = "==3.12.*"
 
-# 版本 pin 到 patch 级，禁止 ^ / ~（CLAUDE.md Stack）。
-# 这些 == 是 `uv lock` 解出的实际版本回填的，不是凭记忆写的。
-# [Verified: uv export 2026-08-05]
+# Versions are pinned to the patch level; no ^ or ~ ranges (CLAUDE.md).
+# These == values were filled in from an actual `uv lock` resolution, not
+# written from memory.
 dependencies = [
     "fastapi==0.141.1",
     "uvicorn[standard]==0.52.1",
@@ -17,10 +17,13 @@ dependencies = [
     "redis==8.1.0",
 ]
 
-# 刻意不在 Unit 1 引入：
-#   exchange-calendars  -> 拖进 pandas + numpy，与 backend < 400MB 预算冲突，Unit 2 单独议
-#   websockets          -> streamer 的事（Unit 3）；uvicorn[standard] 已自带一份
-#   numpy / arch        -> risk_model 的事（Block 03）
+# Deliberately not pulled in yet:
+#   exchange-calendars  -> drags in pandas + numpy, which breaks the <400MB
+#                          backend image budget. It is needed by market_clock
+#                          (Unit 2) and the budget gets settled there.
+#   websockets          -> streamer's concern (Unit 3); uvicorn[standard]
+#                          already ships one.
+#   numpy / arch        -> risk_model's concern (Block 03).
 
 [dependency-groups]
 dev = [
@@ -35,14 +38,15 @@ dev = [
 ]
 
 [tool.uv]
-# 应用而非库：不构建/安装自身，`app` 直接从 cwd 导入。
+# An application, not a library: do not build or install the project itself;
+# `app` is imported straight from the working directory.
 package = false
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 asyncio_mode = "auto"
 markers = [
-    "slow: 慢测试，默认 CI 不跑",
+    "slow: slow tests, not run by default in CI",
 ]
 
 [tool.ruff]
@@ -52,28 +56,34 @@ line-length = 100
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B"]
 
-# import-linter 的契约放在这里而不是独立的 .importlinter：
-# import-linter 用系统默认编码读 .ini 风格配置，在中文 Windows 上是 GBK，
-# 含中文注释的配置会直接 UnicodeDecodeError。TOML 强制 UTF-8，没有这个问题。
+# The import-linter contracts live here rather than in a separate .importlinter:
+# import-linter reads ini-style config with configparser, which uses the system
+# default encoding -- GBK on a zh-CN Windows box -- so any non-ASCII byte in
+# that file becomes a UnicodeDecodeError pointing at the parser rather than at
+# the config. TOML is UTF-8 by mandate.
 [tool.importlinter]
 root_package = "app"
-# 禁止列表里有 psycopg / redis 这类外部包，必须让 grimp 把它们也纳入图
+# The forbidden list names external packages (psycopg, redis), so grimp has to
+# include them in the graph.
 include_external_packages = true
 
-# CLAUDE.md Conventions：
-#   零 I/O 的 domain 层：domain/* 不得 import store / providers / asyncpg（用 import-linter 强制）
-# 驱动已定为 psycopg3（本会话决定），所以禁的是 psycopg 而非 asyncpg。
+# CLAUDE.md conventions:
+#   The domain layer does zero I/O: domain/* must not import store / providers
+#   / the database driver, enforced with import-linter.
+# The driver is psycopg3, so what is forbidden is psycopg rather than asyncpg.
 [[tool.importlinter.contracts]]
-name = "domain 层零 I/O"
+name = "domain does no I/O"
 type = "forbidden"
 source_modules = ["app.domain"]
 forbidden_modules = ["app.store", "app.providers", "psycopg", "psycopg_pool", "redis"]
 
-# 这条是对文档规则的**加严**，文档只写了 store/providers/驱动。
-# 依据是 03-compute-api.md 的分层图：domain 是最内层，不该知道外层存在。
-# 若 review 认为超出范围，删掉这一段即可，不影响上面那条。
+# This contract is stricter than the documented rule, which only names
+# store / providers / the driver. The justification is the layering diagram in
+# Block 03: domain is the innermost layer and should not know the outer ones
+# exist. If review considers this overreach, deleting this block does not
+# affect the one above.
 [[tool.importlinter.contracts]]
-name = "domain 是最内层，不依赖外层"
+name = "domain is innermost and depends on no outer layer"
 type = "forbidden"
 source_modules = ["app.domain"]
 forbidden_modules = ["app.api", "app.services", "app.health"]

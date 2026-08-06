@@ -1,9 +1,11 @@
-"""Postgres 连接池。
+"""Postgres connection pool.
 
-驱动是 psycopg3：同一个驱动供 alembic（同步）与 app（异步 AsyncConnectionPool）用，
-不必为 alembic 再拖一个 psycopg2 进来。NUMERIC 原生返回 Decimal。
+The driver is psycopg3: one driver serves both alembic (sync) and the app
+(async AsyncConnectionPool), so there is no need to drag psycopg2 in as well.
+NUMERIC comes back as Decimal natively.
 
-池子开得小是刻意的：单用户、内存预算 535MB（01-infra-scheduling.md §9）。
+The pool is deliberately small: single user, and the whole stack has a
+~535 MB RSS budget.
 """
 
 from __future__ import annotations
@@ -25,10 +27,11 @@ def _conninfo() -> str:
 
 
 async def open_pool(min_size: int = 1, max_size: int = 4) -> AsyncConnectionPool:
-    """建池并等第一条连接就绪。重复调用返回同一个池。"""
+    """Open the pool and wait for the first connection. Idempotent."""
     global _pool
     if _pool is None:
-        # open=False + 显式 await open()：构造函数里开池会在事件循环外做 I/O
+        # open=False plus an explicit await: opening inside the constructor
+        # would do I/O outside the event loop.
         _pool = AsyncConnectionPool(
             conninfo=_conninfo(),
             min_size=min_size,
@@ -49,7 +52,7 @@ async def close_pool() -> None:
 
 def get_pool() -> AsyncConnectionPool:
     if _pool is None:
-        raise RuntimeError("连接池尚未打开，先 await open_pool()")
+        raise RuntimeError("connection pool is not open; await open_pool() first")
     return _pool
 
 

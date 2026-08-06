@@ -1,9 +1,12 @@
-"""结构化日志。
+"""Structured logging.
 
-CLAUDE.md：stdlib logging > print；JSON structured for prod；no secrets in logs。
+CLAUDE.md: stdlib logging over print; JSON structured for prod; no secrets in
+logs.
 
-每条日志带 trace_id。骨架的验收条件是「X-Trace-Id 可 grep 出跨 6 进程完整链路」，
-所以 trace_id 必须是顶层字段而不是埋在消息文本里——埋在文本里就 grep 不出结构。
+Every record carries a trace_id as a top-level field. The skeleton acceptance
+criterion is that one X-Trace-Id greps out a complete chain across six
+processes, and a trace id buried inside the message text is not greppable as
+structure.
 """
 
 from __future__ import annotations

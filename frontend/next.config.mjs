@@ -1,11 +1,11 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
-  // standalone 产物：runtime 镜像只需要 .next/standalone + static，
-  // 不用把 node_modules 整个搬进去。镜像预算 < 200MB（01-infra-scheduling.md §8）。
+  // standalone output: the runtime image needs only .next/standalone plus
+  // static, rather than carrying the whole node_modules tree.
   output: "standalone",
   reactStrictMode: true,
-  // INTERNAL_API_TOKEN 只在服务端读，绝不加 NEXT_PUBLIC_ 前缀——
-  // 带那个前缀就会被打进浏览器 bundle（06-frontend.md §1）。
+  // INTERNAL_API_TOKEN is read server-side only and must never be given a
+  // NEXT_PUBLIC_ prefix -- that prefix bundles it into the browser (Block 06).
 };
 
 export default nextConfig;

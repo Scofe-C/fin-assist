@@ -1,0 +1,161 @@
+"""Gate: source files stay ASCII-only.
+
+The codebase language is English. Chinese lives in exactly three places, all
+of them outside the source tree and all of them untracked or human-authored:
+docs/, CLAUDE.md, MEMORY.md. Bilingual UI copy is a Block 06 i18n concern and
+has nothing to do with the language the source is written in.
+
+Two reasons this is a gate rather than a convention:
+
+  1. Without enforcement "English by default" decays into a mix within
+     months, and a mixed codebase is worse than either pure option -- you can
+     never predict which language a given comment is in.
+  2. Non-ASCII in config files is an actual, already-hit failure mode on
+     Windows. import-linter and alembic read ini-style config with
+     configparser, which uses the *system* default encoding -- GBK on a
+     zh-CN box. A config with Chinese comments dies with UnicodeDecodeError
+     and the traceback points at the config parser, not at the comment.
+
+Usage:
+    uv run python scripts/check_ascii_source.py
+    uv run python scripts/check_ascii_source.py app/    # limit to a subtree
+"""
+
+from __future__ import annotations
+
+import sys
+import unicodedata
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+# Directories whose contents are checked.
+SOURCE_ROOTS = ("app", "scripts", "tests", "migrations", "frontend/app", "frontend/lib")
+
+# Individual files outside those roots that must also stay ASCII.
+SOURCE_FILES = (
+    "Dockerfile",
+    "frontend/Dockerfile",
+    "compose.dev.yml",
+    "alembic.ini",
+    "pyproject.toml",
+    ".env.example",
+    ".gitignore",
+    ".gitattributes",
+    ".dockerignore",
+    ".editorconfig",
+    "frontend/next.config.mjs",
+    "frontend/postcss.config.mjs",
+    "frontend/eslint.config.mjs",
+    "frontend/tsconfig.json",
+    "frontend/package.json",
+    "frontend/pnpm-workspace.yaml",
+    "frontend/.npmrc",
+    "schemas/alert_rule.v1.json",
+    ".github/workflows/ci.yml",
+)
+
+SKIP_DIRS = {
+    ".git",
+    ".venv",
+    ".ruff_cache",
+    ".pytest_cache",
+    "__pycache__",
+    "node_modules",
+    ".next",
+    "htmlcov",
+}
+
+# Extensions worth checking inside SOURCE_ROOTS. Lockfiles and binaries are out.
+SOURCE_SUFFIXES = {
+    ".py",
+    ".ts",
+    ".tsx",
+    ".js",
+    ".mjs",
+    ".css",
+    ".sql",
+    ".json",
+    ".yml",
+    ".yaml",
+    ".toml",
+    ".mako",
+}
+
+
+def candidates(argv: list[str]) -> list[Path]:
+    if len(argv) > 1:
+        roots = [Path(a).resolve() for a in argv[1:]]
+    else:
+        roots = [REPO_ROOT / r for r in SOURCE_ROOTS]
+
+    out: list[Path] = []
+    for root in roots:
+        if root.is_file():
+            out.append(root)
+        elif root.is_dir():
+            out.extend(
+                p
+                for p in root.rglob("*")
+                if p.is_file()
+                and p.suffix in SOURCE_SUFFIXES
+                and SKIP_DIRS.isdisjoint(p.parts)
+            )
+
+    if len(argv) == 1:
+        out.extend(REPO_ROOT / f for f in SOURCE_FILES if (REPO_ROOT / f).is_file())
+
+    return sorted(set(out))
+
+
+def describe(ch: str) -> str:
+    try:
+        name = unicodedata.name(ch)
+    except ValueError:
+        name = "unnamed"
+    return f"U+{ord(ch):04X} {name}"
+
+
+def offenders(path: Path) -> list[tuple[int, int, str]]:
+    hits: list[tuple[int, int, str]] = []
+    text = path.read_text(encoding="utf-8")
+    for lineno, line in enumerate(text.splitlines(), start=1):
+        for col, ch in enumerate(line, start=1):
+            if ord(ch) > 127:
+                hits.append((lineno, col, describe(ch)))
+                break  # one report per line is enough to locate it
+    return hits
+
+
+def main(argv: list[str]) -> int:
+    violations: list[str] = []
+    scanned = 0
+
+    for path in candidates(argv):
+        scanned += 1
+        try:
+            for lineno, col, what in offenders(path):
+                rel = path.relative_to(REPO_ROOT).as_posix()
+                violations.append(f"{rel}:{lineno}:{col}: non-ASCII {what}")
+        except UnicodeDecodeError as exc:
+            rel = path.relative_to(REPO_ROOT).as_posix()
+            violations.append(f"{rel}: not valid UTF-8 ({exc})")
+
+    if violations:
+        print(f"FAIL check_ascii_source: {len(violations)} line(s) with non-ASCII\n")
+        for v in violations[:50]:
+            print(f"  {v}")
+        if len(violations) > 50:
+            print(f"  ... and {len(violations) - 50} more")
+        print(
+            "\nThe codebase language is English. Chinese belongs in docs/, "
+            "CLAUDE.md or MEMORY.md, none of which are scanned."
+        )
+        return 1
+
+    print(f"OK check_ascii_source: {scanned} file(s) scanned, all ASCII")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

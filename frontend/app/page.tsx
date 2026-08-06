@@ -1,13 +1,17 @@
 /**
- * `/` 持仓总览。
+ * `/` -- portfolio overview.
  *
- * Unit 1 是占位：净值 KPI + 持仓表 + 配置图要等 Block 03 的
- * `GET /v1/positions?as_of= → PortfolioDTO` 就位（Unit 5）。
+ * A placeholder in Unit 1. The net-worth KPIs, holdings table and allocation
+ * chart wait on Block 03's `GET /v1/positions?as_of= -> PortfolioDTO`
+ * (Unit 5).
  *
- * 届时两条显示规则必须一起落地（06-frontend.md §5）：
- *   1. 单个数字的新鲜度：stale 灰化仍显示
- *   2. 聚合值的完整性：coverage < 1.0 时整页顶部一条警告，
- *      且被排除的行渲染成 null 而非 0
+ * Two display rules have to land together at that point (Block 06):
+ *   1. Freshness of an individual number: stale values grey out but still show.
+ *   2. Completeness of an aggregate: when coverage < 1.0 the page carries a
+ *      banner, and excluded rows render as null rather than 0.
+ *
+ * Copy here is English. Bilingual UI is an i18n concern for Block 06 and is
+ * unrelated to the language the source is written in.
  */
 
 export default function Home() {
@@ -15,7 +19,7 @@ export default function Home() {
     <main className="p-8">
       <h1 className="text-2xl font-semibold">fin-assist</h1>
       <p className="mt-2 text-sm text-neutral-500">
-        Walking skeleton — 持仓总览待 Block 03 的 /v1/positions 就位。
+        Walking skeleton. Portfolio overview lands once /v1/positions exists.
       </p>
     </main>
   );

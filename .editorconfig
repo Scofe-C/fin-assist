@@ -1,0 +1,30 @@
+# Source is UTF-8 and LF everywhere. The ASCII-only rule is enforced
+# separately by scripts/check_ascii_source.py; this file just makes sure no
+# editor silently writes a BOM or CRLF into a file that goes into a container.
+root = true
+
+[*]
+charset = utf-8
+end_of_line = lf
+insert_final_newline = true
+trim_trailing_whitespace = true
+indent_style = space
+
+[*.py]
+indent_size = 4
+max_line_length = 100
+
+[*.{ts,tsx,js,mjs,json,css,yml,yaml}]
+indent_size = 2
+
+[*.md]
+# Markdown uses trailing double-space for hard breaks.
+trim_trailing_whitespace = false
+
+[Makefile]
+indent_style = tab
+
+# Windows-only scripts keep CRLF. There are none today; the rule exists so
+# that adding one later does not silently get LF-ified.
+[*.{bat,cmd,ps1}]
+end_of_line = crlf

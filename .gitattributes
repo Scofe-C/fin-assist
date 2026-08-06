@@ -1,20 +1,21 @@
-# 默认 LF。Windows checkout 后 entrypoint.sh 带 CRLF 会让容器报
-# `exec format error` 或 `no such file or directory`——报错信息完全不指向真因。
-# 见 docs/blocks/01-infra-scheduling.md §8。
+# LF by default. After a Windows checkout an entrypoint.sh with CRLF makes the
+# container report `exec format error` or `no such file or directory` -- error
+# messages that point nowhere near the actual cause and cost half a day.
+# See Block 01 section 8.
 * text=auto eol=lf
 
-# 容器里执行的脚本：永远 LF，不可协商
+# Scripts executed inside containers: always LF, non-negotiable.
 *.sh        text eol=lf
 Dockerfile  text eol=lf
 *.Dockerfile text eol=lf
 entrypoint* text eol=lf
 
-# 只在 Windows 宿主上跑的脚本：CRLF
+# Scripts that only ever run on a Windows host: CRLF.
 *.ps1 text eol=crlf
 *.bat text eol=crlf
 *.cmd text eol=crlf
 
-# lockfile 与数据文件：显式 LF，避免跨平台 diff 噪音
+# Lockfiles and data files: explicit LF, to keep cross-platform diffs quiet.
 uv.lock        text eol=lf
 pnpm-lock.yaml text eol=lf
 *.json         text eol=lf
@@ -22,7 +23,7 @@ pnpm-lock.yaml text eol=lf
 *.yaml         text eol=lf
 *.sql          text eol=lf
 
-# 二进制，别做行尾转换
+# Binary; do not touch line endings.
 *.png  binary
 *.jpg  binary
 *.ico  binary

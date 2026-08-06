@@ -1,22 +1,25 @@
-# fin-backend —— 一个镜像跑四种角色：web-api / streamer / worker / migrate。
+# fin-backend -- one image, four roles: web-api, streamer, worker, migrate.
 #
-# 三者共享全部 domain 代码，拆三个 Dockerfile 会让你维护三份依赖清单，
-# 且它们一定会漂移（docs/blocks/01-infra-scheduling.md §8）。角色靠 compose 的
-# command 区分，不靠 entrypoint 脚本——没有 .sh 就没有 CRLF 变 `exec format error`
-# 的机会，Windows parity 的第一个坑直接绕过去。
+# All three long-running roles share the entire domain codebase. Splitting them
+# into three Dockerfiles would mean maintaining three dependency manifests,
+# and they would certainly drift (Block 01 section 8). The role is selected by
+# the compose `command`, not by an entrypoint script -- with no .sh file there
+# is no surface for the CRLF `exec format error` trap to land on, so the first
+# Windows-parity pitfall is sidestepped entirely.
 #
-# 预算：< 400MB。
-# ⚠️ exchange-calendars（market_clock，Unit 2）会拖进 pandas + numpy，
-#    届时这个预算要重新过账。文档把这笔账记在 v2/AkShare 上，实际上 v1 就会发生。
+# Budget: under 400MB.
+# Note: exchange-calendars (market_clock, Unit 2) pulls in pandas and numpy,
+# at which point this budget needs revisiting. The design doc attributes that
+# cost to v2/AkShare; in reality it arrives in v1 with market_clock.
 
-# Base image 用 digest pin 而非 tag（CLAUDE.md）：tag 会被上游重新指向，
-# digest 不会。tag 保留在前面只是给人看的，解析真正认的是 @sha256。
-# 更新方式：docker buildx imagetools inspect <tag> | awk '/^Digest:/{print $2}'
-# [Verified: docker buildx imagetools inspect, 2026-08-05]
+# Base images are digest-pinned, not tag-pinned: a tag can be repointed
+# upstream, a digest cannot. The tag is kept in front purely for humans; what
+# actually resolves is the @sha256.
+# Refresh with: docker buildx imagetools inspect <tag> | awk '/^Digest:/{print $2}'
 ARG PYTHON_IMAGE=python:3.12.13-slim-bookworm@sha256:4766d8b510c428e595d74b9cc5bbb2fae8e26316fffb4adc89908d79aacd58a2
 ARG UV_IMAGE=ghcr.io/astral-sh/uv:0.11.14@sha256:1025398289b62de8269e70c45b91ffa37c373f38118d7da036fb8bb8efc85d97
 
-# ── builder ─────────────────────────────────────────────────────────────
+# -- builder ------------------------------------------------------------------
 FROM ${UV_IMAGE} AS uv
 FROM ${PYTHON_IMAGE} AS builder
 
@@ -29,17 +32,20 @@ ENV UV_PROJECT_ENVIRONMENT=/opt/venv \
 
 WORKDIR /build
 
-# 只 copy 依赖清单，让这一层能被缓存：改业务代码不重装依赖
+# Copy only the dependency manifests so this layer caches: editing application
+# code does not reinstall dependencies.
 COPY pyproject.toml uv.lock ./
-# --frozen：lockfile 与 pyproject 不一致就报错，不静默重解析
-# --no-dev：运行时镜像不含 pytest / ruff / import-linter
+# --frozen: error out if the lockfile and pyproject disagree, rather than
+#   silently re-resolving.
+# --no-dev: the runtime image carries no pytest / ruff / import-linter.
 RUN uv sync --frozen --no-dev
 
-# ── runtime ─────────────────────────────────────────────────────────────
+# -- runtime ------------------------------------------------------------------
 FROM ${PYTHON_IMAGE} AS runtime
 
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUTF8=1 \
     PATH="/opt/venv/bin:$PATH"
 
 RUN useradd --create-home --uid 10001 app
@@ -54,5 +60,6 @@ COPY --chown=app:app alembic.ini  ./
 
 USER app
 
-# 默认角色是 web-api；streamer / worker / migrate 由 compose 的 command 覆盖
+# Default role is web-api; streamer, worker and migrate override this via the
+# compose command.
 CMD ["uvicorn", "app.api.main:app", "--host", "0.0.0.0", "--port", "8000"]

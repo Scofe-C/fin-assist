@@ -1,10 +1,13 @@
-"""streamer —— Unit 1 是**心跳占位**，没有任何 WS 逻辑。
+"""streamer -- in Unit 1 this is a heartbeat placeholder with no WS logic.
 
-真实职责（Unit 3）：
-  Finnhub WS / Binance WS 长连接 → Redis lp:{instrument_id} + minute_bar
-  唯一允许写 lp:* 的进程（01-infra-scheduling.md §4 单写者条款）
-  健康语义是 last_tick_age，不是「进程活着」——「连接活着但 90 秒没收到 tick」
-  是一种独立故障态，届时本进程的探针要从 hb: 换成 last_tick_age
+Real responsibilities (Unit 3):
+  Finnhub WS and Binance WS long connections -> Redis lp:{instrument_id} and
+  minute_bar. The only process allowed to write lp:* (the single-writer clause
+  in Block 01 section 4).
+
+  Its health semantics are last_tick_age, not "the process is alive" --
+  "connected but no tick for 90 seconds" is a distinct failure mode, so at that
+  point this process's probe moves off the plain hb: heartbeat.
 
     python -m app.services.streamer
 """

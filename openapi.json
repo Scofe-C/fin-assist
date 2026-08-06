@@ -24,7 +24,7 @@
             "description": "Successful Response"
           }
         },
-        "summary": "liveness：进程活着即 200，不查依赖"
+        "summary": "Liveness: 200 while the process is up; checks no dependency"
       }
     },
     "/readyz": {
@@ -40,7 +40,7 @@
             "description": "Successful Response"
           }
         },
-        "summary": "readiness：Postgres + Redis + migration head 全通过才 200"
+        "summary": "Readiness: Postgres, Redis and migration head must all pass"
       }
     }
   }

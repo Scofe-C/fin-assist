@@ -1,15 +1,20 @@
-"""长驻进程的公共外壳：心跳 + 依赖抖动容忍 + 优雅退出。
+"""Shared shell for long-running processes: heartbeat, dependency tolerance,
+graceful shutdown.
 
-Unit 1 的 streamer 与 worker 都只有这层外壳，没有业务逻辑。
-把外壳抽出来不是投机抽象——两个进程从第一天起就需要完全相同的
-「写心跳 / 扛住依赖抖动 / 收 SIGTERM / 收干净」行为，且这个行为一旦不一致
-就会表现为容器重启时的偶发脏数据。
+In Unit 1 both streamer and worker are nothing but this shell. Factoring it out
+is not speculative abstraction -- from day one both processes need identical
+"write a heartbeat / survive a dependency blip / handle SIGTERM / shut down
+cleanly" behaviour, and any divergence there shows up as intermittent dirty
+state on container restart.
 
-⚠️ **依赖抖动不能杀进程。** 第一版这里没有 try，结果 `docker stop redis`
-直接把 streamer 打崩了。而 01-infra-scheduling.md §4 把「Redis 无持久化，
-重启后 key 全空」写成了**预期事件**——冷启动要退化成 INSUFFICIENT_DATA，
-而不是让进程死掉。正确行为是：进程活着、心跳停、探针判不健康。
-「进程死了」和「进程活着但功能不可用」是两种故障态，必须能分开观察。
+A dependency outage must not kill the process. The first version had no try
+block, and `docker stop redis` took streamer down with it. But Block 01
+section 4 treats "Redis has no persistence, every key is gone after a restart"
+as an expected event -- a cold start degrades to INSUFFICIENT_DATA, it does not
+kill anything. The correct behaviour is: process alive, heartbeat stopped,
+probe reports unhealthy. "The process died" and "the process is alive but not
+functioning" are two different failure states and must stay separately
+observable.
 """
 
 from __future__ import annotations
@@ -29,8 +34,9 @@ log = logging.getLogger(__name__)
 
 Tick = Callable[[], Awaitable[None]]
 
-# 依赖不可用时的重试退避上限。不做无限指数退避：单用户系统，
-# Redis 恢复后我们希望秒级重连，而不是等一个已经涨到几分钟的退避窗口。
+# Backoff ceiling while a dependency is unavailable. No unbounded exponential
+# backoff: this is a single-user system, and once Redis is back we want to
+# reconnect within seconds rather than wait out a window that grew to minutes.
 MAX_BACKOFF_SECONDS = 30
 
 
@@ -40,13 +46,17 @@ def _install_signal_handlers(stopping: asyncio.Event) -> None:
         try:
             loop.add_signal_handler(sig, stopping.set)
         except NotImplementedError:
-            # Windows 的 ProactorEventLoop 不支持 add_signal_handler。
-            # 本地裸跑时退化成默认行为，容器里（Linux）走上面的分支。
+            # Windows' ProactorEventLoop has no add_signal_handler. Running
+            # bare on Windows falls back to the default behaviour; inside the
+            # container (Linux) the branch above is taken.
             signal.signal(sig, lambda *_: stopping.set())
 
 
 async def _sleep_or_stop(stopping: asyncio.Event, seconds: int) -> None:
-    """睡 seconds 秒，但收到停止信号就立刻醒——否则 SIGTERM 要等满一个周期。"""
+    """Sleep, but wake immediately on a stop signal.
+
+    Without this, SIGTERM would have to wait out a full period.
+    """
     try:
         await asyncio.wait_for(stopping.wait(), timeout=seconds)
     except TimeoutError:
@@ -62,7 +72,7 @@ async def run(role: str, tick: Tick | None = None) -> None:
     stopping = asyncio.Event()
     _install_signal_handlers(stopping)
 
-    log.info("进程启动", extra={"role": role, "heartbeat_interval_s": interval})
+    log.info("process started", extra={"role": role, "heartbeat_interval_s": interval})
     consecutive_failures = 0
 
     try:
@@ -75,13 +85,14 @@ async def run(role: str, tick: Tick | None = None) -> None:
                     await tick()
             except asyncio.CancelledError:
                 raise
-            except Exception as exc:  # noqa: BLE001  任何依赖故障都不该杀死进程
+            except Exception as exc:  # noqa: BLE001  no dependency failure kills us
                 consecutive_failures += 1
-                # 丢掉坏连接，下一轮重建。不丢的话 redis-py 会一直拿着一个死 socket。
+                # Drop the bad connection so the next pass rebuilds it;
+                # otherwise redis-py keeps holding a dead socket.
                 await close_client()
                 backoff = min(interval * consecutive_failures, MAX_BACKOFF_SECONDS)
                 log.warning(
-                    "依赖不可用，退避后重试",
+                    "dependency unavailable, backing off",
                     extra={
                         "role": role,
                         "consecutive_failures": consecutive_failures,
@@ -94,7 +105,7 @@ async def run(role: str, tick: Tick | None = None) -> None:
 
             if consecutive_failures:
                 log.info(
-                    "依赖已恢复",
+                    "dependency recovered",
                     extra={"role": role, "after_failures": consecutive_failures},
                 )
                 consecutive_failures = 0
@@ -102,4 +113,4 @@ async def run(role: str, tick: Tick | None = None) -> None:
             await _sleep_or_stop(stopping, interval)
     finally:
         await close_client()
-        log.info("进程已停止", extra={"role": role})
+        log.info("process stopped", extra={"role": role})

@@ -1,13 +1,13 @@
-"""W3C traceparent。
+"""W3C traceparent.
 
-CLAUDE.md Conventions：
-    Trace：W3C traceparent；入队的 job payload 必须携带（DB 列非空强制）。
-docs/blocks/03-compute-api.md:261：全部端点接受并转发 traceparent。
+CLAUDE.md conventions: W3C traceparent everywhere; every enqueued job payload
+must carry one (enforced by a NOT NULL column).
 
-骨架的验收条件是「X-Trace-Id 可 grep 出跨 6 进程完整链路」，所以 trace id
-必须在进程边界上原样传递，而不是每跳重新生成。
+The walking-skeleton acceptance criterion is that a single X-Trace-Id can be
+grepped across all six processes, which requires the trace id to survive
+process boundaries unchanged rather than being regenerated at each hop.
 
-格式：00-<32 hex trace-id>-<16 hex parent-id>-<2 hex flags>
+Format: 00-<32 hex trace-id>-<16 hex parent-id>-<2 hex flags>
 """
 
 from __future__ import annotations
@@ -28,7 +28,11 @@ def new_traceparent(trace_id: str | None = None, sampled: bool = True) -> str:
 
 
 def parse(value: str | None) -> tuple[str, str, str] | None:
-    """校验并拆解。不合法一律返回 None——上游给了坏值就当没给，不试图修补。"""
+    """Validate and split. Anything malformed returns None.
+
+    A bad upstream value is treated as no value rather than repaired --
+    repairing it would root a whole trace at a fabricated id.
+    """
     if not value:
         return None
     m = TRACEPARENT_RE.match(value.strip())
@@ -36,7 +40,10 @@ def parse(value: str | None) -> tuple[str, str, str] | None:
 
 
 def child_of(incoming: str | None) -> str:
-    """沿用上游的 trace-id，换一个新的 span-id；上游缺失或非法则新开一条 trace。"""
+    """Keep the upstream trace id, mint a new span id.
+
+    Missing or malformed input starts a fresh trace.
+    """
     parsed = parse(incoming)
     if parsed is None:
         return new_traceparent()

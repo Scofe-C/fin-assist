@@ -1,11 +1,12 @@
-"""长驻进程外壳的容错行为。
+"""Fault tolerance of the long-running process shell.
 
-守的是一个真实发生过的 bug：`docker stop redis` 把 streamer 打崩了。
-而 01-infra-scheduling.md §4 把「Redis 无持久化，重启后 key 全空」写成了
-**预期事件**。正确行为是进程活着、心跳停、探针判不健康——
-「进程死了」和「进程活着但功能不可用」必须能分开观察。
+This guards a bug that actually happened: `docker stop redis` took the streamer
+process down with it. Block 01 section 4 treats "Redis has no persistence, all
+keys are gone after a restart" as an expected event, so the correct behaviour
+is process alive, heartbeat stopped, probe unhealthy. "The process died" and
+"the process is alive but not functioning" must stay separately observable.
 
-00-index.md:72：新增一道防线必须同时加一个用例。
+Adding a defence means adding a test for it.
 """
 
 from __future__ import annotations
@@ -30,6 +31,10 @@ def fast_settings(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(_runloop, "MAX_BACKOFF_SECONDS", 1)
 
 
+async def _async_noop(*args, **kwargs) -> None:
+    return None
+
+
 async def _run_briefly(seconds: int = 3) -> asyncio.Task:
     task = asyncio.create_task(_runloop.run("worker"))
     await asyncio.sleep(seconds)
@@ -45,7 +50,7 @@ async def _stop(task: asyncio.Task) -> None:
 async def test_survives_dependency_outage(
     fast_settings: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """依赖一直不可用时，循环必须继续转而不是抛出去。"""
+    """While a dependency stays down the loop must keep turning, not raise."""
     attempts = 0
 
     async def always_failing():
@@ -57,15 +62,16 @@ async def test_survives_dependency_outage(
     monkeypatch.setattr(_runloop, "close_client", _async_noop)
 
     task = await _run_briefly(3)
-    assert not task.done(), "依赖故障把进程杀了 —— 这正是要防的 bug"
-    assert attempts >= 2, f"只试了 {attempts} 次，说明没有重试"
+    assert not task.done(), "a dependency failure killed the process -- the exact bug guarded here"
+    assert attempts >= 2, f"only {attempts} attempt(s); it is not retrying"
     await _stop(task)
 
 
 async def test_recovers_after_outage_without_restart(
     fast_settings: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """依赖恢复后必须自愈，不需要外部重启进程。"""
+    """Once the dependency is back the process heals itself, with no external
+    restart."""
     calls = {"open": 0, "beat": 0}
 
     async def flaky_open():
@@ -83,14 +89,15 @@ async def test_recovers_after_outage_without_restart(
 
     task = await _run_briefly(4)
     assert not task.done()
-    assert calls["beat"] >= 1, "依赖恢复后心跳没有重新开始"
+    assert calls["beat"] >= 1, "the heartbeat did not resume after recovery"
     await _stop(task)
 
 
 async def test_stop_signal_interrupts_the_sleep(fast_settings: None) -> None:
-    """收到停止信号要立刻醒，不能等满一个心跳周期。
+    """A stop signal must wake the loop immediately, not after a full period.
 
-    否则 SIGTERM 到容器被 SIGKILL 的 10 秒宽限期里，进程可能还在睡。
+    Otherwise the process could still be sleeping through the ten-second grace
+    window between SIGTERM and SIGKILL.
     """
     stopping = asyncio.Event()
     loop = asyncio.get_running_loop()
@@ -99,8 +106,4 @@ async def test_stop_signal_interrupts_the_sleep(fast_settings: None) -> None:
 
     await _runloop._sleep_or_stop(stopping, seconds=30)
 
-    assert loop.time() - started < 5, "停止信号没有打断 sleep"
-
-
-async def _async_noop(*args, **kwargs) -> None:
-    return None
+    assert loop.time() - started < 5, "the stop signal did not interrupt the sleep"

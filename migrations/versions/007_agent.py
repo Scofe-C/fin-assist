@@ -1,18 +1,25 @@
-"""007_agent — agent_run · agent_tool_call · conversation · message · user_preference。
+"""007_agent -- agent_run, agent_tool_call, conversation, message, user_preference.
 
-docs/blocks/02-database.md §7、§8。
+Design doc: Block 02 sections 7 and 8.
 
-⚠️ **本 migration 起（007–011）只建 DDL，不写任何 CRUD / repository / Pydantic 模型。**
-schema 不产生代码路径，现在写是零成本；写访问代码就是投机抽象了（02-database.md:799）。
+From here through 011 the tables are DDL only: no CRUD, no repository, no
+Pydantic models, not one line of access code. Schema costs nothing because it
+produces no code path; access code written before its block would be
+speculative abstraction.
 
-agent_tool_call.result 存完整返回值——这是可复现性的全部。没有它，
-"为什么 agent 那次说组合风险高"永远查不出来：你只有输出，没有输入。
-result_bytes 用于监控上下文膨胀：某个 tool 返回值悄悄变大是 token 成本失控的头号原因。
+agent_tool_call.result stores the complete return value, and that is the whole
+of reproducibility. Without it "why did the agent say portfolio risk was high
+that time" is permanently unanswerable: you have the output but not the input.
+result_bytes exists to monitor context bloat -- a tool's return value quietly
+growing is the number-one cause of runaway token cost.
 
-budget 随 run 存档而非只读 config：调了上限之后，旧 run 的 budget_exceeded 才解释得通。
+budget is archived with the run rather than read from config, so that after the
+limits are raised an old run's budget_exceeded still makes sense.
 
-user_preference 的三条 CHECK 把"来源"和"推断强度"两个正交维度钉死；
-source='default' 且 seen_at IS NULL 的偏好禁止称为"用户偏好"（CLAUDE.md Do Not）。
+The three CHECKs on user_preference nail down source (channel) and
+inference_strength (evidence strength) as orthogonal dimensions. A preference
+with source='default' and seen_at IS NULL must never be called a user
+preference.
 
 Revision ID: 007_agent
 Revises: 006_infra
@@ -76,7 +83,8 @@ def upgrade() -> None:
     """)
     op.execute("CREATE INDEX ON agent_tool_call (agent_run_id, seq)")
 
-    # preference_snapshot：Thread 开始时快照 active 偏好，session 内不可变
+    # preference_snapshot: active preferences are snapshotted when a thread
+    # starts and are immutable for the session.
     op.execute("""
         CREATE TABLE conversation (
           id           bigserial PRIMARY KEY,
@@ -92,7 +100,8 @@ def upgrade() -> None:
         )
     """)
 
-    # message 存真实发生的对话；压缩绝不修改这张表，build_context() 每次从它推导
+    # message holds the conversation as it actually happened. Compaction never
+    # modifies this table; build_context() re-derives from it every time.
     op.execute("""
         CREATE TABLE message (
           id              bigserial PRIMARY KEY,

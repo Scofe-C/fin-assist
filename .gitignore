@@ -1,8 +1,16 @@
-# 密钥：.env.example 进仓库，.env 永不进
+# Secrets: .env.example is committed, .env never is.
 .env
 .env.local
 *.key
 *.pem
+
+# Private working material, kept on disk but never committed.
+#   docs/       design docs and LESSONS.md -- interview prep, not for distribution
+#   MEMORY.md   session state ledger (done / failed / next)
+# CLAUDE.md stays tracked: it is the project instruction file Claude Code
+# auto-loads, and a fresh clone is useless without it.
+docs/
+MEMORY.md
 
 # Python
 .venv/
@@ -30,6 +38,6 @@ next-env.d.ts
 .DS_Store
 Thumbs.db
 
-# 本地产物
+# Local artifacts
 *.log
 scratch/

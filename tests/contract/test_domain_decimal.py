@@ -1,16 +1,18 @@
-"""DOMAIN 类型能否读回 Decimal —— 本单元的硬门槛。
+"""Do DOMAIN columns read back as Decimal -- the hard gate for this unit.
 
-docs/blocks/02-database.md:35-38（也是该 block 的 open question）：
-    asyncpg/psycopg3 应能自动解析 domain 到基础类型 codec，但**未验证**。
-    → 第一个 migration 之后立刻实测：插入一个 money 列并读回，确认拿到 Decimal
-    而非 str 或报错。若有问题，DOMAIN 整个方案退回裸 numeric。
+Block 02 listed this as an open question to be settled immediately after the
+first migration: insert into a money column, read it back, confirm you get a
+Decimal rather than a str or an error. If that fails, the whole DOMAIN scheme
+reverts to bare numeric.
 
-**这个文件失败 = DOMAIN 方案作废，不是"改改测试"**。
-拿到 str 意味着每一处读金额都要手工转换，而漏掉任何一处就是一个静默的
-精度 bug——那正是 DOMAIN 想避免的。
+Failing here is not a "fix the test" situation. Getting a str back would mean
+every read of an amount needs a manual conversion, and missing any one of them
+is a silent precision bug -- which is exactly what DOMAINs were supposed to
+prevent.
 
-背景：PostgreSQL 在 RowDescription 里对 DOMAIN 列报告的是**基础类型的 OID**，
-所以驱动理论上根本看不见 DOMAIN 的存在。这个测试就是验证这个"理论上"。
+Background: Postgres reports the *base type* OID for a DOMAIN column in the
+RowDescription, so in theory the driver never sees the DOMAIN at all. These
+tests verify the "in theory".
 """
 
 from __future__ import annotations
@@ -20,12 +22,13 @@ from decimal import Decimal
 import psycopg
 import pytest
 
-# (DOMAIN 名, 写入值, 期望读回值)
-# 每个值都挑在该 DOMAIN 的精度边界上，顺便验证精度没被截断。
+# (DOMAIN name, value written, value expected back)
+# Each value sits at that DOMAIN's precision boundary, so this doubles as a
+# check that precision is not being truncated.
 DOMAIN_CASES = [
-    ("amt", Decimal("12345.6789"), Decimal("12345.6789")),               # numeric(20,4) 法币金额
+    ("amt", Decimal("12345.6789"), Decimal("12345.6789")),               # numeric(20,4) fiat
     ("qty", Decimal("0.000000000000000001"), Decimal("1E-18")),          # numeric(38,18)
-    ("px", Decimal("0.000000000000000123"), Decimal("1.23E-16")),        # 山寨币极小单价
+    ("px", Decimal("0.000000000000000123"), Decimal("1.23E-16")),        # micro-cap unit price
     ("ratio", Decimal("0.05000000"), Decimal("0.05000000")),             # numeric(12,8)
 ]
 
@@ -42,14 +45,15 @@ async def test_domain_roundtrips_as_decimal(
 
     value = row["v"]
     assert isinstance(value, Decimal), (
-        f"{domain} 读回了 {type(value).__name__} 而不是 Decimal。"
-        " DOMAIN 方案作废，退回裸 numeric（02-database.md:35-38）。"
+        f"{domain} came back as {type(value).__name__}, not Decimal. "
+        "The DOMAIN scheme is void; revert to bare numeric."
     )
-    assert value == expected, f"{domain} 精度被改变：写入 {written}，读回 {value}"
+    assert value == expected, f"{domain} precision changed: wrote {written}, read {value}"
 
 
 async def test_currency_code_domain_enforces_format(conn: psycopg.AsyncConnection) -> None:
-    """currency_code 是唯一带 CHECK 的 DOMAIN，约束的是格式不是业务。"""
+    """currency_code is the only DOMAIN carrying a CHECK, and what it
+    constrains is format, not business rules."""
     await conn.execute("CREATE TEMP TABLE probe_cc (v currency_code) ON COMMIT DROP")
     await conn.execute("INSERT INTO probe_cc (v) VALUES ('USD')")
 
@@ -59,9 +63,11 @@ async def test_currency_code_domain_enforces_format(conn: psycopg.AsyncConnectio
 
 
 async def test_real_table_column_also_returns_decimal(conn: psycopg.AsyncConnection) -> None:
-    """临时表能过不代表真表能过——真表的列走的是同一条 codec 路径，一并钉住。
+    """A temp table passing does not prove a real table passes.
 
-    txn 一行同时用到 qty(quantity) · px(price) · money(fee) · ratio(split_ratio)。
+    Real columns go through the same codec path, so pin it down too. One txn
+    row exercises qty (quantity), px (price), amt (fee) and ratio
+    (split_ratio) at once.
     """
     cur = await conn.execute("""
         INSERT INTO instrument (asset_class, exchange, display_symbol, currency, name)
@@ -86,22 +92,24 @@ async def test_real_table_column_also_returns_decimal(conn: psycopg.AsyncConnect
     assert row is not None
 
     for column in ("quantity", "price", "fee"):
-        assert isinstance(row[column], Decimal), f"txn.{column} 读回了 {type(row[column])}"
+        assert isinstance(row[column], Decimal), f"txn.{column} came back as {type(row[column])}"
     assert row["quantity"] == Decimal("1.5")
     assert row["price"] == Decimal("123.4567")
     assert row["fee"] == Decimal("0.99")
 
 
 async def test_no_domain_is_shadowed_by_pg_catalog(conn: psycopg.AsyncConnection) -> None:
-    """没有任何 public DOMAIN 与 pg_catalog 的类型重名。
+    """No DOMAIN in public shares a name with a pg_catalog type.
 
-    这道防线是被真事故逼出来的：文档原本把法币金额的 DOMAIN 叫 `money`，
-    而 PostgreSQL 内建就有 `pg_catalog.money`。`CREATE DOMAIN money` 成功，
-    但 pg_catalog 隐式排在 search_path 最前，于是 `fee money` 悄悄拿到了
-    内建类型——精度由 lc_monetary 决定、读回来是 '$0.99' 这样的 str。
-    **全程零警告**，只有把值读回来比对类型才看得见。
+    This defence exists because of a real incident. The design doc named the
+    fiat-money DOMAIN `money`, and Postgres has a built-in pg_catalog.money.
+    CREATE DOMAIN money succeeded, but pg_catalog is implicitly first in
+    search_path, so `fee money` quietly resolved to the built-in type --
+    precision determined by lc_monetary, values reading back as strings like
+    '$0.99'. Not one warning anywhere; the only way to see it is to read a
+    value back and check its type.
 
-    所以不能只测"现有 DOMAIN 好使"，要测"没有下一个 money"。
+    So the test is not "the current DOMAINs work" but "there is no next money".
     """
     cur = await conn.execute("""
         SELECT d.typname
@@ -114,13 +122,15 @@ async def test_no_domain_is_shadowed_by_pg_catalog(conn: psycopg.AsyncConnection
     """)
     shadowed = [row["typname"] for row in await cur.fetchall()]
     assert shadowed == [], (
-        f"这些 DOMAIN 被 pg_catalog 同名类型遮蔽，列会静默拿到内建类型：{shadowed}。"
-        " 改名，别用 schema 限定——漏写一处就是一个静默的精度 bug。"
+        f"these DOMAINs are shadowed by a pg_catalog type of the same name, so columns "
+        f"silently get the built-in: {shadowed}. Rename them; do not schema-qualify -- "
+        "missing one qualification is a silent precision bug."
     )
 
 
 async def test_every_domain_column_resolves_to_public(conn: psycopg.AsyncConnection) -> None:
-    """反向确认：所有本该是 DOMAIN 的列，实际类型都在 public 而非 pg_catalog。"""
+    """The converse check: every column that should be a DOMAIN actually has a
+    type in public rather than pg_catalog."""
     cur = await conn.execute("""
         SELECT c.relname AS table_name, a.attname, n.nspname AS type_schema, t.typname
         FROM pg_attribute a
@@ -132,14 +142,16 @@ async def test_every_domain_column_resolves_to_public(conn: psycopg.AsyncConnect
           AND t.typname IN ('amt','qty','px','ratio','currency_code','money')
     """)
     rows = await cur.fetchall()
-    assert rows, "一个 DOMAIN 列都没找到？migration 没跑全"
+    assert rows, "no DOMAIN columns found at all; the migrations did not run fully"
     offenders = [r for r in rows if r["type_schema"] != "public"]
-    assert offenders == [], f"这些列拿到了 pg_catalog 类型而非 DOMAIN：{offenders}"
+    assert offenders == [], (
+        f"these columns got a pg_catalog type instead of the DOMAIN: {offenders}"
+    )
 
 
 async def test_seed_user_exists(conn: psycopg.AsyncConnection) -> None:
-    """012_seed 的 app_user id=1。上面那个测试的 FK 依赖它。"""
+    """012_seed inserts app_user id=1; the FK in the test above depends on it."""
     cur = await conn.execute("SELECT id, base_currency FROM app_user WHERE id = 1")
     row = await cur.fetchone()
-    assert row is not None, "012_seed 没跑？"
+    assert row is not None, "did 012_seed run?"
     assert row["base_currency"] == "USD"

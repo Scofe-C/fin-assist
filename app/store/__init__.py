@@ -1,4 +1,4 @@
-"""持久化层：Postgres 与 Redis 的连接与仓储。
+"""Persistence: Postgres and Redis connections plus repositories.
 
-domain 不得 import 本包。
+domain must not import this package.
 """

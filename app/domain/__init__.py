@@ -1,5 +1,8 @@
-"""零 I/O 的纯函数层。
+"""Pure functions, zero I/O.
 
-不得 import store / providers / psycopg / redis —— 由 .importlinter 强制。
-Block 03 才开始有内容；现在是空包，为的是让门禁从第一个 PR 起就有靶子。
+Must not import store / providers / psycopg / redis -- enforced by
+import-linter (see [tool.importlinter] in pyproject.toml).
+
+Populated in Block 03. It is an empty package today so the gate has a target
+from the very first commit rather than being wired up after the fact.
 """

@@ -1,25 +1,34 @@
-"""001_domains — 精度锚定的 5 个 DOMAIN。
+"""001_domains -- the five precision-anchoring DOMAINs.
 
-docs/blocks/02-database.md §1。
+Design doc: Block 02 section 1.
 
-DOMAIN 只做精度锚定，不放业务 CHECK（currency_code 是唯一例外，它约束的是
-格式不是业务）。DOMAIN 里的 NOT NULL 是陷阱——LEFT JOIN 产生 NULL 时会出问题，
-所以 NOT NULL 一律写在列上。
+DOMAINs anchor precision and carry no business CHECK (currency_code is the one
+exception, and what it constrains is format, not business). A NOT NULL inside a
+DOMAIN is a trap -- it breaks when a LEFT JOIN produces NULL -- so NOT NULL is
+always written on the column.
 
-⚠️ 本 migration 之后必须立刻实测：psycopg3 能否把 DOMAIN 列读回 Decimal
-而不是 str。见 tests/contract/test_domain_decimal.py。该测试失败则
-DOMAIN 整个方案退回裸 numeric（02-database.md:35-38 明确要求做这个实测）。
+What DOMAINs actually solve is not tidiness but the silence of precision
+errors: numeric(10,2) holding 0.00000001 BTC is silently rounded to 0.00 by
+Postgres, with no error, and every test still passes because the tests use 100
+shares of AAPL.
 
-**实测结果：psycopg3 没问题，但抓到了另一个坑。**
-文档原文的 DOMAIN 名 `money` 与 PostgreSQL 内建的 `pg_catalog.money` 重名。
-`CREATE DOMAIN money` 会**成功**（建在 public 下），但 pg_catalog 隐式排在
-search_path 最前，所以后续 `fee money` 拿到的是**内建 money 类型**——
-一个精度由 lc_monetary 决定、输出带货币符号（'$0.99'）的定点类型，
-读回来是 str 不是 Decimal。全程零警告。
+Verification result (this was an open question in the design doc, to be settled
+immediately after the first migration): psycopg3 is fine. Postgres reports the
+*base type* OID for a DOMAIN column in the RowDescription, so the driver never
+sees the DOMAIN at all and numeric always comes back as Decimal.
 
-对一个第一条铁律是"禁止 float 处理金额"的项目，这是最坏的一种静默替换，
-所以 DOMAIN 改名为 `amt`。防线见 tests/contract/test_domain_decimal.py 里的
-test_no_domain_is_shadowed_by_pg_catalog。
+But the check caught a different, worse problem. The design doc named the
+fiat-money DOMAIN `money`, which collides with the built-in pg_catalog.money.
+CREATE DOMAIN money succeeds -- it lands in public -- but pg_catalog is
+implicitly first in search_path, so every `fee money` column silently got the
+built-in type instead: fixed-point with precision determined by lc_monetary,
+rendering as '$0.99', reading back as str. No warning at any step.
+
+For a project whose first rule is "no float for money", that is the worst
+possible silent substitution. Hence the rename to `amt`. The guard against a
+future recurrence is in tests/contract/test_domain_decimal.py --
+test_no_domain_is_shadowed_by_pg_catalog, which checks for the next `money`
+rather than just this one.
 
 Revision ID: 001_domains
 Revises:
@@ -38,7 +47,7 @@ depends_on = None
 def upgrade() -> None:
     op.execute("CREATE DOMAIN qty   AS numeric(38,18)")
     op.execute("CREATE DOMAIN px    AS numeric(38,18)")
-    # 原名 money，与 pg_catalog.money 重名被遮蔽，见文件头
+    # Formerly named `money`; see the module docstring for why it is not.
     op.execute("CREATE DOMAIN amt   AS numeric(20,4)")
     op.execute("CREATE DOMAIN ratio AS numeric(12,8)")
     op.execute("CREATE DOMAIN currency_code AS char(3) CHECK (VALUE ~ '^[A-Z]{3}$')")

@@ -1,13 +1,17 @@
-# docs/blocks/08-eval-cicd-release.md §CI 分层。
+# CI layering, per the design doc (Block 08).
 #
-#   每 PR：门禁（float grep · import-linter · openapi drift · skill 检查 · eslint）阻塞
-#   每 PR：Linux + Windows 双矩阵单测 阻塞
-#   镜像构建只在 Linux runner；Windows runner 只跑单测
+#   Every PR: gates (no-float-money, ascii source, import-linter, openapi
+#             drift, skill format, eslint) -- blocking
+#   Every PR: Linux + Windows unit-test matrix -- blocking
+#   Images build on the Linux runner only; Windows only runs unit tests.
+#   Budget: under 5 minutes. That is not a comfort target, it is the
+#   condition under which the discipline survives.
 #
-# "5 分钟不是舒适度目标，是纪律的存活条件。"
-#
-# Regime 3 的 replay 模式 A（30 golden case）在 Block 08 接进来，
-# 它是 chat 上线的前置，不能推到最后。
+# STATUS: DORMANT. There is no git remote yet, so this workflow has never
+# run. Local checks are the real gate for now -- see scripts/check_all.py,
+# which runs the same set. Revisit when the backend is mostly built out
+# (Block 08), at which point Regime 3 replay mode A also lands here.
+# Do not invest more in this file until then.
 
 name: CI
 
@@ -34,7 +38,7 @@ jobs:
         with:
           version: ${{ env.UV_VERSION }}
           enable-cache: true
-      # tests/unit 必须零 I/O：没有 Postgres、没有 Redis、没有网络也要全绿
+      # tests/unit must do zero I/O: green with no Postgres, no Redis, no network.
       - run: uv sync --frozen --all-groups
       - run: uv run pytest tests/unit -q
 
@@ -49,30 +53,33 @@ jobs:
           enable-cache: true
       - run: uv sync --frozen --all-groups
 
-      - name: 禁止 float 处理金额
+      - name: no float for money
         run: uv run python scripts/check_no_float_money.py
-      - name: domain 层隔离
+      - name: ascii-only source
+        run: uv run python scripts/check_ascii_source.py
+      - name: domain layer isolation
         run: uv run lint-imports
-      - name: openapi.json 无漂移
+      - name: openapi.json has not drifted
         run: uv run python scripts/check_openapi_drift.py
-      - name: skill 格式契约
+      - name: skill format contract
         run: uv run python scripts/check_skills.py
       - name: ruff
         run: uv run ruff check .
 
-      # eslint 规则之外的第二道保险（06-frontend.md:206）。
-      # 两道都要：eslint 只看它认得的文件，grep 连注释和模板字符串都不放过。
-      - name: 前端禁止 parseFloat / Number()
+      # Second belt alongside the eslint rule (Block 06). Both are needed:
+      # eslint only sees files it can parse, while grep also catches comments
+      # and template strings.
+      - name: frontend has no parseFloat / Number()
         run: |
           if grep -rEn "parseFloat|Number\(" frontend \
                --include="*.ts" --include="*.tsx" --include="*.mjs" \
                --exclude-dir=node_modules --exclude-dir=.next \
              | grep -v "^frontend/lib/money.ts:" \
              | grep -v "^frontend/eslint.config.mjs:"; then
-            echo "::error::金额一律用 decimal.js，格式化走 lib/money.ts"
+            echo "::error::money is always decimal.js; formatting goes through lib/money.ts"
             exit 1
           fi
-          echo "OK 前端无 parseFloat / Number()"
+          echo "OK no parseFloat / Number() in the frontend"
 
   frontend:
     name: frontend
@@ -99,7 +106,7 @@ jobs:
     runs-on: ubuntu-latest
     services:
       postgres:
-        # PG 17：alert_state 的 UNIQUE NULLS NOT DISTINCT 需要 15+
+        # PG 17: alert_state's UNIQUE NULLS NOT DISTINCT needs 15+.
         image: postgres:17-alpine
         env:
           POSTGRES_USER: fin
@@ -122,7 +129,7 @@ jobs:
           enable-cache: true
       - run: uv sync --frozen --all-groups
 
-      - name: migration 能上能下能再上
+      - name: migrations go up, down, and up again
         run: |
           uv run alembic upgrade head
           uv run alembic downgrade base

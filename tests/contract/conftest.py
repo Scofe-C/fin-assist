@@ -1,11 +1,12 @@
-"""契约测试的 Postgres 夹具。
+"""Postgres fixtures for the contract suite.
 
-需要一个真实的 Postgres（compose 起着即可）。连不上时整个目录 skip 而不是 fail：
-tests/unit 必须在没有任何服务的机器上跑得通（CI 的 Windows 矩阵就是这样）。
+Needs a real Postgres; having compose up is enough. When it cannot connect the
+whole directory skips rather than fails: tests/unit must pass on a machine with
+no services running at all, which is exactly what the Windows CI matrix is.
 
-连接串优先级：TEST_DATABASE_URL > 默认 localhost。
-不直接用 DATABASE_URL 是因为它在 compose 里指向服务名 `postgres`，
-宿主机上解析不了。
+Connection string precedence: TEST_DATABASE_URL, then a localhost default.
+DATABASE_URL is not used directly because inside compose it points at the
+service name `postgres`, which does not resolve from the host.
 """
 
 from __future__ import annotations
@@ -27,25 +28,29 @@ def target_url() -> str:
 
 @pytest_asyncio.fixture(scope="session")
 async def db_available() -> bool:
-    """只有「服务器连不上」才 skip，其余异常必须炸出来。
+    """Skip only when the server is unreachable; let every other error surface.
 
-    第一版这里是 `except Exception: pytest.skip(...)`，结果把
-    `InterfaceError: Psycopg cannot use the 'ProactorEventLoop'`（一个真 bug）
-    伪装成了「没起 Postgres」，14 个测试全绿地跳过。
-    「服务不在」与「代码坏了」不能共用一个表示 —— 这是 CLAUDE.md 那条
-    Convention 在测试代码里的同一个形状。
+    The first version was `except Exception: pytest.skip(...)`, which disguised
+    `InterfaceError: Psycopg cannot use the 'ProactorEventLoop'` -- a genuine
+    bug -- as "Postgres is not running", and reported 14 tests skipped, green.
+    "The service is absent" and "the code is broken" must not share a
+    representation; that is the same convention as everywhere else in this
+    codebase, applied to test output.
     """
     try:
         conn = await psycopg.AsyncConnection.connect(target_url(), connect_timeout=3)
     except psycopg.OperationalError as exc:
-        pytest.skip(f"契约测试需要 Postgres（{target_url()}）：{exc}")
+        pytest.skip(f"contract tests need Postgres at {target_url()}: {exc}")
     await conn.close()
     return True
 
 
 @pytest_asyncio.fixture
 async def conn(db_available: bool) -> AsyncIterator[psycopg.AsyncConnection]:
-    """每个测试一条连接，结束时整体回滚——契约测试绝不留下数据。"""
+    """One connection per test, rolled back at the end.
+
+    Contract tests never leave data behind.
+    """
     connection = await psycopg.AsyncConnection.connect(
         target_url(), row_factory=dict_row, autocommit=False
     )

@@ -1,10 +1,12 @@
-"""004_risk_model — vol_estimate。
+"""004_risk_model -- vol_estimate.
 
-docs/blocks/02-database.md §4。
+Design doc: Block 02 section 4.
 
-converged / fallback_from / n_obs 三列是两条降级规则的落地：
-"GARCH 不收敛 → 退 EWMA" 与 "历史不足 250 日 → 退 EWMA"。
-没有这三列，模型静默降级你永远不知道。
+converged, fallback_from and n_obs are how two degradation rules become
+observable: "GARCH did not converge, fall back to EWMA" and "fewer than 250
+days of history, fall back to EWMA". Without these three columns the model
+degrades silently and you never find out -- and the drawdown-diagnosis skill's
+fourth step depends on them.
 
 Revision ID: 004_risk_model
 Revises: 003_timeseries

@@ -1,24 +1,35 @@
-"""006_infra — job · outbox。
+"""006_infra -- job and outbox.
 
-docs/blocks/02-database.md §6，docs/blocks/01-infra-scheduling.md §2。
+Design doc: Block 02 section 6, Block 01 section 2.
 
-必须排在 005 之后：outbox.alert_event_id 有 FK 指向 alert_event。
+Must run after 005: outbox.alert_event_id has an FK to alert_event.
 
-Postgres 兼作 job queue 而非引 Celery，决定性理由是**邮件必须 exactly-once**：
-outbox 与 queue 同库同事务，直接消灭"任务执行了但邮件没排队 / 邮件发了两遍"
-这一整类 bug。
+Postgres doubles as the job queue instead of pulling in Celery. The
+deciding reason is that alert email must be exactly-once: putting the
+outbox and the queue in the same database and the same transaction erases
+the entire class of "the task ran but the email was never queued" and
+"the email went out twice" bugs.
 
-两条幂等实现，都靠唯一约束，没有别的机制：
-  job.idempotency_key UNIQUE      同一分钟只评估一次（进程重启、时钟回拨、
-                                   两个 worker 副本同时存在都不会重复）
-  outbox.dedup_key    UNIQUE      重复 insert 撞唯一约束即 no-op
+Two idempotency mechanisms, both nothing more than a unique constraint:
 
-⚠️ idempotency_key 是**全局 UNIQUE 而非按 kind**。所以每个 job kind 入队时
-必须带 'kind:bucket' 前缀（如 'evaluate_alerts:2026-08-05T14:23Z'），
-否则第二个定时 job 就会和第一个撞键。文档只用一个例子隐含了这条约定，
-已在 01 §11 登记为待升格为明文规则。
+    UNIQUE (kind, idempotency_key)   one evaluation per minute bucket, even
+                                     across process restarts, clock skew, or
+                                     two worker replicas running at once
+    outbox.dedup_key UNIQUE          a repeated insert hits the constraint
+                                     and becomes a no-op
 
-两个 partial index 是热路径：job 每分钟被扫，outbox 每 30 秒被扫。
+The uniqueness on job is (kind, idempotency_key), NOT idempotency_key
+alone. A global unique index would make the key namespace shared across
+job kinds, so two kinds that happen to build the same bucket string would
+collide -- and because the enqueue path uses ON CONFLICT DO NOTHING, the
+loser would silently never run and nothing would error. Scoping the
+constraint by kind turns a naming convention into a structural guarantee:
+no prefix discipline required, and cross-kind collision is impossible.
+(NULL keys still never conflict, so jobs with no natural idempotency just
+insert.)
+
+The two partial indexes are hot paths: job is scanned every minute, outbox
+every 30 seconds.
 
 Revision ID: 006_infra
 Revises: 005_alerts
@@ -41,22 +52,47 @@ def upgrade() -> None:
           kind          text NOT NULL,
           payload       jsonb NOT NULL,
           traceparent   text NOT NULL,
-          idempotency_key text UNIQUE,
+          idempotency_key text,
           trading_day   date,
           run_after     timestamptz NOT NULL DEFAULT now(),
           attempts      int NOT NULL DEFAULT 0,
           max_attempts  int NOT NULL DEFAULT 5,
           state         text NOT NULL DEFAULT 'queued'
                           CHECK (state IN ('queued','running','done','failed','dead')),
+          last_error    text,
           locked_by     text, locked_at timestamptz,
-          created_at    timestamptz NOT NULL DEFAULT now()
+          created_at    timestamptz NOT NULL DEFAULT now(),
+          CONSTRAINT job_idem_uq UNIQUE (kind, idempotency_key)
         )
     """)
     op.execute("CREATE INDEX ON job (state, run_after) WHERE state = 'queued'")
 
-    # payload.rendered 写入时就已完整，可立即发送；payload.narrative 可省略。
-    # 写入时 next_attempt_at = now + 20s，给 enrich_alert_narrative 一个窗口；
-    # 到点未就绪就发纯模板版——风险通知永不因语言生成失败而丢失。
+    op.execute("""
+        COMMENT ON COLUMN job.trading_day IS
+        'Exchange trading day this job''s work belongs to. NOT created_at::date -- a '
+        'US-market job enqueued at 21:00 ET still belongs to that session''s day, and '
+        'the CN/HK trading day differs again. NULL for jobs not tied to a trading day. '
+        'The daily dependency chain checks completion with '
+        '(kind, trading_day, state=''done''); see Block 01 section 7.'
+    """)
+    op.execute("""
+        COMMENT ON COLUMN job.last_error IS
+        'Failure reason from the most recent attempt. Kept so a dead job can be '
+        'diagnosed without correlating against process logs by timestamp.'
+    """)
+    op.execute("""
+        COMMENT ON CONSTRAINT job_idem_uq ON job IS
+        'Scoped by kind on purpose: a global unique key would let two job kinds '
+        'collide on the same bucket string, and ON CONFLICT DO NOTHING would make '
+        'the loser silently never run.'
+    """)
+
+    # payload.rendered is already complete when the row is written, so the
+    # email can be sent immediately; payload.narrative is optional. The row
+    # is written with next_attempt_at = now + 20s to give the
+    # enrich_alert_narrative job a window. If the narrative is not ready by
+    # then, the plain template version goes out -- a risk notification is
+    # never lost because language generation failed.
     op.execute("""
         CREATE TABLE outbox (
           id            bigserial PRIMARY KEY,

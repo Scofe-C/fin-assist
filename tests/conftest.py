@@ -1,11 +1,12 @@
-"""全局测试夹具。
+"""Global test fixtures.
 
-**Windows parity 坑 #4**：psycopg3 的 async 模式不能跑在 ProactorEventLoop 上，
-而 ProactorEventLoop 正是 Python 3.8+ 在 Windows 上的默认事件循环。
-报错是 `InterfaceError: Psycopg cannot use the 'ProactorEventLoop'`，
-只在 Windows 上出现，Linux CI 完全看不到。
+Windows parity trap #4: psycopg3's async mode cannot run on ProactorEventLoop,
+which is exactly the default event loop on Windows since Python 3.8. The error
+is `InterfaceError: Psycopg cannot use the 'ProactorEventLoop'`, it appears
+only on Windows, and the Linux CI never sees it.
 
-生产不受影响（容器里是 Linux），但 CI 的 windows-latest 矩阵和本机开发会撞上。
+Production is unaffected (containers are Linux), but the windows-latest matrix
+and local development both hit it.
 """
 
 from __future__ import annotations

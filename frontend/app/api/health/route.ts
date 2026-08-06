@@ -1,8 +1,9 @@
 /**
- * web-ui 的 liveness。compose 的 healthcheck 打这里。
+ * Liveness for web-ui. The compose healthcheck hits this.
  *
- * 与 FastAPI 的 /healthz 同样的语义：**不查任何依赖**。
- * 前端能渲染出错误页本身就是一种可用，它不该因为后端挂了而被判死并重启。
+ * Same semantics as FastAPI's /healthz: it checks no dependency. Being able to
+ * render an error page is itself a form of availability, so the frontend
+ * should not be declared dead and restarted just because the backend is down.
  */
 
 export const dynamic = "force-dynamic";

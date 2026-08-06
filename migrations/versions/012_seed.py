@@ -1,20 +1,25 @@
-"""012_seed — app_user id=1。
+"""012_seed -- app_user id=1.
 
-docs/blocks/02-database.md §14。
+Design doc: Block 02 section 14.
 
-单用户自托管，所以 app_user 是固定的一行。这条 seed 的作用是**让 FK 有东西可指**，
-不是建账号——密码在 Block 03/06 的登录流里设置，这里放一个不可能匹配任何输入的
-占位 hash。
+Single-user self-hosted, so app_user is one fixed row. The point of this seed
+is to give the foreign keys something to reference, not to create an account:
+the password is set by the login flow in Block 03/06, and what goes in here is
+a placeholder hash that cannot match any input.
 
-password_hash 用 '!' 而非空串：argon2 的校验函数遇到 '!' 会直接判失败，
-遇到空串在某些实现里会走进未定义分支。给一个**确定失败**的值比给一个空值安全。
+password_hash is '!' rather than an empty string: argon2's verify rejects '!'
+outright, whereas an empty string hits undefined behaviour in some
+implementations. A value that definitely fails beats a value that is merely
+empty.
 
-不 seed instrument / watchlist：T2 预置清单（AAPL/AMZN/GOOGL/MSFT/NVDA/META/TSLA）
-和 T3 基准（SPY/QQQ/2800.HK/510300.SS）需要同时写 instrument_alias 的
-provider_symbol 映射，而 provider 的符号格式要等 Unit 4 定 provider protocol 之后
-才确定。现在硬编码会在 Unit 4 变成需要改数据的 migration。
+instrument and watchlist are deliberately not seeded. The T2 preset
+(AAPL/AMZN/GOOGL/MSFT/NVDA/META/TSLA) and the T3 benchmarks
+(SPY/QQQ/2800.HK/510300.SS) would each need an instrument_alias row carrying a
+provider_symbol, and the providers' symbol formats are not settled until the
+provider protocols are designed in Unit 4. Hardcoding them now would turn into
+a data-fixing migration then.
 
-ON CONFLICT DO NOTHING：migration 重跑不炸。
+ON CONFLICT DO NOTHING so a re-run does not blow up.
 
 Revision ID: 012_seed
 Revises: 011_portfolio_metric

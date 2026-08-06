@@ -1,8 +1,12 @@
-"""健康语义。
+"""Health semantics.
 
-web-api 用 HTTP（/healthz liveness、/readyz readiness）。
-streamer / worker 是长驻循环，没有 HTTP 面，用 exec 探针：
+web-api uses HTTP: /healthz for liveness, /readyz for readiness.
+streamer and worker are bare loops with no HTTP surface, so they use an exec
+probe instead:
+
     python -m app.health.probe streamer|worker
-理由：不给这两个进程加 HTTP 服务器，内存预算不变；而且
-01-infra-scheduling.md §1 把 streamer 独立成进程的理由之一就是不想让它掺 HTTP。
+
+Reasoning: neither process gets an HTTP server, so the memory budget is
+unchanged -- and one of the stated reasons for splitting streamer into its own
+process was to keep HTTP handling out of it.
 """

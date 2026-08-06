@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://fin-assist.local/schemas/alert_rule.v1.json",
   "title": "alert_rule.spec v1",
-  "description": "alert_rule.spec 的形状。规则类型固定四种，不多不少 —— 刻意不做通用表达式求值器（沙箱逃逸风险 + 无法穷举测试 + 无止境 scope creep）。见 docs/blocks/02-database.md §5。",
+  "description": "Shape of alert_rule.spec. There are exactly four rule types, no more and no fewer -- deliberately not a general expression evaluator, which would bring sandbox-escape risk, untestable combinatorics, and unbounded scope creep. See Block 02 section 5.",
   "type": "object",
   "required": ["type", "notify"],
   "unevaluatedProperties": false,
@@ -38,7 +38,7 @@
   "$defs": {
     "notify": {
       "type": "object",
-      "description": "所有 rule type 共用。",
+      "description": "Shared by every rule type.",
       "required": ["channel", "cooldown_minutes", "max_per_trading_day"],
       "additionalProperties": false,
       "properties": {
@@ -48,7 +48,7 @@
         "renotify_on_worsening_by": {
           "type": "number",
           "exclusiveMinimum": 0,
-          "description": "处于 FIRING 且 cooldown 已过时，只有指标比 alert_state.last_notified_metric 又恶化了该幅度才再通知。趋势类默认 0.10，个股不设。"
+          "description": "While FIRING and past the cooldown, notify again only if the metric has worsened by at least this much relative to alert_state.last_notified_metric. Defaults to 0.10 for trend rules; not set for single instruments."
         }
       }
     },
@@ -62,11 +62,12 @@
         "hysteresis_pct": {
           "type": "number",
           "exclusiveMinimum": 0,
-          "description": "必须 > 0。缺了它价格在阈值上下震荡会产生 FIRING↔RESOLVED 抖动。"
+          "description": "Must be greater than zero. Without it, a price oscillating around the threshold produces FIRING/RESOLVED flapping."
         }
       }
     },
     "vol_normalized_drop": {
+      "description": "Comparable across markets and asset classes, which is what crypto and A-shares rely on: a fixed percentage threshold means completely different things across a 10% daily limit, a 20% limit, and an asset that routinely moves 10% a day.",
       "required": ["vol_estimator", "z_threshold", "sustain_seconds"],
       "properties": {
         "vol_estimator": { "enum": ["ewma", "garch11"] },
@@ -76,7 +77,7 @@
       }
     },
     "limit_proximity": {
-      "description": "A股专用，v2。stock_zh_a_spot_em 直接返回涨停价/跌停价。",
+      "description": "A-shares only, v2. The Eastmoney spot endpoint returns the limit-up and limit-down prices directly, which is a signal US markets simply do not have.",
       "required": ["within_pct_of_limit_down"],
       "properties": {
         "within_pct_of_limit_down": { "type": "number", "exclusiveMinimum": 0, "maximum": 1 },
@@ -84,7 +85,7 @@
       }
     },
     "metric_threshold": {
-      "description": "组合级/大盘趋势（Block 07）。一种覆盖 portfolio_metric 的全部指标。用 hysteresis_abs（绝对量）而非 hysteresis_pct：这些指标不都是比率，相关系数 0.75 → 0.70 的滞回用绝对量表达才自然。",
+      "description": "Portfolio-level and market trend rules (Block 07). One rule type covers every portfolio_metric. It uses hysteresis_abs rather than hysteresis_pct because these metrics are not all ratios -- expressing the hysteresis of a correlation moving 0.75 to 0.70 is natural in absolute terms and awkward in relative ones.",
       "required": ["metric", "scope", "comparator", "threshold", "sustain_seconds", "hysteresis_abs"],
       "properties": {
         "metric": {

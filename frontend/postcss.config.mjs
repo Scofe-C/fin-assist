@@ -1,4 +1,5 @@
-/** Tailwind v4 通过 @tailwindcss/postcss 接入，不再有 tailwind.config.js 里的 content 扫描。 */
+/** Tailwind v4 plugs in through @tailwindcss/postcss; there is no longer a
+ * tailwind.config.js with a content glob to keep in sync. */
 const config = {
   plugins: {
     "@tailwindcss/postcss": {},

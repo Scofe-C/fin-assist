@@ -1,15 +1,18 @@
-"""Alembic 运行环境。
+"""Alembic runtime environment.
 
-两点值得记：
+Two things worth recording:
 
-1. **URL scheme 要改写。** DATABASE_URL 写的是 `postgresql://`，而 SQLAlchemy 的
-   `postgresql://` 默认走 psycopg2——我们没装 psycopg2，会直接 ImportError。
-   psycopg3 的 dialect 名是 `postgresql+psycopg`，这里统一改写。
+1. The URL scheme has to be rewritten. DATABASE_URL says `postgresql://`, and
+   SQLAlchemy resolves that to psycopg2, which is not installed -- it would
+   fail with an ImportError that says nothing about the real cause. psycopg3's
+   dialect name is `postgresql+psycopg`, so the scheme is rewritten here in one
+   place.
 
-2. **target_metadata = None，不做 autogenerate。** DDL 全是 op.execute 的原文 SQL：
-   DOMAIN、UNIQUE NULLS NOT DISTINCT、RANGE 分区、partial index 这些
-   用 SQLAlchemy 模型表达全是噪音，而且 autogenerate 认不全它们，
-   会生成错误的 diff。
+2. target_metadata is None and autogenerate is not used. Every DDL statement is
+   raw SQL through op.execute: DOMAINs, UNIQUE NULLS NOT DISTINCT, RANGE
+   partitions and partial indexes are all noise when expressed through
+   SQLAlchemy models, and autogenerate does not fully see them anyway -- it
+   would produce wrong diffs.
 """
 
 from __future__ import annotations
@@ -31,7 +34,7 @@ target_metadata = None
 def database_url() -> str:
     url = os.environ.get("DATABASE_URL")
     if not url:
-        raise RuntimeError("环境变量 DATABASE_URL 未配置。见 .env.example。")
+        raise RuntimeError("environment variable DATABASE_URL is not set; see .env.example")
     if url.startswith("postgresql://"):
         url = url.replace("postgresql://", "postgresql+psycopg://", 1)
     elif url.startswith("postgres://"):

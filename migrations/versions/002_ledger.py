@@ -1,13 +1,18 @@
-"""002_ledger — app_user · instrument · instrument_alias · watchlist · txn。
+"""002_ledger -- app_user, instrument, instrument_alias, watchlist, txn.
 
-docs/blocks/02-database.md §2。
+Design doc: Block 02 section 2.
 
-txn 是 append-only：永不 UPDATE/DELETE，改错记一条 reverses_txn_id 指向原记录的
-反向 txn。UNIQUE (user_id, source, external_id) 免费实现了券商同步幂等——
-PG 中 NULL 在唯一约束里互不冲突，手动录入不受影响。
+txn is append-only: never UPDATEd, never DELETEd. A mistake is corrected by
+inserting a reversing txn whose reverses_txn_id points at the original.
 
-tier 放 watchlist 而非 instrument：它是「用户与标的的关系」属性，
-不是标的固有属性；放 instrument 上在多用户时是全表迁移。
+UNIQUE (user_id, source, external_id) gives broker-sync idempotency for free.
+NULLs do not conflict in a Postgres unique constraint, so manually entered rows
+(external_id IS NULL) are unaffected and no partial index is needed.
+
+tier lives on watchlist rather than instrument because it describes the
+relationship between a user and an instrument, not a property of the
+instrument. Putting it on instrument would mean a full-table migration the day
+a second user exists.
 
 Revision ID: 002_ledger
 Revises: 001_domains
@@ -50,8 +55,9 @@ def upgrade() -> None:
         )
     """)
 
-    # src 的取值集合与 01 的 provider 清单绑定：provider 增删要同步检查这里
-    # （00-index.md 跨 block 依赖表）
+    # The value set of src is coupled to the provider list in Block 01: adding
+    # or removing a provider means revisiting this (see the cross-block
+    # dependency table in the index doc).
     op.execute("""
         CREATE TABLE instrument_alias (
           src             text NOT NULL,
@@ -62,7 +68,9 @@ def upgrade() -> None:
     """)
     op.execute("CREATE INDEX ON instrument_alias (instrument_id)")
 
-    # tier: position=T1 / watchlist=T2 / benchmark=T3。只有 T1 能有告警规则。
+    # tier: position=T1, watchlist=T2, benchmark=T3. Only T1 may carry alert
+    # rules -- attaching an alert to a 15-minute-delayed quote produces false
+    # alarms.
     op.execute("""
         CREATE TABLE watchlist (
           user_id       int  NOT NULL REFERENCES app_user(id),

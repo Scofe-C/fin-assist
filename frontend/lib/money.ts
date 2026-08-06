@@ -1,27 +1,36 @@
 /**
- * 金额 / 比率 / 数量的唯一格式化入口。
+ * The single formatting entry point for money, ratios and quantities.
  *
- * docs/blocks/06-frontend.md §5：
- *   唯一入口。输入是后端给的字符串，输出是显示字符串。
- *   内部用 decimal.js，绝不 parseFloat / Number()。
+ * Block 06:
+ *   One entry point. Input is the string the backend sent, output is a display
+ *   string. Uses decimal.js internally, never parseFloat / Number().
  *
- * **本文件是全仓唯一允许出现 Number() / parseFloat 的地方**，由 eslint 规则
- * no-restricted-globals 强制（eslint.config.mjs 里对本文件开了豁免）。
- * 实际上下面一次都没用到它们——豁免存在是为了 decimal.js 内部或将来确实
- * 需要时有一个合法落点，而不是让豁免散落到别处。
+ * This is the only file in the repository allowed to use Number() or
+ * parseFloat, enforced by the no-restricted-globals rule in
+ * eslint.config.mjs. In practice neither appears below -- the exemption exists
+ * so that if decimal.js internals or some future need genuinely require one,
+ * there is a single legal place for it rather than exemptions scattered
+ * around.
  *
- * 后端在 JSON 边界一律给字符串（CLAUDE.md Conventions），序列化入口是
- * `format(d.normalize(), 'f')`。所以这里收到的永远是十进制定点字符串，
- * 不会有科学计数法。
+ * Why this deserves its own gate: a JS number is an IEEE 754 double, so
+ * 0.1 + 0.2 !== 0.3. Any single parseFloat quietly demotes an amount the
+ * backend computed with Decimal into a float, and the resulting error is a few
+ * cents, appears only on particular values, and is invisible on inspection.
+ *
+ * The backend serializes money as strings at the JSON boundary (CLAUDE.md
+ * conventions) through one entry point, format(d.normalize(), 'f'). So what
+ * arrives here is always a plain decimal string -- never scientific notation.
  */
 
 import Decimal from "decimal.js";
 
 /**
- * 「缺失」与「零」永不共用一个表示（CLAUDE.md Convention）。
- * 后端把算不出来的值给成 null，前端必须渲染成与 0 不同的东西。
+ * Absent and zero never share a representation (CLAUDE.md convention).
+ * The backend sends null for anything it could not compute, and the frontend
+ * must render that as something visibly different from 0.
  */
-export const MISSING = "—";
+// U+2014 EM DASH, built from its codepoint so this file itself stays ASCII.
+export const MISSING = String.fromCharCode(0x2014);
 
 function parse(s: string | null | undefined): Decimal | null {
   if (s === null || s === undefined || s === "") return null;
@@ -29,7 +38,7 @@ function parse(s: string | null | undefined): Decimal | null {
   return d.isFinite() ? d : null;
 }
 
-/** 金额。currency 是 ISO 4217 三字母码。 */
+/** An amount. `currency` is an ISO 4217 three-letter code. */
 export function fmtMoney(s: string | null | undefined, currency: string): string {
   const d = parse(s);
   if (d === null) return MISSING;
@@ -38,7 +47,7 @@ export function fmtMoney(s: string | null | undefined, currency: string): string
   return `${grouped}.${frac} ${currency}`;
 }
 
-/** 比率。后端存小数（0.05 = 5%），显示成百分比。 */
+/** A ratio. The backend stores decimals (0.05 = 5%); display as a percentage. */
 export function fmtPct(s: string | null | undefined, dp = 2): string {
   const d = parse(s);
   if (d === null) return MISSING;
@@ -46,8 +55,9 @@ export function fmtPct(s: string | null | undefined, dp = 2): string {
 }
 
 /**
- * 数量。crypto 的小数位可以很长，尾部零去掉但不四舍五入掉有效位——
- * 数量被四舍五入会让持仓对不上账。
+ * A quantity. Crypto quantities can have many decimal places; trailing zeros
+ * are dropped but significant digits are never rounded away -- a rounded
+ * quantity makes the position stop reconciling.
  */
 export function fmtQty(s: string | null | undefined): string {
   const d = parse(s);
@@ -55,7 +65,7 @@ export function fmtQty(s: string | null | undefined): string {
   return d.toFixed().replace(/(\.\d*?)0+$/, "$1").replace(/\.$/, "");
 }
 
-/** 带符号的金额，用于盈亏。 */
+/** A signed amount, for profit and loss. */
 export function fmtSignedMoney(s: string | null | undefined, currency: string): string {
   const d = parse(s);
   if (d === null) return MISSING;

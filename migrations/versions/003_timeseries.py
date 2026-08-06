@@ -1,18 +1,27 @@
-"""003_timeseries — daily_bar · minute_bar（含分区）· fx_rate。
+"""003_timeseries -- daily_bar, minute_bar (partitioned), fx_rate.
 
-docs/blocks/02-database.md §3、§13。
+Design doc: Block 02 sections 3 and 13.
 
-adjust_kind 进主键 → raw（估值）与 back（收益率/技术指标/GARCH）物理隔离。
-minute_bar.high 是告警 sustain 判定读的字段（01-infra-scheduling.md §3）：
-只读 last_price 会看不到分钟内的回升，"持续"的真实含义是窗口内最高价仍低于阈值。
+adjust_kind is part of the primary key, which physically separates raw (used
+for valuation) from back (used for returns, technical indicators and GARCH).
 
-分区区间的选择（本会话决定，文档只说了"按月，预建未来 3 个月"）：
-  daily_bar   往回 36 个月 —— GARCH 需要 2–3 年历史，回填不该全掉进 DEFAULT
-  minute_bar  往回 1 个月  —— 保留期只有 90 天
-两者都往前 3 个月，之后由每月的 ensure_partitions job 接手（Unit 2）。
+minute_bar.high is the column the alert sustain check reads. Reading only
+last_price cannot see an intra-minute recovery -- a price that breaks the
+threshold at T+0, recovers at T+30 and breaks again at T+60 would be
+misjudged as "never recovered for 60 seconds". What "sustained" actually means
+is that the window's high is still below the threshold.
 
-DEFAULT 分区是兜底：没有它，超出预建范围的插入会直接报错。
-DEFAULT 分区行数 > 0 即说明预建失败，是一条运维告警（Unit 2 的 /metrics）。
+Partition ranges (decided here; the design doc only said "monthly, pre-create
+three months ahead"):
+  daily_bar   36 months back -- GARCH needs 2-3 years of history and a backfill
+              should not land entirely in DEFAULT
+  minute_bar  1 month back -- retention is only 90 days
+Both go three months forward, after which Unit 2's monthly ensure_partitions
+job takes over.
+
+The DEFAULT partition is the backstop. Without it an insert outside the
+pre-created range errors outright. A DEFAULT partition with rows in it means
+pre-creation failed, which is an ops alert (Unit 2's /metrics).
 
 Revision ID: 003_timeseries
 Revises: 002_ledger
@@ -83,7 +92,8 @@ def upgrade() -> None:
     op.execute("CREATE INDEX ON daily_bar  (instrument_id, bar_date DESC)")
     op.execute("CREATE INDEX ON minute_bar (instrument_id, bucket DESC)")
 
-    # fx_rate 存 as_of + src，让报告里的历史换算可复现
+    # fx_rate stores as_of and src so historical conversions in reports are
+    # reproducible.
     op.execute("""
         CREATE TABLE fx_rate (
           base  currency_code NOT NULL,

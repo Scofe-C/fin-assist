@@ -1,16 +1,19 @@
-"""011_portfolio_metric — portfolio_metric（Block 07）。
+"""011_portfolio_metric -- portfolio_metric (Block 07).
 
-docs/blocks/02-database.md §4b。DDL only。
+Design doc: Block 02 section 4b. DDL only.
 
-⚠️ value 可为 NULL，配 n_obs。历史不足 60 日时相关性无意义，
-写 NULL 比用 12 个点算出一个数好——后者会静默产生假信号。
-NULL ≠ 0 是 CLAUDE.md 那条"缺失与零永不共用一个表示"的第二个实例
-（第一个是告警的 INSUFFICIENT_DATA ≠ OK）。
+value is nullable and paired with n_obs. With fewer than 60 days of history a
+correlation is meaningless, and writing NULL is better than computing a number
+from 12 points -- the latter silently manufactures a false signal. NULL is not
+0. This is the second instance of the "absent and zero never share a
+representation" convention; the first is INSUFFICIENT_DATA not being OK.
 
-metric 取值：avg_pairwise_corr · hhi · top1_weight · portfolio_sigma_ann ·
-beta_vs_benchmark · var95_1d · es95_1d · benchmark_sigma_percentile。
-取值集合刻意不下 CHECK：Block 07 还会增删，下了 CHECK 每次增删都要一个 migration。
-（约束在应用层，且 07 的 metric_threshold 规则参数与它绑定。）
+metric values: avg_pairwise_corr, hhi, top1_weight, portfolio_sigma_ann,
+beta_vs_benchmark, var95_1d, es95_1d, benchmark_sigma_percentile. The set
+deliberately carries no CHECK constraint: Block 07 will still be adding and
+removing metrics, and a CHECK would make each change require a migration. The
+constraint lives in the application layer, alongside the metric_threshold rule
+parameter it is coupled to.
 
 Revision ID: 011_portfolio_metric
 Revises: 010_broker

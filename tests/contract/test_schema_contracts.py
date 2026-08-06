@@ -1,9 +1,13 @@
-"""schema 层的契约：分区兜底、幂等、组合级告警的唯一性。
+"""Schema-level contracts: partition fallback, idempotency, portfolio-scoped
+alert uniqueness.
 
-分工来自 docs/blocks/08-eval-cicd-release.md:24-37 的 Regime 1 表：
-  幂等（归属 01）  同 dedup_key insert 两次 → outbox 恰好 1 行
-                   同 idempotency_key 入队两次 → job 恰好 1 行
-  状态机穷举（归属 02）  FSM 每一条边一个测试 —— 那是 Unit 5，不在这里
+Ownership comes from the Regime 1 table in the eval/CI design doc:
+  idempotency (owned by Block 01)  inserting the same dedup_key twice leaves
+                                   exactly one outbox row; enqueueing the same
+                                   (kind, idempotency_key) twice leaves exactly
+                                   one job row
+  FSM exhaustion (owned by Block 02)  one test per transition edge -- that is
+                                      Unit 5, not here
 """
 
 from __future__ import annotations
@@ -18,7 +22,7 @@ from app.store.partitions import default_partition_name, partition_name
 
 
 def _traceparent(fill: str) -> str:
-    """一个格式合法的 W3C traceparent。job/outbox 的 traceparent 列是 NOT NULL。"""
+    """A well-formed W3C traceparent. job/outbox declare the column NOT NULL."""
     return f"00-{fill * 32}-{fill * 16}-01"
 
 
@@ -35,7 +39,7 @@ async def _an_instrument(conn: psycopg.AsyncConnection, symbol: str) -> int:
     return row["id"]
 
 
-# ── 分区 ────────────────────────────────────────────────────────────────
+# -- partitions ---------------------------------------------------------------
 
 async def test_minute_bar_within_range_lands_in_month_partition(
     conn: psycopg.AsyncConnection,
@@ -62,10 +66,10 @@ async def test_minute_bar_within_range_lands_in_month_partition(
 async def test_out_of_range_insert_lands_in_default_partition_not_error(
     conn: psycopg.AsyncConnection,
 ) -> None:
-    """没有 DEFAULT 分区，超范围插入会直接报错（02-database.md:762）。
+    """Without a DEFAULT partition, an out-of-range insert errors outright.
 
-    兜底成功 ≠ 一切正常：DEFAULT 分区行数 > 0 说明预建失败，
-    是一条运维告警（Unit 2 的 /metrics）。
+    Landing in DEFAULT is not "fine", though: a non-empty DEFAULT partition
+    means pre-creation failed, which is an ops alert (Unit 2's /metrics).
     """
     instrument = await _an_instrument(conn, "__PART_OUT__")
     far_future = datetime.now(UTC).replace(second=0, microsecond=0) + timedelta(days=3650)
@@ -87,7 +91,7 @@ async def test_out_of_range_insert_lands_in_default_partition_not_error(
 
 
 async def test_daily_bar_has_deep_history_partitions(conn: psycopg.AsyncConnection) -> None:
-    """GARCH 需要 2–3 年历史，回填不该全掉进 DEFAULT。"""
+    """GARCH needs 2-3 years of history; a backfill must not all land in DEFAULT."""
     cur = await conn.execute("""
         SELECT count(*) AS n
         FROM pg_inherits i JOIN pg_class c ON c.oid = i.inhrelid
@@ -95,36 +99,69 @@ async def test_daily_bar_has_deep_history_partitions(conn: psycopg.AsyncConnecti
     """)
     row = await cur.fetchone()
     assert row is not None
-    # 36 个历史月 + 当月 + 3 个未来月 + DEFAULT
-    assert row["n"] >= 40, f"daily_bar 只有 {row['n']} 个分区，历史回填会掉进 DEFAULT"
+    # 36 history months + current + 3 future + DEFAULT
+    assert row["n"] >= 40, f"daily_bar has only {row['n']} partitions; backfill hits DEFAULT"
 
 
-# ── 幂等 ────────────────────────────────────────────────────────────────
+# -- idempotency --------------------------------------------------------------
 
-async def test_same_idempotency_key_enqueues_exactly_one_job(
+_ENQUEUE = """
+    INSERT INTO job (kind, payload, traceparent, idempotency_key)
+    VALUES (%s, '{}'::jsonb, %s, %s)
+    ON CONFLICT ON CONSTRAINT job_idem_uq DO NOTHING
+"""
+
+
+async def test_same_kind_and_key_enqueues_exactly_one_job(
     conn: psycopg.AsyncConnection,
 ) -> None:
-    """同一分钟只评估一次：进程重启、时钟回拨、两个 worker 副本同时存在都不重复。"""
-    key = "evaluate_alerts:2026-08-05T14:23Z"
-    insert = """
-        INSERT INTO job (kind, payload, traceparent, idempotency_key)
-        VALUES ('evaluate_alerts', '{}'::jsonb, %s, %s)
-        ON CONFLICT (idempotency_key) DO NOTHING
-    """
+    """One evaluation per minute bucket, even across restarts, clock skew, or
+    two worker replicas racing."""
+    key = "2026-08-05T14:23Z"
+    await conn.execute(_ENQUEUE, ("evaluate_alerts", _traceparent("a"), key))
+    await conn.execute(_ENQUEUE, ("evaluate_alerts", _traceparent("a"), key))
 
-    await conn.execute(insert, (_traceparent("a"), key))
-    await conn.execute(insert, (_traceparent("a"), key))
-
-    cur = await conn.execute("SELECT count(*) AS n FROM job WHERE idempotency_key = %s", (key,))
+    cur = await conn.execute(
+        "SELECT count(*) AS n FROM job WHERE kind = 'evaluate_alerts' AND idempotency_key = %s",
+        (key,),
+    )
     row = await cur.fetchone()
     assert row is not None
     assert row["n"] == 1
 
 
-async def test_null_idempotency_keys_do_not_collide(conn: psycopg.AsyncConnection) -> None:
-    """idempotency_key 可空，且 PG 的 NULL 在唯一约束里互不冲突。
+async def test_different_kinds_may_share_an_idempotency_key(
+    conn: psycopg.AsyncConnection,
+) -> None:
+    """Two job kinds using the same bucket string must both get enqueued.
 
-    没有天然幂等性的 job（如事件驱动的 enrich_alert_narrative）靠这个入队。
+    This is the exact failure the constraint change was made for. Under the
+    original global UNIQUE(idempotency_key), the second insert would hit the
+    conflict, ON CONFLICT DO NOTHING would swallow it, and that job would
+    silently never run -- no error, no row, nothing to grep for.
+
+    Scoping the constraint by kind makes the collision impossible rather than
+    merely discouraged by a naming convention.
+    """
+    shared = "2026-08-05"
+    await conn.execute(_ENQUEUE, ("daily_bars", _traceparent("b"), shared))
+    await conn.execute(_ENQUEUE, ("daily_fx", _traceparent("b"), shared))
+
+    cur = await conn.execute(
+        "SELECT kind FROM job WHERE idempotency_key = %s ORDER BY kind", (shared,)
+    )
+    kinds = [row["kind"] for row in await cur.fetchall()]
+    assert kinds == ["daily_bars", "daily_fx"], (
+        f"expected both kinds enqueued, got {kinds}; a cross-kind key collision is "
+        "silently dropping a job"
+    )
+
+
+async def test_null_idempotency_keys_do_not_collide(conn: psycopg.AsyncConnection) -> None:
+    """idempotency_key is nullable, and NULLs never conflict in a unique constraint.
+
+    Jobs with no natural idempotency (event-driven ones such as
+    enrich_alert_narrative) rely on this to enqueue at all.
     """
     insert = """
         INSERT INTO job (kind, payload, traceparent)
@@ -141,10 +178,46 @@ async def test_null_idempotency_keys_do_not_collide(conn: psycopg.AsyncConnectio
     assert row["n"] == 2
 
 
+async def test_job_carries_trading_day_and_last_error(conn: psycopg.AsyncConnection) -> None:
+    """trading_day and last_error exist and are nullable.
+
+    trading_day is the exchange trading day the job's *work* belongs to, not
+    created_at::date -- Unit 2's daily dependency chain looks jobs up by
+    (kind, trading_day, state).
+    """
+    await conn.execute(
+        """
+        INSERT INTO job (kind, payload, traceparent, trading_day, last_error)
+        VALUES ('daily_risk_model', '{}'::jsonb, %s, DATE '2026-08-05', 'boom')
+        """,
+        (_traceparent("d"),),
+    )
+    cur = await conn.execute("""
+        SELECT 1 AS ok FROM job
+        WHERE kind = 'daily_risk_model' AND trading_day = DATE '2026-08-05'
+          AND last_error = 'boom'
+    """)
+    assert await cur.fetchone() is not None
+
+    # Both nullable: a job not tied to a trading day, and one that has not failed.
+    await conn.execute(
+        "INSERT INTO job (kind, payload, traceparent) VALUES ('send_outbox', '{}'::jsonb, %s)",
+        (_traceparent("e"),),
+    )
+    cur = await conn.execute(
+        "SELECT trading_day, last_error FROM job WHERE kind = 'send_outbox'"
+    )
+    row = await cur.fetchone()
+    assert row is not None
+    assert row["trading_day"] is None
+    assert row["last_error"] is None
+
+
 async def test_same_dedup_key_writes_exactly_one_outbox_row(
     conn: psycopg.AsyncConnection,
 ) -> None:
-    """dedup_key UNIQUE 是邮件幂等的全部实现——重复 insert 撞唯一约束即 no-op。"""
+    """dedup_key UNIQUE is the entire email-idempotency mechanism -- a repeated
+    insert hits the constraint and becomes a no-op."""
     dedup = "e" * 64
     insert = """
         INSERT INTO outbox (dedup_key, channel, payload, traceparent)
@@ -161,16 +234,16 @@ async def test_same_dedup_key_writes_exactly_one_outbox_row(
     assert row["n"] == 1
 
 
-# ── 组合级告警 ──────────────────────────────────────────────────────────
+# -- portfolio-scoped alerts --------------------------------------------------
 
 async def test_portfolio_scoped_alert_state_is_unique_per_rule(
     conn: psycopg.AsyncConnection,
 ) -> None:
-    """02-database.md:292 的配套契约测试。
+    """The constraint already guarantees this; the test guards against someone
+    later changing UNIQUE NULLS NOT DISTINCT into a plain UNIQUE.
 
-    约束本身已经保证了这条，测试保护的是"将来有人把 UNIQUE NULLS NOT DISTINCT
-    误改成普通 UNIQUE"——那样两条 instrument_id IS NULL 的行就能共存，
-    组合级告警会重复触发。
+    Under a plain UNIQUE, two rows with instrument_id IS NULL could coexist and
+    a portfolio-level alert would fire twice.
     """
     cur = await conn.execute("""
         INSERT INTO alert_rule (user_id, rule_key, version, spec)

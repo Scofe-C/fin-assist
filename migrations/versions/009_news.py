@@ -1,13 +1,16 @@
-"""009_news — news_article · news_instrument。
+"""009_news -- news_article, news_instrument.
 
-docs/blocks/02-database.md §10。DDL only。
+Design doc: Block 02 section 10. DDL only.
 
-published_at 与 ingested_at 必须分开存——这是时点泄漏的防线。
-eval 回放某个历史时刻时只能使用 ingested_at <= 决策时刻 的文章：
-文章 9:00 发布但你 11:00 才抓到，模型在 9:05 不可能知道它。
+published_at and ingested_at must be stored separately -- this is the defence
+against lookahead leakage. Replaying a historical moment may only use articles
+with ingested_at <= the decision time. Filtering on published_at leaks: an
+article published at 09:00 that we only fetched at 11:00 could not possibly
+have been known to the model at 09:05.
 
-只存 provider 给的情绪分，不存 LLM 生成的情绪判断。LLM 的解读属于
-agent_tool_call.result，不是新闻数据。混进来就无法区分"数据"和"推断"。
+Only the provider's sentiment score is stored, never an LLM's sentiment
+judgement. The LLM's reading belongs in agent_tool_call.result; mixing it in
+here would make "data" and "inference" indistinguishable.
 
 Revision ID: 009_news
 Revises: 008_reports

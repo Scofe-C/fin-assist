@@ -1,8 +1,8 @@
-"""门禁自身的用例。
+"""Tests for the gates themselves.
 
-00-index.md:72 —— 新增一道防线（任何 block）→ 必须同时加一个 adversarial 用例。
-没有测试守着的防线等于不存在。这里守的是「门禁真的会拦」，
-以及「门禁不会被注释和字符串误伤」。
+Adding a defence means adding a test for it -- a defence nothing tests is not a
+defence. What these guard is that the gates actually catch violations, and that
+they are not tripped by comments and string literals.
 """
 
 from __future__ import annotations
@@ -14,6 +14,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
 
+from check_ascii_source import offenders  # noqa: E402
 from check_no_float_money import FloatFinder  # noqa: E402
 from check_skills import estimate_tokens, split_frontmatter  # noqa: E402
 
@@ -24,8 +25,10 @@ def hits(source: str) -> list[str]:
     return [why for _, _, why in finder.hits]
 
 
+# -- check_no_float_money -----------------------------------------------------
+
 def test_catches_float_call():
-    assert hits("x = float('1.5')") == ["调用 float()"]
+    assert hits("x = float('1.5')") == ["float() call"]
 
 
 def test_catches_float_annotations_everywhere():
@@ -43,7 +46,7 @@ def test_catches_float_nested_in_container_annotation():
 
 
 def test_ignores_float_in_comments_and_strings():
-    """这条是本门禁选 AST 而非 grep 的全部理由。"""
+    """This case is the entire reason the gate uses the AST and not grep."""
     src = "# float( is banned here\nMSG = 'do not use float( for money'\n"
     assert hits(src) == []
 
@@ -54,11 +57,44 @@ def test_ignores_decimal_usage():
 
 
 def test_gate_script_itself_would_pass():
-    """门禁脚本自身提到十几次 float，grep 版本会把自己判死。"""
+    """The gate script mentions float a dozen times; a grep version would fail
+    on its own source."""
     source = (REPO_ROOT / "scripts" / "check_no_float_money.py").read_text(encoding="utf-8")
-    assert "float(" in source, "前提：脚本文本里确实出现了 float("
+    assert "float(" in source, "precondition: the text really does contain float("
     assert hits(source) == []
 
+
+# -- check_ascii_source -------------------------------------------------------
+#
+# These need non-ASCII input, and this file is itself scanned by the gate --
+# so the characters are written as \u escapes. The source stays ASCII while the
+# runtime value is a real CJK character. Adding an allowlist entry instead would
+# have punched a permanent hole in the gate to test the gate.
+
+_CJK = chr(0x4E2D)  # a CJK ideograph, built by codepoint so this file stays ASCII
+
+
+def test_ascii_gate_flags_non_ascii(tmp_path: Path):
+    f = tmp_path / "sample.py"
+    f.write_text(f'# this comment is ascii\nX = "{_CJK}"\n', encoding="utf-8")
+    found = offenders(f)
+    assert found, "the ASCII gate did not flag a non-ASCII character"
+    assert found[0][0] == 2, "should report the line the character is on"
+
+
+def test_ascii_gate_passes_plain_ascii(tmp_path: Path):
+    f = tmp_path / "sample.py"
+    f.write_text("# plain ascii only\nX = 1\n", encoding="utf-8")
+    assert offenders(f) == []
+
+
+def test_ascii_gate_reports_at_most_one_hit_per_line(tmp_path: Path):
+    f = tmp_path / "sample.py"
+    f.write_text(f'X = "{_CJK * 3}"\n', encoding="utf-8")
+    assert len(offenders(f)) == 1
+
+
+# -- check_skills -------------------------------------------------------------
 
 def test_frontmatter_split():
     meta, body = split_frontmatter("---\nname: a-b\nx-loading: always\n---\nbody text\n")
@@ -72,6 +108,6 @@ def test_frontmatter_missing_returns_none():
 
 
 def test_token_estimate_counts_cjk_heavier_than_ascii():
-    # 近似而非精确：CJK 约 1 字符/token，ASCII 约 4 字符/token
-    assert estimate_tokens("中" * 100) > estimate_tokens("a" * 100)
+    # Approximate, not exact: CJK about 1 char per token, ASCII about 4.
+    assert estimate_tokens(_CJK * 100) > estimate_tokens("a" * 100)
     assert estimate_tokens("a" * 400) == 100
