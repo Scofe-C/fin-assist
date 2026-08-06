@@ -121,14 +121,34 @@ services:
     image: fin-backend:dev
     <<: *backend-env
     restart: unless-stopped
+    # Declared rather than inherited. A short grace period turns SIGTERM into
+    # SIGKILL for anything that takes a moment to wind down, and the streamer
+    # flushes the in-progress minute on the way out.
+    stop_grace_period: 10s
     command: ["python", "-m", "app.services.streamer"]
+    environment:
+      # An explicit environment: replaces the merged one from *backend-env
+      # rather than adding to it -- YAML merge keys do not deep-merge -- so
+      # this repeats what the anchor sets.
+      PYTHONUNBUFFERED: "1"
+      # Development feed. The recording is replayed onto the current clock and
+      # looped, so the stack behaves like something is trading without any
+      # provider key or network access. Override to 'none' for silence.
+      STREAM_SOURCE: replay
+      STREAM_REPLAY_PATH: /app/fixtures/ticks/dev.jsonl
+      STREAM_REPLAY_MODE: live
     volumes:
       - ./app:/app/app:ro
+      - ./fixtures:/app/fixtures:ro
     depends_on:
-      redis:   { condition: service_healthy }
-      migrate: { condition: service_completed_successfully }
+      # Postgres as well as Redis since Unit 3: last price goes to Redis, but
+      # minute bars go to Postgres and the instrument set is read from it.
+      postgres: { condition: service_healthy }
+      redis:    { condition: service_healthy }
+      migrate:  { condition: service_completed_successfully }
     healthcheck:
-      # Exec probe reading the Redis heartbeat. This process gets no HTTP server.
+      # Exec probe: heartbeat, plus tick age when the source promises a
+      # continuous stream. This process gets no HTTP server.
       test: ["CMD", "python", "-m", "app.health.probe", "streamer"]
       interval: 15s
       timeout: 10s
@@ -140,6 +160,7 @@ services:
     image: fin-backend:dev
     <<: *backend-env
     restart: unless-stopped
+    stop_grace_period: 10s
     command: ["python", "-m", "app.services.worker"]
     volumes:
       - ./app:/app/app:ro

@@ -30,7 +30,15 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 # Directories whose contents are checked.
-SOURCE_ROOTS = ("app", "scripts", "tests", "migrations", "frontend/app", "frontend/lib")
+SOURCE_ROOTS = (
+    "app",
+    "scripts",
+    "tests",
+    "migrations",
+    "fixtures",
+    "frontend/app",
+    "frontend/lib",
+)
 
 # Individual files outside those roots that must also stay ASCII.
 SOURCE_FILES = (
@@ -76,6 +84,7 @@ SOURCE_SUFFIXES = {
     ".css",
     ".sql",
     ".json",
+    ".jsonl",
     ".yml",
     ".yaml",
     ".toml",

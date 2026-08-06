@@ -1,0 +1,223 @@
+"""The tick pipeline: source -> Redis last price -> Postgres minute bars.
+
+One tick takes two paths with different urgencies, and keeping them separate
+is the whole design (Block 01 section 3, "ingestion cadence is not evaluation
+cadence"):
+
+  last price   written immediately, guarded by the CAS. Fresher is strictly
+               better; there is nothing to batch.
+  minute bar   accumulated in memory and written once the minute is complete.
+               A bar is only meaningful whole, and writing one row per tick
+               would be a thousand writes a minute for crypto to produce the
+               same nine numbers.
+
+That split is also why a flush loop exists separately from the ingest loop. If
+bars were only written when a tick arrived, an instrument that went quiet at
+14:23:40 would leave its 14:23 bar unwritten until it traded again -- possibly
+the next morning. The bar for a minute has to be written because the minute
+ended, not because something happened.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+
+from app.domain.staleness import alert_max_age_seconds
+from app.domain.ticks import MinuteBarAccumulator, Tick
+from app.health.stream_status import StreamStatus
+from app.logging_setup import get_logger
+from app.services.stream_sources import TickSource
+from app.store import bars as bar_store
+from app.store import instruments as instrument_store
+from app.store import lastprice as lp_store
+from app.store.db import connection
+from app.store.redis import get_client
+
+log = get_logger(__name__)
+
+# EXPIRE = alert staleness threshold x this (Block 01 section 4). Longer than
+# the threshold on purpose: the key has to outlive the point where a reader
+# starts calling it stale, or "stale" and "absent" would be the same event and
+# the UI could never show a greyed-out last known price.
+TTL_FACTOR = 3
+
+# How far ahead of our clock a tick may be stamped before we refuse it.
+#
+# This exists because a future-dated tick is not a transient error, it is a
+# permanent one: the CAS keeps the highest timestamp it has seen, so a single
+# tick from a source whose clock is an hour fast rejects every subsequent real
+# tick until the key's TTL expires -- while the stored price still looks
+# perfectly fresh to every reader. Dropping such ticks turns a silent freeze
+# into a visible one: the counter climbs, the key ages out, and the probe goes
+# unhealthy. A loud outage beats a quiet wrong number.
+#
+# Wide enough to absorb ordinary clock skew between us and a provider.
+MAX_CLOCK_SKEW = timedelta(seconds=60)
+
+# How often the instrument set is re-read. A newly added instrument starts
+# being ingested within this long; polling one small query a minute is far
+# cheaper than the alternative of restarting the streamer to pick one up.
+INSTRUMENT_REFRESH = timedelta(seconds=60)
+
+
+@dataclass
+class Counters:
+    accepted: int = 0
+    # Rejected by the CAS: older than, or identical to, what is already
+    # stored. Normal after a reconnect replays the tail of a stream. Sustained
+    # growth means a source is emitting out of order, which is worth seeing.
+    rejected: int = 0
+    unknown_instrument: int = 0
+    # Stamped too far in the future to be believable. Kept apart from
+    # `rejected` on purpose: rejected is the guard working normally, this one
+    # means a source's clock is wrong and someone has to go and look.
+    future_dated: int = 0
+    bars_written: int = 0
+
+
+@dataclass
+class TickPipeline:
+    source_name: str
+    expects_ticks: bool
+    started_at: datetime = field(default_factory=lambda: datetime.now(UTC))
+    counters: Counters = field(default_factory=Counters)
+
+    def __post_init__(self) -> None:
+        self._acc = MinuteBarAccumulator()
+        self._exchanges: dict[int, str] = {}
+        self._instruments_read_at: datetime | None = None
+        self._last_tick_at: datetime | None = None
+
+    # -- instrument set --------------------------------------------------
+
+    async def refresh_instruments(self, *, force: bool = False) -> None:
+        now = datetime.now(UTC)
+        if (
+            not force
+            and self._instruments_read_at is not None
+            and now - self._instruments_read_at < INSTRUMENT_REFRESH
+        ):
+            return
+        async with connection() as conn:
+            self._exchanges = await instrument_store.active_exchanges(conn)
+        self._instruments_read_at = now
+
+    @property
+    def instrument_count(self) -> int:
+        return len(self._exchanges)
+
+    # -- ingest ----------------------------------------------------------
+
+    async def ingest(self, tick: Tick) -> None:
+        now = datetime.now(UTC)
+        if tick.as_of - now > MAX_CLOCK_SKEW:
+            self.counters.future_dated += 1
+            log.warning(
+                "tick stamped in the future, dropping",
+                extra={
+                    "instrument_id": tick.instrument_id,
+                    "as_of": tick.as_of.isoformat(),
+                    "ahead_s": int((tick.as_of - now).total_seconds()),
+                    "src": tick.src,
+                },
+            )
+            return
+
+        exchange = self._exchanges.get(tick.instrument_id)
+        if exchange is None:
+            # Dropped rather than written: minute_bar has a foreign key to
+            # instrument, so a single unknown id in a flush batch fails the
+            # whole batch -- and the flush retries, so it fails it again, and
+            # every legitimate bar in that batch never lands. One poison tick
+            # would stop all bar writing.
+            self.counters.unknown_instrument += 1
+            return
+
+        ttl = alert_max_age_seconds(exchange) * TTL_FACTOR
+        stored = await lp_store.put(get_client(), tick, ttl)
+
+        # Arrival time, not tick.as_of: this feeds the "have we heard
+        # anything lately" probe, and a source replaying old timestamps is
+        # still a source that is talking to us.
+        self._last_tick_at = now
+
+        if not stored:
+            self.counters.rejected += 1
+            return
+        self.counters.accepted += 1
+
+        # Only accepted ticks reach the bar. The CAS has already established
+        # that a rejected tick is a duplicate or an out-of-order straggler,
+        # and folding one into a bar would inflate tick_count -- the field
+        # that is supposed to be a data-quality signal.
+        #
+        # The accumulator owns the late count; nothing here mirrors it. Two
+        # counters for one event is two chances to be wrong about it.
+        self._acc.add(tick)
+
+    async def consume(self, source: TickSource, stopping: asyncio.Event) -> None:
+        """Drain a source until it ends or the process is stopping.
+
+        Returning is not failure. A one-shot replay ends; a websocket client
+        will end when the connection drops, and the caller's backoff loop is
+        what reconnects. Raising is reserved for something the loop should
+        back off from.
+        """
+        async for tick in source:
+            await self.ingest(tick)
+            if stopping.is_set():
+                return
+
+    # -- flush -----------------------------------------------------------
+
+    async def flush(self, now: datetime | None = None) -> int:
+        """Write every bar whose minute has completed."""
+        await self.refresh_instruments()
+        bars = self._acc.close_through(now or datetime.now(UTC))
+        if not bars:
+            return 0
+        async with connection() as conn:
+            written = await bar_store.upsert_minute_bars(conn, bars)
+        self.counters.bars_written += written
+        log.info(
+            "minute bars written",
+            extra={
+                "bars": written,
+                "instruments": len({bar.instrument_id for bar in bars}),
+                "oldest_bucket": bars[0].bucket.isoformat(),
+            },
+        )
+        return written
+
+    async def flush_final(self) -> int:
+        """Write everything including the in-progress minute. Shutdown only.
+
+        A partial bar is better than a lost one: it is marked partial by its
+        own tick_count, and if the streamer comes back inside the same minute
+        the merge in store.bars puts the two halves together.
+        """
+        bars = self._acc.flush_all()
+        if not bars:
+            return 0
+        async with connection() as conn:
+            written = await bar_store.upsert_minute_bars(conn, bars)
+        self.counters.bars_written += written
+        return written
+
+    # -- status ----------------------------------------------------------
+
+    def status(self) -> StreamStatus:
+        return StreamStatus(
+            source=self.source_name,
+            expects_ticks=self.expects_ticks,
+            started_at=self.started_at,
+            last_tick_at=self._last_tick_at,
+            accepted=self.counters.accepted,
+            rejected=self.counters.rejected,
+            late=self._acc.late_ticks,
+            unknown_instrument=self.counters.unknown_instrument,
+            future_dated=self.counters.future_dated,
+            bars_written=self.counters.bars_written,
+        )

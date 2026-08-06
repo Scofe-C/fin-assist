@@ -1,0 +1,42 @@
+# Development tick recording -- one equity and one crypto pair, three minutes.
+#
+# NOT captured from a provider. These are synthetic records in our own neutral
+# tick format, written to exercise the pipeline before any websocket client
+# exists. Captured Finnhub / Binance frame fixtures arrive with the decoders in
+# Unit 4; do not treat this file as evidence of any provider's wire format.
+#
+# instrument_id 1 = AAPL (XNAS), 2 = BTCUSDT (CRYPTO). Both seeded by
+# migration 013.
+#
+# Two records here are meant to be rejected by the last-price CAS, and they are
+# the reason the replay source does not sort its input:
+#   line with seq 1002 appearing twice  -- an exact redelivery after a reconnect
+#   seq 1004 at 14:23:11 after 14:23:12 -- a frame that arrived out of order
+# Expected outcome of a full pass: 22 accepted, 2 rejected, 6 minute bars.
+#
+# Prices are strings. A price that passes through a JSON number has already
+# been through a float by the time anything reads it.
+{"instrument_id": 2, "src": "replay", "as_of": "2026-08-05T14:23:01.250+00:00", "price": "61250.10", "seq": 1001, "volume": "0.015"}
+{"instrument_id": 2, "src": "replay", "as_of": "2026-08-05T14:23:01.250+00:00", "price": "61251.00", "seq": 1002, "volume": "0.004"}
+{"instrument_id": 2, "src": "replay", "as_of": "2026-08-05T14:23:01.250+00:00", "price": "61251.00", "seq": 1002, "volume": "0.004"}
+{"instrument_id": 1, "src": "replay", "as_of": "2026-08-05T14:23:02+00:00", "price": "189.42", "volume": "100"}
+{"instrument_id": 2, "src": "replay", "as_of": "2026-08-05T14:23:12+00:00", "price": "61240.55", "seq": 1003, "volume": "0.220"}
+{"instrument_id": 2, "src": "replay", "as_of": "2026-08-05T14:23:11+00:00", "price": "61999.99", "seq": 1004, "volume": "0.001"}
+{"instrument_id": 1, "src": "replay", "as_of": "2026-08-05T14:23:17.500+00:00", "price": "189.55", "volume": "250"}
+{"instrument_id": 2, "src": "replay", "as_of": "2026-08-05T14:23:29.900+00:00", "price": "61230.00", "seq": 1005, "volume": "0.310"}
+{"instrument_id": 1, "src": "replay", "as_of": "2026-08-05T14:23:41+00:00", "price": "189.10", "volume": "80"}
+{"instrument_id": 2, "src": "replay", "as_of": "2026-08-05T14:23:55+00:00", "price": "61275.40", "seq": 1006, "volume": "0.090"}
+{"instrument_id": 1, "src": "replay", "as_of": "2026-08-05T14:23:58.900+00:00", "price": "189.33", "volume": "120"}
+{"instrument_id": 2, "src": "replay", "as_of": "2026-08-05T14:24:03+00:00", "price": "61300.00", "seq": 1007, "volume": "0.500"}
+{"instrument_id": 1, "src": "replay", "as_of": "2026-08-05T14:24:05+00:00", "price": "189.80", "volume": "300"}
+{"instrument_id": 2, "src": "replay", "as_of": "2026-08-05T14:24:22+00:00", "price": "61288.80", "seq": 1008, "volume": "0.045"}
+{"instrument_id": 1, "src": "replay", "as_of": "2026-08-05T14:24:29+00:00", "price": "190.05", "volume": "60"}
+{"instrument_id": 2, "src": "replay", "as_of": "2026-08-05T14:24:40+00:00", "price": "61310.25", "seq": 1009, "volume": "0.130"}
+{"instrument_id": 1, "src": "replay", "as_of": "2026-08-05T14:24:47.500+00:00", "price": "189.95", "volume": "90"}
+{"instrument_id": 2, "src": "replay", "as_of": "2026-08-05T14:24:59.500+00:00", "price": "61295.00", "seq": 1010, "volume": "0.070"}
+{"instrument_id": 2, "src": "replay", "as_of": "2026-08-05T14:25:08+00:00", "price": "61350.75", "seq": 1011, "volume": "0.210"}
+{"instrument_id": 1, "src": "replay", "as_of": "2026-08-05T14:25:11+00:00", "price": "190.40", "volume": "150"}
+{"instrument_id": 2, "src": "replay", "as_of": "2026-08-05T14:25:30+00:00", "price": "61340.00", "seq": 1012, "volume": "0.150"}
+{"instrument_id": 1, "src": "replay", "as_of": "2026-08-05T14:25:33+00:00", "price": "190.12", "volume": "75"}
+{"instrument_id": 1, "src": "replay", "as_of": "2026-08-05T14:25:52+00:00", "price": "190.60", "volume": "200"}
+{"instrument_id": 2, "src": "replay", "as_of": "2026-08-05T14:25:59+00:00", "price": "61400.00", "seq": 1013, "volume": "0.330"}

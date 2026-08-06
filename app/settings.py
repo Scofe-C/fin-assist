@@ -19,6 +19,7 @@ See the Environment section of CLAUDE.md and .env.example.
 from __future__ import annotations
 
 from functools import lru_cache
+from typing import Literal
 
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -69,6 +70,23 @@ class Settings(BaseSettings):
     # How many heartbeat periods the probe tolerates. Three leaves room for a
     # GC pause without flapping.
     heartbeat_stale_factor: int = Field(default=3, ge=2, le=10)
+
+    # -- streamer --
+    # Default 'none': the streamer runs with no feed at all rather than
+    # failing to start, which is what lets every other service be brought up
+    # and exercised before a provider exists. Unit 4 adds 'finnhub'/'binance'.
+    stream_source: Literal["none", "replay"] = "none"
+    stream_replay_path: str = ""
+    # 'once' keeps the recorded timestamps and stops at the end of the file;
+    # 'live' shifts the recording onto now, paces it, and loops. See
+    # services.stream_sources.ReplayTickSource.
+    stream_replay_mode: Literal["once", "live"] = "once"
+    # How long a source that promises continuity may stay silent before the
+    # probe calls it unhealthy. Block 01's example figure.
+    stream_tick_max_age_seconds: int = Field(default=90, ge=10, le=3600)
+    # Bars are written when their minute is over, so this only decides how
+    # soon after the boundary that happens.
+    stream_flush_interval_seconds: int = Field(default=5, ge=1, le=60)
 
     def require_secret(self, field: str) -> str:
         value = getattr(self, field)

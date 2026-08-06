@@ -21,11 +21,21 @@ What is worth alerting on, and why each one exists:
                                         being delivered
   fin_heartbeat_age_seconds             per role, from the same Redis key the
                                         exec probe reads
+  fin_stream_last_tick_age_seconds      a connected but silent feed; the
+                                        heartbeat cannot see this
+  fin_stream_ticks_total                by outcome. Sustained growth in
+                                        rejected means a source is delivering
+                                        out of order; unknown_instrument
+                                        growing means a feed is subscribed to
+                                        something the ledger does not have
 """
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
+
 from app.health.heartbeat import ROLES, age
+from app.health.stream_status import read as read_stream_status
 from app.store import jobs as job_store
 from app.store.db import connection
 from app.store.partitions import PARTITIONED_TABLES, default_partition_name
@@ -89,6 +99,40 @@ async def _heartbeat_ages() -> list[tuple[dict[str, str], int]]:
     return out
 
 
+Series = list[tuple[dict[str, str], int]]
+
+
+async def _stream_series() -> tuple[Series, Series]:
+    """(last tick age, tick counts). Both empty when no streamer has reported."""
+    from app.store.redis import get_client
+
+    try:
+        status = await read_stream_status(get_client())
+    except Exception:  # noqa: BLE001  metrics must never fail the scrape
+        return [], []
+    if status is None:
+        return [], []
+
+    ages: list[tuple[dict[str, str], int]] = []
+    if status.last_tick_at is not None:
+        # No tick yet is not "zero seconds since the last tick". Omitted, so
+        # an alert on this series cannot fire on a streamer that has never
+        # received anything -- that case belongs to the probe, which knows
+        # whether the source promised ticks at all.
+        ages.append(
+            ({"src": status.source}, int((datetime.now(UTC) - status.last_tick_at).total_seconds()))
+        )
+
+    counts = [
+        ({"src": status.source, "outcome": "accepted"}, status.accepted),
+        ({"src": status.source, "outcome": "rejected"}, status.rejected),
+        ({"src": status.source, "outcome": "late"}, status.late),
+        ({"src": status.source, "outcome": "unknown_instrument"}, status.unknown_instrument),
+        ({"src": status.source, "outcome": "future_dated"}, status.future_dated),
+    ]
+    return ages, counts
+
+
 async def render() -> str:
     lines: list[str] = []
 
@@ -125,6 +169,18 @@ async def render() -> str:
         "fin_heartbeat_age_seconds",
         "Seconds since each long-running process last wrote its heartbeat.",
         await _heartbeat_ages(),
+    )
+
+    tick_ages, tick_counts = await _stream_series()
+    lines += _render(
+        "fin_stream_last_tick_age_seconds",
+        "Seconds since the streamer last received a tick from its source.",
+        tick_ages,
+    )
+    lines += _render(
+        "fin_stream_ticks_total",
+        "Ticks seen by the streamer since it started, by outcome.",
+        tick_counts,
     )
 
     return "\n".join(lines) + "\n"

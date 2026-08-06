@@ -1,29 +1,39 @@
-"""Postgres fixtures for the contract suite.
+"""Postgres and Redis fixtures for the contract suite.
 
-Needs a real Postgres; having compose up is enough. When it cannot connect the
-whole directory skips rather than fails: tests/unit must pass on a machine with
-no services running at all, which is exactly what the Windows CI matrix is.
+Needs the real services; having compose up is enough. When one cannot be
+reached the tests that need it skip rather than fail: tests/unit must pass on a
+machine with no services running at all, which is exactly what the Windows CI
+matrix is.
 
-Connection string precedence: TEST_DATABASE_URL, then a localhost default.
-DATABASE_URL is not used directly because inside compose it points at the
-service name `postgres`, which does not resolve from the host.
+Connection string precedence: TEST_DATABASE_URL / TEST_REDIS_URL, then a
+localhost default. DATABASE_URL and REDIS_URL are not used directly because
+inside compose they point at the service names `postgres` and `redis`, which do
+not resolve from the host.
 """
 
 from __future__ import annotations
 
 import os
 from collections.abc import AsyncIterator
+from urllib.parse import urlparse, urlunparse
 
 import psycopg
 import pytest
 import pytest_asyncio
+import redis.exceptions
 from psycopg.rows import dict_row
+from redis.asyncio import Redis
 
 DEFAULT_URL = "postgresql://fin:fin@localhost:5432/fin"
+DEFAULT_REDIS_URL = "redis://localhost:6379/0"
 
 
 def target_url() -> str:
     return os.environ.get("TEST_DATABASE_URL") or DEFAULT_URL
+
+
+def target_redis_url() -> str:
+    return os.environ.get("TEST_REDIS_URL") or DEFAULT_REDIS_URL
 
 
 @pytest_asyncio.fixture(scope="session")
@@ -69,3 +79,41 @@ async def conn(db_available: bool) -> AsyncIterator[psycopg.AsyncConnection]:
     finally:
         await connection.rollback()
         await connection.close()
+
+
+@pytest_asyncio.fixture
+async def redis_client() -> AsyncIterator[Redis]:
+    """A Redis client on a scratch database, flushed before and after.
+
+    Database 15 rather than 0: these tests write lp:* keys, and running them
+    against a developer's live compose stack would otherwise wipe the last
+    prices the streamer just wrote. Same narrow skip rule as Postgres -- only
+    a connection failure skips.
+
+    The script cache is reset alongside, because store.lastprice memoises the
+    registered script per process and a client swapped underneath it would
+    keep using the old one's handle.
+    """
+    from app.store.lastprice import reset_script_cache
+
+    # The database index goes in the URL rather than through a later SELECT:
+    # SELECT applies to one connection, and a pooled client would hand the
+    # next command a connection still pointed at database 0.
+    parsed = urlparse(target_redis_url())
+    scratch = urlunparse(parsed._replace(path="/15"))
+
+    client = Redis.from_url(scratch, decode_responses=True, socket_connect_timeout=3)
+    try:
+        await client.ping()
+    except (redis.exceptions.ConnectionError, redis.exceptions.TimeoutError) as exc:
+        await client.aclose()
+        pytest.skip(f"contract tests need Redis at {target_redis_url()}: {exc}")
+
+    await client.flushdb()
+    reset_script_cache()
+    try:
+        yield client
+    finally:
+        await client.flushdb()
+        reset_script_cache()
+        await client.aclose()

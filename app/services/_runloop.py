@@ -57,16 +57,25 @@ def install_signal_handlers(stopping: asyncio.Event) -> None:
             signal.signal(sig, lambda *_: stopping.set())
 
 
-async def sleep_or_stop(stopping: asyncio.Event, seconds: int) -> None:
+async def sleep_millis_or_stop(stopping: asyncio.Event, millis: int) -> None:
     """Sleep, but wake immediately on a stop signal.
 
-    Without this, SIGTERM would have to wait out a full period, and the
-    container's ten-second grace window would expire into a SIGKILL.
+    Every wait in a long-running process has to go through here. A plain
+    asyncio.sleep anywhere in the shutdown path silently sets a floor on how
+    long shutdown takes, and once that floor crosses the container's grace
+    period the process stops being terminated and starts being killed --
+    losing whatever its exit path was supposed to do. That is not a
+    hypothetical: the replay source paced itself with a bare sleep, and the
+    streamer's final flush of the in-progress minute never ran.
     """
     try:
-        await asyncio.wait_for(stopping.wait(), timeout=seconds)
+        await asyncio.wait_for(stopping.wait(), timeout=millis / 1000)
     except TimeoutError:
         pass
+
+
+async def sleep_or_stop(stopping: asyncio.Event, seconds: int) -> None:
+    await sleep_millis_or_stop(stopping, seconds * 1000)
 
 
 async def resilient_loop(
@@ -128,19 +137,26 @@ async def run(
     role: str,
     tick: Body | None = None,
     loops: tuple[LoopFactory, ...] = (),
+    stopping: asyncio.Event | None = None,
 ) -> None:
     """Run the process: heartbeat plus any extra loops, until SIGTERM.
 
     `tick` runs alongside the heartbeat on the heartbeat's cadence; `loops` are
     independent coroutines that receive the stopping event and own their own
     pacing.
+
+    `stopping` can be supplied by the caller when something built *before* this
+    function is reached also has to wake on shutdown -- the streamer's tick
+    source paces itself and has to be interruptible, and it is constructed
+    first.
     """
     configure()
     settings = get_settings()
     interval = settings.heartbeat_interval_seconds
     ttl = interval * settings.heartbeat_stale_factor
 
-    stopping = asyncio.Event()
+    if stopping is None:
+        stopping = asyncio.Event()
     install_signal_handlers(stopping)
 
     heartbeat = _heartbeat_body(role, ttl)

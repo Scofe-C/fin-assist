@@ -107,3 +107,44 @@ async def test_stop_signal_interrupts_the_sleep(fast_settings: None) -> None:
     await _runloop.sleep_or_stop(stopping, seconds=30)
 
     assert loop.time() - started < 5, "the stop signal did not interrupt the sleep"
+
+
+@pytest.mark.asyncio
+async def test_a_millisecond_wait_wakes_on_the_stop_event() -> None:
+    """Every wait in a long-running process has to go through here.
+
+    A bare asyncio.sleep in the shutdown path sets a silent floor on how long
+    shutdown takes. Once that floor crosses the container's grace period,
+    SIGTERM stops being a termination and becomes a kill -- and the exit path
+    it was supposed to run simply does not happen. That is how the streamer's
+    final flush of the in-progress minute went missing, and nothing about the
+    symptom pointed at a sleep inside a replay file reader.
+    """
+    stopping = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+    loop.call_later(0.05, stopping.set)
+
+    await _runloop.sleep_millis_or_stop(stopping, 5000)
+
+    assert loop.time() - started < 1.0
+
+
+@pytest.mark.asyncio
+async def test_a_millisecond_wait_sleeps_out_its_full_time_otherwise() -> None:
+    """Windows parity: the margin here is wide on purpose.
+
+    The monotonic clock's granularity on Windows is about 15.6 ms, so a timer
+    can both fire and be measured up to one tick early. The first version
+    slept 60 ms and asserted 50, which passed on its own and failed in the
+    full run -- a flake, and a flake is worse than a missing test because it
+    trains people to re-run.
+    """
+    stopping = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+
+    await _runloop.sleep_millis_or_stop(stopping, 150)
+
+    assert loop.time() - started >= 0.08
+    assert not stopping.is_set()

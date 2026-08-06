@@ -56,6 +56,9 @@ WORKDIR /app
 COPY --chown=app:app app/         ./app/
 COPY --chown=app:app migrations/  ./migrations/
 COPY --chown=app:app schemas/     ./schemas/
+# Recorded tick files. Small, and the streamer's replay source reads them from
+# inside the container.
+COPY --chown=app:app fixtures/    ./fixtures/
 COPY --chown=app:app alembic.ini  ./
 
 USER app
