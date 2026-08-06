@@ -32,9 +32,17 @@ async def open_client() -> Redis:
 
 
 async def close_client() -> None:
+    """关闭并丢弃客户端。
+
+    连接已经坏掉时 aclose() 自己也可能抛——但这里是**清理路径**，
+    清理失败不该盖住真正的故障原因，也不该阻止重连。所以吞掉并继续。
+    """
     global _client
     if _client is not None:
-        await _client.aclose()
+        try:
+            await _client.aclose()
+        except Exception:  # noqa: BLE001
+            pass
         _client = None
 
 

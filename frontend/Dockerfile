@@ -1,10 +1,13 @@
 # fin-frontend —— next build 的 standalone 产物。
 # 预算：< 200MB（docs/blocks/01-infra-scheduling.md §8）。
 
-# TODO(digest): CLAUDE.md 要求 base image 用 digest pin 而非 tag。
-#   解析方式：docker buildx imagetools inspect node:22-slim
-#   Docker Desktop 起来后回填，不凭记忆写 digest。
-ARG NODE_IMAGE=node:22-slim
+# digest pin，理由同后端 Dockerfile。
+# [Verified: docker buildx imagetools inspect, 2026-08-05]
+#
+# 用 alpine 而非 slim：slim 版实测出来的 runtime 镜像 379MB，超 200MB 预算近一倍，
+# 而其中大头就是 base layer 本身。Next 的 standalone 产物是纯 JS，
+# 不依赖 glibc-only 的原生模块（我们没用 sharp），alpine 的 musl 够用。
+ARG NODE_IMAGE=node:22-alpine@sha256:c610fcdfb1d5b4740dd70c284ed3cb16bb857e0f7166196e36a5501df7a3aa32
 
 # ── deps ────────────────────────────────────────────────────────────────
 FROM ${NODE_IMAGE} AS deps

@@ -17,6 +17,11 @@ import pytest
 from app.store.partitions import default_partition_name, partition_name
 
 
+def _traceparent(fill: str) -> str:
+    """一个格式合法的 W3C traceparent。job/outbox 的 traceparent 列是 NOT NULL。"""
+    return f"00-{fill * 32}-{fill * 16}-01"
+
+
 async def _an_instrument(conn: psycopg.AsyncConnection, symbol: str) -> int:
     cur = await conn.execute(
         """
@@ -103,12 +108,12 @@ async def test_same_idempotency_key_enqueues_exactly_one_job(
     key = "evaluate_alerts:2026-08-05T14:23Z"
     insert = """
         INSERT INTO job (kind, payload, traceparent, idempotency_key)
-        VALUES ('evaluate_alerts', '{}'::jsonb, '00-%s-%s-01', %%s)
+        VALUES ('evaluate_alerts', '{}'::jsonb, %s, %s)
         ON CONFLICT (idempotency_key) DO NOTHING
-    """ % ("a" * 32, "b" * 16)
+    """
 
-    await conn.execute(insert, (key,))
-    await conn.execute(insert, (key,))
+    await conn.execute(insert, (_traceparent("a"), key))
+    await conn.execute(insert, (_traceparent("a"), key))
 
     cur = await conn.execute("SELECT count(*) AS n FROM job WHERE idempotency_key = %s", (key,))
     row = await cur.fetchone()
@@ -123,10 +128,10 @@ async def test_null_idempotency_keys_do_not_collide(conn: psycopg.AsyncConnectio
     """
     insert = """
         INSERT INTO job (kind, payload, traceparent)
-        VALUES ('enrich_alert_narrative', '{}'::jsonb, '00-%s-%s-01')
-    """ % ("c" * 32, "d" * 16)
-    await conn.execute(insert)
-    await conn.execute(insert)
+        VALUES ('enrich_alert_narrative', '{}'::jsonb, %s)
+    """
+    await conn.execute(insert, (_traceparent("c"),))
+    await conn.execute(insert, (_traceparent("c"),))
 
     cur = await conn.execute(
         "SELECT count(*) AS n FROM job WHERE kind = 'enrich_alert_narrative'"
@@ -143,12 +148,12 @@ async def test_same_dedup_key_writes_exactly_one_outbox_row(
     dedup = "e" * 64
     insert = """
         INSERT INTO outbox (dedup_key, channel, payload, traceparent)
-        VALUES (%%s, 'email', '{"rendered": "..."}'::jsonb, '00-%s-%s-01')
+        VALUES (%s, 'email', '{"rendered": "..."}'::jsonb, %s)
         ON CONFLICT (dedup_key) DO NOTHING
-    """ % ("f" * 32, "0" * 16)
+    """
 
-    await conn.execute(insert, (dedup,))
-    await conn.execute(insert, (dedup,))
+    await conn.execute(insert, (dedup, _traceparent("f")))
+    await conn.execute(insert, (dedup, _traceparent("f")))
 
     cur = await conn.execute("SELECT count(*) AS n FROM outbox WHERE dedup_key = %s", (dedup,))
     row = await cur.fetchone()

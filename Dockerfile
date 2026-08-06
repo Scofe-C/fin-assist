@@ -9,11 +9,12 @@
 # ⚠️ exchange-calendars（market_clock，Unit 2）会拖进 pandas + numpy，
 #    届时这个预算要重新过账。文档把这笔账记在 v2/AkShare 上，实际上 v1 就会发生。
 
-# TODO(digest): CLAUDE.md 要求 base image 用 digest pin 而非 tag。
-#   解析方式：docker buildx imagetools inspect python:3.12.13-slim-bookworm
-#   Docker Desktop 起来后回填，不凭记忆写 digest。
-ARG PYTHON_IMAGE=python:3.12.13-slim-bookworm
-ARG UV_IMAGE=ghcr.io/astral-sh/uv:0.11.14
+# Base image 用 digest pin 而非 tag（CLAUDE.md）：tag 会被上游重新指向，
+# digest 不会。tag 保留在前面只是给人看的，解析真正认的是 @sha256。
+# 更新方式：docker buildx imagetools inspect <tag> | awk '/^Digest:/{print $2}'
+# [Verified: docker buildx imagetools inspect, 2026-08-05]
+ARG PYTHON_IMAGE=python:3.12.13-slim-bookworm@sha256:4766d8b510c428e595d74b9cc5bbb2fae8e26316fffb4adc89908d79aacd58a2
+ARG UV_IMAGE=ghcr.io/astral-sh/uv:0.11.14@sha256:1025398289b62de8269e70c45b91ffa37c373f38118d7da036fb8bb8efc85d97
 
 # ── builder ─────────────────────────────────────────────────────────────
 FROM ${UV_IMAGE} AS uv

@@ -83,7 +83,7 @@ def upgrade() -> None:
           trade_date      date NOT NULL,
           quantity        qty  NOT NULL,
           price           px,
-          fee             money NOT NULL DEFAULT 0,
+          fee             amt  NOT NULL DEFAULT 0,
           currency        currency_code NOT NULL,
           split_ratio     ratio,
           source          text NOT NULL DEFAULT 'manual'
@@ -96,7 +96,8 @@ def upgrade() -> None:
           CONSTRAINT sign_in    CHECK (kind NOT IN ('buy','transfer_in')  OR quantity > 0),
           CONSTRAINT sign_out   CHECK (kind NOT IN ('sell','transfer_out') OR quantity < 0),
           CONSTRAINT need_px    CHECK (kind NOT IN ('buy','sell')          OR price IS NOT NULL),
-          CONSTRAINT need_ratio CHECK (kind <> 'split'                     OR split_ratio IS NOT NULL),
+          CONSTRAINT need_ratio CHECK (kind <> 'split'
+                                       OR split_ratio IS NOT NULL),
           UNIQUE (user_id, source, external_id)
         )
     """)

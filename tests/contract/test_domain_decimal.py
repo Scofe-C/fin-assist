@@ -23,7 +23,7 @@ import pytest
 # (DOMAIN 名, 写入值, 期望读回值)
 # 每个值都挑在该 DOMAIN 的精度边界上，顺便验证精度没被截断。
 DOMAIN_CASES = [
-    ("money", Decimal("12345.6789"), Decimal("12345.6789")),            # numeric(20,4)
+    ("amt", Decimal("12345.6789"), Decimal("12345.6789")),               # numeric(20,4) 法币金额
     ("qty", Decimal("0.000000000000000001"), Decimal("1E-18")),          # numeric(38,18)
     ("px", Decimal("0.000000000000000123"), Decimal("1.23E-16")),        # 山寨币极小单价
     ("ratio", Decimal("0.05000000"), Decimal("0.05000000")),             # numeric(12,8)
@@ -90,6 +90,51 @@ async def test_real_table_column_also_returns_decimal(conn: psycopg.AsyncConnect
     assert row["quantity"] == Decimal("1.5")
     assert row["price"] == Decimal("123.4567")
     assert row["fee"] == Decimal("0.99")
+
+
+async def test_no_domain_is_shadowed_by_pg_catalog(conn: psycopg.AsyncConnection) -> None:
+    """没有任何 public DOMAIN 与 pg_catalog 的类型重名。
+
+    这道防线是被真事故逼出来的：文档原本把法币金额的 DOMAIN 叫 `money`，
+    而 PostgreSQL 内建就有 `pg_catalog.money`。`CREATE DOMAIN money` 成功，
+    但 pg_catalog 隐式排在 search_path 最前，于是 `fee money` 悄悄拿到了
+    内建类型——精度由 lc_monetary 决定、读回来是 '$0.99' 这样的 str。
+    **全程零警告**，只有把值读回来比对类型才看得见。
+
+    所以不能只测"现有 DOMAIN 好使"，要测"没有下一个 money"。
+    """
+    cur = await conn.execute("""
+        SELECT d.typname
+        FROM pg_type d JOIN pg_namespace dn ON dn.oid = d.typnamespace
+        WHERE dn.nspname = 'public' AND d.typtype = 'd'
+          AND EXISTS (
+            SELECT 1 FROM pg_type b JOIN pg_namespace bn ON bn.oid = b.typnamespace
+            WHERE bn.nspname = 'pg_catalog' AND b.typname = d.typname
+          )
+    """)
+    shadowed = [row["typname"] for row in await cur.fetchall()]
+    assert shadowed == [], (
+        f"这些 DOMAIN 被 pg_catalog 同名类型遮蔽，列会静默拿到内建类型：{shadowed}。"
+        " 改名，别用 schema 限定——漏写一处就是一个静默的精度 bug。"
+    )
+
+
+async def test_every_domain_column_resolves_to_public(conn: psycopg.AsyncConnection) -> None:
+    """反向确认：所有本该是 DOMAIN 的列，实际类型都在 public 而非 pg_catalog。"""
+    cur = await conn.execute("""
+        SELECT c.relname AS table_name, a.attname, n.nspname AS type_schema, t.typname
+        FROM pg_attribute a
+        JOIN pg_class c ON c.oid = a.attrelid
+        JOIN pg_type t ON t.oid = a.atttypid
+        JOIN pg_namespace n ON n.oid = t.typnamespace
+        JOIN pg_namespace cn ON cn.oid = c.relnamespace
+        WHERE cn.nspname = 'public' AND c.relkind IN ('r','p') AND a.attnum > 0
+          AND t.typname IN ('amt','qty','px','ratio','currency_code','money')
+    """)
+    rows = await cur.fetchall()
+    assert rows, "一个 DOMAIN 列都没找到？migration 没跑全"
+    offenders = [r for r in rows if r["type_schema"] != "public"]
+    assert offenders == [], f"这些列拿到了 pg_catalog 类型而非 DOMAIN：{offenders}"
 
 
 async def test_seed_user_exists(conn: psycopg.AsyncConnection) -> None:

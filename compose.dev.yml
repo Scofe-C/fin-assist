@@ -19,8 +19,8 @@ services:
   # ── 基础设施 ──────────────────────────────────────────────────────────
   postgres:
     # PG 17：alert_state 的 UNIQUE NULLS NOT DISTINCT 需要 15+（02-database.md:276）
-    # TODO(digest): 用 digest pin 替换 tag
-    image: postgres:17-alpine
+    # [Verified: docker buildx imagetools inspect, 2026-08-05]
+    image: postgres:17-alpine@sha256:742f40ea20b9ff2ff31db5458d127452988a2164df9e17441e191f3b72252193
     environment:
       POSTGRES_USER: fin
       POSTGRES_PASSWORD: fin
@@ -38,7 +38,7 @@ services:
 
   redis:
     # --save "" ：无持久化。冷启动 = INSUFFICIENT_DATA，不是 0（01 §4 第 3 条）
-    image: redis:7-alpine
+    image: redis:7-alpine@sha256:e7723ff73d963f5cc6d9c4643ea3d989527a402a319239054e9472a7fb9219a2
     command: ["redis-server", "--save", "", "--appendonly", "no"]
     ports: ["6379:6379"]
     healthcheck:
@@ -51,7 +51,7 @@ services:
     # 开发用 MailHog 收邮件，不发真实邮件。UI: http://localhost:8025
     # 备注：MailHog 上游已归档；如需维护中的替代品，axllent/mailpit 是 drop-in
     # （同样 1025/8025）。dev-only 工具，暂不换。
-    image: mailhog/mailhog:latest
+    image: mailhog/mailhog:v1.0.1@sha256:8d76a3d4ffa32a3661311944007a415332c4bb855657f4f6c57996405c009bea
     ports:
       - "1025:1025"   # SMTP
       - "8025:8025"   # Web UI
@@ -65,6 +65,13 @@ services:
     <<: *backend-env
     command: ["alembic", "upgrade", "head"]
     restart: "no"
+    volumes:
+      # 和 web-api 挂同样的源码。不挂的话改了 migration 必须重 build 镜像，
+      # 而 `up -d` 默认用缓存镜像——症状是 migration 明明改了却没生效，
+      # 且完全不报错。这个坑实际发生过一次。
+      - ./migrations:/app/migrations:ro
+      - ./alembic.ini:/app/alembic.ini:ro
+      - ./app:/app/app:ro
     depends_on:
       postgres: { condition: service_healthy }
 
@@ -73,6 +80,7 @@ services:
     build: { context: ., dockerfile: Dockerfile }
     image: fin-backend:dev
     <<: *backend-env
+    restart: unless-stopped
     # --reload：开发热重载，配合下面的源码挂载
     command:
       ["uvicorn", "app.api.main:app", "--host", "0.0.0.0", "--port", "8000", "--reload"]
@@ -103,6 +111,7 @@ services:
     build: { context: ., dockerfile: Dockerfile }
     image: fin-backend:dev
     <<: *backend-env
+    restart: unless-stopped
     command: ["python", "-m", "app.services.streamer"]
     volumes:
       - ./app:/app/app:ro
@@ -121,6 +130,7 @@ services:
     build: { context: ., dockerfile: Dockerfile }
     image: fin-backend:dev
     <<: *backend-env
+    restart: unless-stopped
     command: ["python", "-m", "app.services.worker"]
     volumes:
       - ./app:/app/app:ro
@@ -138,6 +148,7 @@ services:
   web-ui:
     build: { context: ./frontend, dockerfile: Dockerfile }
     image: fin-frontend:dev
+    restart: unless-stopped
     environment:
       # 服务端 fetch 用的内部地址。INTERNAL_API_TOKEN 永不进浏览器，
       # 所以这里绝不能加 NEXT_PUBLIC_ 前缀。

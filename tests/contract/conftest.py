@@ -27,10 +27,18 @@ def target_url() -> str:
 
 @pytest_asyncio.fixture(scope="session")
 async def db_available() -> bool:
+    """只有「服务器连不上」才 skip，其余异常必须炸出来。
+
+    第一版这里是 `except Exception: pytest.skip(...)`，结果把
+    `InterfaceError: Psycopg cannot use the 'ProactorEventLoop'`（一个真 bug）
+    伪装成了「没起 Postgres」，14 个测试全绿地跳过。
+    「服务不在」与「代码坏了」不能共用一个表示 —— 这是 CLAUDE.md 那条
+    Convention 在测试代码里的同一个形状。
+    """
     try:
         conn = await psycopg.AsyncConnection.connect(target_url(), connect_timeout=3)
-    except Exception as exc:  # noqa: BLE001
-        pytest.skip(f"契约测试需要 Postgres（{target_url()}）：{type(exc).__name__}: {exc}")
+    except psycopg.OperationalError as exc:
+        pytest.skip(f"契约测试需要 Postgres（{target_url()}）：{exc}")
     await conn.close()
     return True
 
