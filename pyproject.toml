@@ -31,6 +31,7 @@ dev = [
     "import-linter==2.13",
     "ruff==0.16.1",
     "httpx==0.28.1",
+    "pyyaml==6.0.3",
 ]
 
 [tool.uv]
@@ -50,3 +51,29 @@ line-length = 100
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B"]
+
+# import-linter 的契约放在这里而不是独立的 .importlinter：
+# import-linter 用系统默认编码读 .ini 风格配置，在中文 Windows 上是 GBK，
+# 含中文注释的配置会直接 UnicodeDecodeError。TOML 强制 UTF-8，没有这个问题。
+[tool.importlinter]
+root_package = "app"
+# 禁止列表里有 psycopg / redis 这类外部包，必须让 grimp 把它们也纳入图
+include_external_packages = true
+
+# CLAUDE.md Conventions：
+#   零 I/O 的 domain 层：domain/* 不得 import store / providers / asyncpg（用 import-linter 强制）
+# 驱动已定为 psycopg3（本会话决定），所以禁的是 psycopg 而非 asyncpg。
+[[tool.importlinter.contracts]]
+name = "domain 层零 I/O"
+type = "forbidden"
+source_modules = ["app.domain"]
+forbidden_modules = ["app.store", "app.providers", "psycopg", "psycopg_pool", "redis"]
+
+# 这条是对文档规则的**加严**，文档只写了 store/providers/驱动。
+# 依据是 03-compute-api.md 的分层图：domain 是最内层，不该知道外层存在。
+# 若 review 认为超出范围，删掉这一段即可，不影响上面那条。
+[[tool.importlinter.contracts]]
+name = "domain 是最内层，不依赖外层"
+type = "forbidden"
+source_modules = ["app.domain"]
+forbidden_modules = ["app.api", "app.services", "app.health"]
