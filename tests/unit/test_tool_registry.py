@@ -79,17 +79,23 @@ async def test_a_tool_error_becomes_a_result_not_an_exception():
     assert outcome.payload["error"] == "the feed is down"
 
 
-async def test_a_bad_argument_type_names_the_exception():
-    """"missing key 'symbols'" is actionable; "invalid arguments" is not."""
-    outcome = await Registry([spec("x", raises=KeyError("symbols"))]).invoke("x", {})
-    assert "KeyError" in outcome.payload["error"]
+@pytest.mark.parametrize(
+    "raised", [KeyError("price"), TypeError("bad"), ValueError("bad"), ZeroDivisionError()]
+)
+async def test_only_a_tool_error_is_turned_into_a_result(raised: Exception):
+    """`ToolError` is the one thing a handler may say to the model; everything
+    else is a fault and reaches `run_turn`, which knows how to report it.
 
-
-async def test_an_unexpected_exception_is_not_swallowed():
-    """Only the argument-shaped errors are turned into results. A bug in a service
-    should reach the job runner, which knows how to classify and retry it."""
-    with pytest.raises(ZeroDivisionError):
-        await Registry([spec("x", raises=ZeroDivisionError())]).invoke("x", {})
+    KeyError, TypeError and ValueError used to be caught here and reported as
+    "invalid arguments". A handler validates arguments *and* calls a service, so
+    those types arrive from either side and the branch could not tell them apart
+    -- it guessed the model's fault. A missing `decode_responses` in a client made
+    `lastprice.get` raise `KeyError: 'price'` and the model was told its
+    arguments were wrong; it tried different ones, failed identically, and the
+    turn ended blaming a tool that was fine.
+    """
+    with pytest.raises(type(raised)):
+        await Registry([spec("x", raises=raised)]).invoke("x", {})
 
 
 # -- the cap ---------------------------------------------------------------

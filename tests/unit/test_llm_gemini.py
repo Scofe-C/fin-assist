@@ -382,10 +382,10 @@ async def test_a_rate_limit_is_never_slept_on():
 
 
 async def test_the_key_is_in_no_error_message():
-    client = GeminiClient(
-        "sekrit-key-value", models=["a"],
-        client=stub(httpx.Response(500, json={"error": {"message": "boom"}})),
-    )
+    # Two responses because a 5xx is retried once, and the retry must not leak
+    # the key either.
+    boom = httpx.Response(500, json={"error": {"message": "boom"}})
+    client = GeminiClient("sekrit-key-value", models=["a"], client=stub(boom, boom))
 
     with pytest.raises(ModelError) as caught:
         await client.complete(system=[], messages=[], tools=[])
@@ -518,3 +518,48 @@ async def test_the_interaction_is_never_stored_on_the_providers_side():
 
     assert built["store"] is False
     assert "previous_interaction_id" not in built
+
+
+# -- the one retry a server error gets ---------------------------------------
+
+
+async def test_a_server_error_is_retried_once():
+    """Measured, not assumed: two of the first six real turns died on HTTP 500
+    "Internal error encountered", both on requests that worked when repeated.
+    A third of turns lost to a fault that clears by itself is worth one retry."""
+    boom = httpx.Response(500, json={"error": {"message": "Internal error encountered"}})
+    client = GeminiClient("k", models=["a"], client=stub(boom, ok(text="second time")))
+
+    completion = await client.complete(system=[], messages=[], tools=[])
+
+    assert completion.text == "second time"
+
+
+async def test_a_server_error_is_retried_once_and_not_twice():
+    boom = httpx.Response(500, json={"error": {"message": "Internal error encountered"}})
+    client = GeminiClient("k", models=["a"], client=stub(boom, boom))
+
+    with pytest.raises(ModelError, match="500"):
+        await client.complete(system=[], messages=[], tools=[])
+
+
+async def test_a_bad_request_is_not_retried():
+    """A 4xx that reaches the retry is a request this code built wrong, and
+    sending it again changes nothing but the latency."""
+    bad = httpx.Response(400, json={"error": {"message": "malformed"}})
+    client = GeminiClient("k", models=["a"], client=stub(bad))
+
+    with pytest.raises(ModelError, match="malformed"):
+        await client.complete(system=[], messages=[], tools=[])
+
+
+async def test_a_server_error_does_not_walk_the_model_chain():
+    """The next model lives behind the same endpoint that just failed, so
+    degrading would spend a model on a fault that was never the model's."""
+    boom = httpx.Response(500, json={"error": {"message": "boom"}})
+    client = GeminiClient("k", models=["a", "b"], client=stub(boom, boom))
+
+    with pytest.raises(ModelError):
+        await client.complete(system=[], messages=[], tools=[])
+
+    assert client.model == "a"

@@ -270,3 +270,41 @@ async def test_a_number_attributed_to_a_cleared_result_is_still_checked():
 
     assert not verdict.passed
     assert verdict.failures
+
+
+# -- the contract that replaced a catch clause -------------------------------
+
+
+@pytest.mark.parametrize(
+    ("tool", "args"),
+    [
+        ("get_quote", {}),
+        ("get_quote", {"symbols": 5}),
+        ("get_quote", {"symbols": []}),
+        ("context_retrieve", {}),
+        ("context_retrieve", {"ref": "nonsense"}),
+    ],
+)
+async def test_every_tool_signals_a_bad_argument_with_a_tool_error(
+    tool: str, args: dict[str, Any]
+):
+    """`Registry.invoke` no longer guesses that a KeyError means the model got the
+    arguments wrong -- it could not tell a handler's own KeyError from a service's,
+    and it guessed the model's fault. The guarantee that replaced the guess is
+    this one: a handler validates its arguments and says so with `ToolError`, so a
+    genuinely malformed call still comes back as something the model can act on.
+
+    Asserted per tool rather than once, because the risk moved here: a tool that
+    forgets to validate now reads as a fault, and this is what notices.
+    """
+    from app.agent.tools.impl import quote_tool
+
+    store = MemoryTurnStore()
+    registry = Registry(
+        [quote_tool(None, None), context_retrieve_tool(store)]  # type: ignore[arg-type]
+    )
+
+    outcome = await registry.invoke(tool, args)
+
+    assert outcome.is_error, "a bad argument must come back as a result, not a fault"
+    assert "error" in outcome.payload

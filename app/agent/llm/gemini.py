@@ -48,6 +48,7 @@ would be undercounted by the cached amount, so cost would read low, never high.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Iterator, Mapping, Sequence
 from typing import Any
 
@@ -74,6 +75,9 @@ INTERACTIONS_URL = "https://generativelanguage.googleapis.com/v1beta/interaction
 THINKING_LEVEL = "low"
 MAX_OUTPUT_TOKENS = 4096
 REQUEST_TIMEOUT_SECONDS = 60
+# How long to wait before the one retry a 5xx gets. Short on purpose: this is
+# inside a turn a person is waiting on, and the wall-clock budget is 45s.
+RETRY_DELAY_SECONDS = 1
 
 # Gemini's `parameters` is an OpenAPI subset, not JSON Schema. Keys outside it
 # are dropped rather than sent: an unrecognised key can fail the whole request,
@@ -463,6 +467,32 @@ class GeminiClient:
         )
 
     async def _post(self, body: Mapping[str, Any]) -> dict[str, Any]:
+        """One request, with a single retry for a server-side blip.
+
+        Measured, not assumed: two of the first six real turns died on HTTP 500
+        "Internal error encountered", both on requests that succeeded when
+        repeated. A third of turns lost to a fault that clears by itself is worth
+        one retry.
+
+        One, and a short wait. Chat has a 45-second wall budget and a person
+        waiting on it, so this is the opposite case from a rate limit -- there the
+        wait is measured in the tens of seconds the quota needs and the answer is
+        to degrade instead. A 5xx is not a per-model fault either, so it does not
+        walk the chain: the next model lives behind the same endpoint that just
+        failed.
+        """
+        try:
+            return await self._post_once(body)
+        except ModelError as exc:
+            if not getattr(exc, "retryable", False):
+                raise
+            log.warning("gemini returned a server error, retrying once", extra={
+                "model": self.model, "error": str(exc)
+            })
+        await asyncio.sleep(RETRY_DELAY_SECONDS)
+        return await self._post_once(body)
+
+    async def _post_once(self, body: Mapping[str, Any]) -> dict[str, Any]:
         client = self._client or httpx.AsyncClient(timeout=self._timeout)
         try:
             response = await client.post(
@@ -521,7 +551,11 @@ def _error_for(response: httpx.Response) -> ModelError:
         # turn, because that is what the chain is for -- and reported as its own
         # cause, because unlike a rate limit it will never clear by itself.
         return ModelUnavailable(f"gemini has no such model for this key: {message}")
-    return ModelError(f"gemini HTTP {response.status_code}: {message}")
+    error = ModelError(f"gemini HTTP {response.status_code}: {message}")
+    # Only a server-side fault is worth repeating. A 4xx that reaches here is a
+    # request this code built wrong, and sending it again changes nothing.
+    error.retryable = response.status_code >= 500  # type: ignore[attr-defined]
+    return error
 
 
 def _error_object(response: httpx.Response) -> dict[str, Any]:

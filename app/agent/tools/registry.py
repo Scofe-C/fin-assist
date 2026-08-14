@@ -130,6 +130,36 @@ class Registry:
         `load_skill` gets for a bad skill name, and for the same reason: a model
         that can see the valid options corrects itself in one turn, while a bare
         "unknown tool" invites it to try the same wrong name again.
+
+        ## `ToolError` is the only thing a handler may say to the model
+
+        This used to also catch `KeyError`, `TypeError` and `ValueError` and
+        report them as "invalid arguments", on the reasoning that a malformed
+        argument set is the model's to fix. The reasoning was right and the
+        detection was not: a handler validates arguments *and* calls a service,
+        so those types arrive from either side and the branch could not tell them
+        apart. It guessed, and it guessed "the model's fault".
+
+        The first real turn against a live model showed what that costs. A
+        missing `decode_responses` made `store.lastprice.get` raise
+        `KeyError: 'price'` -- a client bug, nothing to do with the arguments --
+        and the model was told `invalid arguments: KeyError: 'price'`. It did the
+        sensible thing: tried different arguments, failed the same way, and the
+        turn ended as `tool_error` blaming a tool that was fine. Three failures
+        in one: a wrong message to the model, a wrong label to the operator, and
+        two calls spent learning nothing.
+
+        So a handler that wants to tell the model something raises `ToolError`,
+        and everything else is a fault. Faults are not swallowed here; `run_turn`
+        converts them into a result so the turn can still finish, shows the model
+        a redacted "get_quote failed: KeyError", and keeps the real message in
+        `stored` for the column an operator greps. That is what `core`'s own
+        docstring has always said this module does.
+
+        The risk this moves rather than removes is a tool that forgets to
+        validate, whose `args["symbols"]` now reads as a fault. That is a test's
+        job, not a catch clause's: every shipped tool has one asserting it raises
+        `ToolError` for a missing or malformed argument.
         """
         spec = self._specs.get(name)
         if spec is None:
@@ -143,15 +173,6 @@ class Registry:
         except ToolError as exc:
             log.info("tool returned an error to the model", extra={"tool": name, "error": str(exc)})
             return self._error(str(exc))
-        except (KeyError, TypeError, ValueError) as exc:
-            # A malformed argument set. The model produced it, so the model is
-            # told; the type is included because "missing key 'symbols'" is
-            # actionable and "invalid arguments" is not.
-            log.warning(
-                "tool arguments were unusable",
-                extra={"tool": name, "error": f"{type(exc).__name__}: {exc}"},
-            )
-            return self._error(f"invalid arguments: {type(exc).__name__}: {exc}")
 
         return self._cap(result)
 
