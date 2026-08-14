@@ -32,6 +32,7 @@ from app.agent.llm.gemini import (
     from_response,
     sanitize_schema,
     to_request,
+    tool_call_key,
 )
 
 pytestmark = pytest.mark.asyncio
@@ -210,12 +211,47 @@ async def test_thought_blocks_are_resent_ahead_of_the_round_they_came_from():
     ]
     thought = {"type": "thought", "signature": "opaque-blob"}
 
-    steps = to_request(system_blocks(), messages, [], model="m", thoughts=[[thought]])["input"]
+    steps = to_request(
+        system_blocks(), messages, [], model="m", thoughts={"c1": [thought]}
+    )["input"]
 
     assert [s["type"] for s in steps] == [
         "user_input", "thought", "function_call", "function_result",
     ]
     assert steps[1] == thought, "resent exactly as received"
+
+
+async def test_a_key_covers_every_id_of_its_round_not_just_the_first():
+    """Two ids, one round. Keying on the first alone would let a later round that
+    happened to reuse it collect the wrong signatures."""
+    assert tool_call_key(["c1", "c2"]) != tool_call_key(["c1"])
+    assert tool_call_key([]) is None, "a round with no tools files nothing"
+
+
+async def test_an_assistant_message_with_no_matching_key_sends_no_thoughts():
+    """A prior turn's assistant message is in `history` and predates anything this
+    client remembers. It must miss rather than pick up a neighbour's signatures."""
+    messages = [
+        {"role": "user", "content": "and now"},
+        {
+            "role": "assistant",
+            "content": [{"type": "tool_use", "id": "older", "name": "get_quote", "input": {}}],
+        },
+        {
+            "role": "user",
+            "content": [{"type": "tool_result", "tool_use_id": "older", "content": "{}"}],
+        },
+    ]
+
+    steps = to_request(
+        system_blocks(),
+        messages,
+        [],
+        model="m",
+        thoughts={"c1": [{"type": "thought", "signature": "not-yours"}]},
+    )["input"]
+
+    assert [s["type"] for s in steps] == ["user_input", "function_call", "function_result"]
 
 
 # -- the schema subset -------------------------------------------------------
@@ -356,6 +392,103 @@ async def test_the_degrade_is_sticky_for_the_rest_of_the_turn():
 
     assert second.model == "b"
     assert client.model == "b"
+
+
+# -- thought signatures across a turn, through the real client ----------------
+
+
+def spy(*responses: httpx.Response) -> tuple[httpx.AsyncClient, list[dict[str, Any]]]:
+    """A stub that keeps every request body, so a test can read what was sent."""
+    queue = list(responses)
+    sent: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.content))
+        return queue.pop(0)
+
+    return httpx.AsyncClient(transport=httpx.MockTransport(handler)), sent
+
+
+def thinking(signature: str, *, call_id: str | None = None) -> httpx.Response:
+    """A response with a thought step, optionally asking for a tool."""
+    steps: list[dict[str, Any]] = [{"type": "thought", "signature": signature}]
+    if call_id is None:
+        steps.append({"type": "model_output", "content": [{"type": "text", "text": "answer"}]})
+        status = "completed"
+    else:
+        steps.append(
+            {"type": "function_call", "id": call_id, "name": "get_quote", "arguments": {}}
+        )
+        status = "requires_action"
+    return httpx.Response(
+        200,
+        json={
+            "status": status,
+            "model": "gemini-3.7-flash",
+            "steps": steps,
+            "usage": {"total_input_tokens": 1, "total_output_tokens": 2},
+        },
+    )
+
+
+def answered(call_id: str) -> list[dict[str, Any]]:
+    """The two messages `core._append_round` adds for one tool round."""
+    return [
+        {
+            "role": "assistant",
+            "content": [{"type": "tool_use", "id": call_id, "name": "get_quote", "input": {}}],
+        },
+        {
+            "role": "user",
+            "content": [{"type": "tool_result", "tool_use_id": call_id, "content": "{}"}],
+        },
+    ]
+
+
+async def test_a_withheld_answer_does_not_shift_the_next_rounds_signatures():
+    """The regression this keying exists for. A verification failure produces a
+    completion -- and therefore a thought -- whose assistant message `core` never
+    appends, because `_append_repair` feeds the failure back as a plain user
+    message instead. An ordinal walked over assistant messages is off by one from
+    that point on, so round three would carry the withheld answer's signature and
+    round two's own would never be sent at all."""
+    transport, sent = spy(
+        thinking("withheld"),                    # round 1: prose, then verify fails
+        thinking("real", call_id="c1"),          # round 2: asks for a tool
+        thinking("later", call_id="c2"),         # round 3
+    )
+    client = GeminiClient("k", models=["a"], client=transport)
+    question = [{"role": "user", "content": "how is BTC"}]
+
+    await client.complete(system=[], messages=question, tools=[])
+    # What `_append_repair` leaves behind: the failed answer is not in history.
+    repaired = [*question, {"role": "user", "content": "Verification failed"}]
+    await client.complete(system=[], messages=repaired, tools=[])
+    await client.complete(
+        system=[], messages=[*repaired, *answered("c1")], tools=[]
+    )
+
+    signatures = [s["signature"] for s in sent[2]["input"] if s.get("type") == "thought"]
+    assert signatures == ["real"], "the signature must belong to the message it precedes"
+
+
+async def test_switching_models_drops_the_previous_models_signatures():
+    """A signature is opaque and belongs to the model that produced it. Carrying
+    3.7's blobs into a 3.5 request is at best ignored and at worst a rejected
+    request, and the contract that demands they be resent is a per-model one."""
+    transport, sent = spy(
+        thinking("from-a", call_id="c1"),
+        rate_limited(),
+        ok(model="b"),
+    )
+    client = GeminiClient("k", models=["a", "b"], client=transport)
+    question = [{"role": "user", "content": "how is BTC"}]
+
+    await client.complete(system=[], messages=question, tools=[])
+    await client.complete(system=[], messages=[*question, *answered("c1")], tools=[])
+
+    assert client.model == "b"
+    assert not [s for s in sent[2]["input"] if s.get("type") == "thought"]
 
 
 async def test_exhausting_the_chain_names_every_model_tried():

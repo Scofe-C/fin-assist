@@ -22,7 +22,10 @@ Four things it discovered that the published documentation did not tell us:
    `store: false` makes us -- the documentation is emphatic: "You **MUST** always
    resend all `thought` blocks exactly as they were received." Our `thread.history`
    has nowhere to keep an opaque provider blob and should not grow one, so the
-   client remembers them per round and `_steps` splices them back in.
+   client remembers them, keyed by the round's own tool-call ids, and `_steps`
+   splices them back in. Keyed rather than counted, for the reason `_steps`
+   gives at length: a verification repair makes a round that has thoughts and no
+   assistant message, so any ordinal runs off by one from there on.
 2. **A bad key is HTTP 400, not 401.** `INVALID_ARGUMENT` with
    `reason: API_KEY_INVALID`. Keying auth failure off the status code would file
    a dead credential under "this code built a bad request", which is a different
@@ -49,7 +52,7 @@ would be undercounted by the cached amount, so cost would read low, never high.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from typing import Any
 
 import httpx
@@ -144,13 +147,13 @@ def to_request(
     tools: Sequence[Mapping[str, Any]],
     *,
     model: str,
-    thoughts: Sequence[Sequence[Mapping[str, Any]]] = (),
+    thoughts: Mapping[str, Sequence[Mapping[str, Any]]] | None = None,
 ) -> dict[str, Any]:
     """One request body, from the shapes `build_context` and `core` produce."""
     body: dict[str, Any] = {
         "model": model,
         "system_instruction": _system_text(system),
-        "input": list(_steps(messages, thoughts)),
+        "input": list(_steps(messages, thoughts or {})),
         # Our `message` table is the record of the conversation, and a stored
         # interaction would be a second copy of the user's holdings living on the
         # free tier. Both reasons point the same way.
@@ -185,23 +188,58 @@ def _system_text(system: Sequence[Mapping[str, Any]]) -> str:
     return "\n\n".join(str(block.get("text", "")) for block in system if block.get("text"))
 
 
+def tool_call_key(ids: Iterable[str]) -> str | None:
+    """The handle a round's thought signatures are filed under.
+
+    Every id the provider issued for one round, in order, joined by a character
+    that cannot occur in one. Deriving it from the ids rather than from a counter
+    is what lets both ends agree without sharing state: the client computes it
+    from the `Completion` it just received, `_steps` computes it from the
+    assistant message `core` built out of that same completion, and the two match
+    because `_append_round` copies the ids across verbatim.
+
+    `None` when the round asked for no tools, which is the signal not to file or
+    look up anything -- see `_steps` for why that case never needs to be.
+    """
+    joined = "\x1f".join(ids)
+    return joined or None
+
+
 def _steps(
     messages: Sequence[Mapping[str, Any]],
-    thoughts: Sequence[Sequence[Mapping[str, Any]]],
+    thoughts: Mapping[str, Sequence[Mapping[str, Any]]],
 ) -> Iterator[dict[str, Any]]:
     """Our message list, as input steps, with the model's own thoughts restored.
 
-    `thoughts[k]` is what the model returned before round `k`, and it goes back
-    ahead of that round untouched. Counting rounds by assistant messages works
-    because `core._append_round` appends exactly one assistant message per round
-    and `_append_repair` appends none.
+    `thoughts` is keyed by `tool_call_key`, so a round's signatures are attached
+    to the assistant message they were actually produced with. **Keyed, not
+    counted**, and that distinction is the whole of it: an earlier version walked
+    an ordinal and incremented it per assistant message, on the reasoning that
+    `core._append_round` appends exactly one per round and `_append_repair`
+    appends none. The second half of that sentence is what breaks it -- a
+    verification repair produces a completion, and therefore a thought entry,
+    whose assistant message is deliberately withheld from `history`. From there
+    the two lists are off by one for the rest of the turn, so every subsequent
+    request carries one round's opaque signatures attached to a different round's
+    content, and the round they belonged to sends none at all. The same
+    off-by-one arrives a second way once a thread has prior turns in `history`:
+    those assistant messages predate anything in this client's memory.
+
+    Keying it makes both cases fall out correctly rather than needing a branch: a
+    withheld message is simply never looked up, and a prior turn's message misses
+    and yields nothing, which is right because we do not have its signatures.
+
+    Only an assistant message carrying a `tool_use` block can be looked up, and
+    nothing is lost by that. Within a turn, `_append_round` is the only thing that
+    appends an assistant message and it runs only when the model asked for tools;
+    a prose completion either ends the turn or is withheld for repair, so its
+    thoughts are never needed again.
 
     A `tool_result` block carries `tool_use_id` but not the tool's name, and a
     `function_result` step wants the name -- so the mapping is built from the
     `tool_use` blocks as they go past. They always precede their results.
     """
     names: dict[str, str] = {}
-    round_index = 0
 
     for message in messages:
         content = message.get("content")
@@ -215,9 +253,13 @@ def _steps(
             continue
 
         if role == "assistant":
-            if round_index < len(thoughts):
-                yield from (dict(step) for step in thoughts[round_index])
-            round_index += 1
+            key = tool_call_key(
+                str(block.get("id"))
+                for block in content
+                if isinstance(block, Mapping) and block.get("type") == "tool_use"
+            )
+            if key is not None:
+                yield from (dict(step) for step in thoughts.get(key, ()))
             for block in content:
                 if block.get("type") == "text":
                     yield {
@@ -377,7 +419,8 @@ class GeminiClient:
         self._index = 0
         self._client = client
         self._timeout = timeout
-        self._thoughts: list[list[dict[str, Any]]] = []
+        # Keyed by `tool_call_key`, not indexed by round. See `_steps`.
+        self._thoughts: dict[str, list[dict[str, Any]]] = {}
         self._trace: list[dict[str, Any]] = []
 
     @property
@@ -432,10 +475,20 @@ class GeminiClient:
                     },
                 )
                 self._index += 1
+                # A thought signature is opaque and belongs to the model that
+                # produced it, so nothing carries across the switch. Resending
+                # 3.7's blobs to 3.5 is at best ignored and at worst a rejected
+                # request, and either way it is not what the contract asks for --
+                # that contract is per model. The rounds already run keep their
+                # content in `messages`; only the signatures are lost, which is
+                # the correct thing to lose.
+                self._thoughts.clear()
                 continue
 
             completion, thoughts = from_response(raw)
-            self._thoughts.append(thoughts)
+            key = tool_call_key(call.id for call in completion.tool_calls)
+            if key is not None and thoughts:
+                self._thoughts[key] = thoughts
             self._trace.append(
                 {
                     "model": completion.model or self.model,
