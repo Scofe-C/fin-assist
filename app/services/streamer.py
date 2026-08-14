@@ -36,24 +36,35 @@ from app.store.redis import get_client
 log = get_logger(__name__)
 
 
-def _ingest_loop(pipeline: TickPipeline, source, stopping: asyncio.Event):
+def ingest_body(pipeline: TickPipeline, source, stopping: asyncio.Event):
+    """One pass over the source. Public so a test can drive the decision below
+    without waiting out resilient_loop's interval."""
+
     async def body() -> None:
         await pipeline.consume(source, stopping)
         if stopping.is_set():
             return
-        if not source.expects_continuous_ticks:
+        if not source.reconnects:
             # A finite source finishing is success. Idling keeps the process
             # up so the rest of the stack still has a healthy streamer, rather
             # than replaying the same file forever or exiting and letting
             # compose restart it in a loop.
+            #
+            # This asks `reconnects`, not `expects_continuous_ticks`. They are
+            # not the same question, and a session-based feed answers them
+            # differently: a Finnhub socket that drops at 21:00 must be
+            # redialled even though its silence is not a fault.
             log.info("tick source exhausted; idling", extra={"source": source.name})
             await stopping.wait()
 
+    return body
+
+
+def _ingest_loop(pipeline: TickPipeline, source, stopping: asyncio.Event):
     # Interval only applies after the body returns without idling, i.e. a
-    # continuous source that ended. That is a disconnect, and reconnecting a
-    # second later is the right cadence; resilient_loop widens it on repeated
-    # failure.
-    return _runloop.resilient_loop("ingest", stopping, body, 1)
+    # reconnecting source whose connection ended. Redialling a second later is
+    # the right cadence; resilient_loop widens it on repeated failure.
+    return _runloop.resilient_loop("ingest", stopping, ingest_body(pipeline, source, stopping), 1)
 
 
 def _flush_loop(pipeline: TickPipeline, stopping: asyncio.Event):
@@ -91,6 +102,10 @@ async def main() -> None:
         settings.stream_replay_path,
         settings.stream_replay_mode,
         sleeper=sleeper,
+        # A websocket source needs this for the same reason the replay source
+        # needs the sleeper: every wait in this process has to wake on
+        # shutdown, and recv() is a wait that can last minutes.
+        stopping=stopping,
     )
     pipeline = TickPipeline(
         source_name=source.name,

@@ -133,8 +133,17 @@ services:
       PYTHONUNBUFFERED: "1"
       # Development feed. The recording is replayed onto the current clock and
       # looped, so the stack behaves like something is trading without any
-      # provider key or network access. Override to 'none' for silence.
-      STREAM_SOURCE: replay
+      # provider key or network access.
+      #
+      # Overridable because the alternatives need the network: 'binance' and
+      # 'finnhub' open a real websocket, and checking that they work should not
+      # require editing a tracked file. 'none' for silence.
+      #
+      #   STREAM_SOURCE=binance docker compose -f compose.dev.yml up -d streamer
+      #
+      # Note for finnhub: one API key allows one connection at a time, so the
+      # capture script and this service cannot both be running.
+      STREAM_SOURCE: ${STREAM_SOURCE:-replay}
       STREAM_REPLAY_PATH: /app/fixtures/ticks/dev.jsonl
       STREAM_REPLAY_MODE: live
     volumes:

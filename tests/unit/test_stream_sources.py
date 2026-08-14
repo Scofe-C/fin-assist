@@ -1,14 +1,18 @@
-"""Replay sources: parsing, file order, and the two replay modes."""
+"""Tick sources: replay parsing, the two replay modes, and source construction."""
 
 from __future__ import annotations
 
+import asyncio
 import json
+import os
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
+from unittest import mock
 
 import pytest
 
+from app import settings as settings_module
 from app.domain.ticks import NO_SEQ
 from app.services.stream_sources import (
     MAX_GAP_MS,
@@ -19,6 +23,7 @@ from app.services.stream_sources import (
     load_records,
     parse_record,
 )
+from app.settings import MissingSecretError
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEV_FIXTURE = REPO_ROOT / "fixtures" / "ticks" / "dev.jsonl"
@@ -141,6 +146,7 @@ async def test_once_mode_keeps_recorded_timestamps_and_stops(tmp_path: Path):
     path = write(tmp_path, [record(as_of="2026-08-05T14:23:00+00:00")])
     source = ReplayTickSource(path, mode="once")
     assert source.expects_continuous_ticks is False
+    assert source.reconnects is False
     ticks = [t async for t in source]
     assert [t.as_of for t in ticks] == [T0]
 
@@ -163,6 +169,9 @@ async def test_live_mode_rebases_onto_now(tmp_path: Path):
 
     source = ReplayTickSource(path, mode="live", sleeper=sleeper, now=lambda: started)
     assert source.expects_continuous_ticks is True
+    # Continuous, but a file is not a connection: `live` loops internally and
+    # never returns, so there is nothing to redial.
+    assert source.reconnects is False
 
     ticks = []
     async for tick in source:
@@ -270,6 +279,7 @@ def test_an_unknown_mode_fails_at_construction(tmp_path: Path):
 async def test_the_null_source_yields_nothing_and_promises_nothing():
     source = NullTickSource()
     assert source.expects_continuous_ticks is False
+    assert source.reconnects is False
     assert [t async for t in source] == []
 
 
@@ -285,3 +295,41 @@ def test_replay_without_a_path_names_the_variable():
 def test_an_unknown_source_kind_names_what_is_valid():
     with pytest.raises(ValueError, match="unknown STREAM_SOURCE"):
         build_source("kafka", "", "once")
+
+
+def test_a_websocket_source_refuses_to_be_built_without_a_stop_event():
+    """Not a defensive nicety. recv() blocks until the next trade, and the
+    streamer's loops are gathered rather than cancelled, so a source with no
+    way to hear about shutdown holds the process open until the container
+    kills it -- losing the final flush. Better to fail at construction, where
+    the message can say so, than at 2am on a quiet market."""
+    with pytest.raises(ValueError, match="requires a stopping event"):
+        build_source("binance", "", "once")
+
+
+def test_the_binance_source_is_built_without_credentials():
+    source = build_source("binance", "", "once", stopping=asyncio.Event())
+    assert source.name == "binance"
+    assert source.expects_continuous_ticks is True
+    assert source.reconnects is True
+
+
+def test_a_websocket_source_always_reconnects_even_when_silence_is_expected():
+    """The two flags, on a real provider. Finnhub's market closes, so its
+    silence is not a fault -- and its socket must still be redialled."""
+    settings_module.get_settings.cache_clear()
+    with mock.patch.dict(os.environ, {"FINNHUB_API_KEY": "test-token"}):
+        source = build_source("finnhub", "", "once", stopping=asyncio.Event())
+    settings_module.get_settings.cache_clear()
+
+    assert source.name == "finnhub_ws", "STREAM_SOURCE names the feed, src names the provenance"
+    assert source.expects_continuous_ticks is False
+    assert source.reconnects is True
+
+
+def test_finnhub_without_a_key_names_the_environment_variable():
+    settings_module.get_settings.cache_clear()
+    with mock.patch.dict(os.environ, {"FINNHUB_API_KEY": ""}):
+        with pytest.raises(MissingSecretError, match="FINNHUB_API_KEY"):
+            build_source("finnhub", "", "once", stopping=asyncio.Event())
+    settings_module.get_settings.cache_clear()

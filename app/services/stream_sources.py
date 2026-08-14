@@ -8,9 +8,9 @@ matches what we believed the format was. So this module's file format is our
 own neutral tick record, and provider frame decoding is not modelled here at
 all yet.
 
-The seam is a bare async iterator plus two facts about the source. There is no
-base class and no registry: a Protocol with three members is enough for the
-one thing the pipeline needs to do, and the shape of a websocket client is not
+The seam is a bare async iterator plus three facts about the source. There is
+no base class and no registry: a Protocol this small is enough for the one
+thing the pipeline needs to do, and the shape of a websocket client is not
 known well enough yet to abstract over honestly.
 """
 
@@ -25,6 +25,13 @@ from typing import Protocol, runtime_checkable
 
 from app.domain.money import parse
 from app.domain.ticks import NO_SEQ, InvalidTickError, Tick
+from app.logging_setup import get_logger
+from app.providers.base import Connect, QuoteProvider, stream_quotes
+from app.settings import get_settings
+from app.store import instruments as instrument_store
+from app.store.db import connection
+
+log = get_logger(__name__)
 
 # A recorded gap longer than this is not slept out in full. Fixtures contain
 # overnight gaps, and honouring one literally would stall the stream for
@@ -41,9 +48,26 @@ async def _default_sleeper(millis: int) -> None:
 
 @runtime_checkable
 class TickSource(Protocol):
+    """Two independent facts about a source, plus its name.
+
+    They were one flag until Unit 4, and the two meanings only agreed by
+    accident on the sources that existed then:
+
+      expects_continuous_ticks   health. Is silence a fault? The probe reads
+                                 this through TickPipeline.expects_ticks.
+      reconnects                 lifecycle. When the iterator returns without
+                                 the process stopping, go round again?
+
+    A websocket to a market that closes needs False for the first (silence at
+    16:00 ET is correct, and market_clock does not exist yet to say so) and
+    True for the second (a dropped socket must be redialled). One flag cannot
+    hold both, and collapsing them means a feed that reconnects loudly or one
+    that goes quiet forever while reporting itself healthy.
+    """
+
     name: str
-    # Whether silence from this source is a fault. See health.stream_status.
     expects_continuous_ticks: bool
+    reconnects: bool
 
     def __aiter__(self) -> AsyncIterator[Tick]: ...
 
@@ -138,6 +162,9 @@ class ReplayTickSource:
         self.mode = mode
         self.name = f"replay:{path.name}"
         self.expects_continuous_ticks = mode == "live"
+        # Neither mode reconnects: `once` ending is the end, and `live` loops
+        # internally and never returns at all. A file is not a connection.
+        self.reconnects = False
         self._ticks = load_records(path)
         self._sleep = sleeper or _default_sleeper
         self._now = now or (lambda: datetime.now(UTC))
@@ -201,10 +228,122 @@ class NullTickSource:
 
     name = "none"
     expects_continuous_ticks = False
+    reconnects = False
 
     async def __aiter__(self) -> AsyncIterator[Tick]:
         return
         yield  # pragma: no cover  - makes this an async generator
+
+
+class QuoteSourceAdapter:
+    """A QuoteProvider, seen as a TickSource.
+
+    This is the whole of the provider-to-pipeline seam, and it exists so that
+    decoders never touch the database. A provider speaks provider symbols; the
+    pipeline speaks instrument ids; instrument_alias is the translation, and it
+    lives on exactly one side of the line.
+
+    The alias table is also the subscription list. Asking it what to subscribe
+    to, rather than reading a second setting, makes "subscribed but unmapped"
+    unrepresentable -- otherwise that misconfiguration arrives as a healthy
+    stream of ticks that are all counted as unknown instruments.
+
+    Aliases are read once per connection, not on a timer. Adding an instrument
+    therefore takes effect on the next reconnect rather than within the minute.
+    That is a real limitation and a deliberate one: picking up a new symbol
+    mid-connection means re-sending subscribe frames and reasoning about
+    partial subscription state, and no part of the walking skeleton needs it.
+    """
+
+    def __init__(
+        self,
+        provider: QuoteProvider,
+        *,
+        stopping: asyncio.Event,
+        connect: Connect | None = None,
+    ) -> None:
+        self.provider = provider
+        self.name = provider.name
+        # Health: inherited from the feed. Silence from a market that closes is
+        # not a fault, and market_clock does not exist yet to say when.
+        self.expects_continuous_ticks = provider.expects_continuous_ticks
+        # Lifecycle: always. Every websocket ends eventually, and going round
+        # again is the reconnect. This is the flag that idles a replay file and
+        # must never idle a socket.
+        self.reconnects = True
+        self.unknown_symbols = 0
+        self.invalid_ticks = 0
+        self._stopping = stopping
+        self._connect = connect
+
+    async def _aliases(self) -> dict[str, int]:
+        async with connection() as conn:
+            return await instrument_store.aliases_for(conn, self.provider.name)
+
+    async def __aiter__(self) -> AsyncIterator[Tick]:
+        aliases = await self._aliases()
+        if not aliases:
+            # Refuse rather than open a socket with no subscriptions. A
+            # connection carrying nothing looks exactly like a quiet market,
+            # and the probe would report a healthy feed for a stream that can
+            # never deliver anything.
+            log.error(
+                "no instrument_alias rows; not connecting",
+                extra={"provider": self.provider.name},
+            )
+            return
+
+        log.info(
+            "provider stream starting",
+            extra={"provider": self.provider.name, "symbols": len(aliases)},
+        )
+
+        async for quote in stream_quotes(
+            self.provider,
+            sorted(aliases),
+            stopping=self._stopping,
+            connect=self._connect,
+        ):
+            instrument_id = aliases.get(quote.provider_symbol)
+            if instrument_id is None:
+                # Subscribed to what the table lists, so this means the feed
+                # sent something we did not ask for. Counted, never guessed at.
+                self.unknown_symbols += 1
+                continue
+
+            try:
+                yield Tick(
+                    instrument_id=instrument_id,
+                    price=quote.price,
+                    as_of=quote.as_of,
+                    src=self.provider.name,
+                    seq=quote.seq,
+                    volume=quote.volume,
+                )
+            except InvalidTickError as exc:
+                # A decodable frame can still be an impossible tick -- a
+                # non-positive price, say. Dropping the connection over one
+                # would take down a feed that is otherwise fine.
+                self.invalid_ticks += 1
+                if self.invalid_ticks == 1:
+                    log.warning(
+                        "provider sent an invalid tick, skipping",
+                        extra={"provider": self.provider.name, "error": str(exc)},
+                    )
+
+
+def build_quote_provider(kind: str) -> QuoteProvider:
+    if kind == "binance":
+        from app.providers.binance import BinanceQuoteProvider
+
+        return BinanceQuoteProvider()
+    if kind == "finnhub":
+        from app.providers.finnhub import FinnhubQuoteProvider
+
+        # Fails loudly at startup naming FINNHUB_API_KEY, rather than at the
+        # handshake with a 401 several layers down.
+        return FinnhubQuoteProvider(token=get_settings().require_secret("finnhub_api_key"))
+    raise ValueError(f"no quote provider for {kind!r}")
 
 
 def build_source(
@@ -213,6 +352,7 @@ def build_source(
     mode: str,
     *,
     sleeper: Sleeper | None = None,
+    stopping: asyncio.Event | None = None,
 ) -> TickSource:
     if kind == "none":
         return NullTickSource()
@@ -220,7 +360,17 @@ def build_source(
         if not path:
             raise ValueError("STREAM_SOURCE=replay requires STREAM_REPLAY_PATH")
         return ReplayTickSource(Path(path), mode=mode, sleeper=sleeper)
-    raise ValueError(f"unknown STREAM_SOURCE {kind!r}; expected 'none' or 'replay'")
+    if kind in ("finnhub", "binance"):
+        if stopping is None:
+            # Not optional for a socket. recv() blocks until the next trade,
+            # which on a quiet market is minutes, and the streamer's loops are
+            # gathered rather than cancelled -- so without the stop event this
+            # source would hold shutdown open until the container killed it.
+            raise ValueError(f"STREAM_SOURCE={kind} requires a stopping event")
+        return QuoteSourceAdapter(build_quote_provider(kind), stopping=stopping)
+    raise ValueError(
+        f"unknown STREAM_SOURCE {kind!r}; expected 'none', 'replay', 'finnhub' or 'binance'"
+    )
 
 
 __all__ = [

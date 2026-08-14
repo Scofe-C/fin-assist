@@ -74,8 +74,13 @@ class Settings(BaseSettings):
     # -- streamer --
     # Default 'none': the streamer runs with no feed at all rather than
     # failing to start, which is what lets every other service be brought up
-    # and exercised before a provider exists. Unit 4 adds 'finnhub'/'binance'.
-    stream_source: Literal["none", "replay"] = "none"
+    # and exercised before a provider exists.
+    #
+    # These name the feed, not the stored provenance: STREAM_SOURCE=finnhub
+    # runs a provider whose name -- and so whose instrument_alias.src and
+    # Tick.src -- is finnhub_ws, because a finnhub_rest path against the same
+    # instruments follows later.
+    stream_source: Literal["none", "replay", "finnhub", "binance"] = "none"
     stream_replay_path: str = ""
     # 'once' keeps the recorded timestamps and stops at the end of the file;
     # 'live' shifts the recording onto now, paces it, and loops. See
