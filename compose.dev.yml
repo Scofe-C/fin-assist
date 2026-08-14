@@ -144,8 +144,15 @@ services:
       # Note for finnhub: one API key allows one connection at a time, so the
       # capture script and this service cannot both be running.
       STREAM_SOURCE: ${STREAM_SOURCE:-replay}
-      STREAM_REPLAY_PATH: /app/fixtures/ticks/dev.jsonl
-      STREAM_REPLAY_MODE: live
+      # Overridable for the same reason: the walking-skeleton acceptance needs
+      # a recording that breaches the seeded alert threshold, and dev.jsonl
+      # deliberately does not -- a default feed that fires an alert every four
+      # minutes would train you to ignore the mail.
+      #
+      #   STREAM_REPLAY_PATH=/app/fixtures/ticks/alert_drawdown.jsonl \
+      #     docker compose -f compose.dev.yml up -d streamer
+      STREAM_REPLAY_PATH: ${STREAM_REPLAY_PATH:-/app/fixtures/ticks/dev.jsonl}
+      STREAM_REPLAY_MODE: ${STREAM_REPLAY_MODE:-live}
     volumes:
       - ./app:/app/app:ro
       - ./fixtures:/app/fixtures:ro
