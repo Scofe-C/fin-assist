@@ -122,3 +122,51 @@ class ModelError(RuntimeError):
     Distinct from a refusal, which is a successful response. This is the class
     that maps to `outcome='model_error'`.
     """
+
+
+class LLMAuthError(ModelError):
+    """The credential was rejected. The one failure that does not fix itself.
+
+    Kept separate for the same reason `providers.base.ProviderAuthError` is:
+    every other transport failure is worth another attempt and this one is not,
+    so retrying or falling back to a second model only spends time and quota to
+    be told the same thing again.
+
+    Detecting it is not a status-code check. A Gemini key that is not valid comes
+    back **HTTP 400 `INVALID_ARGUMENT`**, not 401 -- the recorded fixture
+    `fixtures/providers/gemini/api_key_invalid.json` is what says so -- and 400
+    is otherwise the code for a request this code built wrong. The two need
+    different people, so the distinguishing detail is `reason: API_KEY_INVALID`
+    in the error body, not the status line.
+    """
+
+
+class ModelUnavailable(ModelError):
+    """This model cannot be called, but another one might be.
+
+    Found by running the thing rather than by reading about it: a model can be
+    listed by the models endpoint, documented as stable, and still answer 404
+    "no longer available to new users" when you generate with it. A whole model
+    family did exactly that.
+
+    It sits beside `RateLimited` because the caller's move is the same -- try the
+    next model in the chain -- and apart from it because the cause is not: a rate
+    limit clears on its own and this never does, so a chain that has run out of
+    models for this reason is a configuration to fix, not a quota to wait for.
+    """
+
+
+class RateLimited(ModelError):
+    """The tier's quota is spent for now.
+
+    A subclass rather than a flag because the caller's response is structurally
+    different: a rate limit is the one error where trying a *different model*
+    is the right move, and a client with a fallback chain branches on exactly
+    this type. `retry_after` is whole seconds as the header gives them, or None,
+    and it is reported rather than slept on: chat has a wall-clock budget measured
+    in seconds and a user waiting on it.
+    """
+
+    def __init__(self, message: str, *, retry_after: int | None = None) -> None:
+        super().__init__(message)
+        self.retry_after = retry_after

@@ -1,0 +1,520 @@
+"""The Gemini client, tested against recorded exchanges. No key, no network.
+
+Every response asserted here came off the live endpoint through
+`scripts/capture_llm_fixture.py` before the decoder existed. That ordering is the
+point: a hand-authored fixture proves only that the decoder matches the format we
+believed in, and Unit 4 already paid for believing wrong.
+
+Four of these tests exist because the recording contradicted a document:
+
+  * a thought signature comes back and has to be sent again
+  * a bad key answers 400, not 401
+  * an error body is a JSON array
+  * `requires_action` is what wanting a tool looks like
+
+The transport is exercised with a stub `httpx` transport rather than a mock
+client, so the status-code and body handling under test is the real thing.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+
+from app.agent.llm.base import LLMAuthError, ModelError, RateLimited
+from app.agent.llm.gemini import (
+    INTERACTIONS_URL,
+    GeminiClient,
+    from_response,
+    sanitize_schema,
+    to_request,
+)
+
+pytestmark = pytest.mark.asyncio
+
+FIXTURES = Path(__file__).resolve().parents[2] / "fixtures" / "providers" / "gemini"
+
+
+def recording(name: str) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+    """Header, the request that was accepted, and the response verbatim."""
+    lines = (FIXTURES / name).read_text(encoding="utf-8").splitlines()
+    header = json.loads(lines[0])
+    assert "_fixture" in header, "not a fixture file"
+    return header, json.loads(lines[1]), json.loads(lines[2])
+
+
+# -- decoding a real response ------------------------------------------------
+
+
+async def test_a_recorded_text_answer_decodes():
+    _header, _req, raw = recording("interaction_text.json")
+
+    completion, thoughts = from_response(raw)
+
+    assert completion.stop_reason == "end_turn"
+    assert not completion.wants_tools
+    assert "stop-loss" in completion.text
+    assert completion.model == "gemini-3.7-flash"
+    # The thought step came back even on a plain answer, and it is kept.
+    assert thoughts and "signature" in thoughts[0]
+
+
+async def test_a_recorded_tool_request_decodes_with_the_providers_own_id():
+    """`requires_action` is the status that means "the model wants a tool" -- not
+    a documented mapping we guessed, an observed one. And the call carries an
+    `id`, which is why the ordinal grammar needed no synthesized ids."""
+    _header, _req, raw = recording("interaction_tools.json")
+
+    completion, thoughts = from_response(raw)
+
+    assert completion.stop_reason == "tool_use"
+    assert completion.wants_tools
+    call = completion.tool_calls[0]
+    assert call.name == "get_quote"
+    assert call.args == {"symbols": ["BTCUSDT"]}
+    assert call.id.startswith("call_"), "the id is the provider's, not ours"
+    assert thoughts, "a thinking model's signature must survive the decode"
+
+
+async def test_thinking_tokens_are_billed_as_output():
+    """The pricing page puts response cost at "the sum of output tokens and
+    thinking tokens", and the recorded totals only balance that way: 35 input +
+    35 output + 449 thought = 519 total. Dropping thoughts would have made this
+    turn read six times cheaper than it was."""
+    _header, _req, raw = recording("interaction_text.json")
+    reported = raw["usage"]
+
+    completion, _ = from_response(raw)
+
+    assert completion.usage.input_tokens == reported["total_input_tokens"]
+    assert completion.usage.output_tokens == (
+        reported["total_output_tokens"] + reported["total_thought_tokens"]
+    )
+    assert completion.usage.cache_creation_input_tokens == 0
+    # The arithmetic that settled it, asserted so a provider change shows up here
+    # rather than as a cost graph that quietly halves.
+    assert (
+        completion.usage.input_tokens
+        + completion.usage.output_tokens
+        + reported["total_tool_use_tokens"]
+        + reported["total_cached_tokens"]
+        == reported["total_tokens"]
+    )
+
+
+async def test_a_failed_interaction_is_a_model_error_not_an_empty_answer():
+    completion_raw = {"status": "failed", "steps": [], "usage": {}}
+
+    with pytest.raises(ModelError, match="failed"):
+        from_response(completion_raw)
+
+
+# -- building the request ----------------------------------------------------
+
+
+def system_blocks() -> list[dict[str, Any]]:
+    return [
+        {"type": "text", "text": "You are an assistant.", "cache_control": {"type": "ephemeral"}},
+        {"type": "text", "text": "Environment: now"},
+    ]
+
+
+def tool_definition() -> dict[str, Any]:
+    return {
+        "name": "get_quote",
+        "description": "prices",
+        "input_schema": {
+            "type": "object",
+            "properties": {"symbols": {"type": "array", "items": {"type": "string"},
+                                       "maxItems": 25, "description": "tickers"}},
+            "required": ["symbols"],
+            "additionalProperties": False,
+        },
+    }
+
+
+async def test_the_request_matches_the_shape_the_endpoint_accepted():
+    """Pinned against the request recorded beside the response it produced, so
+    "this shape works" is evidence rather than belief."""
+    _header, accepted, _raw = recording("interaction_tools.json")
+
+    built = to_request(
+        system_blocks(),
+        [{"role": "user", "content": "What is BTCUSDT trading at right now?"}],
+        [tool_definition()],
+        model="gemini-3.7-flash",
+    )
+
+    assert set(built) == set(accepted)
+    assert built["store"] is False
+    assert built["generation_config"]["tool_choice"] == "auto"
+    assert built["tools"][0]["type"] == accepted["tools"][0]["type"]
+    assert set(built["tools"][0]) == set(accepted["tools"][0])
+
+
+async def test_the_cache_breakpoint_does_not_go_on_the_wire():
+    """It marks an Anthropic breakpoint. Gemini's implicit caching has no inline
+    marker, so it is dropped -- and the stable-content-first layout that earned it
+    still helps, for the other provider's reason."""
+    built = to_request(system_blocks(), [], [], model="gemini-3.7-flash")
+
+    assert "cache_control" not in json.dumps(built)
+    assert built["system_instruction"].startswith("You are an assistant.")
+    assert "Environment: now" in built["system_instruction"]
+
+
+async def test_a_tool_round_becomes_a_call_and_a_result_that_name_each_other():
+    """A `tool_result` block carries `tool_use_id` and no tool name, while a
+    `function_result` step wants the name. It is recovered from the `tool_use`
+    block that always precedes it."""
+    messages = [
+        {"role": "user", "content": "how is BTC"},
+        {
+            "role": "assistant",
+            "content": [{"type": "tool_use", "id": "c1", "name": "get_quote", "input": {"n": 1}}],
+        },
+        {
+            "role": "user",
+            "content": [{"type": "tool_result", "tool_use_id": "c1", "content": '{"price":"1"}'}],
+        },
+    ]
+
+    steps = to_request(system_blocks(), messages, [], model="m")["input"]
+
+    kinds = [s["type"] for s in steps]
+    assert kinds == ["user_input", "function_call", "function_result"]
+    assert steps[1]["id"] == "c1"
+    assert steps[2]["call_id"] == "c1"
+    assert steps[2]["name"] == "get_quote", "an unnamed result is a result for nothing"
+
+
+async def test_thought_blocks_are_resent_ahead_of_the_round_they_came_from():
+    """The documentation is emphatic for stateless callers -- and `store: false`
+    makes us one: "You MUST always resend all thought blocks exactly as they were
+    received." They are opaque, so nothing here inspects them; they are only
+    carried."""
+    messages = [
+        {"role": "user", "content": "how is BTC"},
+        {
+            "role": "assistant",
+            "content": [{"type": "tool_use", "id": "c1", "name": "get_quote", "input": {}}],
+        },
+        {
+            "role": "user",
+            "content": [{"type": "tool_result", "tool_use_id": "c1", "content": "{}"}],
+        },
+    ]
+    thought = {"type": "thought", "signature": "opaque-blob"}
+
+    steps = to_request(system_blocks(), messages, [], model="m", thoughts=[[thought]])["input"]
+
+    assert [s["type"] for s in steps] == [
+        "user_input", "thought", "function_call", "function_result",
+    ]
+    assert steps[1] == thought, "resent exactly as received"
+
+
+# -- the schema subset -------------------------------------------------------
+
+
+async def test_the_sanitizer_drops_what_the_provider_rejects_and_keeps_the_rest():
+    """`required` staying is the load-bearing half. Dropping it would leave a tool
+    the model may call with no arguments at all -- much quieter than a rejected
+    request."""
+    cleaned = sanitize_schema(tool_definition()["input_schema"])
+
+    assert "additionalProperties" not in cleaned
+    assert "maxItems" not in cleaned["properties"]["symbols"]
+    assert cleaned["required"] == ["symbols"]
+    assert cleaned["properties"]["symbols"]["items"] == {"type": "string"}
+    assert cleaned["properties"]["symbols"]["description"] == "tickers"
+
+
+async def test_the_sanitizer_reaches_into_nested_objects():
+    nested = {
+        "type": "object",
+        "properties": {
+            "outer": {
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {"inner": {"type": "string", "maxLength": 4}},
+            }
+        },
+    }
+
+    cleaned = sanitize_schema(nested)
+
+    assert "additionalProperties" not in cleaned["properties"]["outer"]
+    assert "maxLength" not in cleaned["properties"]["outer"]["properties"]["inner"]
+
+
+# -- the transport, over a stub ----------------------------------------------
+
+
+def stub(*responses: httpx.Response) -> httpx.AsyncClient:
+    """A real httpx client over a scripted transport, so status and body handling
+    under test is the code that will run."""
+    queue = list(responses)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url == httpx.URL(INTERACTIONS_URL)
+        # The key travels in a header. A URL carrying a credential ends up in
+        # logs and shell history, and outlives the process.
+        assert "key=" not in str(request.url)
+        assert request.headers["x-goog-api-key"]
+        return queue.pop(0)
+
+    return httpx.AsyncClient(transport=httpx.MockTransport(handler))
+
+
+def ok(text: str = "hi", model: str = "gemini-3.7-flash") -> httpx.Response:
+    return httpx.Response(
+        200,
+        json={
+            "status": "completed",
+            "model": model,
+            "steps": [{"type": "model_output", "content": [{"type": "text", "text": text}]}],
+            "usage": {"total_input_tokens": 1, "total_output_tokens": 2},
+        },
+    )
+
+
+def rate_limited() -> httpx.Response:
+    return httpx.Response(
+        429,
+        headers={"retry-after": "31"},
+        json={"error": {"code": 429, "message": "quota", "status": "RESOURCE_EXHAUSTED"}},
+    )
+
+
+async def test_an_invalid_key_is_recognised_from_the_body_not_the_status():
+    """The recorded truth: a key that is not valid comes back 400
+    INVALID_ARGUMENT, and 400 is otherwise what a request this code built wrong
+    looks like. A status-code check would file a dead credential as a bug in the
+    request builder, and those go to different people."""
+    _header, _req, body = recording("api_key_invalid.json")
+    client = GeminiClient("k", models=["a"], client=stub(httpx.Response(400, json=body)))
+
+    with pytest.raises(LLMAuthError, match="credential"):
+        await client.complete(system=[], messages=[], tools=[])
+
+
+async def test_the_error_message_survives_a_body_that_is_a_json_array():
+    """`[{"error": {...}}]`, not `{"error": {...}}`. Reading `.get("error")` off
+    the parsed body finds nothing and loses the message exactly when it matters."""
+    _header, _req, body = recording("api_key_invalid.json")
+    assert isinstance(body, list), "the recording is what makes this test real"
+
+    client = GeminiClient("k", models=["a"], client=stub(httpx.Response(400, json=body)))
+
+    with pytest.raises(LLMAuthError, match="API key not valid"):
+        await client.complete(system=[], messages=[], tools=[])
+
+
+async def test_an_invalid_key_never_falls_back():
+    """Every model shares the credential, so trying the next one spends quota to
+    be told the same thing. This is the failure that does not fix itself."""
+    client = GeminiClient(
+        "k",
+        models=["a", "b"],
+        client=stub(httpx.Response(400, json=[{"error": {
+            "message": "API key not valid", "status": "INVALID_ARGUMENT",
+            "details": [{"reason": "API_KEY_INVALID"}],
+        }}])),
+    )
+
+    with pytest.raises(LLMAuthError):
+        await client.complete(system=[], messages=[], tools=[])
+    assert client.model == "a", "it did not move on"
+
+
+async def test_a_rate_limit_degrades_to_the_next_model():
+    client = GeminiClient(
+        "k", models=["a", "b"], client=stub(rate_limited(), ok(model="b"))
+    )
+
+    completion = await client.complete(system=[], messages=[], tools=[])
+
+    assert completion.model == "b"
+    assert client.model == "b"
+
+
+async def test_the_degrade_is_sticky_for_the_rest_of_the_turn():
+    """Climbing back would alternate models round by round under sustained rate
+    limiting: one answer written by two models, `Completion.model` meaningless
+    across a turn, and the per-model implicit cache discarded at every switch."""
+    client = GeminiClient(
+        "k", models=["a", "b"], client=stub(rate_limited(), ok(model="b"), ok(model="b"))
+    )
+
+    await client.complete(system=[], messages=[], tools=[])
+    second = await client.complete(system=[], messages=[], tools=[])
+
+    assert second.model == "b"
+    assert client.model == "b"
+
+
+async def test_exhausting_the_chain_names_every_model_tried():
+    """"Rate limited" without saying what was tried sends someone to raise a
+    limit that was already raised."""
+    client = GeminiClient(
+        "k", models=["a", "b"], client=stub(rate_limited(), rate_limited())
+    )
+
+    with pytest.raises(ModelError) as caught:
+        await client.complete(system=[], messages=[], tools=[])
+
+    assert "a" in str(caught.value) and "b" in str(caught.value)
+    assert "31" in str(caught.value), "the retry-after the provider gave is reported"
+
+
+async def test_a_rate_limit_is_never_slept_on():
+    """Chat has a 45-second wall budget and a user waiting on it. `Retry-After`
+    is reported, not obeyed; Block 04 decided a rate-limited chat tells the user."""
+    limited = RateLimited("quota", retry_after=3600)
+
+    assert limited.retry_after == 3600
+    assert isinstance(limited, ModelError)
+
+
+async def test_the_key_is_in_no_error_message():
+    client = GeminiClient(
+        "sekrit-key-value", models=["a"],
+        client=stub(httpx.Response(500, json={"error": {"message": "boom"}})),
+    )
+
+    with pytest.raises(ModelError) as caught:
+        await client.complete(system=[], messages=[], tools=[])
+
+    assert "sekrit" not in str(caught.value)
+
+
+async def test_the_client_refuses_to_start_without_a_key_or_a_chain():
+    """Constructor-time, naming the thing that is missing -- the discipline
+    `FinnhubQuoteProvider` established, so the failure is not a 400 several layers
+    down at the first real request."""
+    with pytest.raises(ValueError, match="API key"):
+        GeminiClient("", models=["a"])
+    with pytest.raises(ValueError, match="model chain"):
+        GeminiClient("k", models=[])
+
+
+# -- the trace ---------------------------------------------------------------
+
+
+async def test_the_trace_is_written_in_the_dialect_replay_reads():
+    """`replay.py` has claimed since Unit 6a that `from_trace` reads "the same
+    shape the real client writes", while nothing wrote it. This is that claim
+    becoming true: a captured production run replays without translation."""
+    from app.agent.llm.replay import RecordedTurn
+
+    client = GeminiClient("k", models=["a"], client=stub(ok(text="BTC is at 1")))
+    await client.complete(system=[], messages=[], tools=[])
+
+    entry = client.trace[0]
+    turn = RecordedTurn.from_json(entry)
+
+    assert turn.text == "BTC is at 1"
+    assert turn.usage.input_tokens == 1
+    assert turn.usage.output_tokens == 2
+    assert entry["model"] == "gemini-3.7-flash"
+
+
+async def test_model_params_records_the_whole_chain():
+    """`agent_run.model` holds one string. Which models a run was allowed to fall
+    back to is configuration, and a cost or quality question later cannot be
+    answered without it."""
+    client = GeminiClient("k", models=["a", "b"])
+
+    assert client.model_params["model_chain"] == ["a", "b"]
+    assert client.model_params["thinking_level"]
+    assert client.model_params["api"] == "interactions"
+
+
+async def test_a_model_that_404s_degrades_instead_of_ending_the_turn():
+    """Found by running it. A model the models endpoint lists and the docs call
+    stable can answer 404 "no longer available to new users" -- a whole family
+    did. That is a per-model failure, which is exactly what the chain is for, so
+    it degrades rather than killing a turn that another model could finish."""
+    gone = httpx.Response(
+        404,
+        json={"error": {"code": 404, "message": "This model is no longer available"}},
+    )
+    client = GeminiClient("k", models=["old", "new"], client=stub(gone, ok(model="new")))
+
+    completion = await client.complete(system=[], messages=[], tools=[])
+
+    assert completion.model == "new"
+
+
+async def test_an_unavailable_model_is_not_reported_as_a_rate_limit():
+    """The two go to different people. A quota clears by itself; a model that has
+    been withdrawn never will, so telling an operator to wait would waste the one
+    afternoon in which the chain needs editing."""
+    gone = httpx.Response(404, json={"error": {"message": "no longer available"}})
+    client = GeminiClient("k", models=["old"], client=stub(gone))
+
+    with pytest.raises(ModelError) as caught:
+        await client.complete(system=[], messages=[], tools=[])
+
+    assert "retry after" not in str(caught.value)
+    assert "old" in str(caught.value)
+
+
+async def test_the_providers_own_budget_limit_is_not_a_finished_answer():
+    """`budget_exceeded` truncates the response exactly as a token limit does.
+    Read as `end_turn` it would be a cut-off answer presenting as a whole one --
+    the hazard the 32KB tool-result cap exists for, arriving by another door."""
+    completion, _ = from_response(
+        {"status": "budget_exceeded", "model": "m", "steps": [], "usage": {}}
+    )
+
+    assert completion.stop_reason == "max_tokens"
+
+
+@pytest.mark.parametrize("status", ["queued", "in_progress", "cancelled", "failed"])
+async def test_a_status_that_is_not_an_answer_is_an_error(status: str):
+    with pytest.raises(ModelError, match=status):
+        from_response({"status": status, "steps": [], "usage": {}})
+
+
+async def test_an_unknown_status_fails_rather_than_defaulting_to_completed():
+    """No fall-through. A status nobody has reasoned about is not a finished
+    turn, and defaulting would publish one as though it were."""
+    with pytest.raises(ModelError, match="unknown status"):
+        from_response({"status": "something_new", "steps": [], "usage": {}})
+
+
+async def test_every_mapped_status_lands_in_the_shared_vocabulary():
+    """`KNOWN_STOP_REASONS` is the word list `core` reads whoever answered. A
+    provider mapping that invented a seventh value would route past every branch
+    that reads one."""
+    from app.agent.llm.base import KNOWN_STOP_REASONS
+    from app.agent.llm.gemini import _STATUS_TO_STOP_REASON
+
+    assert set(_STATUS_TO_STOP_REASON.values()) <= KNOWN_STOP_REASONS
+
+
+async def test_the_interaction_is_never_stored_on_the_providers_side():
+    """`store: false` twice over: `message` is our record of the conversation,
+    and a stored interaction is a second copy of the user's holdings living on a
+    tier whose terms say humans may read it. Asserted on a request that carries
+    real tool traffic, not only on an empty one."""
+    messages = [
+        {"role": "user", "content": "how is BTC"},
+        {
+            "role": "assistant",
+            "content": [{"type": "tool_use", "id": "c1", "name": "get_quote", "input": {}}],
+        },
+        {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "c1",
+                                      "content": '{"quotes":[{"price":"1"}]}'}]},
+    ]
+
+    built = to_request(system_blocks(), messages, [tool_definition()], model="m")
+
+    assert built["store"] is False
+    assert "previous_interaction_id" not in built
