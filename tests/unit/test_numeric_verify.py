@@ -537,3 +537,25 @@ def test_est_is_refused_on_a_bare_amount_with_no_currency_mark():
 
 def test_est_is_refused_on_a_bare_amount_written_in_chinese():
     assert not verify(f"{ZONG_ZHI} 47000[est]", TRANSCRIPT).passed
+
+
+def test_a_failing_verdict_always_carries_at_least_one_blocking_finding():
+    """The invariant `describe_failures` leans on.
+
+    A verdict that does not pass is fed back to the model as a list of things
+    to fix. If `passed` could ever be False with no `fail` finding, that list
+    would be empty and the model would be asked to correct nothing -- burning
+    the one repair attempt on a guess. Today `passed` is *defined* as the
+    absence of a blocking finding, so this holds by construction; it is
+    asserted because the day someone adds a blocking condition that sets the
+    flag without appending a finding, nothing else would notice.
+    """
+    for text in (
+        "AAPL fell 8.7%.",
+        "AAPL is at 999.99[t1:quotes.0.price].",
+        "It is worth about $50,000[est].",
+        "AAPL is 25%[calc:div(t1:quotes.0.market_value, t1:total_value)] of it",
+    ):
+        result = verify(text, TRANSCRIPT)
+        assert not result.passed, text
+        assert result.failures, f"no blocking finding for {text!r}"

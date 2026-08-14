@@ -77,4 +77,12 @@ def describe_failures(result: VerificationResult) -> str:
     rewrite an answer that is probably right, on the strength of a guess the
     code itself refuses to block on.
     """
+    if not result.failures:
+        # Unreachable today: `passed` is defined as "no fail-severity finding",
+        # so a verdict that did not pass has at least one. It stops being
+        # unreachable the moment something makes a verdict fail without
+        # appending a finding, and the failure mode is quiet -- the model is
+        # handed "Verification of your previous answer failed:" followed by
+        # nothing and asked to correct it, then burns the repair on a guess.
+        return "the answer did not pass verification, but no specific finding was recorded"
     return "\n".join(f"- {f.claim}: {f.detail}" for f in result.failures)

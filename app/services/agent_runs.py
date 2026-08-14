@@ -151,7 +151,20 @@ def failures_payload(
 
 
 def _error_of(outcome: ToolOutcome) -> str | None:
+    """The most informative form of the failure, for `agent_tool_call.error`.
+
+    `stored` first, and the difference is not cosmetic. When `core` converts a
+    raised exception into a result it deliberately shows the model a redacted
+    message -- "get_quote failed: KeyError" -- while keeping "KeyError:
+    'symbols'" in `stored`. Reading `payload` here would put the redacted
+    version in the column an operator greps, which is the same discipline as
+    everywhere else in this module: the record keeps what there was, not what
+    the model was shown.
+    """
     if not outcome.is_error:
         return None
-    error = outcome.payload.get("error")
-    return str(error) if error is not None else "unspecified tool error"
+    for source in (outcome.stored, outcome.payload):
+        error = source.get("error")
+        if error is not None:
+            return str(error)
+    return "unspecified tool error"

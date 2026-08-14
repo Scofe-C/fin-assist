@@ -19,7 +19,7 @@ from psycopg.errors import CheckViolation, UniqueViolation
 
 from app.agent.budget import preset_for
 from app.agent.llm.base import ToolCall
-from app.agent.tools.registry import ToolOutcome
+from app.agent.tools.registry import Registry, ToolError, ToolOutcome, ToolSpec
 from app.domain.numeric_verify import ToolReceipt, verify
 from app.services.agent_runs import PostgresTurnStore, failures_payload
 from app.store import agent_runs as store
@@ -276,4 +276,66 @@ def _receipt() -> ToolReceipt:
                 {"symbol": "MSFT", "price": "410.20", "change_pct": "-0.011"},
             ]
         },
+    )
+
+
+# -- the two real error paths ---------------------------------------------------
+
+
+async def test_a_tool_error_from_the_registry_reaches_the_error_column(conn: AsyncConnection):
+    """Driven through Registry.invoke rather than hand-built, because the
+    column is only useful if it matches the shape the loop actually produces."""
+    registry = Registry([_failing_tool()])
+    outcome = await registry.invoke("get_quote", {})
+    assert outcome.is_error
+
+    ts = turn_store(conn)
+    run_id = await ts.begin_run(preset_for("chat"))
+    await ts.record_tool_call(run_id, 1, ToolCall("a", "get_quote", {}), outcome)
+
+    cur = await conn.execute("SELECT error FROM agent_tool_call WHERE agent_run_id = %s", (run_id,))
+    assert (await cur.fetchone())["error"] == "the feed is unreachable"
+
+
+async def test_an_unknown_tool_name_reaches_the_error_column(conn: AsyncConnection):
+    outcome = await Registry([_failing_tool()]).invoke("nope", {})
+
+    ts = turn_store(conn)
+    run_id = await ts.begin_run(preset_for("chat"))
+    await ts.record_tool_call(run_id, 1, ToolCall("a", "nope", {}), outcome)
+
+    cur = await conn.execute("SELECT error FROM agent_tool_call WHERE agent_run_id = %s", (run_id,))
+    assert "no tool named" in (await cur.fetchone())["error"]
+
+
+async def test_a_raised_exception_records_the_detail_not_the_redacted_message(
+    conn: AsyncConnection,
+):
+    """core.py shows the model a redacted message and keeps the real one in
+    `stored`. The column an operator greps must get the real one, or a genuine
+    failure reads as a generic one and the cause is unfindable."""
+    outcome = ToolOutcome(
+        payload={"error": "get_quote failed: KeyError"},
+        is_error=True,
+        stored={"error": "KeyError: 'symbols'"},
+        stored_bytes=0,
+    )
+
+    ts = turn_store(conn)
+    run_id = await ts.begin_run(preset_for("chat"))
+    await ts.record_tool_call(run_id, 1, ToolCall("a", "get_quote", {}), outcome)
+
+    cur = await conn.execute("SELECT error FROM agent_tool_call WHERE agent_run_id = %s", (run_id,))
+    assert (await cur.fetchone())["error"] == "KeyError: 'symbols'"
+
+
+def _failing_tool() -> ToolSpec:
+    async def handler(args):
+        raise ToolError("the feed is unreachable")
+
+    return ToolSpec(
+        name="get_quote",
+        description="quotes",
+        input_schema={"type": "object", "properties": {}},
+        handler=handler,
     )
