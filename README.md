@@ -104,6 +104,30 @@ Three units are complete. Everything below has been run, not just designed.
 - **A replay source** feeds a recorded fixture onto the current clock, so the
   full stack behaves as though something is trading with no provider key and no
   network access at all.
+- **Two real websocket providers**, Binance and Finnhub, behind one
+  `QuoteProvider` protocol. Their fixtures were *captured* from the live
+  endpoints rather than written from the published schema -- which is what
+  caught a defect that was rejecting 85% of one provider's trades.
+
+### Alerting
+
+- **The alert state machine** is a pure function over (rule, stored state, one
+  reading). Six states, and the sustain test is a timestamp comparison rather
+  than a counter, so the evaluation cadence is a performance dial: a test
+  replays one price history at 30s, 60s and 120s and asserts identical
+  transitions.
+- **`INSUFFICIENT_DATA` is absorbing, not an error.** It snapshots the state it
+  came from and returns there, so one provider blip cannot discard a sustain
+  timer. A cold Redis, a stale quote and a missing reference price all reach it
+  the same way and none of them becomes a number.
+- **The alert write and the outbox insert share one transaction.** That is the
+  entire reason Postgres is the outbox rather than a queue next to it.
+- **Exactly one mail per firing**, enforced by `outbox.dedup_key` --
+  `sha256(user | rule | version | instrument | trading_day | fire_ordinal)`. A
+  replayed evaluation collides; a legitimate second notification past the
+  cooldown does not.
+- **Sends split two ways.** A refused connection backs off and retries; a
+  rejected recipient fails immediately without burning the retry budget.
 
 ### Engineering gates
 
@@ -130,13 +154,18 @@ remote yet, and `check_all.py` is the real gate until Block 08 turns CI on.
 
 Designed in full, not yet implemented:
 
-- **Providers.** `app/providers/` contains only `__init__.py`. No Finnhub,
-  Binance, Alpaca, AkShare or Frankfurter client exists; the streamer runs
-  entirely off the replay fixture.
-- **Alerting.** No alert FSM, no outbox sender, no mail. `schemas/alert_rule.v1.json`
-  is committed but nothing consumes it yet.
+- **REST providers.** Alpaca, AkShare and Frankfurter, and with them
+  `ingest_poll`. The websocket half of `providers/` is built; nothing polls yet,
+  which is why `fetch_prev_close` does not exist and the reference price a
+  drawdown is measured against is seeded by hand (migration 016).
+- **Three of the four rule types.** `vol_normalized_drop` needs `risk_model`,
+  `cost_basis` needs the ledger, `trailing_high_n` needs daily bars, and
+  `metric_threshold` is Block 07. Only `drawdown_from_ref(prev_close)` is
+  evaluated today; the others are recognised and skipped with a log line rather
+  than silently ignored.
 - **The REST API.** `/healthz`, `/readyz` and `/metrics` only. No `/v1/*`
-  endpoint exists.
+  endpoint exists, so `FIRING -> ACKED` is a transition the state machine
+  accepts and nothing can trigger.
 - **The agent.** No tool layer, no runtime, no `numeric_verify`, no skills, no
   evaluation harness.
 - **The frontend.** One placeholder page. Real pages wait on `/v1/positions`.
@@ -144,10 +173,9 @@ Designed in full, not yet implemented:
   chain needs a trading day, and pulling in `exchange-calendars` early costs
   198MB of image for zero consumers.
 
-The next milestone is the walking-skeleton acceptance test: replay ticks,
-trigger three minute-evaluations by hand, and get **exactly one** mail in
-MailHog, with a single `X-Trace-Id` grepping out the complete chain across six
-processes, then a transition to `RESOLVED` on recovery with no second mail.
+The next milestone is the agent harness: the tool loop, context assembly and
+`numeric_verify`. Chat cannot go in front of a user before `numeric_verify`
+L0-L2 and replay regime A are both in place.
 
 ---
 
@@ -179,6 +207,62 @@ uv run alembic upgrade head             # or downgrade -1
 uv run python scripts/check_all.py      # everything, ~15s
 uv run python scripts/check_all.py --fast   # skip anything needing services
 ```
+
+### The walking-skeleton acceptance
+
+One drawdown, one mail, one recovery, across all six processes. Nothing is
+mocked and no network is used.
+
+```bash
+STREAM_REPLAY_PATH=/app/fixtures/ticks/alert_drawdown.jsonl \
+  docker compose -f compose.dev.yml up -d --build
+```
+
+The recording loops every five minutes: 190 seconds at 6% below the reference
+price migration 016 seeds, then 100 seconds back at it. Expect, within two
+loops:
+
+| Minute | What the worker logs | Why |
+|---|---|---|
+| 1 | `OK -> INSUFFICIENT_DATA` | only if Redis still holds a price from an earlier session. A CRYPTO quote over 30 seconds old is refused rather than used, which is the guard working |
+| 2 | `INSUFFICIENT_DATA -> OK` | recovery returns to the snapshot state; the condition is evaluated on the *next* cycle, not this one |
+| 3 | `OK -> PENDING` | the drawdown is past 5% and the sustain clock starts |
+| 4 | `PENDING -> FIRING` | 60 seconds held. The `outbox` row is written in this transaction |
+| 4 + 20s | `mail sent` | the row waits 20 seconds first -- that window belongs to `enrich_alert_narrative`, which does not exist yet, so **the first 20 seconds look like nothing happened** |
+| 5 | `FIRING -> RESOLVED` | recovered past the hysteresis band. No second mail |
+
+Then check the three things that are actually being asserted:
+
+```bash
+# 0. Start from an empty inbox. MailHog keeps mail across restarts, so a
+#    previous run's message counts as this run's duplicate. Ask how many mails
+#    the run produced, not how many exist.
+curl -s -X DELETE localhost:8025/api/v1/messages
+
+# 1. Exactly one mail
+curl -s localhost:8025/api/v2/messages | python -c "import json,sys; print(json.load(sys.stdin)['total'])"
+
+# 2. One trace id across the chain
+docker compose -f compose.dev.yml logs | grep "<trace_id from the mail's event row>"
+
+# 3. The state machine's own account of itself
+docker exec fin-assist-postgres-1 psql -U fin -d fin \
+  -c "SELECT from_state, to_state, reason, trace_id FROM alert_event ORDER BY id"
+```
+
+Two things that will otherwise look like bugs:
+
+- **The second loop does nothing.** After `RESOLVED` the alert stays there until
+  the trading day rolls over. That is the transition table, not a stall.
+- **The seeded reference price ages.** It is `current_date - 1` at migration
+  time, and past `staleness.REFERENCE_MAX_AGE_DAYS` (14) every evaluation
+  becomes `INSUFFICIENT_DATA` rather than measuring against a stale number. Re-run
+  the seed to reset it:
+
+  ```bash
+  docker compose -f compose.dev.yml run --rm migrate alembic downgrade -1
+  docker compose -f compose.dev.yml run --rm migrate alembic upgrade head
+  ```
 
 Frontend:
 

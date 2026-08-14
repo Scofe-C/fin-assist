@@ -23,8 +23,8 @@ One command brings the whole thing up, identically on Windows and Linux.
 | `migrate` | One-shot `alembic upgrade head`, runs before anything else | built |
 | `web-api` | FastAPI. Read-only REST plus chat SSE. Runs no scheduled work | partial (health + metrics only) |
 | `web-ui` | Next.js App Router. Thin BFF, no business logic | partial (one placeholder page) |
-| `streamer` | WebSocket ingestion, last price, minute bars | partial (replay source only) |
-| `worker` | Poller, alert engine, outbox sender, agent runs | partial (job runtime only) |
+| `streamer` | WebSocket ingestion, last price, minute bars | partial (Binance and Finnhub trades; no reconnect proven against a real drop) |
+| `worker` | Poller, alert engine, outbox sender, agent runs | partial (job runtime, alert evaluation, outbox sender) |
 | `mailhog` | Development mail sink, never sends real mail | built |
 
 `migrate` is a separate service rather than an entrypoint step: multiple
@@ -118,26 +118,31 @@ app/
     ledger.py          fold_positions: buy/sell/split/dividend                 planned
     valuation.py       value_positions, period P&L, FX                         planned
     risk_model.py      volatility, drawdown, anomaly. The only float zone       planned
-    alert_engine.py    the alert state machine                                 planned
+    alert_engine.py    the alert state machine                                 built
     market_clock.py    trading days and sessions, multi-session aware          planned
   services/            all I/O lives here
     streamer.py        streamer entrypoint                                     built
     worker.py          worker entrypoint                                       built
     _runloop.py        composable supervised loops                             built
     ingest_stream.py   tick -> Redis + minute bar                              built
-    stream_sources.py  replay source (once / live) + NullTickSource            built
+    stream_sources.py  replay / null sources + the QuoteProvider adapter       built
     jobs/
       registry.py      handler + Pydantic payload model per job kind           built
       runner.py        dequeue, revalidate, split failures, back off           built
       scheduler.py     stateless bucket functions                              built
-      handlers/        ensure_partitions                                       partial
+      handlers/        ensure_partitions, evaluate_alerts, send_outbox          partial
+    alerts.py          load, evaluate, persist, queue the mail                 built
+    outbox.py          transactional outbox sender, the only SMTP caller       built
     ingest_poll.py     REST polling with a fallback chain                      planned
     portfolio.py       get_portfolio / get_period_pnl / get_risk_metrics ...    planned
-    outbox.py          transactional outbox sender                             planned
     report.py          deterministic facts + LLM narrative                     planned
   providers/           the one abstraction point, because there are >=2 real
                        implementations: Finnhub, Binance, Alpaca, AkShare,
-                       Frankfurter                                             planned (empty)
+                       Frankfurter
+    base.py            QuoteProvider protocol, ProviderQuote, stream_quotes    built
+    binance.py         combined-stream trade decoder, carries a trade id       built
+    finnhub.py         trade decoder, no sequence number, 50-symbol cap        built
+                       Alpaca / AkShare / Frankfurter (REST side)              planned
   agent/
     tools/             argument validation, service call, serialization        planned
     runtime.py         tool loop, budget, context assembly, compaction, replay  planned
@@ -149,22 +154,26 @@ app/
     jobs.py            enqueue / dequeue / mark / reap / depth                 built
     lastprice.py       Lua compare-and-set, put / get                          built
     bars.py            column-wise minute-bar upsert                           built
-    instruments.py     id -> exchange lookup                                   built
+    instruments.py     id -> exchange, and provider symbol -> id              built
+    alerts.py          rule fan-out, state upsert, event append                built
+    outbox.py          enqueue / claim / mark, and the dedup key               built
     partitions.py      partition management, shared with migration 003         built
   health/              heartbeat, readiness, exec probe, stream status         built
   logging_setup.py     JSON logs; renames keys that collide with LogRecord     built
   tracing.py           W3C traceparent, propagated into job payloads           built
   settings.py          fail loud at startup and name the missing variable      built
 
-migrations/versions/   001-013: 26 tables, 5 DOMAIN types, partitions, seed    built
-schemas/               alert_rule.v1.json (committed, not yet consumed)        partial
+migrations/versions/   001-016: 26 tables, 5 DOMAIN types, partitions, seed    built
+schemas/               alert_rule.v1.json (one of four types consumed)         partial
 scripts/               four gates + check_all.py                               built
+  capture_ws_fixture.py  developer tool, makes network calls, never a gate     built
 tests/
   unit/                zero I/O, the bulk of the suite                         built
   contract/            contracts + fixture replay, needs Postgres              built
   ordering_cases.py    one table driving both the Python and Lua implementations  built
   e2e/                 needs the compose stack up                              planned
-fixtures/ticks/        recorded ticks for offline replay                       partial
+fixtures/ticks/        hand-written ticks for offline replay                   built
+fixtures/providers/    frames captured from the live endpoints                 partial
 frontend/
   app/page.tsx         portfolio overview                                      partial (placeholder)
   app/api/health/      BFF health route                                        built
@@ -178,14 +187,14 @@ One line of responsibility each.
 | Component | Responsibility | Status |
 |---|---|---|
 | `market_clock` | Sole owner of trading-day and session logic; supports multiple sessions per day (A-share and HK lunch breaks) | planned |
-| `providers/*` | Adapt each external feed to one internal shape; the only abstraction point in the codebase | planned |
-| `ingest_stream` | WebSocket ticks to last price and minute bars | partial |
+| `providers/*` | Adapt each external feed to one internal shape; the only abstraction point in the codebase | partial (two websocket feeds; no REST provider yet) |
+| `ingest_stream` | WebSocket ticks to last price and minute bars | built |
 | `ingest_poll` | REST polling with an explicit fallback chain | planned |
 | `ledger` | Fold transactions into positions; average-cost method | planned |
 | `valuation` | Value positions, period P&L, FX conversion at historical rates | planned |
 | `risk_model` | Volatility, drawdown, anomaly scoring. Three components, zero prediction | planned |
-| `alert_engine` | The alert state machine and its rule evaluation | planned |
-| `outbox` | Transactional outbox; exactly-once-observable notification | planned |
+| `alert_engine` | The alert state machine and its rule evaluation | partial (the machine is complete; one of four rule types is evaluated) |
+| `outbox` | Transactional outbox; exactly-once-observable notification | built |
 | `report` | Deterministic facts plus regenerable narrative | planned |
 | `agent_tools` | Validate, call, serialize. No calculation | planned |
 | `agent_runtime` | Tool loop, budget, context assembly, compaction, replay | planned |
@@ -221,6 +230,15 @@ way to the rendered pixel. This has been independently required three times:
 applies to test output -- `check_all.py` prints `SKIP` distinctly from `PASS` and
 says outright that a skipped check did not pass, after a swallowed exception
 once disguised a driver bug as a green run of fourteen skips.
+
+The dual of the rule, and the one that is easier to break: **a marker for
+"absent" must never be compared as if it were a value.** `NO_SEQ = -1` says the
+provider gave no ordering information, and comparing it arithmetically made "we
+cannot tell these two apart" indistinguishable from "these are the same tick" --
+which silently discarded 85% of a provider's trades, and with them the volume
+and `tick_count` of every bar those trades belonged to. A sentinel needs an
+explicit branch at every comparison site, in every language: the same fix had to
+land twice, once in Python and once in the Lua that Redis runs.
 
 Related but distinct: **stale** is a display concept (grey it out, still show
 it), while `INSUFFICIENT_DATA` is an alerting state (freeze the state machine,
@@ -379,14 +397,35 @@ Unit 1    repo skeleton + compose + all migrations                  done
 Unit 1.5  English-only source, private docs, schema fixes, gates    done
 Unit 2    job queue runtime + worker scheduling + /metrics          done
 Unit 3    streamer tick pipeline + Redis Lua CAS + minute bars      done
-Unit 4    four provider protocols + real WS clients + fixtures      next
-Unit 5    alert FSM + outbox + MailHog  <- skeleton acceptance
+Unit 4    QuoteProvider + two real WS clients + captured fixtures    done
+Unit 5    alert FSM + outbox + MailHog  <- skeleton acceptance       done
+Unit 6    agent harness: tool loop, context, numeric_verify          next
 ```
 
 **Walking-skeleton acceptance**: replay ticks, trigger three minute-evaluations
 by hand, and MailHog receives **exactly one** mail; one `X-Trace-Id` greps out
 the complete chain across six processes; recovery moves the alert to `RESOLVED`
 and sends no second mail.
+
+Passed on 2026-08-14, driven by `fixtures/ticks/alert_drawdown.jsonl`; the
+procedure is in [README.md](README.md). What it actually caught, which is the
+only reason an acceptance test is worth writing down: the mail send was being
+logged under the `send_outbox` job's own traceparent rather than the
+evaluation's, so the chain broke at its last hop -- the one criterion the
+in-process tests could not have checked, because they never crossed a job
+boundary.
+
+Three parts of it are weaker than they look, and saying so is cheaper than
+discovering it later:
+
+- **The reference price is seeded, not fetched.** `fetch_prev_close` needs
+  `ingest_poll`. Migration 016 writes one labelled `daily_bar` row so the
+  evaluator's query is the query the real poller will feed.
+- **Only `drawdown_from_ref(prev_close)` is evaluated.** The other three rule
+  types are recognised and skipped with a log line rather than silently ignored.
+- **"Across six processes" is really across two.** `web-api` and `web-ui` are
+  not on the alert path, and ticks carry no trace of their own -- the chain runs
+  from the evaluation job through the transition to the mail.
 
 Deliberately deferred, with reasons:
 
@@ -396,9 +435,30 @@ Deliberately deferred, with reasons:
   today. Writing the calendar by hand was rejected: A-share holidays are
   announced yearly by the State Council with no pattern, which is the same class
   of rot as depending on AkShare.
-- **Real WebSocket clients and frame decoders** wait for Unit 4. A hand-written
-  fixture only proves the decoder matches the format we *believe* exists; a real
-  fixture has to be captured from a live endpoint.
+- **A forced reconnect against a real endpoint.** The unit tests cover "the
+  socket ended, redial", but no real drop has been provoked. Waiting for one is
+  cheap; simulating one well is not.
+- **REST providers** (Alpaca, AkShare, Frankfurter) wait for `ingest_poll`.
+  Unit 4 built only the websocket half of `providers/`.
+- **The trading day is the UTC date**, as a named stand-in until `market_clock`
+  exists. It is wrong for a US session after 20:00 ET, and the only thing that
+  depends on it today is the daily notification cap, so the error is a cap that
+  resets a few hours early. Deliberately not the user's local timezone:
+  pretending we have session logic is worse than an obviously provisional date.
+- **A reference price older than 14 calendar days is refused**
+  (`staleness.REFERENCE_MAX_AGE_DAYS`), because "is there a trading day between
+  that bar and today" has no owner yet. Fourteen clears the longest real
+  exchange closure -- the A-share Spring Festival, about nine calendar days --
+  and still catches `fetch_prev_close` having been dead for a month while
+  alerts fired against whatever it last wrote.
+
+Settled by Unit 4, kept because the reasoning still applies:
+
+- **Real WebSocket clients and frame decoders** were deferred until a fixture
+  could be captured from a live endpoint, on the grounds that a hand-written
+  fixture only proves the decoder matches the format we *believe* exists. It
+  paid: the captured Finnhub frames are what exposed the `NO_SEQ` defect, which
+  was rejecting 85% of that provider's trades and no unit test could have seen.
 
 ## 8. Cross-block dependencies
 
@@ -409,10 +469,12 @@ in the Block 01 job list).
 | Change | Also check |
 |---|---|
 | Tool arguments or return shape | `toolset_version`; tool and field names quoted in skills (CI-checked); frontend types |
-| `alert_rule` schema | The `evaluate_alerts` job; the alerts page |
+| `alert_rule` schema | The `evaluate_alerts` job; the alerts page; `services/alerts._rule_from_spec`, which maps each type's threshold and hysteresis field names onto the engine's one pair |
+| `outbox.payload` fields | `services/outbox.build_message`; `enrich_alert_narrative`, which writes `narrative` and `narrative_status` into a row that is already complete without them |
 | `daily_bar` / `adjust_kind` | `risk_model` inputs; the `drawdown-diagnosis` skill |
 | Evaluation rhythm | **Nothing.** The state machine uses timestamps, not counters. If behaviour changes, that is a bug |
-| Adding or removing a provider | The `instrument_alias.src` and `daily_bar.src` value sets; the fallback chain |
+| Adding or removing a provider | The `instrument_alias.src`, `daily_bar.src` and `minute_bar.src` value sets; the fallback chain |
+| Aliasing one instrument to a second live feed | Two writers then share a `minute_bar` row, and `src`, `tick_count` and `volume` stop describing one feed. The seed keeps one feed per instrument for this reason |
 | System prompt or skill | Evaluations must re-run; bump `prompt_version` / `skillset_version` |
 | `numeric_verify` rules | Injected-hallucination cases; the provenance badge in the UI |
 | `portfolio_metric` metrics | The `metric` value set; `metric_threshold` rules; the `risk` section of facts |
