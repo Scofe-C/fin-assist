@@ -1,0 +1,177 @@
+"""A model client that reads recorded responses instead of calling anything.
+
+This is replay regime A: real tools, real context assembly, real budget
+arithmetic, real truncation, and a model that only replays what a model once
+said. Fully deterministic, free, and fast enough to run on every change.
+
+## Why determinism has to come from here
+
+`temperature=0` does not give it. The provider documents that identical requests
+may still produce different output, seeds improve reproducibility without
+guaranteeing it, and a heterogeneous GPU fleet makes bit-for-bit replay
+impractical in principle. Anything built on "pin the sampling parameters and the
+output is stable" is building on a property that does not exist -- and on the
+current models those parameters are rejected outright, so the question is settled
+by the API as well as by the physics.
+
+So the two things worth testing get separated instead of conflated. This client
+holds the model still and tests the scaffolding. Regime B holds the database
+still and tests the model, accepting non-determinism and sampling repeatedly.
+
+## Running out of recording is a failure, not an end
+
+If the harness asks for more turns than were recorded, the scaffolding has
+changed shape -- an extra tool round, a repair pass that did not use to fire, a
+compaction that now triggers. That is exactly the regression this tier exists to
+catch, so it raises rather than returning something plausible. A client that
+quietly returned an empty completion would turn a caught regression into a
+passing test with different behaviour.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from app.agent.budget import Usage
+from app.agent.llm.base import Completion, ToolCall
+
+
+class ReplayExhaustedError(AssertionError):
+    """The loop wanted another response and the recording had none left.
+
+    An AssertionError rather than a RuntimeError because in this tier it is a test
+    failure with a specific meaning: the harness now takes more model turns than
+    it did when the trace was recorded.
+    """
+
+
+class ReplayMismatchError(AssertionError):
+    """The loop sent something the recording did not expect.
+
+    Only raised when the recorded turn declares an expectation. A trace that
+    records responses alone still replays; a trace that also records what the
+    request should have contained additionally pins the context assembly.
+    """
+
+
+@dataclass(frozen=True, slots=True)
+class RecordedTurn:
+    """One model response as it was recorded, plus optional assertions.
+
+    `expect_tool_count` and `expect_system_contains` are how a trace pins the
+    scaffolding rather than just the answers. They are optional because the
+    cheapest useful trace is a list of responses, and requiring assertions up
+    front would mean nobody records one.
+    """
+
+    text: str = ""
+    stop_reason: str = "end_turn"
+    tool_calls: tuple[ToolCall, ...] = ()
+    usage: Usage = Usage()
+    expect_tool_count: int | None = None
+    expect_system_contains: str | None = None
+
+    @classmethod
+    def from_json(cls, raw: Mapping[str, Any]) -> RecordedTurn:
+        calls = tuple(
+            ToolCall(id=c["id"], name=c["name"], args=c.get("args", {}))
+            for c in raw.get("tool_calls", ())
+        )
+        usage_raw = raw.get("usage", {})
+        return cls(
+            text=raw.get("text", ""),
+            # Default follows the content: a recorded turn that asks for tools
+            # ended with stop_reason 'tool_use', and making the trace author
+            # restate that invites traces where the two disagree.
+            stop_reason=raw.get("stop_reason", "tool_use" if calls else "end_turn"),
+            tool_calls=calls,
+            usage=Usage(
+                input_tokens=usage_raw.get("input_tokens", 0),
+                output_tokens=usage_raw.get("output_tokens", 0),
+                cache_creation_input_tokens=usage_raw.get("cache_creation_input_tokens", 0),
+                cache_read_input_tokens=usage_raw.get("cache_read_input_tokens", 0),
+            ),
+            expect_tool_count=raw.get("expect_tool_count"),
+            expect_system_contains=raw.get("expect_system_contains"),
+        )
+
+
+class ReplayLLMClient:
+    """Serves a recorded list of turns, in order, once each."""
+
+    def __init__(self, turns: Sequence[RecordedTurn], *, model: str = "claude-opus-5") -> None:
+        self._turns = tuple(turns)
+        self._model = model
+        self._index = 0
+        # Kept so a test can assert on what the harness actually sent -- the
+        # request side is half of what regime A is checking, and without this the
+        # only observable would be the responses we already knew.
+        self.requests: list[dict[str, Any]] = []
+
+    @classmethod
+    def from_trace(cls, path: Path | str, *, model: str = "claude-opus-5") -> ReplayLLMClient:
+        """Load `agent_run.llm_trace`-shaped JSON: a list of recorded turns.
+
+        The same shape the real client writes, so turning a real bad run into a
+        regression case is a copy rather than a translation. That is the fastest
+        way an eval set grows, and it is why `llm_trace` is on by default.
+        """
+        raw = json.loads(Path(path).read_text(encoding="utf-8"))
+        turns = raw["turns"] if isinstance(raw, dict) else raw
+        return cls([RecordedTurn.from_json(t) for t in turns], model=model)
+
+    @property
+    def model(self) -> str:
+        return self._model
+
+    @property
+    def turns_served(self) -> int:
+        return self._index
+
+    async def complete(
+        self,
+        *,
+        system: Sequence[Mapping[str, Any]],
+        messages: Sequence[Mapping[str, Any]],
+        tools: Sequence[Mapping[str, Any]],
+    ) -> Completion:
+        self.requests.append(
+            {"system": list(system), "messages": list(messages), "tools": list(tools)}
+        )
+
+        if self._index >= len(self._turns):
+            raise ReplayExhaustedError(
+                f"the harness asked for model turn {self._index + 1} but the recording has "
+                f"{len(self._turns)}. The loop now takes more turns than when this trace was "
+                f"recorded -- re-record it, or find what changed."
+            )
+
+        turn = self._turns[self._index]
+        self._index += 1
+
+        if turn.expect_tool_count is not None and len(tools) != turn.expect_tool_count:
+            raise ReplayMismatchError(
+                f"turn {self._index} was recorded against {turn.expect_tool_count} tools, "
+                f"got {len(tools)}. The tool list changed shape; every prefix cache for this "
+                f"thread is also invalid."
+            )
+
+        if turn.expect_system_contains is not None:
+            rendered = json.dumps(list(system), sort_keys=True)
+            if turn.expect_system_contains not in rendered:
+                raise ReplayMismatchError(
+                    f"turn {self._index} expected the system prefix to contain "
+                    f"{turn.expect_system_contains!r} and it does not"
+                )
+
+        return Completion(
+            text=turn.text,
+            stop_reason=turn.stop_reason,
+            usage=turn.usage,
+            model=self._model,
+            tool_calls=turn.tool_calls,
+        )

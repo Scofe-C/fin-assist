@@ -100,4 +100,9 @@ forbidden_modules = ["app.store", "app.providers", "psycopg", "psycopg_pool", "r
 name = "domain is innermost and depends on no outer layer"
 type = "forbidden"
 source_modules = ["app.domain"]
-forbidden_modules = ["app.api", "app.services", "app.health"]
+# `app.agent` joins the list with Unit 6. The harness sits outside domain and
+# calls into it -- `numeric_verify` will be a pure domain function the agent
+# layer invokes -- so an import the other way would invert the layering exactly
+# where it is hardest to notice, in the module that is supposed to be checkable
+# without any of the machinery around it.
+forbidden_modules = ["app.api", "app.services", "app.health", "app.agent"]

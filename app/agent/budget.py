@@ -1,0 +1,332 @@
+"""What one agent turn is allowed to spend, and the accounting that enforces it.
+
+Five independent limits, all of them recorded on `agent_run.budget` so a run can
+explain after the fact why it stopped. Five rather than one because they fail for
+different reasons and a single number cannot express any of them: a run can be
+cheap and slow, or fast and stuck in a two-tool loop, or well inside every token
+limit and still have called twenty tools.
+
+## The checkpoint belongs at the top of the loop
+
+`violated()` is asked before each model call, never after tool execution. The
+consequence is the point: whatever the budget says, there has already been a
+complete model response, so the turn can return something a person can read
+instead of an exception. Checking after the tools run would discover the overrun
+at exactly the moment there is nothing to show for it.
+
+One honest consequence of that placement, which is a design choice and not an
+oversight: when `max_tool_calls` is what runs out, the turn ends **before** the
+model gets to summarise the last tool result. The user is told the analysis is
+incomplete and gets the partial answer. The alternative -- one extra model call
+with the tool list stripped so it has to answer in prose -- would change the tool
+list mid-thread, and Block 04's first hard context constraint forbids exactly
+that, because it invalidates the whole cached prefix. So the cap is set where
+hitting it is rare (10 for chat) rather than made softer.
+
+## Zero I/O
+
+Nothing here reads a clock it was not handed, opens a connection, or imports
+anything from `store`. It is pure so that every limit is unit-testable without a
+model, a database, or real elapsed time -- which is what makes replay regime A
+able to assert budget enforcement deterministically.
+"""
+
+from __future__ import annotations
+
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, replace
+from decimal import Decimal
+
+
+# Per-million-token list prices. Declared here rather than read from a config
+# file because a wrong number is a silently wrong cost, and a value in source is
+# reviewed. Cache reads and writes are multipliers on the input price, which is
+# how the provider bills them.
+#
+# These are list prices for accounting, not a contract: what an organisation
+# actually pays can be lower. `agent_run.cost_usd` is therefore an upper bound on
+# the real spend, and the budget is enforced against the upper bound -- the safe
+# direction, since the alternative is a cap that quietly lets more through than
+# it says.
+@dataclass(frozen=True, slots=True)
+class Pricing:
+    input_per_mtok: Decimal
+    output_per_mtok: Decimal
+    cache_write_multiplier: Decimal = Decimal("1.25")
+    cache_read_multiplier: Decimal = Decimal("0.1")
+
+
+PRICING: dict[str, Pricing] = {
+    "claude-opus-5": Pricing(Decimal("5"), Decimal("25")),
+    "claude-sonnet-5": Pricing(Decimal("3"), Decimal("15")),
+    "claude-haiku-4-5": Pricing(Decimal("1"), Decimal("5")),
+}
+
+_PER_MTOK = Decimal(1_000_000)
+
+# `agent_run.cost_usd` is numeric(12,6). Quantizing here rather than letting the
+# driver do it keeps one definition of "how precise is a cost", and keeps the
+# number the budget compared against identical to the number that gets stored.
+_COST_PLACES = Decimal("0.000001")
+
+
+class UnknownModelError(KeyError):
+    """No price for this model.
+
+    Louder than defaulting to zero, which would make every budget check pass and
+    every recorded cost a lie. A model we cannot price is a model we cannot run
+    inside a cost limit, so the run does not start.
+    """
+
+
+@dataclass(frozen=True, slots=True)
+class Usage:
+    """One model response's token counts, named as the provider names them.
+
+    Deliberately not renamed on the way in. These four fields are what the API
+    returns, and `agent_run` stores three of them -- `tokens_in`, `tokens_out`,
+    `tokens_cached`. Keeping the provider's names until the store boundary means
+    there is exactly one place where the mapping is written down, instead of a
+    rename here and a second, possibly different, rename there.
+    """
+
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cache_creation_input_tokens: int = 0
+    cache_read_input_tokens: int = 0
+
+    @property
+    def billable_total(self) -> int:
+        """Every token this response touched.
+
+        Cached reads count. They are cheaper, not free, and the token limit
+        exists to bound context growth rather than spend -- a turn whose prefix is
+        entirely cache hits is still a turn carrying a very large prompt, and
+        `max_cost_usd` is the limit that already knows they were cheap.
+        """
+        return (
+            self.input_tokens
+            + self.output_tokens
+            + self.cache_creation_input_tokens
+            + self.cache_read_input_tokens
+        )
+
+
+def cost_of(usage: Usage, model: str) -> Decimal:
+    """List-price cost of one response, quantized to what the column stores.
+
+    Decimal throughout: this is money, and the no-float gate applies to the agent
+    layer exactly as it does everywhere else.
+    """
+    try:
+        price = PRICING[model]
+    except KeyError as exc:
+        raise UnknownModelError(f"no pricing for model {model!r}; refusing to guess") from exc
+
+    uncached_in = Decimal(usage.input_tokens) * price.input_per_mtok
+    written = (
+        Decimal(usage.cache_creation_input_tokens)
+        * price.input_per_mtok
+        * price.cache_write_multiplier
+    )
+    read = (
+        Decimal(usage.cache_read_input_tokens)
+        * price.input_per_mtok
+        * price.cache_read_multiplier
+    )
+    out = Decimal(usage.output_tokens) * price.output_per_mtok
+    return ((uncached_in + written + read + out) / _PER_MTOK).quantize(_COST_PLACES)
+
+
+@dataclass(frozen=True, slots=True)
+class BudgetSpec:
+    """The five limits. Stored verbatim on `agent_run.budget`."""
+
+    max_tool_calls: int
+    max_tokens_total: int
+    max_cost_usd: Decimal
+    max_wall_ms: int
+    max_compactions: int
+
+    def as_json(self) -> dict[str, object]:
+        """For `agent_run.budget`. Cost is a string, like every other decimal
+        crossing a JSON boundary -- a Decimal written as a JSON number comes back
+        from `json.loads` as a float."""
+        return {
+            "max_tool_calls": self.max_tool_calls,
+            "max_tokens_total": self.max_tokens_total,
+            "max_cost_usd": format(self.max_cost_usd.normalize(), "f"),
+            "max_wall_ms": self.max_wall_ms,
+            "max_compactions": self.max_compactions,
+        }
+
+
+# Per trigger, from Block 04 section 3. `agent_run.trigger` has a CHECK for
+# exactly these three values, so this table is total by construction.
+#
+# chat's max_tool_calls is 10 and not 8 for a stated reason: `load_skill` is a
+# meta-operation, not a data fetch, and letting it eat the fetch budget would
+# make a turn that reads one skill and then answers indistinguishable from one
+# that read eight instruments.
+PRESETS: dict[str, BudgetSpec] = {
+    "chat": BudgetSpec(
+        max_tool_calls=10,
+        max_tokens_total=60_000,
+        max_cost_usd=Decimal("0.05"),
+        max_wall_ms=45_000,
+        max_compactions=2,
+    ),
+    "report": BudgetSpec(
+        max_tool_calls=20,
+        max_tokens_total=120_000,
+        max_cost_usd=Decimal("0.20"),
+        max_wall_ms=180_000,
+        max_compactions=1,
+    ),
+    # Zero compactions on purpose. An eval that compacts is an eval measuring a
+    # different context assembly from the one it was recorded against, which
+    # makes the comparison meaningless rather than merely noisy.
+    "eval": BudgetSpec(
+        max_tool_calls=10,
+        max_tokens_total=60_000,
+        max_cost_usd=Decimal("0.05"),
+        max_wall_ms=45_000,
+        max_compactions=0,
+    ),
+}
+
+
+def preset_for(trigger: str) -> BudgetSpec:
+    try:
+        return PRESETS[trigger]
+    except KeyError as exc:
+        raise KeyError(f"no budget preset for trigger {trigger!r}") from exc
+
+
+class Budget:
+    """Running totals for one turn, and the one question the loop asks them.
+
+    Mutable, unlike almost everything else in this codebase, because it is the
+    turn's accumulator and threading a new frozen copy through every call site
+    would obscure the loop rather than clarify it. It never leaves one
+    `run_turn`.
+    """
+
+    def __init__(
+        self,
+        spec: BudgetSpec,
+        model: str,
+        *,
+        clock: Callable[[], int] = time.monotonic_ns,
+    ) -> None:
+        # A monotonic clock, and injected. Monotonic because wall-clock time can
+        # step backwards over an NTP correction and turn an elapsed time
+        # negative; injected because a test asserting the wall-clock limit
+        # should not have to actually wait 45 seconds.
+        self._spec = spec
+        self._model = model
+        self._clock = clock
+        self._started_ns = clock()
+        self.usage = Usage()
+        self.cost_usd = Decimal(0)
+        self.tool_calls = 0
+        self.compactions = 0
+
+    @property
+    def spec(self) -> BudgetSpec:
+        return self._spec
+
+    @property
+    def elapsed_ms(self) -> int:
+        return (self._clock() - self._started_ns) // 1_000_000
+
+    def add(self, usage: Usage) -> None:
+        """Record one model response. Tokens and cost are booked together.
+
+        Booking them in one call is what stops the two from disagreeing: two
+        methods invite a caller that remembers one and forgets the other, and the
+        forgotten one is always cost, because tokens are visible in the response
+        and cost is not.
+        """
+        self.usage = Usage(
+            input_tokens=self.usage.input_tokens + usage.input_tokens,
+            output_tokens=self.usage.output_tokens + usage.output_tokens,
+            cache_creation_input_tokens=(
+                self.usage.cache_creation_input_tokens + usage.cache_creation_input_tokens
+            ),
+            cache_read_input_tokens=(
+                self.usage.cache_read_input_tokens + usage.cache_read_input_tokens
+            ),
+        )
+        self.cost_usd += cost_of(usage, self._model)
+
+    def add_tool_call(self, count: int = 1) -> None:
+        self.tool_calls += count
+
+    def add_compaction(self) -> None:
+        self.compactions += 1
+
+    def can_compact(self) -> bool:
+        """Whether another compaction is allowed.
+
+        Asked separately from `violated()` because running out of compactions is
+        not an overrun: the turn has spent nothing extra, it has simply run out of
+        ways to make the context fit. The hard ceiling exists because a
+        compaction loop is a real, observed failure -- a harness that compacts,
+        finds the context still too large, and compacts again forever.
+        """
+        return self.compactions < self._spec.max_compactions
+
+    def violated(self) -> str | None:
+        """The first limit exceeded, as a sentence, or None.
+
+        A string rather than an enum because it goes straight into
+        `agent_run.error` and into what the user is told, and "the numbers as
+        they stood when we stopped" is the whole diagnostic value. An enum member
+        would need every call site to re-render the numbers.
+
+        Order is fixed and deliberate: wall clock first because it is the one a
+        person is waiting on, then the two spend limits, then the tool count.
+        Only the order of *reporting* is fixed -- any of them being over is
+        equally final.
+        """
+        if self.elapsed_ms > self._spec.max_wall_ms:
+            return f"wall clock {self.elapsed_ms}ms over the {self._spec.max_wall_ms}ms limit"
+
+        total = self.usage.billable_total
+        if total > self._spec.max_tokens_total:
+            return f"{total} tokens over the {self._spec.max_tokens_total} limit"
+
+        if self.cost_usd > self._spec.max_cost_usd:
+            return (
+                f"cost ${format(self.cost_usd.normalize(), 'f')} over the "
+                f"${format(self._spec.max_cost_usd.normalize(), 'f')} limit"
+            )
+
+        if self.tool_calls >= self._spec.max_tool_calls:
+            # `>=`, not `>`, and this is the one asymmetric comparison here. The
+            # others bound a quantity already consumed; this one bounds how many
+            # calls may still be made, and at the cap the answer is none. See the
+            # module docstring for what that costs.
+            return f"{self.tool_calls} tool calls reached the {self._spec.max_tool_calls} limit"
+
+        return None
+
+    def snapshot(self) -> dict[str, object]:
+        """What the run row records about spend. Decimals as strings."""
+        return {
+            "tokens_in": self.usage.input_tokens,
+            "tokens_out": self.usage.output_tokens,
+            "tokens_cached": (
+                self.usage.cache_read_input_tokens + self.usage.cache_creation_input_tokens
+            ),
+            "cost_usd": format(self.cost_usd.normalize(), "f"),
+            "tool_call_count": self.tool_calls,
+            "wall_ms": self.elapsed_ms,
+        }
+
+
+def scaled(spec: BudgetSpec, **overrides: object) -> BudgetSpec:
+    """A preset with named fields replaced. For tests and for one-off runs."""
+    return replace(spec, **overrides)  # type: ignore[arg-type]
