@@ -153,7 +153,7 @@ app/
     redis.py           Redis client lifecycle                                  built
     jobs.py            enqueue / dequeue / mark / reap / depth                 built
     lastprice.py       Lua compare-and-set, put / get                          built
-    bars.py            column-wise minute-bar upsert                           built
+    bars.py            column-wise minute-bar upsert, reference-price reads     built
     instruments.py     id -> exchange, and provider symbol -> id              built
     alerts.py          rule fan-out, state upsert, event append                built
     outbox.py          enqueue / claim / mark, and the dedup key               built
@@ -171,7 +171,7 @@ tests/
   unit/                zero I/O, the bulk of the suite                         built
   contract/            contracts + fixture replay, needs Postgres              built
   ordering_cases.py    one table driving both the Python and Lua implementations  built
-  e2e/                 needs the compose stack up                              planned
+  e2e/                 the acceptance, against the running stack; opt-in        built
 fixtures/ticks/        hand-written ticks for offline replay                   built
 fixtures/providers/    frames captured from the live endpoints                 partial
 frontend/
@@ -193,7 +193,7 @@ One line of responsibility each.
 | `ledger` | Fold transactions into positions; average-cost method | planned |
 | `valuation` | Value positions, period P&L, FX conversion at historical rates | planned |
 | `risk_model` | Volatility, drawdown, anomaly scoring. Three components, zero prediction | planned |
-| `alert_engine` | The alert state machine and its rule evaluation | partial (the machine is complete; one of four rule types is evaluated) |
+| `alert_engine` | The alert state machine and its rule evaluation | partial (the machine is complete; one of four rule types is evaluated, on two of its four references) |
 | `outbox` | Transactional outbox; exactly-once-observable notification | built |
 | `report` | Deterministic facts plus regenerable narrative | planned |
 | `agent_tools` | Validate, call, serialize. No calculation | planned |
@@ -301,6 +301,14 @@ notify nobody). Do not use one threshold table for both.
   `context_retrieve`, which reads the `agent_tool_call` table.
 - **Skill directories contain no `scripts/`.** A skill shipping its own script
   would bypass the tool layer and `numeric_verify` entirely.
+- **A check that mutates output is not a check.** `numeric_verify` fails the run
+  and surfaces the failure; it never edits a number, a verdict or a sentence into
+  agreement, and neither does anything else on this boundary. A patched answer
+  keeps the reasoning that produced the wrong one, so the artefact contradicts
+  itself and the provenance badge asserts a check that did not really pass. The
+  same applies to the no-directional-output rule under product boundaries: it is
+  enforced by the run failing, not by rewriting a recommendation into a milder
+  one.
 - **Compaction never modifies the `message` table.** `message` stores the
   conversation that actually happened; `build_context()` re-derives from it each
   time.
@@ -319,6 +327,12 @@ notify nobody). Do not use one threshold table for both.
   the rest of a truncated JSON document**, which is the hardest error class to
   detect. Truncation drops points; it never downsamples, because a downsampled
   series would disagree with the chart.
+- **A run that ran out of budget is not a short successful run.** Deadline and
+  tool-budget exhaustion are recorded on `agent_run` as their own outcome, beside
+  which stage degraded and why. This is "missing is not zero" applied to the agent
+  loop, and the failure it prevents is the one directly above: a truncated
+  transcript that reads as complete invites exactly the same invention as a
+  truncated JSON document.
 - **Four version numbers move independently**: `prompt_version`,
   `toolset_version`, `skillset_version`, `facts_version`. `prompt_version` has
   three namespaces that evolve separately: `chat@`, `report@`, `alert_enrich@`.
@@ -415,14 +429,24 @@ evaluation's, so the chain broke at its last hop -- the one criterion the
 in-process tests could not have checked, because they never crossed a job
 boundary.
 
+It is now also a test. `tests/e2e/test_alert_delivery.py` asserts the same three
+claims against the running stack in about three minutes, and it waits for the
+worker's own scheduler rather than enqueuing anything, because the scheduler
+deciding to run an evaluation is one of the seams being tested. The manual
+runbook stays: it is what a person reads when the automated one fails.
+
 Three parts of it are weaker than they look, and saying so is cheaper than
 discovering it later:
 
 - **The reference price is seeded, not fetched.** `fetch_prev_close` needs
   `ingest_poll`. Migration 016 writes one labelled `daily_bar` row so the
   evaluator's query is the query the real poller will feed.
-- **Only `drawdown_from_ref(prev_close)` is evaluated.** The other three rule
-  types are recognised and skipped with a log line rather than silently ignored.
+- **Only `drawdown_from_ref` is evaluated**, and of its four references only
+  `prev_close` and `day_open`. Everything unimplemented is recognised and skipped
+  with a log line rather than silently ignored, and the skip is decided before
+  any read: capability does not depend on data, and a rule that came back
+  `unsupported` or `INSUFFICIENT_DATA` depending on whether a price happened to
+  be in Redis would send an operator to fix a feed that was never the problem.
 - **"Across six processes" is really across two.** `web-api` and `web-ui` are
   not on the alert path, and ticks carry no trace of their own -- the chain runs
   from the evaluation job through the transition to the mail.
@@ -435,6 +459,13 @@ Deliberately deferred, with reasons:
   today. Writing the calendar by hand was rejected: A-share holidays are
   announced yearly by the State Council with no pattern, which is the same class
   of rot as depending on AkShare.
+
+  It now has one blocked consumer rather than zero. `drawdown_from_ref(day_open)`
+  reads the first minute bar of the UTC day, which is the day's open only where
+  the day has no session structure, so `services/alerts.CONTINUOUS_EXCHANGES`
+  names the one exchange class that qualifies and every other is refused
+  outright. That constant is the smallest piece of `market_clock` a caller has
+  needed so far, and it is the thing to delete first when the module lands.
 - **A forced reconnect against a real endpoint.** The unit tests cover "the
   socket ended, redial", but no real drop has been provoked. Waiting for one is
   cheap; simulating one well is not.
@@ -471,6 +502,7 @@ in the Block 01 job list).
 | Tool arguments or return shape | `toolset_version`; tool and field names quoted in skills (CI-checked); frontend types |
 | `alert_rule` schema | The `evaluate_alerts` job; the alerts page; `services/alerts._rule_from_spec`, which maps each type's threshold and hysteresis field names onto the engine's one pair |
 | `outbox.payload` fields | `services/outbox.build_message`; `enrich_alert_narrative`, which writes `narrative` and `narrative_status` into a row that is already complete without them |
+| Adding an `outbox` channel beyond email | That channel's own length cap and markup flavour. `services/outbox.build_message` renders one `EmailMessage` and assumes no practical size limit; the 32KB tool-result cap exists because a silently clipped document is the worst failure class here, and an outbound channel can clip too -- real limits range from about 1KB to about 39KB depending on the service |
 | `daily_bar` / `adjust_kind` | `risk_model` inputs; the `drawdown-diagnosis` skill |
 | Evaluation rhythm | **Nothing.** The state machine uses timestamps, not counters. If behaviour changes, that is a bug |
 | Adding or removing a provider | The `instrument_alias.src`, `daily_bar.src` and `minute_bar.src` value sets; the fallback chain |
@@ -487,6 +519,7 @@ in the Block 01 job list).
 | **A new `DOMAIN`** | Confirm the name does not collide with a `pg_catalog` type |
 | Health endpoint contract | Compose `healthcheck` and `depends_on`. If `/healthz` starts checking dependencies, one dependency failure becomes a cascading restart |
 | Probe semantics | A streamer probe must use tick age, not just a heartbeat |
+| **`market_clock` landing** | Three stand-ins were written for its absence and all three should go: `services/alerts.CONTINUOUS_EXCHANGES`, `staleness.REFERENCE_MAX_AGE_DAYS` (a calendar-day count standing in for "is there a trading day between"), and `trading_day = moment.date()`. They are in three files and nothing links them but this row |
 
 ## 9. Glossary
 

@@ -128,10 +128,21 @@ Three units are complete. Everything below has been run, not just designed.
   cooldown does not.
 - **Sends split two ways.** A refused connection backs off and retries; a
   rejected recipient fails immediately without burning the retry budget.
+- **Two of `drawdown_from_ref`'s four references.** `prev_close` reads the last
+  `daily_bar` before today; `day_open` reads the first minute bar of the UTC day,
+  and refuses any exchange whose day has sessions -- there the first bar is not
+  the open, and only `market_clock` can say what is. A first bar arriving more
+  than five minutes into the day is refused too: a streamer started at 06:00
+  leaves a mid-session price sitting where an opening price belongs, and nothing
+  in the row says so.
+- **What is unimplemented is decided before anything is read.** Capability does
+  not depend on data, so a rule must not come back "unsupported" or
+  "INSUFFICIENT_DATA" according to whether a price happened to be in Redis -- the
+  second answer sends somebody to fix a feed that was never the problem.
 
 ### Engineering gates
 
-`uv run python scripts/check_all.py` runs nine checks in about 15 seconds and
+`uv run python scripts/check_all.py` runs ten checks in about 20 seconds and
 reports `PASS` / `FAIL` / `SKIP` as three distinct outcomes:
 
 | Gate | Enforces |
@@ -144,11 +155,26 @@ reports `PASS` / `FAIL` / `SKIP` as three distinct outcomes:
 | `check_skills.py` | skill frontmatter, token ceilings, tool names exist |
 | `pytest tests/unit` | the domain and decoder tests; zero services required |
 | `pytest tests/contract` | contract + fixture replay (needs live Postgres) |
+| `pytest tests/e2e` | the acceptance against the running stack; `--e2e` only |
 | `eslint` | including the frontend money rule |
 
 The unit suite passes with no Postgres, no Redis and no network. The GitHub
 Actions workflow exists but is **dormant and has never run** -- there is no
 remote yet, and `check_all.py` is the real gate until Block 08 turns CI on.
+
+The three tiers differ in what they are allowed to assume, and the difference is
+the point rather than a convenience:
+
+| Tier | Needs | Sees |
+|---|---|---|
+| `unit` | nothing | pure functions, every branch, in milliseconds |
+| `contract` | Postgres + Redis | real SQL and real Lua, but every job boundary is a function call |
+| `e2e` | the whole stack | the boundaries themselves -- a different process reading what this one wrote |
+
+Only the third can catch a class of bug Unit 5 shipped twice: the mail send was
+logged under the wrong traceparent, which is only wrong once the send happens in
+another process. `e2e` is opt-in because it waits on the worker's own scheduler
+and takes about three minutes, and a gate that slow stops being run.
 
 ## What is not built yet
 
@@ -204,14 +230,31 @@ uv sync --frozen
 uv run pytest tests/unit -q             # domain layer, zero I/O
 uv run pytest tests/contract -q         # contracts + fixture replay
 uv run alembic upgrade head             # or downgrade -1
-uv run python scripts/check_all.py      # everything, ~15s
+uv run python scripts/check_all.py      # everything, ~20s
 uv run python scripts/check_all.py --fast   # skip anything needing services
+uv run python scripts/check_all.py --e2e    # plus the acceptance, ~3min
 ```
 
 ### The walking-skeleton acceptance
 
 One drawdown, one mail, one recovery, across all six processes. Nothing is
 mocked and no network is used.
+
+It is automated, and that is the version to reach for first:
+
+```bash
+docker compose -f compose.dev.yml up -d      # no replay path needed
+uv run pytest tests/e2e -q                   # about three minutes
+```
+
+The test invents its own user, instrument and recipient address, so it neither
+reads nor disturbs the seeded dev rule, and it deletes its own rows afterwards.
+It skips -- rather than failing -- when Postgres, Redis, MailHog or the worker is
+not up, and says which one.
+
+The manual procedure below is what to read when the automated one fails, since a
+timeout tells you delivery stopped but not where. It uses the replay fixture and
+the seeded rule instead: 
 
 ```bash
 STREAM_REPLAY_PATH=/app/fixtures/ticks/alert_drawdown.jsonl \
