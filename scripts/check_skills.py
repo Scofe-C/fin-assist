@@ -131,7 +131,11 @@ def check_one(skill_md: Path, toolset: set[str] | None, errs: list[str]) -> None
 
 def main() -> int:
     if not SKILLS_DIR.is_dir():
-        print("OK check_skills: skills/ does not exist yet (legal before Block 05), skipped")
+        # Not "OK": nothing was checked. The exit code stays 0 so a CI step or a
+        # direct run does not fail before Block 05, which is exactly why the
+        # wording has to carry the difference -- check_all.py cannot read it
+        # from an exit code, and decides the SKIP itself.
+        print("SKIP check_skills: no skills/ yet (legal before Block 05), nothing checked")
         return 0
 
     skill_files = sorted(SKILLS_DIR.glob("*/SKILL.md"))

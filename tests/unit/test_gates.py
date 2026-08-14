@@ -14,6 +14,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
 
+from check_all import PASS, SKIP, decide_skills_gate  # noqa: E402
 from check_ascii_source import offenders  # noqa: E402
 from check_no_float_money import FloatFinder  # noqa: E402
 from check_skills import estimate_tokens, split_frontmatter  # noqa: E402
@@ -111,3 +112,21 @@ def test_token_estimate_counts_cjk_heavier_than_ascii():
     # Approximate, not exact: CJK about 1 char per token, ASCII about 4.
     assert estimate_tokens(_CJK * 100) > estimate_tokens("a" * 100)
     assert estimate_tokens("a" * 400) == 100
+
+
+# -- check_all: a skipped check must never be reported as a pass ---------------
+
+def test_skills_gate_skips_when_skills_dir_absent(tmp_path: Path):
+    """The regression: check_skills.py exits 0 before Block 05, and check_all
+    reads status from the exit code, so this gate printed PASS while checking
+    nothing. Absent is not OK, in gate output as much as in the domain model."""
+    result = decide_skills_gate(tmp_path)
+    assert result is not None
+    assert result.status == SKIP
+    assert result.status != PASS
+
+
+def test_skills_gate_runs_for_real_once_skills_exist(tmp_path: Path):
+    (tmp_path / "skills").mkdir()
+    # None means "no pre-supplied result" -- the caller runs the subprocess.
+    assert decide_skills_gate(tmp_path) is None

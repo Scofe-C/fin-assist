@@ -75,6 +75,20 @@ def skipped(name: str, why: str) -> Result:
     return Result(name, SKIP, 0, why)
 
 
+def decide_skills_gate(repo_root: Path) -> Result | None:
+    """SKIP the skill gate before Block 05, or None to run it for real.
+
+    check_skills.py exits 0 when skills/ does not exist yet, and status here is
+    derived from the exit code alone, so leaving the decision to the script
+    printed PASS for a check that never ran -- the exact conflation this script
+    exists to prevent, in the one place nobody looks. Whether a check ran is the
+    runner's call, the same as it already is for Postgres and node_modules.
+    """
+    if (repo_root / "skills").is_dir():
+        return None
+    return skipped("skill format", "no skills/ yet (Block 05)")
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument(
@@ -99,7 +113,11 @@ def main() -> int:
     results.append(
         run("openapi drift", [uv, "run", "python", "scripts/check_openapi_drift.py"])
     )
-    results.append(run("skill format", [uv, "run", "python", "scripts/check_skills.py"]))
+    presupplied = decide_skills_gate(REPO_ROOT)
+    if presupplied is not None:
+        results.append(presupplied)
+    else:
+        results.append(run("skill format", [uv, "run", "python", "scripts/check_skills.py"]))
 
     # -- unit tests: must pass with zero services running -----------------------
     results.append(run("pytest unit", [uv, "run", "pytest", "tests/unit", "-q"]))
