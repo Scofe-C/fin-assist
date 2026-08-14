@@ -193,15 +193,19 @@ Designed in full, not yet implemented:
   endpoint exists, so `FIRING -> ACKED` is a transition the state machine
   accepts and nothing can trigger.
 - **The agent.** The tool loop, budget, context assembly, replay regime A,
-  `numeric_verify` L1-L3 and run persistence exist. Two tools, over data that
-  already exists. No provider client -- nothing here has ever called a model --
-  and no skills, no compaction, no evaluation harness.
+  `numeric_verify` L1-L3, run persistence, compaction layer 1 and a Gemini client
+  exist, and `scripts/try_agent_turn.py` runs a real turn end to end. Two tools
+  over data that already exists, plus `context_retrieve`, which reads back a
+  result compaction cleared. No skills, no summarizing compaction, no evaluation
+  harness. **The free tier is a demo surface only**: Google's terms say unpaid
+  content is used to improve its products and may be read by human reviewers, so
+  the script runs as the seeded user and never a real portfolio.
 - **The frontend.** One placeholder page. Real pages wait on `/v1/positions`.
 - **`market_clock`.** Deliberately deferred: it has no caller until the daily job
   chain needs a trading day, and pulling in `exchange-calendars` early costs
   198MB of image for zero consumers.
 
-The next milestone is compaction, and then the chat endpoint itself. Chat cannot
+The next milestone is the chat endpoint itself. Chat cannot
 go in front of a user before `numeric_verify` and replay regime A are both in
 place; both now are, in the sense that matters -- the checks run inside the turn,
 a failure is fed back once, and an answer that still does not verify is withheld
@@ -240,6 +244,21 @@ uv run python scripts/check_all.py      # everything, ~20s
 uv run python scripts/check_all.py --fast   # skip anything needing services
 uv run python scripts/check_all.py --e2e    # plus the acceptance, ~3min
 ```
+
+Two scripts call out to the network and are therefore never gates, never in
+`check_all.py` and never in CI:
+
+```bash
+uv run python scripts/capture_llm_fixture.py tools    # re-record a real exchange
+uv run python scripts/try_agent_turn.py "what is BTCUSDT trading at?"
+```
+
+`try_agent_turn.py` is one real agent turn against the running stack -- context
+assembly, tools, budget, compaction, `numeric_verify` and the model, in one call
+-- and it is the only place `run_turn` is driven outside tests until the SSE
+endpoint lands. It prints the outcome, the verdict and the budget, and it
+withholds the prose if verification failed rather than printing an answer the
+checks rejected.
 
 ### The walking-skeleton acceptance
 
@@ -347,7 +366,16 @@ required and missing makes the process fail at startup and name the variable.
 
 Required: `DATABASE_URL` `REDIS_URL` `FINNHUB_API_KEY` `ALPACA_KEY_ID`
 `ALPACA_SECRET_KEY` `SMTP_*` `LLM_API_KEY` `SESSION_SECRET` `INTERNAL_API_TOKEN`.
-Optional: `MARKETAUX_API_KEY` `ALPHAVANTAGE_API_KEY`.
+Optional: `MARKETAUX_API_KEY` `ALPHAVANTAGE_API_KEY` `LLM_MODEL`
+`LLM_FALLBACK_MODELS`.
+
+`LLM_API_KEY` is a [Google AI Studio](https://aistudio.google.com/apikey) key.
+The name matters: settings are read with `extra="ignore"`, so a variable that
+does not match a field -- `GEMINI_API_KEY`, say -- is discarded in silence, and
+the failure looks like a key that is configured and does nothing.
+`LLM_FALLBACK_MODELS` is a comma-separated list tried in order when the model
+before it is rate limited or has been withdrawn; every entry needs a price in
+`agent/budget.py`, or degrading to it ends the turn it was meant to save.
 
 Development uses MailHog as the mail sink, so no real mail is ever sent.
 

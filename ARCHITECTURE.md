@@ -152,12 +152,13 @@ app/
     context.py         the nine prompt segments and the cache breakpoint       built
     llm/base.py        the LLMClient seam: one protocol, narrow on purpose     built
     llm/replay.py      replay regime A -- recorded responses, no model         built
-    llm/real.py        the provider client                                     planned
+    llm/gemini.py      the provider client: Gemini over the Interactions API    built
     tools/registry.py  registration, sorted definitions, the 32KB cap          built
-    tools/impl.py      the tools themselves; two so far                        partial
+    tools/impl.py      the tools themselves; three so far                      partial
     verification.py    numeric_verify adapted to the loop's hook               built
     prompts.py         the chat system prompt and its version namespace        built
-    compaction.py      layer 1, tool-result clearing, plus context_retrieve    planned
+    compaction.py      layer 1, tool-result clearing. Pure                     built
+    results.py         the ResultSource seam context_retrieve reads through    built
     skills/            four skills, three-tier loading                         planned
   domain/
     numeric_verify.py  L1-L3 checks of model output against the transcript     built
@@ -211,8 +212,8 @@ One line of responsibility each.
 | `alert_engine` | The alert state machine and its rule evaluation | partial (the machine is complete; one of four rule types is evaluated, on two of its four references) |
 | `outbox` | Transactional outbox; exactly-once-observable notification | built |
 | `report` | Deterministic facts plus regenerable narrative | planned |
-| `agent_tools` | Validate, call, serialize. No calculation | partial (two tools over data that exists; the portfolio tools wait for Block 03's `services/`) |
-| `agent_runtime` | Tool loop, budget, context assembly, compaction, replay | partial (loop, budget, context, replay regime A, verification and run persistence; compaction is planned) |
+| `agent_tools` | Validate, call, serialize. No calculation | partial (two tools over data that exists, plus `context_retrieve`; the portfolio tools wait for Block 03's `services/`) |
+| `agent_runtime` | Tool loop, budget, context assembly, compaction, replay | partial (loop, budget, context, replay regime A, verification, run persistence, compaction layer 1 and a Gemini client; compaction layers 2 and 3 are planned) |
 | `numeric_verify` | Check every number in model output against the tool transcript | partial (L1-L3, the tolerance model, and both halves of the failure path -- one correction retry, then the prose is withheld; L4's async judge waits on Block 08) |
 | `evals` | Frozen, versioned evaluation across three regimes | planned |
 | `web_api` | Read-only REST plus chat SSE; runs no scheduled work | partial |
@@ -364,6 +365,18 @@ Transformer on price series. Model output must not contain directional
 instructions. No live trading API and no order placement. No third-party skills
 are installed.
 
+**No real portfolio goes to an unpaid model tier.** Google's terms for the free
+tier say content submitted to the Unpaid Services is used "to provide, improve,
+and develop Google products", that "human reviewers may read, annotate, and
+process your API input and output", and, as an instruction rather than a
+disclosure: "Do not submit sensitive, confidential, or personal information to
+the Unpaid Services." Holdings never enter a prompt directly -- that rule is
+about cache stability as much as privacy -- but tool *results* do, and a quote
+list plus an alert state is a portfolio described. So the free tier is a
+development and demo surface, running as migration 012's seeded user, and
+`scripts/try_agent_turn.py` hard-codes that user rather than accepting one.
+A paid key removes the constraint; nothing else does.
+
 ### Engineering boundaries
 
 No Celery, no TimescaleDB, no `pg_partman`, no ECharts, no Tremor, no third
@@ -430,9 +443,9 @@ all: it took `Sequence[ToolOutcome]` and returned `str | None`, so the tool name
 the ordinal and all three verification columns died at the seam. That, not
 inattention, is why those columns had no writer.
 
-The gate is still not fully closed: the SSE endpoint that would put chat in front
-of a user is Block 06, and `llm/real.py` does not exist because the provider is
-undecided.
+The gate is closed on everything except the surface. A provider client exists and
+has answered real questions with verified numbers; what stands between that and a
+user is the SSE endpoint, which is Block 06.
 
 **What the gate's "L0" means, settled by Unit 6b.** L0 reads as a dependency on
 the `agent_tool_call` table, and it is not one. The guardrail runs in flight,
@@ -463,8 +476,90 @@ Unit 6a   tool loop + budget + context + replay regime A            done
 Unit 6b   numeric_verify L1-L3, pure; no caller yet                 done
 Unit 6c   verify() in run_turn + the first real TurnStore + the
           chat system prompt that asks for annotations              done
-Unit 6d   compaction layer 1 + context_retrieve                     next
+Unit 6d   compaction layer 1 + context_retrieve + the two seam
+          bugs wiring it exposed                                    done
+Unit 6e   the Gemini client, and the first real turn               done
 ```
+
+**Unit 6e: the provider, and what only running it could tell us.** Gemini over
+the Interactions API, with a rate-limit fallback chain that degrades and stays
+degraded for the turn. The narrow `LLMClient` seam held -- `core`, `context`,
+`numeric_verify` and the tool layer needed no change, and the whole translation
+lives in `llm/gemini.py`. Two things outside it did have to move: `httpx` from
+the dev group to a runtime dependency (the image builds `--no-dev`, so an import
+under `app/` would have passed every test and failed in every container), and
+`PRICING`, which had no Gemini entry and looked the model up only in `add` --
+*after* a paid call, outside the loop's one try block, in a function documented
+never to raise. `Budget` now prices the model at construction, before the run row
+is opened.
+
+Capturing before decoding is what made this a day rather than a week, and it
+found four things no document did: a `thought` step whose signature **must** be
+resent on every subsequent stateless request; a bad key answering **400
+INVALID_ARGUMENT**, not 401; an error body that is a JSON *array*; and
+`requires_action` as the status meaning "the model wants a tool". Running it
+found a fifth -- `gemini-2.5-flash` is listed by the models endpoint, documented
+as stable, and answers 404 "no longer available to new users" when you generate
+with it, which is why a 404 degrades to the next model instead of ending the turn
+and why the chain is 3.7-flash then 3.5-flash then 3.5-flash-lite.
+
+`agent_run.llm_trace` finally has a writer, in the dialect `RecordedTurn.from_json`
+already parsed, so a bad production run becomes a regime-A regression case by
+copying a column. The driver writes it rather than `TurnStore`, which keeps a
+provider concept out of the loop's Protocol.
+
+One thing is deliberately unsettled: whether `total_input_tokens` already
+includes cached tokens. Both recordings report zero cached tokens, so the
+arithmetic closes either way, and a test written now would only enshrine a guess.
+It needs one recording with a cache hit, which needs a prefix over the
+4,096-token implicit-cache floor. Being wrong undercounts input, so cost reads
+low rather than high.
+
+**Unit 6d, and the seam that keeps reappearing.** Layer 1 clears old tool results
+out of the prompt and leaves a stub carrying a ref; `context_retrieve` reads the
+result back. They had to land together: the stub tells the model the result is
+retrievable, so shipping one without the other makes that sentence false. The
+tool is registered from turn one whether or not compaction ever fires, because
+tools sit at the very front of the cached prefix and a thread that gained one
+mid-conversation would rewrite its own prefix with nothing in the diff to explain
+it.
+
+The ref is `t3`, the one-based ordinal, not the `sha256:` the design wrote. The
+model is already taught that grammar, `seq` is already that number in
+`agent_tool_call`, and it settles authorization structurally -- `t3` means nothing
+outside the run the tool's source was built against, so there is no id the model
+could invent that reaches another user. Content addressing is what layer 2 needs,
+because a summary refers to `message` rows across runs; that is when the hash
+column earns its migration. This unit ships none.
+
+Wiring it exposed two more seam bugs of exactly the kind Unit 6c found, both in
+`core`:
+
+- `ctx.compact(ctx)` passed the frozen context, whose `.thread` is the thread as
+  it stood *before* the turn began. A compactor would have compacted an empty
+  history and returned it, discarding every round the turn had run.
+- `_append_round` never folded `user_message` into `history`, so from the second
+  round the prompt no longer held the question -- and `messages` began with an
+  assistant block, which a provider rejects outright. Round one is byte-identical
+  either way, which is why nothing caught it.
+
+Two things only visible once compaction was measured rather than reasoned about.
+A stub is not free -- it carries a ref, the arguments and a sentence of
+instruction -- so clearing a body shorter than the stub makes the context
+*larger*, the direction that ends in the loop `max_compactions` exists to bound;
+a pass therefore leaves those alone, which also makes it idempotent for free. And
+"compaction made no progress" has two causes with different fixes: nothing old
+enough to clear means one oversized result, while everything old already cleared
+means the context really is full of conversation. Collapsing them would have sent
+an operator to tune a threshold that was never involved.
+
+What compaction may not touch is the transcript. The loop accumulates it beside
+the history and hands *that* to the verifier, so clearing changes what the model
+can see and never what `numeric_verify` treats as sourced. A figure quoted from a
+result cleared three rounds ago still verifies, and an invented one attributed to
+the same cleared ref still fails. Both directions are asserted, and the passing
+one is the assertion that stops a later change from pruning the transcript to
+match the context.
 
 **Walking-skeleton acceptance**: replay ticks, trigger three minute-evaluations
 by hand, and MailHog receives **exactly one** mail; one `X-Trace-Id` greps out
@@ -567,6 +662,7 @@ in the Block 01 job list).
 | Evaluation rhythm | **Nothing.** The state machine uses timestamps, not counters. If behaviour changes, that is a bug |
 | Adding or removing a provider | The `instrument_alias.src`, `daily_bar.src` and `minute_bar.src` value sets; the fallback chain |
 | Aliasing one instrument to a second live feed | Two writers then share a `minute_bar` row, and `src`, `tick_count` and `volume` stop describing one feed. The seed keeps one feed per instrument for this reason |
+| The model or its fallback chain | `budget.PRICING` must hold every entry, or a rate limit degrades into an unpriced model and the turn dies where it was supposed to recover; `model_params` records the chain, so a cost question later reads it from the run |
 | System prompt or skill | Evaluations must re-run; bump `prompt_version` / `skillset_version` |
 | `numeric_verify` rules | Injected-hallucination cases; the provenance badge in the UI |
 | `portfolio_metric` metrics | The `metric` value set; `metric_threshold` rules; the `risk` section of facts |
