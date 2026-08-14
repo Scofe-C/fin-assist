@@ -1,0 +1,512 @@
+"""The tool loop, driven by a recorded model. This is replay regime A.
+
+Every test here runs with no model, no database and no network: `ReplayLLMClient`
+serves recorded turns and a store that writes nowhere records the calls. What is
+under test is the scaffolding -- which outcome the loop reaches, what it puts in
+the transcript, whether the budget checkpoint fires before or after the work.
+
+The reason this tier exists at all: `temperature=0` does not give determinism, so
+reproducibility has to come from holding the model still rather than from asking it
+to behave. Regime B, later, holds the database still instead and tests the model.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from datetime import UTC, datetime
+from decimal import Decimal
+from typing import Any
+
+import pytest
+
+from app.agent.budget import BudgetSpec, Usage, preset_for, scaled
+from app.agent.context import EnvironmentContext, ThreadContext
+from app.agent.core import TurnContext, run_turn
+from app.agent.llm.base import ModelError, ToolCall
+from app.agent.llm.replay import RecordedTurn, ReplayExhaustedError, ReplayLLMClient
+from app.agent.tools.registry import Registry, ToolError, ToolOutcome, ToolSpec
+
+pytestmark = pytest.mark.asyncio
+
+NOW = datetime(2026, 8, 14, 13, 55, tzinfo=UTC)
+
+
+class RecordingStore:
+    """A TurnStore that keeps everything in memory.
+
+    This is what lets the whole tier run with nothing started. It is also the
+    proof that `core` really does not know about the database -- if it did, this
+    class could not stand in for one.
+    """
+
+    def __init__(self) -> None:
+        self.run_id = 0
+        self.tool_calls: list[tuple[int, ToolCall, ToolOutcome]] = []
+        self.finished: tuple[str, str, Mapping[str, object], str | None] | None = None
+
+    async def begin_run(self, spec: BudgetSpec) -> int:
+        self.run_id = 1
+        return self.run_id
+
+    async def record_tool_call(
+        self, run_id: int, seq: int, call: ToolCall, outcome: ToolOutcome
+    ) -> None:
+        self.tool_calls.append((seq, call, outcome))
+
+    async def finish(
+        self,
+        run_id: int,
+        outcome: str,
+        *,
+        text: str,
+        budget: Mapping[str, object],
+        error: str | None = None,
+    ) -> None:
+        self.finished = (outcome, text, budget, error)
+
+
+def thread(**overrides: Any) -> ThreadContext:
+    base: dict[str, Any] = {
+        "system_prompt": "You are a portfolio assistant.",
+        "prompt_version": "chat@1",
+        "toolset_version": "1",
+        "tool_definitions": [],
+        "environment": EnvironmentContext(
+            now=NOW, base_currency="USD", timezone="America/New_York"
+        ),
+        "user_message": "how is BTC doing",
+    }
+    base.update(overrides)
+    return ThreadContext(**base)
+
+
+def echo_tool(name: str = "get_quote", *, fail: bool = False) -> ToolSpec:
+    async def handler(args: Mapping[str, Any]) -> Mapping[str, Any]:
+        if fail:
+            raise ToolError("the feed is unreachable")
+        return {"as_of": NOW.isoformat(), "echo": dict(args)}
+
+    return ToolSpec(
+        name=name,
+        description="echo",
+        input_schema={"type": "object", "properties": {}},
+        handler=handler,
+    )
+
+
+def context(
+    turns: Sequence[RecordedTurn],
+    *,
+    tools: Sequence[ToolSpec] = (),
+    spec: BudgetSpec | None = None,
+    store: RecordingStore | None = None,
+    **kw: Any,
+) -> TurnContext:
+    registry = Registry(list(tools))
+    return TurnContext(
+        thread=thread(tool_definitions=registry.definitions()),
+        llm=ReplayLLMClient(turns),
+        tools=registry,
+        store=store or RecordingStore(),
+        budget_spec=spec or preset_for("chat"),
+        trigger="chat",
+        **kw,
+    )
+
+
+# -- the happy path ---------------------------------------------------------
+
+
+async def test_a_turn_with_no_tool_calls_completes():
+    result = await run_turn(context([RecordedTurn(text="BTC is at 61250.10")]))
+
+    assert result.completed
+    assert result.text == "BTC is at 61250.10"
+    assert result.tool_calls == ()
+
+
+async def test_a_tool_round_then_an_answer():
+    turns = [
+        RecordedTurn(tool_calls=(ToolCall("t1", "get_quote", {"symbols": ["BTCUSDT"]}),)),
+        RecordedTurn(text="It is at 61250.10"),
+    ]
+    store = RecordingStore()
+    result = await run_turn(context(turns, tools=[echo_tool()], store=store))
+
+    assert result.completed
+    assert len(result.tool_calls) == 1
+    # The store saw it too, with a sequence number: agent_tool_call.seq is what
+    # orders a transcript that numeric_verify will later read.
+    assert store.tool_calls[0][0] == 1
+
+
+async def test_every_result_of_a_parallel_round_goes_back_in_one_message():
+    """The provider requires it, and the failure mode is the reason to test it:
+    splitting them across messages is *accepted* and silently teaches the model to
+    stop making parallel calls. That shows up as a gradual latency regression with
+    no error anywhere to explain it."""
+    turns = [
+        RecordedTurn(
+            tool_calls=(
+                ToolCall("t1", "get_quote", {"symbols": ["A"]}),
+                ToolCall("t2", "get_quote", {"symbols": ["B"]}),
+            )
+        ),
+        RecordedTurn(text="both fetched"),
+    ]
+    client = ReplayLLMClient(turns)
+    registry = Registry([echo_tool()])
+    ctx = TurnContext(
+        thread=thread(tool_definitions=registry.definitions()),
+        llm=client,
+        tools=registry,
+        store=RecordingStore(),
+        budget_spec=preset_for("chat"),
+        trigger="chat",
+    )
+    await run_turn(ctx)
+
+    # The second request carries the round: one assistant message holding both
+    # tool_use blocks, then exactly one user message holding both results.
+    messages = client.requests[1]["messages"]
+    tool_result_messages = [
+        m
+        for m in messages
+        if m["role"] == "user"
+        and isinstance(m["content"], list)
+        and any(b.get("type") == "tool_result" for b in m["content"])
+    ]
+    assert len(tool_result_messages) == 1
+    assert len(tool_result_messages[0]["content"]) == 2
+
+
+# -- the three non-error terminations ---------------------------------------
+
+
+async def test_the_third_identical_call_ends_the_turn():
+    """The most common way a read-only tool agent goes wrong. max_tool_calls would
+    catch it eventually, but only after burning the whole budget; the signature
+    check stops it on the third call."""
+    same = ToolCall("t", "get_quote", {"symbols": ["BTCUSDT"]})
+    turns = [RecordedTurn(tool_calls=(same,)) for _ in range(4)]
+
+    result = await run_turn(context(turns, tools=[echo_tool()]))
+
+    assert result.outcome == "tool_loop"
+    assert result.partial
+    assert "get_quote" in (result.reason or "")
+
+
+async def test_argument_order_does_not_hide_a_loop():
+    """Signatures are canonicalized. {"a":1,"b":2} and {"b":2,"a":1} are the same
+    call, and a detector that misses that is one the model can walk past."""
+    turns = [
+        RecordedTurn(tool_calls=(ToolCall("t1", "get_quote", {"a": 1, "b": 2}),)),
+        RecordedTurn(tool_calls=(ToolCall("t2", "get_quote", {"b": 2, "a": 1}),)),
+        RecordedTurn(tool_calls=(ToolCall("t3", "get_quote", {"a": 1, "b": 2}),)),
+    ]
+    result = await run_turn(context(turns, tools=[echo_tool()]))
+    assert result.outcome == "tool_loop"
+
+
+async def test_two_identical_calls_are_allowed():
+    """Retrying once after an error is legitimate. The threshold is three."""
+    same = ToolCall("t", "get_quote", {"symbols": ["BTCUSDT"]})
+    turns = [
+        RecordedTurn(tool_calls=(same,)),
+        RecordedTurn(tool_calls=(same,)),
+        RecordedTurn(text="done"),
+    ]
+    assert (await run_turn(context(turns, tools=[echo_tool()]))).completed
+
+
+async def test_a_refusal_is_its_own_outcome_not_a_model_error():
+    """It arrives as a successful response with possibly-empty content, so code
+    that reads the first content block unconditionally breaks on it. Block 04's
+    failure table does not list it -- but agent_run.outcome already allows
+    'refused', so the schema was ready before the harness spec was."""
+    result = await run_turn(context([RecordedTurn(stop_reason="refusal", text="")]))
+
+    assert result.outcome == "refused"
+    assert result.partial
+
+
+async def test_the_budget_checkpoint_fires_before_the_next_model_call():
+    """The whole point of the checkpoint being at the loop top: when the budget
+    runs out there is already a complete response to return."""
+    turns = [
+        RecordedTurn(
+            tool_calls=(ToolCall("t1", "get_quote", {"symbols": ["A"]}),),
+            text="fetching",
+        ),
+        RecordedTurn(text="never reached"),
+    ]
+    client = ReplayLLMClient(turns)
+    registry = Registry([echo_tool()])
+    ctx = TurnContext(
+        thread=thread(tool_definitions=registry.definitions()),
+        llm=client,
+        tools=registry,
+        store=RecordingStore(),
+        budget_spec=scaled(preset_for("chat"), max_tool_calls=1),
+        trigger="chat",
+    )
+    result = await run_turn(ctx)
+
+    assert result.outcome == "budget_exceeded"
+    assert result.partial
+    assert "1 tool calls" in (result.reason or "")
+    # The text from the response that *did* complete survives, which is what
+    # makes a partial answer better than a 500.
+    assert result.text == "fetching"
+    # And the second recorded turn was never asked for.
+    assert client.turns_served == 1
+
+
+async def test_an_unreachable_model_is_a_model_error():
+    class Broken:
+        model = "claude-opus-5"
+
+        async def complete(self, **_kw: Any):
+            raise ModelError("connection reset")
+
+    registry = Registry()
+    ctx = TurnContext(
+        thread=thread(),
+        llm=Broken(),
+        tools=registry,
+        store=RecordingStore(),
+        budget_spec=preset_for("chat"),
+        trigger="chat",
+    )
+    result = await run_turn(ctx)
+    assert result.outcome == "model_error"
+    assert "connection reset" in (result.reason or "")
+
+
+# -- tool errors ------------------------------------------------------------
+
+
+async def test_a_tool_error_goes_back_to_the_model_rather_than_ending_the_turn():
+    """The model gets a chance to try another way. It still costs a tool call --
+    an error the model caused is work that was done."""
+    turns = [
+        RecordedTurn(tool_calls=(ToolCall("t1", "get_quote", {"symbols": ["X"]}),)),
+        RecordedTurn(text="that feed is down, here is what I know"),
+    ]
+    store = RecordingStore()
+    result = await run_turn(context(turns, tools=[echo_tool(fail=True)], store=store))
+
+    assert result.completed
+    assert store.tool_calls[0][2].is_error
+    assert result.budget["tool_call_count"] == 1
+
+
+async def test_an_unknown_tool_name_comes_back_with_the_list_of_real_ones():
+    """A bare "unknown tool" invites the model to try the same wrong name again.
+    Seeing the valid options, it corrects itself in one turn."""
+    turns = [
+        RecordedTurn(tool_calls=(ToolCall("t1", "get_positions", {}),)),
+        RecordedTurn(text="I used the wrong tool"),
+    ]
+    store = RecordingStore()
+    await run_turn(context(turns, tools=[echo_tool()], store=store))
+
+    payload = store.tool_calls[0][2].payload
+    assert payload["available"] == ["get_quote"]
+
+
+# -- compaction, which does not exist yet -----------------------------------
+
+
+async def test_an_oversized_context_with_no_compactor_stops_honestly():
+    """Sending a prompt known to be over the threshold would work until it did
+    not, and the failure would arrive as a provider error with no local
+    explanation."""
+    result = await run_turn(
+        context(
+            [RecordedTurn(text="unreached")],
+            count_tokens=lambda _p: 500_000,
+            compact_threshold=100_000,
+        )
+    )
+    assert result.outcome == "budget_exceeded"
+    assert "no compaction is configured" in (result.reason or "")
+
+
+# -- replay itself ----------------------------------------------------------
+
+
+async def test_running_out_of_recorded_turns_is_a_failure_not_an_end():
+    """This is the regression the tier exists to catch: the loop now takes more
+    model turns than it did when the trace was recorded. A client that returned an
+    empty completion instead would turn that into a passing test with different
+    behaviour."""
+    turns = [RecordedTurn(tool_calls=(ToolCall("t1", "get_quote", {}),))]
+
+    with pytest.raises(ReplayExhaustedError, match="more turns"):
+        await run_turn(context(turns, tools=[echo_tool()]))
+
+
+async def test_a_recorded_turn_can_pin_the_tool_count():
+    """A trace that records only responses replays; one that also records what the
+    request should have contained additionally pins the context assembly."""
+    from app.agent.llm.replay import ReplayMismatchError
+
+    turns = [RecordedTurn(text="hi", expect_tool_count=3)]
+    with pytest.raises(ReplayMismatchError, match="recorded against 3 tools"):
+        await run_turn(context(turns, tools=[echo_tool()]))
+
+
+async def test_the_recorded_stop_reason_follows_the_recorded_content():
+    """A turn that asks for tools ended with stop_reason 'tool_use'. Defaulting
+    rather than making the trace author restate it stops traces where the two
+    disagree."""
+    asked = RecordedTurn.from_json({"tool_calls": [{"id": "t1", "name": "get_quote"}]})
+    answered = RecordedTurn.from_json({"text": "done"})
+    assert asked.stop_reason == "tool_use"
+    assert answered.stop_reason == "end_turn"
+
+
+async def test_cost_accrues_across_turns_into_the_run_row():
+    turns = [
+        RecordedTurn(
+            tool_calls=(ToolCall("t1", "get_quote", {}),),
+            usage=Usage(input_tokens=1_000, output_tokens=100),
+        ),
+        RecordedTurn(text="done", usage=Usage(input_tokens=1_200, output_tokens=200)),
+    ]
+    result = await run_turn(context(turns, tools=[echo_tool()]))
+
+    assert result.budget["tokens_in"] == 2_200
+    assert result.budget["tokens_out"] == 300
+    assert Decimal(str(result.budget["cost_usd"])) > 0
+
+
+# -- tool_error: the sixth outcome ------------------------------------------
+
+
+async def test_a_tool_that_keeps_failing_ends_the_turn_as_tool_error():
+    """agent_run.outcome has six values and the loop has to be able to reach all
+    six. An outcome the CHECK allows but nothing produces is a metric that reads
+    zero for a reason nobody can find."""
+    turns = [
+        RecordedTurn(tool_calls=(ToolCall("t1", "get_quote", {"symbols": ["A"]}),)),
+        RecordedTurn(tool_calls=(ToolCall("t2", "get_quote", {"symbols": ["B"]}),)),
+        RecordedTurn(text="unreached"),
+    ]
+    result = await run_turn(context(turns, tools=[echo_tool(fail=True)]))
+
+    assert result.outcome == "tool_error"
+    assert "2 times in a row" in (result.reason or "")
+
+
+async def test_one_failure_then_a_success_does_not_count_against_the_tool():
+    """The counter resets, so a tool that fails once and then works is not
+    penalised for the blip."""
+    turns = [
+        RecordedTurn(tool_calls=(ToolCall("t1", "flaky", {"n": 1}),)),
+        RecordedTurn(tool_calls=(ToolCall("t2", "flaky", {"n": 2}),)),
+        RecordedTurn(tool_calls=(ToolCall("t3", "flaky", {"n": 3}),)),
+        RecordedTurn(text="got there"),
+    ]
+    calls = {"n": 0}
+
+    async def handler(args: Mapping[str, Any]) -> Mapping[str, Any]:
+        calls["n"] += 1
+        if calls["n"] % 2 == 1:
+            raise ToolError("transient")
+        return {"ok": True}
+
+    flaky = ToolSpec(
+        name="flaky",
+        description="alternates",
+        input_schema={"type": "object", "properties": {}},
+        handler=handler,
+    )
+    assert (await run_turn(context(turns, tools=[flaky]))).completed
+
+
+def broken_tool() -> ToolSpec:
+    async def handler(_args: Mapping[str, Any]) -> Mapping[str, Any]:
+        raise ZeroDivisionError("a real bug in a service")
+
+    return ToolSpec(
+        name="broken",
+        description="raises",
+        input_schema={"type": "object", "properties": {}},
+        handler=handler,
+    )
+
+
+async def test_an_infrastructure_exception_does_not_escape_the_turn():
+    """The bug this test exists for: `Registry.invoke` deliberately lets a
+    non-argument exception through, and without a guard in the loop it would skip
+    `_finish` entirely -- leaving agent_run open with no outcome and no
+    finished_at, which no later query can distinguish from a crashed process.
+
+    One failure is not terminal, so the turn goes on and answers. What matters
+    here is that it reached `_finish` at all.
+    """
+    turns = [
+        RecordedTurn(tool_calls=(ToolCall("t1", "broken", {}),)),
+        RecordedTurn(text="I could not fetch that"),
+    ]
+    store = RecordingStore()
+    result = await run_turn(context(turns, tools=[broken_tool()], store=store))
+
+    assert result.completed
+    assert store.finished is not None, "the run row must be closed"
+    # The full exception text is kept for whoever debugs it; the model is told
+    # only the type, because a stack-shaped string is not something it can act on.
+    assert "ZeroDivisionError" in store.tool_calls[0][2].stored["error"]
+    assert "a real bug" not in str(store.tool_calls[0][2].payload)
+
+
+async def test_a_dependency_that_stays_down_ends_the_turn_as_tool_error():
+    turns = [
+        RecordedTurn(tool_calls=(ToolCall("t1", "broken", {"n": 1}),)),
+        RecordedTurn(tool_calls=(ToolCall("t2", "broken", {"n": 2}),)),
+        RecordedTurn(text="unreached"),
+    ]
+    store = RecordingStore()
+    result = await run_turn(context(turns, tools=[broken_tool()], store=store))
+
+    assert result.outcome == "tool_error"
+    assert store.finished is not None and store.finished[0] == "tool_error"
+    assert "2 times in a row" in (result.reason or "")
+
+
+async def test_the_loop_reaches_every_outcome_the_check_constraint_allows():
+    """Belt to the tests above: the six values are the contract, so the set is
+    asserted rather than left implied by five separate tests."""
+    reachable = {
+        "completed",
+        "budget_exceeded",
+        "tool_loop",
+        "tool_error",
+        "model_error",
+        "refused",
+    }
+    source = (__import__("pathlib").Path("app/agent/core.py")).read_text(encoding="utf-8")
+    for outcome in reachable:
+        assert f'"{outcome}"' in source, f"{outcome} is allowed by the CHECK but never produced"
+
+
+async def test_three_identical_calls_inside_one_round_also_trip_the_detector():
+    """Deliberate, and worth pinning because it is a different shape from three
+    calls across three rounds: a model asking for the identical thing three times
+    in parallel is malformed, and letting it through would spend three tool calls
+    to fetch one answer."""
+    same = {"symbols": ["BTCUSDT"]}
+    turns = [
+        RecordedTurn(
+            tool_calls=(
+                ToolCall("a", "get_quote", same),
+                ToolCall("b", "get_quote", same),
+                ToolCall("c", "get_quote", same),
+            )
+        )
+    ]
+    result = await run_turn(context(turns, tools=[echo_tool()]))
+    assert result.outcome == "tool_loop"

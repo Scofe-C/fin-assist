@@ -1,0 +1,404 @@
+"""The tool loop. One entry point, and it knows nothing about how it was called.
+
+`run_turn` does not import FastAPI, does not import psycopg, and has never heard
+of SSE. It takes an assembled `TurnContext` and returns a `TurnResult`; the three
+drivers -- chat over SSE, report from a job, eval from a recording -- each assemble
+and persist in their own way. That is the decoupling Codex needed a wire protocol
+for, obtained here with a module boundary, because Codex has four clients and this
+has one.
+
+## Why the checkpoint is at the top
+
+Budget is checked before each model call, never after tool execution. When
+something runs out there is therefore always a complete model response in hand, so
+the turn returns a partial answer and says why it stopped. "Analysis incomplete
+(reached the cost limit); what I found so far is..." is a better artifact than a
+500, and it is the only version a user can act on.
+
+## Every exit finishes the run row
+
+`agent_run.outcome` has a CHECK listing exactly six values, and `run_turn` reaches
+all six. That is not tidiness: an outcome the loop can produce but never records,
+or an exception path that skips `_finish`, leaves a row with no outcome and no
+`finished_at` -- a run that neither succeeded nor failed, and invisible to every
+count built on that column. `run_turn` is therefore total. It does not raise for a
+model fault, a tool fault, or a budget overrun.
+
+`budget_exceeded`, `tool_loop`, `tool_error` and `refused` all end the turn with
+something to show. Only an unreachable model is `model_error`. The distinction
+matters because these have different fixes and different audiences: a budget
+overrun is a tuning question, a tool loop is a prompt or tool-description
+question, a repeated tool failure is an operations question about one dependency,
+a refusal is a policy decision, and a model error is an operations question about
+the provider. Collapsing them into one failure mode means the graph that would
+have told you which is happening cannot be drawn.
+
+## What is not here yet
+
+Compaction is layer 1 of three and lands with `context_retrieve`; until then a
+context over the threshold with no compactor ends the turn honestly rather than
+silently sending an over-long prompt. `numeric_verify` is the hard gate before chat
+reaches a UI, and its repair pass hooks in where `_verify` is called.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Awaitable, Callable, Mapping, Sequence
+from dataclasses import dataclass, field, replace
+from typing import Any, Protocol
+
+from app.agent.budget import Budget, BudgetSpec
+from app.agent.context import AssembledPrompt, ThreadContext, build_context, for_provider
+from app.agent.llm.base import Completion, LLMClient, ModelError, ToolCall
+from app.agent.tools.registry import Registry, ToolOutcome
+from app.logging_setup import get_logger
+
+log = get_logger(__name__)
+
+# Same signature three times in a row terminates the turn. maxlen=3 holds the
+# window; the third occurrence is the one that stops it, so a model that calls the
+# same tool with the same arguments twice -- which happens legitimately after an
+# error -- is left alone.
+#
+# `max_tool_calls` would also catch this eventually, but only after burning the
+# entire budget. Signature detection stops it on the third call, which is the
+# difference between a wasted turn and a wasted turn plus the cost of ten tool
+# calls. This is the most common way a read-only tool agent goes wrong.
+LOOP_WINDOW = 3
+LOOP_THRESHOLD = 2
+
+# Consecutive failures of the same tool before the turn gives up on it. Two,
+# because a tool that has just failed twice in a row is not going to work on the
+# third ask, and every further attempt spends budget to learn nothing. The count
+# resets on a success, so a tool that fails once and then works is not penalised.
+TOOL_FAILURE_LIMIT = 2
+
+
+class TurnStore(Protocol):
+    """Persistence, as the loop needs it. Implemented by each driver.
+
+    A protocol rather than a concrete class so `core` imports no database. The
+    eval driver's implementation writes nowhere at all, which is what lets regime
+    A run with no services up.
+    """
+
+    async def begin_run(self, spec: BudgetSpec) -> int: ...
+
+    async def record_tool_call(
+        self, run_id: int, seq: int, call: ToolCall, outcome: ToolOutcome
+    ) -> None: ...
+
+    async def finish(
+        self,
+        run_id: int,
+        outcome: str,
+        *,
+        text: str,
+        budget: Mapping[str, object],
+        error: str | None = None,
+    ) -> None: ...
+
+
+@dataclass(frozen=True, slots=True)
+class TurnContext:
+    """One turn's assembled inputs.
+
+    Frozen: a turn is described once and then run. The thread's tool list and
+    preference snapshot are part of this object precisely so nothing can change
+    them halfway through, which is the invariant the prefix cache rests on.
+    """
+
+    thread: ThreadContext
+    llm: LLMClient
+    tools: Registry
+    store: TurnStore
+    budget_spec: BudgetSpec
+    trigger: str
+    # Token estimate above which the context must be compacted before the next
+    # model call. A callable so the driver decides how to count -- the provider's
+    # own counter is a network call, and a local estimate is fine for a threshold.
+    count_tokens: Callable[[AssembledPrompt], int] | None = None
+    compact_threshold: int = 0
+    compact: Callable[[TurnContext], Awaitable[ThreadContext]] | None = None
+    verify: Callable[[TurnContext, str, Sequence[ToolOutcome]], Awaitable[str | None]] | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class TurnResult:
+    outcome: str
+    text: str
+    budget: Mapping[str, object]
+    run_id: int | None = None
+    reason: str | None = None
+    partial: bool = False
+    tool_calls: tuple[tuple[ToolCall, ToolOutcome], ...] = field(default=())
+
+    @property
+    def completed(self) -> bool:
+        return self.outcome == "completed"
+
+
+async def run_turn(ctx: TurnContext) -> TurnResult:
+    """Drive one agent turn to a terminal outcome. Never raises for a model fault."""
+    budget = Budget(ctx.budget_spec, ctx.llm.model)
+    run_id = await ctx.store.begin_run(ctx.budget_spec)
+
+    thread = ctx.thread
+    recent: list[tuple[str, str]] = []
+    failures: dict[str, int] = {}
+    transcript: list[tuple[ToolCall, ToolOutcome]] = []
+    last_text = ""
+    repair_used = False
+    seq = 0
+
+    while True:
+        # -- the checkpoint, at the top ---------------------------------------
+        violation = budget.violated()
+        if violation is not None:
+            return await _finish(
+                ctx, run_id, budget, "budget_exceeded", last_text, transcript,
+                reason=violation, partial=True,
+            )
+
+        prompt = build_context(thread)
+
+        if ctx.count_tokens is not None and ctx.compact_threshold:
+            size = ctx.count_tokens(prompt)
+            if size > ctx.compact_threshold:
+                if ctx.compact is None or not budget.can_compact():
+                    # Honest rather than optimistic. Sending a prompt known to be
+                    # over the threshold would work until it did not, and the
+                    # failure would arrive as a provider error with no local
+                    # explanation.
+                    return await _finish(
+                        ctx, run_id, budget, "budget_exceeded", last_text, transcript,
+                        reason=(
+                            f"context is {size} tokens, over the {ctx.compact_threshold} "
+                            f"threshold, and "
+                            + (
+                                "no compaction is configured"
+                                if ctx.compact is None
+                                else f"all {ctx.budget_spec.max_compactions} compactions are used"
+                            )
+                        ),
+                        partial=True,
+                    )
+                thread = await ctx.compact(ctx)
+                budget.add_compaction()
+                continue
+
+        # -- the model call ---------------------------------------------------
+        request = for_provider(prompt)
+        try:
+            response: Completion = await ctx.llm.complete(
+                system=request["system"], messages=request["messages"], tools=request["tools"]
+            )
+        except ModelError as exc:
+            return await _finish(
+                ctx, run_id, budget, "model_error", last_text, transcript,
+                reason=str(exc), partial=bool(last_text),
+            )
+
+        budget.add(response.usage)
+
+        # Checked before the content is read, because a refusal arrives as a
+        # successful response whose content may be empty. `agent_run.outcome`
+        # already allows 'refused', so the schema was ready for this before the
+        # harness spec mentioned it.
+        if response.refused:
+            return await _finish(
+                ctx, run_id, budget, "refused", response.text or last_text, transcript,
+                reason="the model declined this request", partial=True,
+            )
+
+        if response.text:
+            last_text = response.text
+
+        # -- no tools: the model is answering ---------------------------------
+        if not response.wants_tools:
+            failure = None
+            if ctx.verify is not None:
+                failure = await ctx.verify(ctx, last_text, [o for _, o in transcript])
+            if failure is None or repair_used:
+                return await _finish(
+                    ctx, run_id, budget, "completed", last_text, transcript,
+                    reason=failure, partial=failure is not None,
+                )
+            # One repair attempt, fed back in the shape of a tool result so it
+            # arrives where the model already reads corrections, and counted
+            # against the tool budget because it costs a round trip.
+            thread = _append_repair(thread, failure)
+            budget.add_tool_call()
+            repair_used = True
+            continue
+
+        # -- tools ------------------------------------------------------------
+        loop_signature = _loop_signature(response.tool_calls, recent)
+        if loop_signature is not None:
+            return await _finish(
+                ctx, run_id, budget, "tool_loop", last_text, transcript,
+                reason=f"{loop_signature} called with identical arguments 3 times",
+                partial=True,
+            )
+
+        results: list[tuple[str, str, bool]] = []
+        for call in response.tool_calls:
+            # The registry converts argument-shaped errors into results and lets
+            # anything else through, because a bug in a service is not something
+            # the model can work around. `run_turn` still has to be total: an
+            # exception escaping here would skip `_finish` and leave `agent_run`
+            # open forever, with no outcome and no `finished_at` -- a run that
+            # neither succeeded nor failed, invisible to every count built on that
+            # column. So the infrastructure failure becomes a result too, and the
+            # turn ends as `tool_error` if the same tool keeps failing.
+            try:
+                outcome = await ctx.tools.invoke(call.name, call.args)
+            except Exception as exc:  # noqa: BLE001  deliberately total; see above
+                log.error(
+                    "tool raised, converting to a result so the run can finish",
+                    extra={
+                        "agent_run_id": run_id,
+                        "tool": call.name,
+                        "error": f"{type(exc).__name__}: {exc}",
+                    },
+                )
+                outcome = ToolOutcome(
+                    payload={"error": f"{call.name} failed: {type(exc).__name__}"},
+                    is_error=True,
+                    stored={"error": f"{type(exc).__name__}: {exc}"},
+                    stored_bytes=0,
+                )
+
+            seq += 1
+            await ctx.store.record_tool_call(run_id, seq, call, outcome)
+            budget.add_tool_call()
+            transcript.append((call, outcome))
+            results.append((call.id, _serialize(outcome), outcome.is_error))
+
+            if outcome.is_error:
+                failures[call.name] = failures.get(call.name, 0) + 1
+                if failures[call.name] >= TOOL_FAILURE_LIMIT:
+                    return await _finish(
+                        ctx, run_id, budget, "tool_error", last_text, transcript,
+                        reason=(
+                            f"{call.name} failed {failures[call.name]} times in a row; "
+                            f"the last error was {outcome.payload.get('error')}"
+                        ),
+                        partial=True,
+                    )
+            else:
+                failures.pop(call.name, None)
+
+        # Every result from this round in a single message. Splitting them across
+        # messages is accepted by the provider and silently teaches the model to
+        # stop issuing parallel calls -- a latency regression with no error
+        # anywhere to explain it.
+        thread = _append_round(thread, response, results)
+
+
+def _loop_signature(
+    calls: Sequence[ToolCall], recent: list[tuple[str, str]]
+) -> str | None:
+    """Record this round's signatures; return a name if one has now repeated.
+
+    Signature is name plus canonically-serialized arguments. Canonical because
+    `{"a":1,"b":2}` and `{"b":2,"a":1}` are the same call, and a detector that
+    misses that is a detector the model can walk straight past.
+    """
+    for call in calls:
+        sig = (call.name, json.dumps(call.args, sort_keys=True, ensure_ascii=False))
+        occurrences = recent.count(sig)
+        recent.append(sig)
+        del recent[:-LOOP_WINDOW]
+        if occurrences >= LOOP_THRESHOLD:
+            return call.name
+    return None
+
+
+def _serialize(outcome: ToolOutcome) -> str:
+    return json.dumps(outcome.payload, sort_keys=True, ensure_ascii=False)
+
+
+def _append_round(
+    thread: ThreadContext,
+    response: Completion,
+    results: Sequence[tuple[str, str, bool]],
+) -> ThreadContext:
+    """Append the assistant's tool request and the whole round of results."""
+    assistant: dict[str, Any] = {
+        "role": "assistant",
+        "content": (
+            ([{"type": "text", "text": response.text}] if response.text else [])
+            + [
+                {"type": "tool_use", "id": c.id, "name": c.name, "input": dict(c.args)}
+                for c in response.tool_calls
+            ]
+        ),
+    }
+    user: dict[str, Any] = {
+        "role": "user",
+        "content": [
+            {
+                "type": "tool_result",
+                "tool_use_id": tool_use_id,
+                "content": body,
+                **({"is_error": True} if is_error else {}),
+            }
+            for tool_use_id, body, is_error in results
+        ],
+    }
+    return replace(thread, history=(*thread.history, assistant, user), user_message="")
+
+
+def _append_repair(thread: ThreadContext, failure: str) -> ThreadContext:
+    """Feed a verification failure back for one correction attempt."""
+    return replace(
+        thread,
+        history=(
+            *thread.history,
+            {
+                "role": "user",
+                "content": (
+                    "Verification of your previous answer failed:\n"
+                    f"{failure}\n"
+                    "Correct it using only values present in the tool results above."
+                ),
+            },
+        ),
+        user_message="",
+    )
+
+
+async def _finish(
+    ctx: TurnContext,
+    run_id: int,
+    budget: Budget,
+    outcome: str,
+    text: str,
+    transcript: Sequence[tuple[ToolCall, ToolOutcome]],
+    *,
+    reason: str | None = None,
+    partial: bool = False,
+) -> TurnResult:
+    snapshot = budget.snapshot()
+    await ctx.store.finish(run_id, outcome, text=text, budget=snapshot, error=reason)
+    log.info(
+        "agent turn finished",
+        extra={
+            "agent_run_id": run_id,
+            "trigger": ctx.trigger,
+            "outcome": outcome,
+            "reason": reason,
+            **snapshot,
+        },
+    )
+    return TurnResult(
+        outcome=outcome,
+        text=text,
+        budget=snapshot,
+        run_id=run_id,
+        reason=reason,
+        partial=partial,
+        tool_calls=tuple(transcript),
+    )
