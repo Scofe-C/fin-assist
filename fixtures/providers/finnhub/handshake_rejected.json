@@ -1,0 +1,10 @@
+{
+  "_fixture": "the websocket handshake was refused; no frames exist",
+  "provider": "finnhub_ws",
+  "endpoint": "wss://ws.finnhub.io?token=***",
+  "captured_at": "2026-08-14T02:13:23.245011+00:00",
+  "status": 401,
+  "reason": "Unauthorized",
+  "credential": "deliberately invalid",
+  "provisional": false
+}

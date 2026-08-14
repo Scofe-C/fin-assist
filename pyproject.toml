@@ -15,6 +15,7 @@ dependencies = [
     "psycopg[binary,pool]==3.3.4",
     "alembic==1.19.0",
     "redis==8.1.0",
+    "websockets==17.0.1",
 ]
 
 # Deliberately not pulled in yet:
@@ -22,9 +23,13 @@ dependencies = [
 #                          breaks the <400MB backend image budget. It is needed
 #                          by market_clock, which has no caller until the daily
 #                          job chain exists; the budget gets settled there.
-#   websockets          -> streamer's concern (Unit 3); uvicorn[standard]
-#                          already ships one.
 #   numpy / arch        -> risk_model's concern (Block 03).
+#
+# websockets became a direct dependency in Unit 4. It was already present
+# transitively through uvicorn[standard], but a transitive dependency is not a
+# contract: uvicorn is free to swap its ws implementation in a patch release,
+# and the streamer would lose its client without anything in this file
+# changing.
 
 [dependency-groups]
 dev = [
