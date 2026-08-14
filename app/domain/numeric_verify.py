@@ -1,0 +1,882 @@
+"""Check every number in model prose against the tool transcript.
+
+This is the guardrail Block 04 makes a hard gate before chat reaches a user,
+and the shape of it is fixed by one rule from ARCHITECTURE.md: **a check that
+mutates output is not a check.** Nothing here edits a number, a verdict or a
+sentence into agreement. It reports, and the caller fails the run. A patched
+answer keeps the reasoning that produced the wrong one, so the artefact
+contradicts itself while the provenance badge asserts a check that did not
+really pass.
+
+## The four layers, and which of them is here
+
+    L0  tool receipts    every tool call is recorded with its result
+    L1  number whitelist every number in the text traces to a tool value
+    L2  recomputation    [calc:...] is recomputed in Decimal and compared
+    L3  entity binding   [t1:path] points at a record whose symbol matches
+                         the entity the sentence is about
+
+L1-L3 are here. L0 is not, and the reason is worth stating because it looked
+like a missing dependency: this module is pure, and L0 as written in the plan
+is a database row in `agent_tool_call`. The guardrail does not need that row.
+It runs in flight, inside the turn, where the loop is still holding every tool
+result in memory -- so what L0 contributes is the *auditable* copy, the one
+`context_retrieve` reads later and the one a post-hoc review trusts. Same
+values, two lifetimes. The caller in `services/` passes the transcript in;
+`domain/` reads no table, and import-linter enforces that.
+
+## Where it is honestly blind
+
+Stated here rather than in a README, because the failure of a verifier is
+believing it covers more than it does:
+
+  attribution     "MSFT fell 3.2%" when 3.2% was AAPL's. Both numbers are in
+                  the whitelist. Caught by L3 only when the model annotated;
+                  unannotated, it passes. The proximity heuristic below flags
+                  it as `suspicious` and never blocks.
+  causation       "it fell 3.2% because of weak earnings". The number is
+                  right and the because is invented. Nothing here can see it.
+  paraphrase      a number written as prose in a form the extractor does not
+                  know. Regex scanning is a fixed grammar against an open one.
+
+The first is why the annotation-coverage metric exists: it measures how often
+the model annotates unprompted, which is what decides whether annotations can
+later be made mandatory. Measure before mandating.
+
+## Why false positives are the expensive failure
+
+A verifier that blocks good answers gets switched off, and a switched-off
+verifier catches nothing at all. So the whitelist is deliberately permissive
+-- every legitimate way to render a tool value is accepted, dates and ordinals
+and durations are stripped before extraction, and the proximity heuristic
+warns rather than fails. Missing a hallucination costs one bad sentence that
+the async judge may still catch. Blocking a correct one costs the feature.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Iterable, Iterator, Mapping, Sequence
+from dataclasses import dataclass
+from datetime import date, datetime
+from decimal import ROUND_HALF_EVEN, ROUND_HALF_UP, Decimal, DivisionByZero, InvalidOperation
+from typing import Literal
+
+from app.domain import zh_numerals as zh
+from app.domain.money import serialize
+
+Severity = Literal["fail", "warn"]
+Layer = Literal["L1", "L2", "L3"]
+
+# Currency marks that may lead a money figure. Escaped for the same reason the
+# vocabulary in zh_numerals is: scripts/check_ascii_source.py scans app/.
+CURRENCY = "$\u00a5\u20ac\u00a3\uffe5"
+
+# How far either side of a number to look for an entity mention, in characters.
+# Wide enough to cross "AAPL is down 3.2%", narrow enough not to reach the
+# previous clause of a Chinese list, which is the construction that makes the
+# heuristic guess wrong and the reason it only ever warns.
+ENTITY_WINDOW = 24
+
+# No hedge tolerance, and the absence is deliberate rather than unfinished.
+#
+# Block 04 asks for approximation words ("about", "close to") to widen tolerance
+# to +/-5%, and says the widening applies only to a value marked [est]. Those
+# two clauses cancel: the same table says an [est] value is *not compared at
+# all*. A tolerance that only applies where no comparison happens can never
+# fire, so implementing it would have produced a constant, a code path and a
+# test that together assert nothing.
+#
+# What is implemented instead is the half that does bite: [est] is refused
+# outright on money and on rates of return, so the escape hatch cannot be used
+# where being vague is the actual harm. A hedged number with no [est] is
+# checked strictly, which is the safe reading -- otherwise "about" would be a
+# word the model could write to opt out of verification.
+
+
+@dataclass(frozen=True, slots=True)
+class ToolReceipt:
+    """One tool call and what it returned.
+
+    `seq` is 1-based because the annotation grammar is 1-based: `[t1:...]`
+    refers to the first tool call of the turn. Off-by-one here would silently
+    verify a number against the wrong tool's result, which is worse than not
+    verifying it -- it would report success.
+    """
+
+    seq: int
+    name: str
+    result: Mapping[str, object]
+
+
+@dataclass(frozen=True, slots=True)
+class Annotation:
+    """A provenance marker the model attached to a number."""
+
+    kind: Literal["ref", "calc", "est"]
+    payload: str
+    # Offset into the cleaned text where the marker sat, i.e. just past the
+    # number it belongs to.
+    offset: int
+
+
+@dataclass(frozen=True, slots=True)
+class TextNumber:
+    """A number as the prose wrote it, already converted to a comparable value.
+
+    `places` is the precision the text committed to, expressed as a power of
+    ten, and it is what sets the tolerance rather than any fixed epsilon. It
+    can be negative: "5.0 wan" writes one decimal place at a scale of ten
+    thousand, so it claims the value only to the nearest thousand, and holding
+    it to more than that would reject a correct sentence.
+    """
+
+    value: Decimal
+    places: int
+    raw: str
+    start: int
+    end: int
+    unit: Literal["none", "percent", "scale", "currency"] = "none"
+
+
+@dataclass(frozen=True, slots=True)
+class Finding:
+    layer: Layer
+    severity: Severity
+    claim: str
+    detail: str
+
+
+@dataclass(frozen=True, slots=True)
+class VerificationResult:
+    findings: tuple[Finding, ...]
+    numbers_checked: int
+    numbers_annotated: int
+
+    @property
+    def passed(self) -> bool:
+        """A warning is not a failure. Only `fail` blocks."""
+        return not any(f.severity == "fail" for f in self.findings)
+
+    @property
+    def failures(self) -> tuple[Finding, ...]:
+        return tuple(f for f in self.findings if f.severity == "fail")
+
+    @property
+    def annotation_coverage(self) -> Decimal | None:
+        """Share of numbers the model annotated, or None when there were none.
+
+        None rather than zero, and the distinction is the whole point: zero
+        would say the model annotated nothing, which is a claim about the
+        model. No numbers at all is a claim about the sentence. The column is
+        nullable so the two stay apart in the database as well, which is the
+        same rule `alerts.available` and `portfolio_metric.value` follow.
+        """
+        if self.numbers_checked == 0:
+            return None
+        return (Decimal(self.numbers_annotated) / Decimal(self.numbers_checked)).quantize(
+            Decimal("0.00000001")
+        )
+
+    def as_json(self) -> dict[str, object]:
+        coverage = self.annotation_coverage
+        return {
+            "passed": self.passed,
+            "numbers_checked": self.numbers_checked,
+            "numbers_annotated": self.numbers_annotated,
+            # Through serialize like every other decimal leaving the process.
+            # str() on a quantized zero gives '0E-8', which is the scientific
+            # notation the one-entry-point rule exists to keep out of JSON.
+            "annotation_coverage": None if coverage is None else serialize(coverage),
+            "findings": [
+                {
+                    "layer": f.layer,
+                    "severity": f.severity,
+                    "claim": f.claim,
+                    "detail": f.detail,
+                }
+                for f in self.findings
+            ],
+        }
+
+
+# -- L0's values, harvested from the transcript ---------------------------------
+
+
+def harvest(receipts: Sequence[ToolReceipt]) -> dict[Decimal, list[str]]:
+    """Every value a narrative could legitimately quote, mapped to its paths.
+
+    The paths are kept because L3 needs to know *which record* a value came
+    from, and because a failure that says "3.2 is not in the transcript" is
+    less useful than one that can also say what was.
+
+    What counts as quotable is decided structurally rather than by a per-tool
+    field list, which would couple this module to every tool's schema. Two
+    rules do most of the work:
+
+      booleans are not numbers, even though Python says `isinstance(True, int)`.
+      Letting `True` through would put 1 in the whitelist for every flag in
+      every result, and 1 is a number narratives say constantly.
+
+      timestamps are not quantities. `as_of` is an ISO string; harvesting it
+      would whitelist the year, the month and the day, so a hallucinated "2026"
+      would verify against the clock.
+
+    Everything else is admitted, including identifiers and counts. That is the
+    permissive direction on purpose: an id in the whitelist can only cause a
+    missed hallucination, never a blocked correct answer.
+    """
+    values: dict[Decimal, list[str]] = {}
+
+    def record(value: Decimal, path: str) -> None:
+        values.setdefault(value, []).append(path)
+
+    for receipt in receipts:
+        # The colon is not decoration. A harvested path has to be the same
+        # grammar the model writes in an annotation, because both are fed to
+        # entity_of and resolve_ref. Built with a dot here instead, everything
+        # still ran and the proximity heuristic simply never fired: every path
+        # failed to resolve, every owner came back None, and a check that
+        # produced no findings looked exactly like a check that found nothing
+        # wrong.
+        for path, leaf in _walk(receipt.result, ""):
+            for value in _numeric_forms(leaf):
+                record(value, f"t{receipt.seq}:{path}")
+
+    return values
+
+
+def _walk(node: object, path: str) -> Iterator[tuple[str, object]]:
+    if isinstance(node, Mapping):
+        for key, child in node.items():
+            yield from _walk(child, _join(path, str(key)))
+    elif isinstance(node, (list, tuple)):
+        for index, child in enumerate(node):
+            yield from _walk(child, _join(path, str(index)))
+    else:
+        yield path, node
+
+
+def _join(path: str, part: str) -> str:
+    return f"{path}.{part}" if path else part
+
+
+def _numeric_forms(leaf: object) -> Iterable[Decimal]:
+    """Zero, one or two Decimals for a JSON leaf."""
+    if isinstance(leaf, bool):
+        return ()
+    if isinstance(leaf, int):
+        return (Decimal(leaf),)
+    if isinstance(leaf, Decimal):
+        return (leaf,)
+    if isinstance(leaf, float):
+        # The float zone is risk_model only, but a tool result that has passed
+        # through JSON can still carry one. repr() first, per the invariant:
+        # Decimal(0.1) is not Decimal('0.1').
+        return (Decimal(repr(leaf)),)
+    if isinstance(leaf, (datetime, date)):
+        return ()
+    if not isinstance(leaf, str):
+        return ()
+
+    text = leaf.strip()
+    if not text:
+        return ()
+    if _looks_like_timestamp(text):
+        return ()
+
+    # "3/5" -- the coverage shape. Both components are quotable ("three of the
+    # five you asked about"), and neither is the fraction 0.6.
+    fraction = re.fullmatch(r"(\d+)/(\d+)", text)
+    if fraction:
+        return (Decimal(fraction.group(1)), Decimal(fraction.group(2)))
+
+    try:
+        value = Decimal(text.replace(",", ""))
+    except InvalidOperation:
+        return ()
+    return (value,) if value.is_finite() else ()
+
+
+def _looks_like_timestamp(text: str) -> bool:
+    return bool(re.match(r"^\d{4}-\d{2}-\d{2}([T ]|$)", text)) or bool(
+        re.match(r"^\d{2}:\d{2}(:\d{2})?$", text)
+    )
+
+
+# -- reading the prose ----------------------------------------------------------
+
+_ANNOTATION_RE = re.compile(r"\[(?:t(\d+):([^\]]+)|calc:([^\]]+)|(est))\]")
+
+
+def split_annotations(text: str) -> tuple[str, list[Annotation]]:
+    """Remove the provenance markers, remembering where each one was.
+
+    Stripping them first is not tidiness. An annotation body contains digits --
+    `[t1:rows.0.change_pct]` has a 1 and a 0 in it -- and extracting numbers
+    before removing it would put the tool-call index into the text's own claims
+    and then check it against the transcript.
+    """
+    out: list[str] = []
+    annotations: list[Annotation] = []
+    cursor = 0
+
+    for match in _ANNOTATION_RE.finditer(text):
+        out.append(text[cursor : match.start()])
+        offset = sum(len(part) for part in out)
+        if match.group(1):
+            annotations.append(Annotation("ref", f"t{match.group(1)}:{match.group(2)}", offset))
+        elif match.group(3):
+            annotations.append(Annotation("calc", match.group(3), offset))
+        else:
+            annotations.append(Annotation("est", "", offset))
+        cursor = match.end()
+
+    out.append(text[cursor:])
+    return "".join(out), annotations
+
+
+# Constructions whose digits are not quantities. Masked with a filler of equal
+# length so that every offset recorded above still points where it did.
+_NON_FINANCIAL = (
+    re.compile(r"\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2})?)?"),  # ISO date/time
+    re.compile(r"\d{1,2}:\d{2}(?::\d{2})?"),  # clock time
+    re.compile(r"\d{4}" + f"[{zh.CJK_DATE_UNITS[0]}]"),  # 2026 nian
+    re.compile(r"\d{1,2}" + f"[{zh.CJK_DATE_UNITS[1:]}]"),  # 8 yue / 14 ri
+    # "the past 3 months". The optional counter is what makes this match: the
+    # ordinary way to write it puts "ge" between the number and the unit, so a
+    # pattern that demands the unit immediately after the digits masks the
+    # duration in "3 tian" and misses it in "3 ge yue" -- leaving a bare 3 to be
+    # checked against the transcript, which is a false positive on a sentence
+    # containing no quantity at all.
+    re.compile(
+        f"(?:{'|'.join(zh.CJK_PAST)})\\s*\\d+\\s*[{zh.CJK_COUNTERS}\u4e2a]?\\s*"
+        f"(?:{zh.CJK_QUARTER}|[{zh.CJK_DURATION_UNITS}{zh.CJK_DATE_UNITS}])"
+    ),
+    re.compile(f"{zh.CJK_ORDINAL_PREFIX}\\s*\\d+"),  # di 3
+    re.compile(f"{zh.CJK_TOP_N}\\s*\\d+\\s*[{zh.CJK_COUNTERS}\u5927]?"),  # qian 5 da
+    re.compile(r"\b(?:past|last|next|previous)\s+\d+\s+\w+", re.IGNORECASE),
+    re.compile(r"\btop\s+\d+", re.IGNORECASE),
+    re.compile(r"\b\d+\s*(?:days?|weeks?|months?|years?|quarters?|hours?|minutes?)\b", re.I),
+    # A bare four-digit year. The guards either side are not decoration: `\b`
+    # alone treats a decimal point as a boundary, so "1900.01" had its leading
+    # four digits masked as a year and the verifier went on to check the
+    # remaining "01" against the transcript. Every price and portfolio value
+    # between 1900 and 2099 was affected. A property test found it; none of the
+    # hand-written cases used a number in that range, and none would have.
+    re.compile(f"(?<![\\d.,{re.escape(CURRENCY)}])" + r"(?:19|20)\d{2}(?![\d.,])"),
+)
+
+
+def mask_non_financial(text: str) -> str:
+    masked = text
+    for pattern in _NON_FINANCIAL:
+        masked = pattern.sub(lambda m: "#" * len(m.group(0)), masked)
+    return masked
+
+
+_NUMBER_RE = re.compile(
+    f"(?P<currency>[{re.escape(CURRENCY)}]\\s*)?"
+    r"(?P<sign>[-+]?)"
+    r"(?P<digits>\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)"
+    # The whitespace is inside the optional group, not before it. Written as
+    # `\s*(unit)?` the run of spaces matches even when no unit follows, so a
+    # number at the end of a word takes the following space into its span --
+    # and since an annotation is bound to the number whose span ends where the
+    # marker begins, every annotation then binds to nothing at all.
+    f"(?:\\s*(?P<unit>%|{zh.CJK_PERCENTAGE_POINT}|[{''.join(zh.CJK_SCALES)}]"
+    f"|{zh.CJK_TENTH}|{zh.CJK_TIMES}))?"
+)
+
+_CJK_NUMBER_RE = re.compile(
+    f"(?P<digits>[{''.join(zh.CJK_DIGITS)}{''.join(zh.CJK_SMALL_UNITS)}]+)"
+    f"(?P<unit>{zh.CJK_PERCENTAGE_POINT}|{zh.CJK_TENTH}|{zh.CJK_TIMES})"
+)
+
+
+def extract_numbers(text: str) -> list[TextNumber]:
+    """Every quantity the prose claims, with the precision it claimed it to."""
+    masked = mask_non_financial(text)
+    found: list[TextNumber] = []
+
+    for match in _NUMBER_RE.finditer(masked):
+        digits = match.group("digits").replace(",", "")
+        try:
+            value = Decimal(match.group("sign") + digits)
+        except InvalidOperation:  # pragma: no cover - the regex forbids it
+            continue
+        places = len(digits.partition(".")[2])
+        unit = match.group("unit")
+        value, places, kind = _apply_unit(value, places, unit)
+        if kind == "none" and match.group("currency"):
+            kind = "currency"
+        found.append(
+            TextNumber(
+                value=value,
+                places=places,
+                raw=match.group(0).strip(),
+                start=match.start(),
+                end=match.end(),
+                unit=kind,
+            )
+        )
+
+    for match in _CJK_NUMBER_RE.finditer(masked):
+        parsed = zh.parse_cjk_integer(match.group("digits"))
+        if parsed is None:
+            continue
+        value, places, kind = _apply_unit(Decimal(parsed), 0, match.group("unit"))
+        found.append(
+            TextNumber(
+                value=value,
+                places=places,
+                raw=match.group(0),
+                start=match.start(),
+                end=match.end(),
+                unit=kind,
+            )
+        )
+
+    return sorted(found, key=lambda n: n.start)
+
+
+def _apply_unit(
+    value: Decimal, places: int, unit: str | None
+) -> tuple[Decimal, int, Literal["none", "percent", "scale", "currency"]]:
+    """Fold a written unit into the value, and into the precision it implies."""
+    if unit is None:
+        return value, places, "none"
+    if unit == "%" or unit == zh.CJK_PERCENTAGE_POINT:
+        return value, places, "percent"
+    if unit == zh.CJK_TENTH:
+        # "three cheng" is thirty percent. One tenth per cheng, so the value is
+        # a percentage once multiplied by ten.
+        return value * 10, places, "percent"
+    if unit == zh.CJK_TIMES:
+        return value, places, "none"
+    scale = zh.scale_of(unit)
+    if scale is not None:
+        # A decimal place at the myriad scale is a claim to the nearest
+        # thousand, not to the nearest tenth. Subtracting the exponent is what
+        # keeps the tolerance honest in both directions.
+        exponent = len(str(int(scale))) - 1
+        return value * scale, places - exponent, "scale"
+    return value, places, "none"
+
+
+# -- tolerance ------------------------------------------------------------------
+
+# Every unit transform a tool value may legitimately undergo on its way into a
+# sentence. A ratio written as a percentage is the common one and is worth 100x;
+# the myriad scales are the Chinese equivalent.
+_TRANSFORMS = (
+    Decimal(1),
+    Decimal(100),
+    Decimal("0.01"),
+    Decimal("0.0001"),
+    Decimal("0.00000001"),
+)
+
+
+def renderings(raw: Decimal, places: int) -> set[Decimal]:
+    """Every value `raw` may legitimately appear as, at a stated precision.
+
+    Both roundings are admitted. Half-even is what Python does and half-up is
+    what a person does, and a verifier is not the place to litigate which the
+    model used -- the difference only ever shows up on an exact tie, and
+    rejecting a correct sentence over one is the expensive mistake.
+
+    The sign is dropped as well as kept. "AAPL fell 3.2%" carries the direction
+    in the verb, so a stored -0.032 is faithfully written as a positive 3.2.
+    """
+    out: set[Decimal] = set()
+    for factor in _TRANSFORMS:
+        try:
+            scaled = raw * factor
+        except (InvalidOperation, DivisionByZero):  # pragma: no cover
+            continue
+        for value in (scaled, -scaled):
+            for rounding in (ROUND_HALF_UP, ROUND_HALF_EVEN):
+                out.add(_quantize(value, places, rounding))
+    return out
+
+
+def _quantize(value: Decimal, places: int, rounding: str) -> Decimal:
+    exponent = Decimal(1).scaleb(-places)
+    try:
+        return value.quantize(exponent, rounding=rounding)
+    except InvalidOperation:
+        return value
+
+
+def grounded(number: TextNumber, values: Iterable[Decimal]) -> bool:
+    target = _quantize(number.value, number.places, ROUND_HALF_UP)
+    return any(target in renderings(value, number.places) for value in values)
+
+
+# -- L2: recomputation ----------------------------------------------------------
+
+CALC_OPERATORS = frozenset({"div", "sub", "add", "mul", "pct", "sum", "max", "min"})
+
+
+class CalcError(ValueError):
+    """A `[calc:...]` expression could not be evaluated.
+
+    Not an exception the caller handles: it becomes a Finding. A malformed
+    derivation is a verification failure like any other, and crashing the turn
+    on one would be the model dictating control flow.
+    """
+
+
+def evaluate_calc(expression: str, receipts: Sequence[ToolReceipt]) -> Decimal:
+    """Recompute a derivation in Decimal.
+
+    The operators are a fixed allowlist and this is a hand-written parser, not
+    an expression evaluator. Block 04 rules out the general case twice over:
+    a sandbox is a liability, and a grammar you cannot enumerate is a grammar
+    you cannot test.
+    """
+    tokens = _tokenize(expression)
+    value, rest = _parse(tokens, receipts)
+    if rest:
+        raise CalcError(f"trailing tokens in calc: {expression!r}")
+    return value
+
+
+def _tokenize(expression: str) -> list[str]:
+    return [t for t in re.findall(r"[(),]|[^\s(),]+", expression) if t.strip()]
+
+
+def _parse(tokens: list[str], receipts: Sequence[ToolReceipt]) -> tuple[Decimal, list[str]]:
+    if not tokens:
+        raise CalcError("empty calc expression")
+
+    head, rest = tokens[0], tokens[1:]
+
+    if rest and rest[0] == "(":
+        if head not in CALC_OPERATORS:
+            raise CalcError(f"unknown calc operator {head!r}; allowed: {sorted(CALC_OPERATORS)}")
+        args, rest = _parse_args(rest[1:], receipts)
+        return _apply(head, args), rest
+
+    return _atom(head, receipts), rest
+
+
+def _parse_args(
+    tokens: list[str], receipts: Sequence[ToolReceipt]
+) -> tuple[list[Decimal], list[str]]:
+    args: list[Decimal] = []
+    while True:
+        if not tokens:
+            raise CalcError("unclosed calc expression")
+        if tokens[0] == ")":
+            return args, tokens[1:]
+        if tokens[0] == ",":
+            tokens = tokens[1:]
+            continue
+        value, tokens = _parse(tokens, receipts)
+        args.append(value)
+
+
+def _atom(token: str, receipts: Sequence[ToolReceipt]) -> Decimal:
+    if token.startswith("t") and ":" in token:
+        return resolve_ref(token, receipts)
+    try:
+        return Decimal(token.replace(",", ""))
+    except InvalidOperation as exc:
+        raise CalcError(f"not a number or tool reference: {token!r}") from exc
+
+
+def _apply(operator: str, args: list[Decimal]) -> Decimal:
+    if operator in {"add", "sub", "mul", "div", "pct"} and len(args) != 2:
+        raise CalcError(f"{operator} takes exactly 2 arguments, got {len(args)}")
+    if operator in {"sum", "max", "min"} and not args:
+        raise CalcError(f"{operator} takes at least 1 argument")
+
+    if operator == "add":
+        return args[0] + args[1]
+    if operator == "sub":
+        return args[0] - args[1]
+    if operator == "mul":
+        return args[0] * args[1]
+    if operator in {"div", "pct"}:
+        if args[1] == 0:
+            # A share of nothing is not zero, and it is not an error in the
+            # transcript either -- it is a sentence that should not have been
+            # written. Reported, never silently rendered as 0%.
+            raise CalcError(f"{operator} by zero")
+        quotient = args[0] / args[1]
+        return quotient * 100 if operator == "pct" else quotient
+    if operator == "sum":
+        return sum(args, Decimal(0))
+    if operator == "max":
+        return max(args)
+    return min(args)
+
+
+# -- references and entities ----------------------------------------------------
+
+
+class RefError(ValueError):
+    """A `[t1:path]` did not point at anything."""
+
+
+def resolve_ref(ref: str, receipts: Sequence[ToolReceipt]) -> Decimal:
+    node = _resolve_node(ref, receipts)
+    forms = tuple(_numeric_forms(node))
+    if not forms:
+        raise RefError(f"{ref} points at {node!r}, which is not a number")
+    return forms[0]
+
+
+def _resolve_node(ref: str, receipts: Sequence[ToolReceipt]) -> object:
+    head, _, path = ref.partition(":")
+    if not re.fullmatch(r"t\d+", head):
+        raise RefError(f"malformed tool reference {ref!r}")
+    seq = int(head[1:])
+    for receipt in receipts:
+        if receipt.seq == seq:
+            return _follow(receipt.result, path, ref)
+    raise RefError(f"{ref} names tool call {seq}, which did not happen")
+
+
+def _follow(node: object, path: str, ref: str) -> object:
+    for part in path.split("."):
+        if isinstance(node, Mapping) and part in node:
+            node = node[part]
+        elif isinstance(node, (list, tuple)) and part.isdigit() and int(part) < len(node):
+            node = node[int(part)]
+        else:
+            raise RefError(f"{ref}: no such path")
+    return node
+
+
+# Fields a record may name itself with, most specific first.
+_ENTITY_FIELDS = ("symbol", "display_symbol", "name", "rule_key")
+
+
+def entity_of(ref: str, receipts: Sequence[ToolReceipt]) -> str | None:
+    """The symbol the annotated record belongs to, if it names one.
+
+    Walks up the path rather than down: `t1.quotes.0.price` is a price, and the
+    thing it belongs to is named one level above it.
+    """
+    head, _, path = ref.partition(":")
+    parts = path.split(".")
+    for depth in range(len(parts) - 1, -1, -1):
+        try:
+            node = _resolve_node(f"{head}:{'.'.join(parts[:depth])}" if depth else head, receipts)
+        except RefError:
+            continue
+        if isinstance(node, Mapping):
+            for candidate in _ENTITY_FIELDS:
+                value = node.get(candidate)
+                if isinstance(value, str) and value:
+                    return value
+    return None
+
+
+def entities_near(text: str, number: TextNumber, known: Iterable[str]) -> list[str]:
+    """Entity names mentioned within the window around a number."""
+    left = max(0, number.start - ENTITY_WINDOW)
+    window = text[left : number.end + ENTITY_WINDOW]
+    return [name for name in known if name and name in window]
+
+
+# -- the check ------------------------------------------------------------------
+
+
+def verify(text: str, receipts: Sequence[ToolReceipt]) -> VerificationResult:
+    """Check `text` against the transcript. Reports; never rewrites."""
+    clean, annotations = split_annotations(text)
+    numbers = extract_numbers(clean)
+    values = harvest(receipts)
+    known_entities = _known_entities(receipts)
+
+    findings: list[Finding] = []
+    by_number = _attach(numbers, annotations)
+
+    for number in numbers:
+        attached = by_number.get(number.start, ())
+        findings.extend(_check_one(clean, number, attached, receipts, values, known_entities))
+
+    annotated = sum(1 for n in numbers if by_number.get(n.start))
+    return VerificationResult(
+        findings=tuple(findings),
+        numbers_checked=len(numbers),
+        numbers_annotated=annotated,
+    )
+
+
+def _attach(
+    numbers: Sequence[TextNumber], annotations: Sequence[Annotation]
+) -> dict[int, tuple[Annotation, ...]]:
+    """Bind each annotation to the number it follows.
+
+    A marker sits immediately after its number, so the owner is the last number
+    ending at or before the marker's offset. An annotation that follows no
+    number at all is dropped rather than guessed at.
+    """
+    attached: dict[int, list[Annotation]] = {}
+    for annotation in annotations:
+        owner = None
+        for number in numbers:
+            if number.end <= annotation.offset:
+                owner = number
+            else:
+                break
+        if owner is not None:
+            attached.setdefault(owner.start, []).append(annotation)
+    return {start: tuple(items) for start, items in attached.items()}
+
+
+def _check_one(
+    text: str,
+    number: TextNumber,
+    annotations: tuple[Annotation, ...],
+    receipts: Sequence[ToolReceipt],
+    values: Mapping[Decimal, list[str]],
+    known_entities: Sequence[str],
+) -> Iterator[Finding]:
+    kinds = {a.kind for a in annotations}
+
+    if "est" in kinds:
+        if number.unit in {"percent", "currency"}:
+            # Block 04 permits [est] on qualitative statements only. An
+            # estimated return or an estimated amount is the exact claim the
+            # product boundary forbids being vague about.
+            yield Finding(
+                "L1",
+                "fail",
+                number.raw,
+                "[est] is not permitted on a monetary amount or a rate of return",
+            )
+        return
+
+    for annotation in annotations:
+        if annotation.kind == "calc":
+            yield from _check_calc(number, annotation, receipts)
+        elif annotation.kind == "ref":
+            yield from _check_ref(text, number, annotation, receipts, known_entities)
+
+    if not annotations:
+        if not grounded(number, values):
+            yield Finding(
+                "L1",
+                "fail",
+                number.raw,
+                "no tool result contains this value"
+                if values
+                else "no tool was called, so no number in this answer has a source",
+            )
+        else:
+            yield from _proximity_warning(text, number, values, receipts, known_entities)
+
+
+def _check_calc(
+    number: TextNumber, annotation: Annotation, receipts: Sequence[ToolReceipt]
+) -> Iterator[Finding]:
+    try:
+        computed = evaluate_calc(annotation.payload, receipts)
+    except (CalcError, RefError) as exc:
+        yield Finding("L2", "fail", number.raw, str(exc))
+        return
+    if not grounded(number, (computed,)):
+        yield Finding(
+            "L2",
+            "fail",
+            number.raw,
+            f"recomputing {annotation.payload} gives {computed}, not {number.value}",
+        )
+
+
+def _check_ref(
+    text: str,
+    number: TextNumber,
+    annotation: Annotation,
+    receipts: Sequence[ToolReceipt],
+    known_entities: Sequence[str],
+) -> Iterator[Finding]:
+    try:
+        referenced = resolve_ref(annotation.payload, receipts)
+    except RefError as exc:
+        yield Finding("L1", "fail", number.raw, str(exc))
+        return
+
+    if not grounded(number, (referenced,)):
+        yield Finding(
+            "L1",
+            "fail",
+            number.raw,
+            f"{annotation.payload} holds {referenced}, not {number.value}",
+        )
+        return
+
+    owner = entity_of(annotation.payload, receipts)
+    if owner is None:
+        return
+    nearby = entities_near(text, number, known_entities)
+    if nearby and owner not in nearby:
+        # L3 proper: the model told us which record it meant, and the sentence
+        # is about a different one. This is the attribution error, and with an
+        # annotation present it is not a guess.
+        yield Finding(
+            "L3",
+            "fail",
+            number.raw,
+            f"{annotation.payload} belongs to {owner}, but the sentence names {nearby[0]}",
+        )
+
+
+def _proximity_warning(
+    text: str,
+    number: TextNumber,
+    values: Mapping[Decimal, list[str]],
+    receipts: Sequence[ToolReceipt],
+    known_entities: Sequence[str],
+) -> Iterator[Finding]:
+    """The unannotated attribution check. Warns, and never blocks.
+
+    A Chinese coordinate clause -- "MSFT fell 1.1%, AAPL fell 3.2%" -- puts two
+    entities within a few characters of both numbers, and this heuristic guesses
+    wrong on it. That is precisely why it is a warning: a false positive on the
+    blocking path gets the whole feature switched off, and then nothing is
+    checked at all.
+    """
+    nearby = entities_near(text, number, known_entities)
+    if len(nearby) != 1:
+        return
+
+    owners = {
+        entity
+        for path in _paths_for(number, values)
+        for entity in (entity_of(path, receipts),)
+        if entity
+    }
+    if owners and nearby[0] not in owners:
+        yield Finding(
+            "L3",
+            "warn",
+            number.raw,
+            f"value appears under {sorted(owners)}, but the sentence names {nearby[0]}"
+            " -- unannotated, so this is a suspicion rather than a finding",
+        )
+
+
+def _paths_for(number: TextNumber, values: Mapping[Decimal, list[str]]) -> list[str]:
+    return [
+        path
+        for value, paths in values.items()
+        if grounded(number, (value,))
+        for path in paths
+    ]
+
+
+def _known_entities(receipts: Sequence[ToolReceipt]) -> list[str]:
+    names: list[str] = []
+    for receipt in receipts:
+        for _, leaf in _walk(receipt.result, ""):
+            if isinstance(leaf, str) and re.fullmatch(r"[A-Z][A-Z0-9.\-]{0,9}", leaf):
+                names.append(leaf)
+    # Longest first, so that a window containing "BRK.B" does not match "BRK".
+    return sorted(set(names), key=len, reverse=True)

@@ -1,0 +1,519 @@
+"""numeric_verify: L1-L3 against a transcript.
+
+The annotated model text in here is hand-authored, and unlike the provider
+fixtures that is legitimate rather than a compromise. A captured fixture is
+required when the format belongs to someone else -- the whole point of the
+Finnhub recording is that we cannot know what their frames look like by
+believing hard enough. The `[t1:path]` / `[calc:...]` grammar is defined by
+this project, in this repository, so a hand-written example is the definition
+and not a guess about it. Nothing here waits on a model, and Unit 6a's replay
+regime exists precisely so that it does not have to.
+
+The transcript below is the real shape of `services/market.get_quotes`, not an
+invented one, so a change to that DTO shows up here as a failing test rather
+than as a verifier quietly checking against a document nobody returns.
+"""
+
+from __future__ import annotations
+
+from decimal import Decimal
+
+import pytest
+from hypothesis import given
+from hypothesis import strategies as st
+
+from app.domain.numeric_verify import (
+    CALC_OPERATORS,
+    CalcError,
+    RefError,
+    ToolReceipt,
+    entity_of,
+    evaluate_calc,
+    extract_numbers,
+    harvest,
+    mask_non_financial,
+    renderings,
+    resolve_ref,
+    split_annotations,
+    verify,
+)
+
+# Chinese fragments, escaped because scripts/check_ascii_source.py scans tests/
+# as well as app/. Romanised names and a gloss so the table stays readable.
+SAN_CHENG = "\u4e09\u6210"  # san cheng: three tenths, i.e. 30%
+LIANG_GE_BAI_FEN_DIAN = "\u4e24\u4e2a\u767e\u5206\u70b9"  # two percentage points
+SHI_WAN = "10\u4e07"  # 10 wan: 100,000
+SHI_ER_WAN = "12\u4e07"  # 12 wan: 120,000
+XIA_DIE = "\u4e0b\u8dcc"  # xiadie: "fell"
+ZHAN_ZU_HE = "\u5360\u7ec4\u5408"  # zhan zuhe: "of the portfolio"
+GUO_QU_SAN_GE_YUE = "\u8fc7\u53bb3\u4e2a\u6708"  # the past 3 months
+QIAN_WU_DA = "\u524d5\u5927"  # the top 5
+DATE_2026 = "2026\u5e748\u670814\u65e5"  # 2026-08-14 written in Chinese
+
+
+QUOTES = ToolReceipt(
+    seq=1,
+    name="get_quote",
+    result={
+        "as_of": "2026-08-14T15:39:00+00:00",
+        "data_quality": {"coverage": "2/3", "stale": [], "unresolved": ["TSLA"]},
+        "quotes": [
+            {
+                "symbol": "AAPL",
+                "exchange": "NASDAQ",
+                "currency": "USD",
+                "price": "305.86",
+                "as_of": "2026-08-14T15:39:00+00:00",
+                "stale": False,
+                "change_pct": "-0.0324",
+                "market_value": "30000.00",
+            },
+            {
+                "symbol": "MSFT",
+                "exchange": "NASDAQ",
+                "currency": "USD",
+                "price": "410.20",
+                "as_of": "2026-08-14T15:38:00+00:00",
+                "stale": True,
+                "change_pct": "-0.011",
+                "market_value": "70000.00",
+            },
+        ],
+        "total_value": "100000.00",
+    },
+)
+TRANSCRIPT = [QUOTES]
+
+
+# -- harvesting the whitelist ---------------------------------------------------
+
+
+def test_a_boolean_is_not_a_number():
+    """`isinstance(True, int)` is true in Python, and letting that through puts
+    1 in the whitelist for every flag in every tool result. One is a number
+    narratives say constantly, so this single conflation would ground a large
+    class of invented claims."""
+    receipt = ToolReceipt(1, "t", {"stale": True, "fresh": False})
+    assert harvest([receipt]) == {}
+
+
+def test_a_timestamp_is_not_a_quantity():
+    """Harvesting `as_of` would put the year, month and day into the whitelist,
+    so a hallucinated 2026 would verify against the clock."""
+    values = harvest([ToolReceipt(1, "t", {"as_of": "2026-08-14T15:39:00+00:00"})])
+    assert values == {}
+
+
+def test_a_bare_clock_time_is_not_a_quantity():
+    assert harvest([ToolReceipt(1, "t", {"at": "09:30"})]) == {}
+
+
+def test_coverage_contributes_both_of_its_parts_and_not_their_quotient():
+    """"three of the five you asked about" is the fact. 0.6 is a number nobody
+    wrote and would ground a claim nobody made."""
+    values = harvest([ToolReceipt(1, "t", {"data_quality": {"coverage": "2/3"}})])
+    assert set(values) == {Decimal(2), Decimal(3)}
+    assert Decimal("0.6") not in values
+
+
+def test_a_float_is_read_through_repr():
+    """The invariant is Decimal(repr(x)), never Decimal(x). A tool result can
+    still carry a float after a JSON round trip even though the float zone is
+    risk_model only."""
+    values = harvest([ToolReceipt(1, "t", {"score": 0.1})])
+    assert Decimal("0.1") in values
+
+
+def test_a_harvested_path_is_written_in_the_annotation_grammar():
+    """One path grammar, not two. A harvested path is fed straight to
+    `entity_of`, which parses the `t1:path` form the model writes -- so a
+    harvest that used a dot instead of a colon would resolve nothing, and the
+    proximity heuristic would silently never fire. A check that produces no
+    findings is indistinguishable from a check that found nothing wrong."""
+    values = harvest(TRANSCRIPT)
+    assert "t1:quotes.0.price" in values[Decimal("305.86")]
+    assert entity_of("t1:quotes.0.price", TRANSCRIPT) == "AAPL"
+
+
+# -- reading numbers out of prose ----------------------------------------------
+
+
+def test_a_thousands_separator_and_a_currency_mark_are_read():
+    numbers = extract_numbers("Total value is $100,000.")
+    assert [n.value for n in numbers] == [Decimal(100000)]
+    assert numbers[0].unit == "currency"
+
+
+def test_a_percentage_keeps_the_precision_the_text_committed_to():
+    assert extract_numbers("down 3.2%")[0].places == 1
+    assert extract_numbers("down 3.20%")[0].places == 2
+
+
+def test_a_myriad_scale_multiplies_the_value_and_lowers_the_precision():
+    """"10 wan" is 100,000, and one decimal place at that scale is a claim to
+    the nearest thousand rather than the nearest tenth. Reading the digits
+    without the scale is an error of four orders of magnitude; reading the scale
+    without adjusting the precision rejects correct sentences."""
+    (number,) = extract_numbers(SHI_WAN)
+    assert number.value == Decimal(100000)
+
+    (rounded,) = extract_numbers("10.5\u4e07")
+    assert rounded.value == Decimal(105000)
+    assert rounded.places == -3
+
+
+def test_a_chinese_tenth_is_read_as_a_percentage():
+    (number,) = extract_numbers(SAN_CHENG)
+    assert number.value == Decimal(30)
+    assert number.unit == "percent"
+
+
+def test_a_chinese_percentage_point_is_read():
+    (number,) = extract_numbers(LIANG_GE_BAI_FEN_DIAN)
+    assert number.value == Decimal(2)
+    assert number.unit == "percent"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        GUO_QU_SAN_GE_YUE,
+        QIAN_WU_DA,
+        DATE_2026,
+        "2026-08-14",
+        "over the past 3 months",
+        "your top 5 holdings",
+        "in the last 30 days",
+        "09:30",
+    ],
+)
+def test_a_date_a_duration_or_a_rank_is_not_a_quantity(text: str):
+    """The false-positive side, which is the expensive one. A verifier that
+    flags the 3 in "the past 3 months" gets switched off, and a switched-off
+    verifier checks nothing."""
+    assert extract_numbers(text) == []
+
+
+def test_masking_preserves_length_so_offsets_survive():
+    """Annotations are bound to numbers by offset, so a mask that changed the
+    length would attach a marker to the wrong number -- and then verify a
+    correct claim against someone else's value."""
+    text = "over the past 3 months AAPL rose"
+    assert len(mask_non_financial(text)) == len(text)
+
+
+# -- annotations ----------------------------------------------------------------
+
+
+def test_the_digits_inside_an_annotation_are_not_claims():
+    """`[t1:quotes.0.change_pct]` contains a 1 and a 0. Extracting before
+    stripping would take the tool-call index for a number the sentence asserts
+    and then check it against the transcript."""
+    clean, annotations = split_annotations("AAPL fell 3.2%[t1:quotes.0.change_pct].")
+    assert clean == "AAPL fell 3.2%."
+    assert [a.kind for a in annotations] == ["ref"]
+    assert [n.value for n in extract_numbers(clean)] == [Decimal("3.2")]
+
+
+def test_an_annotation_is_bound_to_the_number_it_follows():
+    text = "AAPL 305.86[t1:quotes.0.price] and MSFT 410.20[t1:quotes.1.price]"
+    clean, annotations = split_annotations(text)
+    numbers = extract_numbers(clean)
+    assert [a.payload for a in annotations] == [
+        "t1:quotes.0.price",
+        "t1:quotes.1.price",
+    ]
+    # Each marker sits immediately after its own number.
+    assert annotations[0].offset == numbers[0].end
+    assert annotations[1].offset == numbers[1].end
+
+
+# -- tolerance ------------------------------------------------------------------
+
+
+def test_a_ratio_may_be_written_as_a_percentage():
+    assert Decimal("-3.2") in renderings(Decimal("-0.0324"), 1)
+
+
+def test_the_sign_may_be_carried_by_the_verb_instead_of_the_number():
+    """"AAPL fell 3.2%" writes a positive number for a negative change."""
+    assert Decimal("3.2") in renderings(Decimal("-0.0324"), 1)
+
+
+def test_precision_beyond_what_the_value_supports_is_not_a_rendering():
+    assert Decimal("3.25") not in renderings(Decimal("-0.0324"), 2)
+
+
+# -- L1 -------------------------------------------------------------------------
+
+
+def test_a_quoted_price_passes():
+    assert verify("AAPL is at 305.86.", TRANSCRIPT).passed
+
+
+def test_a_fabricated_number_fails():
+    result = verify("AAPL fell 8.7% today.", TRANSCRIPT)
+    assert not result.passed
+    assert result.failures[0].layer == "L1"
+
+
+def test_precision_tampering_fails():
+    """3.24 rounds to 3.2, and the model wrote 3.25. Both look right at a
+    glance, which is exactly why a machine checks it."""
+    assert not verify("AAPL fell 3.25% today.", TRANSCRIPT).passed
+    assert verify("AAPL fell 3.2% today.", TRANSCRIPT).passed
+
+
+def test_answering_with_a_number_and_no_tool_call_fails_and_says_so():
+    result = verify("Your portfolio is worth $47,000.", [])
+    assert not result.passed
+    assert "no tool was called" in result.failures[0].detail
+
+
+def test_a_chinese_claim_is_checked_like_any_other():
+    """A whitelist that cannot read the sentences users see is not checking
+    them. Thirty percent is not in the transcript; AAPL is 30% of the
+    portfolio by market value, but nothing returned that as a value."""
+    assert not verify(f"AAPL {XIA_DIE} {SAN_CHENG}", TRANSCRIPT).passed
+
+
+def test_a_correct_chinese_amount_passes():
+    assert verify(SHI_WAN, TRANSCRIPT).passed
+    assert not verify(SHI_ER_WAN, TRANSCRIPT).passed
+
+
+# -- L2 -------------------------------------------------------------------------
+
+
+def test_a_derivation_is_recomputed_rather_than_trusted():
+    text = f"AAPL {ZHAN_ZU_HE} 30%[calc:div(t1:quotes.0.market_value, t1:total_value)]"
+    assert verify(text, TRANSCRIPT).passed
+
+
+def test_a_wrong_derivation_fails_and_reports_the_right_answer():
+    text = "AAPL is 25%[calc:div(t1:quotes.0.market_value, t1:total_value)] of the portfolio"
+    result = verify(text, TRANSCRIPT)
+    assert not result.passed
+    assert result.failures[0].layer == "L2"
+    assert "0.3" in result.failures[0].detail
+
+
+def test_the_operators_are_a_fixed_allowlist():
+    assert CALC_OPERATORS == {"div", "sub", "add", "mul", "pct", "sum", "max", "min"}
+
+
+def test_an_unknown_operator_is_refused_rather_than_evaluated():
+    with pytest.raises(CalcError, match="unknown calc operator"):
+        evaluate_calc("pow(2, 10)", TRANSCRIPT)
+
+
+def test_there_is_no_general_expression_evaluator():
+    """The sandbox risk Block 04 rules out. Anything that is not an allowlisted
+    call over numbers and tool references is refused, not executed."""
+    for hostile in ("__import__('os')", "1+1", "div(t1:total_value, 0) if True else 0"):
+        with pytest.raises((CalcError, RefError)):
+            evaluate_calc(hostile, TRANSCRIPT)
+
+
+def test_calls_may_nest_because_the_allowlist_still_bounds_them():
+    assert evaluate_calc("div(sum(1, 2, 3), mul(2, 3))", TRANSCRIPT) == Decimal(1)
+
+
+def test_dividing_by_zero_is_reported_and_never_rendered_as_zero():
+    """A share of nothing is not zero. It is a sentence that should not have
+    been written, and it is the caller who is told so."""
+    with pytest.raises(CalcError, match="by zero"):
+        evaluate_calc("div(t1:quotes.0.market_value, 0)", TRANSCRIPT)
+
+
+def test_arity_is_checked():
+    with pytest.raises(CalcError, match="exactly 2"):
+        evaluate_calc("div(1, 2, 3)", TRANSCRIPT)
+
+
+def test_pct_is_a_quotient_in_percentage_terms():
+    assert evaluate_calc("pct(t1:quotes.0.market_value, t1:total_value)", TRANSCRIPT) == Decimal(30)
+
+
+# -- references -----------------------------------------------------------------
+
+
+def test_a_reference_to_a_tool_call_that_did_not_happen_fails():
+    result = verify("AAPL is at 305.86[t9:quotes.0.price].", TRANSCRIPT)
+    assert not result.passed
+    assert "did not happen" in result.failures[0].detail
+
+
+def test_a_reference_to_a_missing_path_fails():
+    with pytest.raises(RefError, match="no such path"):
+        resolve_ref("t1:quotes.0.nonexistent", TRANSCRIPT)
+
+
+def test_a_reference_whose_value_disagrees_with_the_text_fails():
+    result = verify("AAPL is at 999.99[t1:quotes.0.price].", TRANSCRIPT)
+    assert not result.passed
+    assert result.failures[0].layer == "L1"
+
+
+# -- L3 -------------------------------------------------------------------------
+
+
+def test_the_owner_of_a_value_is_found_by_walking_up_the_path():
+    assert entity_of("t1:quotes.0.change_pct", TRANSCRIPT) == "AAPL"
+    assert entity_of("t1:quotes.1.price", TRANSCRIPT) == "MSFT"
+
+
+def test_an_annotated_attribution_error_fails():
+    """The hallucination class the whitelist alone cannot see: both numbers are
+    real, and the model has attached one to the wrong company. With an
+    annotation present this is not a guess."""
+    result = verify("MSFT fell 3.2%[t1:quotes.0.change_pct] today.", TRANSCRIPT)
+    assert not result.passed
+    assert result.failures[0].layer == "L3"
+    assert "AAPL" in result.failures[0].detail
+
+
+def test_a_correct_attribution_passes():
+    assert verify("AAPL fell 3.2%[t1:quotes.0.change_pct] today.", TRANSCRIPT).passed
+
+
+def test_an_unannotated_attribution_error_warns_and_does_not_block():
+    """The compensating heuristic. It must never reach the blocking path: a
+    coordinate clause puts two companies within a few characters of both
+    numbers, and a false positive there gets the whole feature switched off."""
+    result = verify("MSFT fell 3.2% today.", TRANSCRIPT)
+    assert result.passed, "a suspicion must not block"
+    assert any(f.severity == "warn" and f.layer == "L3" for f in result.findings)
+
+
+# -- [est] ----------------------------------------------------------------------
+
+
+def test_est_is_refused_on_a_rate_of_return():
+    result = verify("AAPL fell about 4%[est] today.", TRANSCRIPT)
+    assert not result.passed
+    assert "not permitted" in result.failures[0].detail
+
+
+def test_est_is_refused_on_an_amount():
+    assert not verify("Roughly $60,000[est] in equities.", TRANSCRIPT).passed
+
+
+def test_est_excuses_a_qualitative_number_from_comparison():
+    result = verify("Around 7[est] holdings look unusual.", TRANSCRIPT)
+    assert result.passed
+
+
+def test_a_hedge_word_alone_does_not_excuse_a_number():
+    """Otherwise "about" is a word the model can write to opt out of being
+    checked."""
+    assert not verify("AAPL fell about 8.7% today.", TRANSCRIPT).passed
+
+
+# -- coverage and reporting -----------------------------------------------------
+
+
+def test_coverage_is_absent_rather_than_zero_when_there_are_no_numbers():
+    """Zero would be a claim about the model's behaviour. There being nothing
+    to annotate is a claim about the sentence, and the column is nullable so
+    the two stay apart in the database too."""
+    result = verify("Your portfolio looks unremarkable today.", TRANSCRIPT)
+    assert result.numbers_checked == 0
+    assert result.annotation_coverage is None
+    assert result.as_json()["annotation_coverage"] is None
+
+
+def test_coverage_of_zero_is_reported_as_zero_when_numbers_went_unannotated():
+    result = verify("AAPL is at 305.86.", TRANSCRIPT)
+    assert result.numbers_checked == 1
+    assert result.annotation_coverage == Decimal(0)
+    # Serialized, not str()'d: a quantized zero is '0E-8' under str.
+    assert result.as_json()["annotation_coverage"] == "0"
+
+
+def test_coverage_counts_annotated_numbers():
+    text = "AAPL 305.86[t1:quotes.0.price] and MSFT 410.20"
+    result = verify(text, TRANSCRIPT)
+    assert result.numbers_checked == 2
+    assert result.numbers_annotated == 1
+    assert result.annotation_coverage == Decimal("0.5")
+
+
+def test_the_result_is_serializable_for_the_verification_failures_column():
+    payload = verify("AAPL fell 8.7%.", TRANSCRIPT).as_json()
+    assert payload["passed"] is False
+    assert payload["findings"][0]["layer"] == "L1"
+
+
+# -- the invariant the whole module exists to hold ------------------------------
+
+
+def test_verification_never_rewrites_the_text_it_was_given():
+    """ARCHITECTURE.md: a check that mutates output is not a check. There is
+    deliberately no API through which this module could return an edited
+    sentence -- `verify` returns findings and counts, and nothing else."""
+    text = "AAPL fell 8.7% and is worth $99,999."
+    result = verify(text, TRANSCRIPT)
+    assert not result.passed
+
+    # No field carries a rewritten sentence, and none can be added by accident:
+    # the result is a frozen slots dataclass, so its surface is exactly these
+    # three fields.
+    assert set(type(result).__slots__) == {
+        "findings",
+        "numbers_checked",
+        "numbers_annotated",
+    }
+    for attribute in ("corrected", "text", "rewritten", "sanitized"):
+        assert not hasattr(result, attribute)
+
+
+# -- properties -----------------------------------------------------------------
+#
+# Block 04 asks for a property set alongside the cases. The cases pin behaviour
+# that was reasoned about; these cover the arithmetic that was not, and they run
+# against `verify` end to end rather than against the tolerance helper on its
+# own -- extraction, harvesting and rounding only have to agree with each other
+# for real, and testing the helper in isolation would not notice if they stopped.
+
+PRICES = st.decimals(
+    min_value=Decimal("1"), max_value=Decimal("999999"), places=2, allow_nan=False
+)
+
+
+@given(PRICES)
+def test_a_price_quoted_faithfully_is_always_accepted(price: Decimal):
+    """The false-positive direction, which is the one that gets a verifier
+    switched off. Anything a tool returned, written back exactly, must pass."""
+    receipt = ToolReceipt(1, "get_quote", {"quotes": [{"symbol": "AAPL", "price": str(price)}]})
+    assert verify(f"AAPL is at {price}.", [receipt]).passed
+
+
+@given(PRICES)
+def test_a_price_quoted_with_thousands_separators_is_always_accepted(price: Decimal):
+    receipt = ToolReceipt(1, "get_quote", {"quotes": [{"symbol": "AAPL", "price": str(price)}]})
+    assert verify(f"AAPL is at {price:,}.", [receipt]).passed
+
+
+@given(st.decimals(min_value=Decimal("-0.99"), max_value=Decimal("0.99"), places=4))
+def test_a_ratio_written_as_a_percentage_is_always_accepted(ratio: Decimal):
+    """The 100x transform, over the whole range rather than at the one worked
+    example. A stored ratio and a written percentage are the commonest pair in
+    this product and the easiest place to be off by two orders of magnitude."""
+    quote = {"symbol": "AAPL", "change_pct": str(ratio)}
+    receipt = ToolReceipt(1, "get_quote", {"quotes": [quote]})
+    percentage = (ratio * 100).quantize(Decimal("0.1"))
+    assert verify(f"AAPL moved {percentage}%.", [receipt]).passed
+
+
+@given(PRICES, st.integers(min_value=1, max_value=99))
+def test_a_price_off_by_any_amount_at_its_own_precision_is_always_rejected(
+    price: Decimal, cents: int
+):
+    """The other direction, and the reason the tolerance is derived from the
+    text's precision rather than from a fixed epsilon: being permissive about
+    how a number may be *written* must not become permissive about what it
+    may be."""
+    wrong = price + Decimal(cents) / 100
+    receipt = ToolReceipt(1, "get_quote", {"quotes": [{"symbol": "AAPL", "price": str(price)}]})
+    assert not verify(f"AAPL is at {wrong}.", [receipt]).passed

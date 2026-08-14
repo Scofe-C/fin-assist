@@ -156,7 +156,8 @@ app/
     compaction.py      layer 1, tool-result clearing, plus context_retrieve    planned
     skills/            four skills, three-tier loading                         planned
   domain/
-    numeric_verify.py  L0-L3 checks of model output against the transcript     planned
+    numeric_verify.py  L1-L3 checks of model output against the transcript     built
+    zh_numerals.py     Chinese numeral vocabulary, for reading model prose     built
   store/               Postgres and Redis access
     db.py              psycopg3 async pool                                     built
     redis.py           Redis client lifecycle                                  built
@@ -207,7 +208,7 @@ One line of responsibility each.
 | `report` | Deterministic facts plus regenerable narrative | planned |
 | `agent_tools` | Validate, call, serialize. No calculation | partial (two tools over data that exists; the portfolio tools wait for Block 03's `services/`) |
 | `agent_runtime` | Tool loop, budget, context assembly, compaction, replay | partial (loop, budget, context and replay regime A; compaction is planned) |
-| `numeric_verify` | Check every number in model output against the tool transcript | planned |
+| `numeric_verify` | Check every number in model output against the tool transcript | partial (L1-L3 and the tolerance model; L0's durable receipt waits on the store, L4's async judge on Block 08) |
 | `evals` | Frozen, versioned evaluation across three regimes | planned |
 | `web_api` | Read-only REST plus chat SSE; runs no scheduled work | partial |
 | `ui` | Six pages, two display rules, bilingual copy | partial |
@@ -410,6 +411,14 @@ Design is split into eight blocks, all of which are fully specified.
 | 07 | Facts schema, trend alerts, preference writes |
 | 08 | Three evaluation regimes, dual-mode replay, layered CI, release |
 
+**What the gate's "L0" means, settled by Unit 6b.** L0 reads as a dependency on
+the `agent_tool_call` table, and it is not one. The guardrail runs in flight,
+inside the turn, where the loop still holds every tool result in memory -- so
+the values L1 checks against are the live transcript, and `domain/` reads no
+table (which import-linter would refuse in any case). The durable row is the
+*auditable* copy: what `context_retrieve` reads later and what a post-hoc review
+trusts. Same values, two lifetimes, and only the in-memory one gates chat.
+
 Two sequencing decisions are deliberate and worth preserving. **Trend alerts are
 scheduled before reports** inside Block 07 because they test the assumption
 "reuse `alert_rule` rather than build a second system" -- the assumption failed
@@ -428,8 +437,8 @@ Unit 3    streamer tick pipeline + Redis Lua CAS + minute bars      done
 Unit 4    QuoteProvider + two real WS clients + captured fixtures    done
 Unit 5    alert FSM + outbox + MailHog  <- skeleton acceptance       done
 Unit 6a   tool loop + budget + context + replay regime A            done
-Unit 6b   numeric_verify L0-L3, the hard gate before chat           next
-Unit 6c   compaction layer 1 + context_retrieve                     after 6b
+Unit 6b   numeric_verify L1-L3, the hard gate before chat           done
+Unit 6c   compaction layer 1 + context_retrieve                     next
 ```
 
 **Walking-skeleton acceptance**: replay ticks, trigger three minute-evaluations
