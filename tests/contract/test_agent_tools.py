@@ -17,6 +17,7 @@ import pytest
 import pytest_asyncio
 from redis.asyncio import Redis
 
+from app.agent.results import MemoryTurnStore
 from app.agent.tools.impl import default_registry
 from app.domain.ticks import Tick
 from app.services import market
@@ -33,7 +34,10 @@ PRICE = Decimal("61250.10")
 
 @pytest_asyncio.fixture
 async def registry(conn: psycopg.AsyncConnection, redis_client: Redis):
-    return default_registry(conn, redis_client, USER)
+    # The source is the seam `context_retrieve` reads through. An in-memory one
+    # here because these tests are about the two tools that touch Postgres and
+    # Redis; the Postgres source has its own contract test beside the store.
+    return default_registry(conn, redis_client, USER, MemoryTurnStore())
 
 
 async def push(client: Redis, instrument_id: int, price: Decimal, at: datetime) -> None:

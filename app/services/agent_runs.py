@@ -22,6 +22,7 @@ from psycopg import AsyncConnection
 
 from app.agent.budget import BudgetSpec
 from app.agent.llm.base import ToolCall
+from app.agent.results import RetrievedCall, format_ref
 from app.agent.tools.registry import ToolOutcome
 from app.domain.numeric_verify import VerificationResult
 from app.store import agent_runs as store
@@ -123,6 +124,46 @@ class PostgresTurnStore:
         # belongs to the conversation, and the driver writes it to `message`.
         # A run that withheld its prose passes text="" and the rejected version
         # travels in the failure payload instead, so the two never get confused.
+
+    async def fetch(self, seq: int) -> RetrievedCall | None:
+        """The `ResultSource` half: what `context_retrieve` reads.
+
+        Same object as the store, and that is deliberate rather than convenient.
+        It already holds the run and the connection, so a retrieval reads the
+        rows this very turn wrote, uncommitted, from the transaction that wrote
+        them. Handing the tool a second connection would make the current turn's
+        calls invisible and every in-turn retrieval answer "not found" -- a bug
+        that would only ever appear in production, because a test with one
+        connection cannot see it.
+        """
+        if self.run_id is None:
+            return None
+        row = await store.fetch_tool_call(
+            self._conn, run_id=self.run_id, seq=seq, user_id=self._user_id
+        )
+        if row is None:
+            return None
+        return RetrievedCall(
+            seq=row["seq"],
+            tool=row["tool_name"],
+            args=row["args"],
+            # A failed call has `result` too -- `record_tool_call` stores
+            # `outcome.stored` whatever it holds, and for a failure that is
+            # `{"error": ...}`. Passing it through as data would splat an `error`
+            # key into the retrieval and report coverage 1/1 for a call that
+            # answered nothing, which is the in-memory source's opposite reading
+            # of the same call. One shape, decided here.
+            result=None if row["error"] is not None else row["result"],
+            error=row["error"],
+        )
+
+    async def refs(self) -> tuple[str, ...]:
+        if self.run_id is None:
+            return ()
+        seqs = await store.tool_call_seqs(
+            self._conn, run_id=self.run_id, user_id=self._user_id
+        )
+        return tuple(format_ref(seq) for seq in seqs)
 
 
 def failures_payload(

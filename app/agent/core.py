@@ -33,12 +33,22 @@ a refusal is a policy decision, and a model error is an operations question abou
 the provider. Collapsing them into one failure mode means the graph that would
 have told you which is happening cannot be drawn.
 
+## Why the compaction loop terminates
+
+A pass that clears something shrinks the prompt; a pass that clears nothing ends
+the turn immediately rather than spending a compaction slot to find out again.
+The interesting case is in between: a retrieval puts a body back into the newest
+round, which is the round compaction never clears, so the next pass finds nothing
+new and exits by the honest path instead of burning `max_compactions`. That bound
+matters -- Codex shipped a compaction infinite loop, which is why the limit exists
+at all.
+
 ## What is not here yet
 
-Compaction is layer 1 of three and lands with `context_retrieve`; until then a
-context over the threshold with no compactor ends the turn honestly rather than
-silently sending an over-long prompt. `numeric_verify` is the hard gate before chat
-reaches a UI, and its repair pass hooks in where `_verify` is called.
+Layers 2 and 3 of compaction -- a reversible summary and content-addressed refs
+across turns. Layer 1 is wired: `context_retrieve` is what makes a cleared result
+still readable, and `numeric_verify` is the hard gate before chat reaches a UI,
+with its repair pass hooked in where `ctx.verify` is called.
 """
 
 from __future__ import annotations
@@ -46,7 +56,7 @@ from __future__ import annotations
 import json
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 from app.agent.budget import Budget, BudgetSpec
 from app.agent.context import AssembledPrompt, ThreadContext, build_context, for_provider
@@ -55,6 +65,9 @@ from app.agent.tools.registry import Registry, ToolOutcome
 from app.agent.verification import describe_failures
 from app.domain.numeric_verify import VerificationResult
 from app.logging_setup import get_logger
+
+if TYPE_CHECKING:  # pragma: no cover - the annotation only; core imports no compactor
+    from app.agent.compaction import Compaction
 
 log = get_logger(__name__)
 
@@ -124,7 +137,19 @@ class TurnContext:
     # own counter is a network call, and a local estimate is fine for a threshold.
     count_tokens: Callable[[AssembledPrompt], int] | None = None
     compact_threshold: int = 0
-    compact: Callable[[TurnContext], Awaitable[ThreadContext]] | None = None
+    # Takes the *current* thread, not `ctx.thread`. The thread grows round by
+    # round in a local, so a hook handed only `ctx` would be compacting the
+    # history as it stood before the turn started -- the same seam Unit 6c found
+    # in `verify`, where the answer died on the way back. It takes the transcript
+    # for the same reason `verify` does: the ordinals a stub refers to are
+    # assigned there, not in the message list.
+    compact: (
+        Callable[
+            [TurnContext, ThreadContext, Sequence[tuple[ToolCall, ToolOutcome]]],
+            Awaitable[Compaction],
+        ]
+        | None
+    ) = None
     # The whole transcript, not just the outcomes: a receipt needs the tool's
     # name and its ordinal, and the ordinal is what `[t1:...]` refers to.
     # Returning the verdict rather than a message is what lets the three
@@ -213,7 +238,24 @@ async def run_turn(ctx: TurnContext) -> TurnResult:
                         ),
                         partial=True,
                     )
-                thread = await ctx.compact(ctx)
+                pass_ = await ctx.compact(ctx, thread, transcript)
+                if not pass_.made_progress:
+                    # Compacting again would produce the same nothing, and would
+                    # spend a slot doing it -- so the turn would end reporting
+                    # "all compactions used", which is a tuning answer to a
+                    # structural question. The reason says which of the two
+                    # structural cases this is, because they have different
+                    # fixes: too few rounds to compress means one oversized
+                    # result, not a threshold that wants lowering.
+                    return await _finish(
+                        ctx, run_id, budget, "budget_exceeded", last_text, transcript,
+                        reason=(
+                            f"context is {size} tokens, over the {ctx.compact_threshold} "
+                            f"threshold, and compaction made no progress: {pass_.reason}"
+                        ),
+                        partial=True,
+                    )
+                thread = pass_.thread
                 budget.add_compaction()
                 continue
 
@@ -396,7 +438,25 @@ def _append_round(
             for tool_use_id, body, is_error in results
         ],
     }
-    return replace(thread, history=(*thread.history, assistant, user), user_message="")
+    return replace(
+        thread, history=(*_folded(thread), assistant, user), user_message=""
+    )
+
+
+def _folded(thread: ThreadContext) -> tuple[Mapping[str, Any], ...]:
+    """History with the current question folded in, before anything is appended.
+
+    `build_context` renders `user_message` as the last message and `history`
+    before it, so the two are one list only at assembly time. Appending a round
+    without folding first dropped the question from round two onward -- and left
+    `messages` starting with an assistant block, which a provider rejects
+    outright, so the failure would have arrived as an opaque 400 rather than as a
+    thinner prompt. Round one is byte-identical either way, which is why nothing
+    caught it.
+    """
+    if not thread.user_message:
+        return tuple(thread.history)
+    return (*thread.history, {"role": "user", "content": thread.user_message})
 
 
 def _append_repair(thread: ThreadContext, failure: str) -> ThreadContext:
@@ -409,7 +469,7 @@ def _append_repair(thread: ThreadContext, failure: str) -> ThreadContext:
     return replace(
         thread,
         history=(
-            *thread.history,
+            *_folded(thread),
             {
                 "role": "user",
                 "content": (

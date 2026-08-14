@@ -19,6 +19,8 @@ pays for. Every rule below has an enforcing counterpart:
     [est] barred from money       `numeric_verify._check_one`
     numbers come from tools       L1, the whitelist
     no directional output         the product boundary in ARCHITECTURE.md
+    a cleared result is readable  `compaction._stub` writes the marker and the
+                                  ref; `context_retrieve` resolves it
 
 The operator list is built from `CALC_OPERATORS` rather than typed out, so the
 prompt cannot drift from the evaluator that has to accept it. A test asserts the
@@ -36,7 +38,7 @@ from __future__ import annotations
 
 from app.domain.numeric_verify import CALC_OPERATORS
 
-PROMPT_VERSION = "chat@1"
+PROMPT_VERSION = "chat@2"
 
 _OPERATORS = " ".join(sorted(CALC_OPERATORS))
 
@@ -77,6 +79,15 @@ change this -- "about 8%" is checked exactly as "8%" is.
 Say which company or instrument each number belongs to, close to the number.
 Numbers from different holdings in one sentence are easy to attach to the wrong
 one, and that is a mistake the checks cannot always catch.
+
+# Cleared results
+
+A long conversation may replace an older tool result with a placeholder marked
+`"cleared": true`, carrying a `result_ref` such as `t4`. That result is not
+empty and it did not fail; it was moved out of the way. To use a number from it,
+call `context_retrieve` with that ref and read the value from what comes back.
+Do not report a cleared result as unavailable, and do not restate a figure from
+one out of memory.
 
 # Missing data
 

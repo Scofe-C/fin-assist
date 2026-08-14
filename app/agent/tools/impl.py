@@ -27,6 +27,7 @@ from typing import Any
 from psycopg import AsyncConnection
 from redis.asyncio import Redis
 
+from app.agent.results import ResultSource, RetrievedCall, format_ref, parse_ref
 from app.agent.tools.registry import Registry, ToolError, ToolSpec
 from app.services import market
 
@@ -34,6 +35,13 @@ from app.services import market
 # four hundred symbols would be refused by the size cap after doing all the work;
 # refusing it up front costs nothing and gives the model an actionable message.
 MAX_SYMBOLS = 25
+
+# The set `default_registry` builds, and it moves when that set does. It exists
+# here for the reason `PROMPT_VERSION` exists in `prompts.py`: until Unit 6c
+# there was no system prompt in `app/` and the only value that had ever existed
+# was a literal in a test, which is the state this constant found the toolset in.
+# "1" was the two-tool set; adding `context_retrieve` makes it "2".
+TOOLSET_VERSION = "2"
 
 
 def _symbols_arg(args: Mapping[str, Any]) -> list[str]:
@@ -125,11 +133,141 @@ def alert_status_tool(conn: AsyncConnection, user_id: int) -> ToolSpec:
     )
 
 
-def default_registry(conn: AsyncConnection, client: Redis, user_id: int) -> Registry:
+def context_retrieve_tool(source: ResultSource) -> ToolSpec:
+    """Read back a tool result that compaction cleared out of the context.
+
+    The one tool that does not wrap a service. It is written down as an exception
+    in `registry.py` and in `ARCHITECTURE.md` precisely so nobody adds a second
+    one by following its example: there is no calculation here either, only a
+    lookup of something this same turn already fetched.
+
+    The ref is a ref, never a run id and never a user id. `t4` means the fourth
+    tool call of this run, and the run is fixed by the source the driver
+    constructed -- so the worst a wrong ref can do is miss.
+    """
+
+    async def handler(args: Mapping[str, Any]) -> Mapping[str, Any]:
+        raw = args.get("ref")
+        seq = parse_ref(raw)
+        if seq is None:
+            raise ToolError(
+                f"{raw!r} is not a result_ref. A ref looks like 't4' and comes from "
+                f"the `result_ref` field of a cleared tool result."
+            )
+        call = await source.fetch(seq)
+        if call is None:
+            # Explicit, and it names what does exist. An empty result would say
+            # "there is nothing there" when the truth is "that is not where it
+            # is", and the model cannot tell those apart.
+            known = await source.refs()
+            available = ", ".join(known) if known else "none yet"
+            raise ToolError(
+                f"no tool call {format_ref(seq)} in this conversation "
+                f"(available: {available})"
+            )
+        return _retrieved(call)
+
+    return ToolSpec(
+        name="context_retrieve",
+        description=(
+            "Read back the full result of an earlier tool call in this "
+            "conversation. Call this when a tool result has been replaced by a "
+            "placeholder marked `cleared` and you need a value from it: pass the "
+            "placeholder's `result_ref`, for example 't4'. A cleared result is "
+            "not an empty one and not a failed one -- the data still exists and "
+            "this returns it in full. What comes back is the data as it was when "
+            "that call was made, with its original `as_of`; it has not been "
+            "refreshed, so call the original tool again if you need a current "
+            "figure rather than the one you saw earlier."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "ref": {
+                    "type": "string",
+                    "description": (
+                        "The `result_ref` of a cleared tool result, such as 't4'."
+                    ),
+                }
+            },
+            "required": ["ref"],
+            # The run is taken from the turn's own context, never from an
+            # argument, so there is nothing else to accept here.
+            "additionalProperties": False,
+        },
+        handler=handler,
+    )
+
+
+def _retrieved(call: RetrievedCall) -> Mapping[str, Any]:
+    """The retrieved body, wearing the envelope every tool result wears.
+
+    The stored result is **splatted at the top level**, not nested under a
+    `result` key, for four reasons that all point the same way:
+
+      * The size cap only works this way. `_drop_until_it_fits` looks for the
+        longest *top-level* list; nested, there is none, so an over-cap
+        retrieval would come back over-cap with `omitted_count: 0` -- the cap
+        silently failing on the one tool whose body is the untruncated copy.
+      * `as_of` and `data_quality` land at the top level for free, because every
+        service DTO already puts them there.
+      * The JSON paths stay the same, so `[t9:quotes.0.price]` on a retrieval
+        and `[t4:quotes.0.price]` on the original name the same value.
+      * There is nothing to invent.
+
+    `as_of` is the original observation time and nothing here writes `now()` into
+    it. Relabelling old data as fresh is the failure this whole tool exists to
+    avoid: it is the legitimate path to an old number, and a legitimate path that
+    lost the timestamp would be worse than no path at all. For the same reason
+    there is no `retrieved_at` -- the wall clock adds nothing the run row does not
+    already have, and it would make the tool non-deterministic under replay.
+    """
+    stored = dict(call.result or {})
+    quality = dict(stored.get("data_quality") or {})
+    quality.setdefault("coverage", "0/1" if call.result is None else "1/1")
+    quality.setdefault("stale", [])
+    quality.setdefault("unresolved", [])
+    # Says plainly that this is a re-read. Without it the model has a result
+    # carrying an old `as_of` and no reason to think it could have been refreshed.
+    quality["refreshed"] = False
+
+    body: dict[str, Any] = {
+        **stored,
+        "as_of": stored.get("as_of"),
+        "data_quality": quality,
+        "retrieved_from": {
+            "ref": call.ref,
+            "tool": call.tool,
+            "args": dict(call.args),
+        },
+    }
+    if call.error is not None:
+        # That call failed, and saying so is not the same as this call failing.
+        # Compaction never clears an error result, so reaching this means the
+        # model asked for a ref it chose itself.
+        body["original_error"] = call.error
+    return body
+
+
+def default_registry(
+    conn: AsyncConnection, client: Redis, user_id: int, source: ResultSource
+) -> Registry:
     """The toolset for one thread. Frozen from here on.
 
     Built per thread rather than once per process because the tools close over the
     connection and the user. The list of *names* is stable, which is what the
     prefix cache depends on; the bound objects are not shared.
+
+    `context_retrieve` is registered whether or not compaction is configured, and
+    that is not a convenience. Tools render at the very front of the cached
+    prefix in sorted order, so a thread that gained a tool the first time
+    compaction fired would rewrite its own prefix mid-conversation and pay for it
+    on every remaining turn, with nothing in the diff to explain the miss.
     """
-    return Registry([quote_tool(conn, client), alert_status_tool(conn, user_id)])
+    return Registry(
+        [
+            quote_tool(conn, client),
+            alert_status_tool(conn, user_id),
+            context_retrieve_tool(source),
+        ]
+    )

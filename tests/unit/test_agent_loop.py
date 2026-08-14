@@ -12,6 +12,7 @@ to behave. Regime B, later, holds the database still instead and tests the model
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -20,57 +21,27 @@ from typing import Any
 import pytest
 
 from app.agent.budget import BudgetSpec, Usage, preset_for, scaled
+from app.agent.compaction import Compaction, compact_tool_results
 from app.agent.context import EnvironmentContext, ThreadContext
 from app.agent.core import TurnContext, run_turn
 from app.agent.llm.base import ModelError, ToolCall
 from app.agent.llm.replay import RecordedTurn, ReplayExhaustedError, ReplayLLMClient
+from app.agent.results import MemoryTurnStore
+from app.agent.tools.impl import context_retrieve_tool
 from app.agent.tools.registry import Registry, ToolError, ToolOutcome, ToolSpec
 from app.agent.verification import receipts_from, verify_answer
-from app.domain.numeric_verify import VerificationResult
 
 pytestmark = pytest.mark.asyncio
 
 NOW = datetime(2026, 8, 14, 13, 55, tzinfo=UTC)
 
 
-class RecordingStore:
-    """A TurnStore that keeps everything in memory.
-
-    This is what lets the whole tier run with nothing started. It is also the
-    proof that `core` really does not know about the database -- if it did, this
-    class could not stand in for one.
-    """
-
-    def __init__(self) -> None:
-        self.run_id = 0
-        self.tool_calls: list[tuple[int, ToolCall, ToolOutcome]] = []
-        self.finished: tuple[str, str, Mapping[str, object], str | None] | None = None
-        self.verification: VerificationResult | None = None
-        self.rejected_text: str | None = None
-
-    async def begin_run(self, spec: BudgetSpec) -> int:
-        self.run_id = 1
-        return self.run_id
-
-    async def record_tool_call(
-        self, run_id: int, seq: int, call: ToolCall, outcome: ToolOutcome
-    ) -> None:
-        self.tool_calls.append((seq, call, outcome))
-
-    async def finish(
-        self,
-        run_id: int,
-        outcome: str,
-        *,
-        text: str,
-        budget: Mapping[str, object],
-        error: str | None = None,
-        verification: VerificationResult | None = None,
-        rejected_text: str | None = None,
-    ) -> None:
-        self.finished = (outcome, text, budget, error)
-        self.verification = verification
-        self.rejected_text = rejected_text
+# The in-memory store moved into `app/agent/results.py` when Unit 6d needed it to
+# answer `context_retrieve` as well: the eval driver needs a store that writes
+# nowhere, and a retrieval that could only read Postgres would leave the whole
+# happy path untested in the one regime that runs with nothing started. Kept
+# under the old name here because it is what every test below calls it.
+RecordingStore = MemoryTurnStore
 
 
 def thread(**overrides: Any) -> ThreadContext:
@@ -97,6 +68,31 @@ def echo_tool(name: str = "get_quote", *, fail: bool = False) -> ToolSpec:
     return ToolSpec(
         name=name,
         description="echo",
+        input_schema={"type": "object", "properties": {}},
+        handler=handler,
+    )
+
+
+def bulky_tool(name: str = "get_quote") -> ToolSpec:
+    """A result of about the size a real one has.
+
+    Compaction leaves a body alone when the stub replacing it would be longer,
+    so a one-line result exercises the branch that declines to compact rather
+    than the one that does.
+    """
+
+    async def handler(args: Mapping[str, Any]) -> Mapping[str, Any]:
+        return {
+            "as_of": NOW.isoformat(),
+            "quotes": [
+                {"symbol": f"SYM{n:02d}", "price": "61250.10", "as_of": NOW.isoformat()}
+                for n in range(20)
+            ],
+        }
+
+    return ToolSpec(
+        name=name,
+        description="bulky",
         input_schema={"type": "object", "properties": {}},
         handler=handler,
     )
@@ -324,7 +320,7 @@ async def test_an_unknown_tool_name_comes_back_with_the_list_of_real_ones():
     assert payload["available"] == ["get_quote"]
 
 
-# -- compaction, which does not exist yet -----------------------------------
+# -- compaction -------------------------------------------------------------
 
 
 async def test_an_oversized_context_with_no_compactor_stops_honestly():
@@ -340,6 +336,168 @@ async def test_an_oversized_context_with_no_compactor_stops_honestly():
     )
     assert result.outcome == "budget_exceeded"
     assert "no compaction is configured" in (result.reason or "")
+
+
+async def test_the_compactor_is_handed_the_thread_as_it_now_stands():
+    """The regression that made this unit necessary. `ctx` is frozen and
+    `ctx.thread` is the thread as it was before the turn started, so a hook given
+    only `ctx` would compact an empty history and return it -- silently throwing
+    away every round the turn had run. The verify hook lost a verdict at this
+    same seam in Unit 6c."""
+    seen: list[int] = []
+
+    async def spy(ctx, thread, transcript):
+        seen.append(len(thread.history))
+        return Compaction(thread, cleared=1)
+
+    turns = [
+        RecordedTurn(tool_calls=(ToolCall("t1", "get_quote", {"symbols": ["BTC"]}),)),
+        RecordedTurn(text="done"),
+    ]
+    # Over the threshold once, then under it, so exactly one pass happens and it
+    # happens after a round has been appended.
+    sizes = iter([10, 500_000, 10, 10, 10])
+    await run_turn(
+        context(
+            turns,
+            tools=[echo_tool()],
+            count_tokens=lambda _p: next(sizes),
+            compact_threshold=100_000,
+            compact=spy,
+        )
+    )
+
+    assert seen == [3]  # the question, the assistant round, the results
+
+
+async def test_the_transcript_survives_a_compaction_intact():
+    """Compaction rewrites what the model can see. It must not touch what the
+    verifier treats as sourced, or a figure quoted from a cleared result becomes
+    an unsourced finding, costs a repair round, and bills the user for it."""
+    turns = [
+        RecordedTurn(tool_calls=(ToolCall(f"t{n}", "get_quote", {"n": n}),))
+        for n in range(1, 4)
+    ] + [RecordedTurn(text="done")]
+    # Over the threshold only once, after three rounds are on the record, so
+    # exactly one pass runs and it has something older than the kept two.
+    sizes = iter([10, 10, 10, 500_000, 10, 10, 10])
+    result = await run_turn(
+        context(
+            turns,
+            tools=[bulky_tool()],
+            count_tokens=lambda _p: next(sizes),
+            compact_threshold=100_000,
+            compact=compact_tool_results,
+            verify=verify_answer,
+        )
+    )
+
+    assert result.completed
+    # Three calls made, three calls still in the transcript the verifier reads,
+    # whatever the context now looks like.
+    assert len(result.tool_calls) == 3
+
+
+async def test_a_compaction_that_changes_nothing_ends_the_turn_and_says_why():
+    """Compacting again would produce the same nothing and spend a slot doing it,
+    so the turn would end reporting 'all compactions used' -- a tuning answer to a
+    structural question. The two go to different people."""
+    result = await run_turn(
+        context(
+            [RecordedTurn(text="unreached")],
+            count_tokens=lambda _p: 500_000,
+            compact_threshold=100_000,
+            compact=compact_tool_results,
+        )
+    )
+
+    assert result.outcome == "budget_exceeded"
+    assert "made no progress" in (result.reason or "")
+    assert "no tool results" in (result.reason or "")
+    # And it did not burn the allowance to find that out.
+    assert "compactions are used" not in (result.reason or "")
+
+
+async def test_a_cleared_result_can_be_read_back_from_inside_the_same_turn():
+    """The whole unit, end to end, with nothing running.
+
+    This is the seam neither half's own tests can see: the loop records through
+    the store, `context_retrieve` reads through the same object, and the ordinal
+    the stub advertises has to be the ordinal the store filed it under.
+    `run_turn`'s `seq += 1` and `refs_from`'s `enumerate(..., start=1)` are two
+    independent counters that must agree, and only a turn exercises both.
+    """
+    store = RecordingStore()
+    registry = Registry([bulky_tool(), context_retrieve_tool(store)])
+    turns = [
+        RecordedTurn(tool_calls=(ToolCall(f"t{n}", "get_quote", {"n": n}),))
+        for n in range(1, 4)
+    ] + [
+        RecordedTurn(tool_calls=(ToolCall("r", "context_retrieve", {"ref": "t1"}),)),
+        RecordedTurn(text="read it back"),
+    ]
+    sizes = iter([10, 10, 10, 500_000, 10, 10, 10, 10])
+    client = ReplayLLMClient(turns)
+    result = await run_turn(
+        TurnContext(
+            thread=thread(tool_definitions=registry.definitions()),
+            llm=client,
+            tools=registry,
+            store=store,
+            budget_spec=preset_for("chat"),
+            trigger="chat",
+            count_tokens=lambda _p: next(sizes),
+            compact_threshold=100_000,
+            compact=compact_tool_results,
+        )
+    )
+
+    assert result.completed
+    # What the model was actually sent after compaction: round one is a stub
+    # advertising t1, and it is the only thing there naming that call.
+    stubs = [
+        json.loads(block["content"])
+        for message in client.requests[3]["messages"]
+        if isinstance(message.get("content"), list)
+        for block in message["content"]
+        if block.get("type") == "tool_result" and '"cleared"' in block["content"]
+    ]
+    assert [s["result_ref"] for s in stubs] == ["t1"]
+
+    # And reading that ref back gave the body the stub replaced.
+    retrieved = result.tool_calls[-1][1].payload
+    assert retrieved["retrieved_from"]["ref"] == "t1"
+    assert len(retrieved["quotes"]) == 20
+
+
+# -- the question the turn is about -----------------------------------------
+
+
+async def test_the_users_question_is_still_there_on_the_second_round():
+    """`user_message` is rendered as the last message and never folded into
+    history, so appending a round used to drop the question -- and leave
+    `messages` starting with an assistant block, which a provider rejects
+    outright. Round one is byte-identical either way, which is why nothing caught
+    it."""
+    turns = [
+        RecordedTurn(tool_calls=(ToolCall("t1", "get_quote", {"symbols": ["BTC"]}),)),
+        RecordedTurn(text="done"),
+    ]
+    client = ReplayLLMClient(turns)
+    registry = Registry([echo_tool()])
+    await run_turn(
+        TurnContext(
+            thread=thread(tool_definitions=registry.definitions()),
+            llm=client,
+            tools=registry,
+            store=RecordingStore(),
+            budget_spec=preset_for("chat"),
+            trigger="chat",
+        )
+    )
+
+    second = client.requests[1]["messages"]
+    assert second[0] == {"role": "user", "content": "how is BTC doing"}
 
 
 # -- replay itself ----------------------------------------------------------

@@ -128,6 +128,49 @@ async def finish(
     )
 
 
+async def fetch_tool_call(
+    conn: AsyncConnection, *, run_id: int, seq: int, user_id: int
+) -> dict[str, Any] | None:
+    """One recorded call, by its ordinal within a run the user owns.
+
+    The join on `user_id` is defence in depth. The run is fixed by the caller and
+    never taken from the model, exactly as `get_alert_status` fixes the user --
+    but a run id that arrives wrong for any other reason should read nothing
+    rather than read somebody else's turn, and the cost of saying so in SQL is
+    one join.
+
+    Reads within the same transaction that recorded the call, which is what lets
+    a retrieval find a result from earlier in the turn it is still inside.
+    """
+    cur = await conn.execute(
+        """
+        SELECT c.seq, c.tool_name, c.args, c.result, c.error
+          FROM agent_tool_call c
+          JOIN agent_run r ON r.id = c.agent_run_id
+         WHERE c.agent_run_id = %s AND c.seq = %s AND r.user_id = %s
+        """,
+        (run_id, seq, user_id),
+    )
+    return await cur.fetchone()
+
+
+async def tool_call_seqs(
+    conn: AsyncConnection, *, run_id: int, user_id: int
+) -> list[int]:
+    """Every ordinal recorded for this run, so a bad ref can be answered usefully."""
+    cur = await conn.execute(
+        """
+        SELECT c.seq
+          FROM agent_tool_call c
+          JOIN agent_run r ON r.id = c.agent_run_id
+         WHERE c.agent_run_id = %s AND r.user_id = %s
+         ORDER BY c.seq
+        """,
+        (run_id, user_id),
+    )
+    return [row["seq"] for row in await cur.fetchall()]
+
+
 async def open_runs(conn: AsyncConnection) -> int:
     """How many runs were opened and never settled.
 

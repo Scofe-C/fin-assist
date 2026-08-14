@@ -1,0 +1,272 @@
+"""`context_retrieve`, and the two things it must not quietly break.
+
+The tool itself is small -- parse a ref, read a recorded call, put the envelope
+back on. What is worth testing is everything around it: that a bad ref says so
+instead of returning an empty result, that the size cap still bites on the one
+tool whose body is the untruncated copy, and that clearing a result out of the
+context does not change a single thing about what `numeric_verify` will accept.
+
+The last pair is the adversarial case that has to land with the defence. Both
+directions are asserted, and the passing one is not a tautology: it is the
+assertion that stops somebody later "tidying" compaction by pruning the
+transcript to match the context.
+"""
+
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime
+from typing import Any
+
+import pytest
+
+from app.agent.compaction import clear_tool_results
+from app.agent.context import EnvironmentContext, ThreadContext
+from app.agent.llm.base import ToolCall
+from app.agent.results import MemoryTurnStore, format_ref, parse_ref
+from app.agent.tools.impl import TOOLSET_VERSION, context_retrieve_tool
+from app.agent.tools.registry import MAX_RESULT_BYTES, Registry, ToolOutcome
+from app.agent.verification import receipts_from
+from app.domain.numeric_verify import verify
+
+pytestmark = pytest.mark.asyncio
+
+NOW = datetime(2026, 8, 14, 13, 55, tzinfo=UTC)
+
+
+def quotes(n: int = 3, price: str = "61250.10") -> dict[str, Any]:
+    return {
+        "as_of": NOW.isoformat(),
+        "data_quality": {"coverage": f"{n}/{n}", "stale": [], "unresolved": []},
+        "quotes": [
+            {"symbol": f"SYM{i:02d}", "price": price, "as_of": NOW.isoformat()}
+            for i in range(n)
+        ],
+    }
+
+
+async def source_with(
+    *outcomes: ToolOutcome, name: str = "get_quote"
+) -> MemoryTurnStore:
+    store = MemoryTurnStore()
+    await store.begin_run(None)  # type: ignore[arg-type]  the spec is unused here
+    for seq, outcome in enumerate(outcomes, start=1):
+        call = ToolCall(f"tu{seq}", name, {"symbols": ["BTCUSDT"]})
+        await store.record_tool_call(store.run_id, seq, call, outcome)
+    return store
+
+
+def held(body: dict[str, Any], *, seen: dict[str, Any] | None = None) -> ToolOutcome:
+    """A result as the loop holds it: what the model saw, and what was fetched."""
+    return ToolOutcome(
+        payload=seen if seen is not None else body,
+        is_error=False,
+        stored=body,
+        stored_bytes=len(json.dumps(body)),
+        truncated=seen is not None,
+    )
+
+
+async def retrieve(store: MemoryTurnStore, ref: object) -> ToolOutcome:
+    registry = Registry([context_retrieve_tool(store)])
+    return await registry.invoke("context_retrieve", {"ref": ref})
+
+
+# -- reading one back --------------------------------------------------------
+
+
+async def test_it_returns_the_complete_result_not_the_one_the_model_saw():
+    """The stored copy is the point. Handing back the truncated one would make
+    the round trip cost a tool call and return nothing the model did not have."""
+    store = await source_with(held(quotes(40), seen=quotes(3)))
+
+    outcome = await retrieve(store, "t1")
+
+    assert not outcome.is_error
+    assert len(outcome.payload["quotes"]) == 40
+
+
+async def test_the_body_sits_at_the_top_level_where_the_size_cap_can_reach_it():
+    """The cap drops items from the longest *top-level* list. Nested under a
+    `result` key there is no such list, so an over-cap retrieval would come back
+    over-cap with `omitted_count: 0` -- the cap failing silently on the one tool
+    whose body is the untruncated copy."""
+    store = await source_with(held(quotes(4000)))
+
+    outcome = await retrieve(store, "t1")
+
+    assert outcome.truncated
+    assert outcome.payload["truncated"] is True
+    assert outcome.payload["omitted_count"] > 0
+    assert len(json.dumps(outcome.payload).encode()) <= MAX_RESULT_BYTES
+
+
+async def test_as_of_is_when_the_data_was_observed_not_when_it_was_read_back():
+    """Relabelling old data as fresh is the failure this tool exists to prevent.
+    A legitimate path to an old number that lost the timestamp would be worse
+    than no path at all."""
+    store = await source_with(held(quotes()))
+
+    outcome = await retrieve(store, "t1")
+
+    assert outcome.payload["as_of"] == NOW.isoformat()
+    assert outcome.payload["data_quality"]["refreshed"] is False
+    assert outcome.payload["retrieved_from"] == {
+        "ref": "t1",
+        "tool": "get_quote",
+        "args": {"symbols": ["BTCUSDT"]},
+    }
+    assert "retrieved_at" not in outcome.payload
+
+
+async def test_a_result_with_no_timestamp_keeps_the_key_and_leaves_it_null():
+    store = await source_with(held({"answer": 1}))
+
+    outcome = await retrieve(store, "t1")
+
+    assert outcome.payload["as_of"] is None
+
+
+async def test_a_call_that_failed_comes_back_as_a_failure_not_as_data():
+    """That call failed is not the same fact as this call failing."""
+    failed = ToolOutcome(
+        payload={"error": "the feed is unreachable"},
+        is_error=True,
+        stored={"error": "ConnectionError: the feed is unreachable"},
+        stored_bytes=48,
+    )
+    store = await source_with(failed)
+
+    outcome = await retrieve(store, "t1")
+
+    assert not outcome.is_error
+    assert outcome.payload["original_error"] == "ConnectionError: the feed is unreachable"
+    assert outcome.payload["data_quality"]["coverage"] == "0/1"
+
+
+# -- refs that do not work ---------------------------------------------------
+
+
+async def test_a_ref_that_does_not_resolve_names_the_ones_that_do():
+    """An empty result would say 'there is nothing there' when the truth is
+    'that is not where it is', and the model cannot tell those apart."""
+    store = await source_with(held(quotes()), held(quotes()))
+
+    outcome = await retrieve(store, "t9")
+
+    assert outcome.is_error
+    assert "t9" in outcome.payload["error"]
+    assert "t1, t2" in outcome.payload["error"]
+
+
+async def test_a_run_with_no_calls_yet_says_so_rather_than_listing_nothing():
+    store = await source_with()
+
+    outcome = await retrieve(store, "t1")
+
+    assert outcome.is_error
+    assert "none yet" in outcome.payload["error"]
+
+
+@pytest.mark.parametrize("ref", ["sha256:abc123", "3", "", "t", "t0", "tx", 4, None])
+async def test_a_ref_in_the_wrong_shape_is_refused_with_the_right_shape(ref: object):
+    """`"3"` is the number without the grammar and `sha256:` is the form the
+    design originally specified, so both are shapes a model could produce.
+    Accepting either would teach it a grammar the annotation checker does not
+    share."""
+    store = await source_with(held(quotes()))
+
+    outcome = await retrieve(store, ref)
+
+    assert outcome.is_error
+    assert "t4" in outcome.payload["error"]
+
+
+async def test_parse_ref_and_format_ref_agree():
+    assert parse_ref(format_ref(7)) == 7
+
+
+# -- the toolset -------------------------------------------------------------
+
+
+async def test_the_tool_is_in_the_default_set_and_the_version_names_that_set():
+    """Registered from turn one whether or not compaction ever fires. Tools sit
+    at the very front of the cached prefix in sorted order, so a thread that
+    gained one mid-conversation would rewrite its own prefix and pay for it on
+    every remaining turn, with nothing in the diff to explain the miss."""
+    registry = Registry([context_retrieve_tool(MemoryTurnStore())])
+
+    assert registry.names == ("context_retrieve",)
+    assert TOOLSET_VERSION == "2"
+
+
+# -- the adversarial pair ----------------------------------------------------
+
+
+def compacted_thread(store: MemoryTurnStore) -> ThreadContext:
+    transcript = [(call, outcome) for _seq, call, outcome in store.tool_calls]
+    history: list[dict[str, Any]] = []
+    for call, outcome in transcript:
+        history.append(
+            {
+                "role": "assistant",
+                "content": [
+                    {"type": "tool_use", "id": call.id, "name": call.name, "input": {}}
+                ],
+            }
+        )
+        history.append(
+            {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "tool_result",
+                        "tool_use_id": call.id,
+                        "content": json.dumps(outcome.payload, sort_keys=True),
+                    }
+                ],
+            }
+        )
+    thread = ThreadContext(
+        system_prompt="x",
+        prompt_version="chat@2",
+        toolset_version=TOOLSET_VERSION,
+        tool_definitions=[],
+        environment=EnvironmentContext(now=NOW, base_currency="USD", timezone="UTC"),
+        history=tuple(history),
+    )
+    return clear_tool_results(thread, transcript).thread
+
+
+async def test_a_number_from_a_cleared_result_still_verifies():
+    """Not a tautology, and the reason to write it down: this is the assertion
+    that fails if somebody later prunes the transcript to match the context. The
+    guardrail reads the transcript in flight, so clearing changes what the model
+    can see and never what the checker treats as sourced."""
+    store = await source_with(held(quotes()), held(quotes()), held(quotes()))
+    thread = compacted_thread(store)
+    transcript = [(call, outcome) for _seq, call, outcome in store.tool_calls]
+
+    # The first round really is a stub now.
+    assert '"cleared": true' in thread.history[1]["content"][0]["content"]
+
+    verdict = verify(
+        "SYM00 is at 61250.10[t1:quotes.0.price].", receipts_from(transcript)
+    )
+
+    assert verdict.passed
+
+
+async def test_a_number_attributed_to_a_cleared_result_is_still_checked():
+    """The other direction. A cleared result is not a blind spot the model can
+    hide an invented figure behind."""
+    store = await source_with(held(quotes()), held(quotes()), held(quotes()))
+    compacted_thread(store)
+    transcript = [(call, outcome) for _seq, call, outcome in store.tool_calls]
+
+    verdict = verify(
+        "SYM00 is at 99999.99[t1:quotes.0.price].", receipts_from(transcript)
+    )
+
+    assert not verdict.passed
+    assert verdict.failures

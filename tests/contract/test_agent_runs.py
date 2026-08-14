@@ -339,3 +339,97 @@ def _failing_tool() -> ToolSpec:
         input_schema={"type": "object", "properties": {}},
         handler=handler,
     )
+
+
+# -- reading a call back, which is what context_retrieve does -------------------
+
+
+async def test_a_call_is_readable_from_inside_the_turn_that_recorded_it(
+    conn: AsyncConnection,
+):
+    """The store and the ResultSource are one object on purpose. A retrieval
+    reads rows this same turn wrote, uncommitted, over the connection that wrote
+    them -- hand the tool a second connection and every in-turn retrieval answers
+    "not found", a bug that could only ever appear in production."""
+    ts = turn_store(conn)
+    run_id = await ts.begin_run(preset_for("chat"))
+    full = {"as_of": "2026-08-14T13:55:00+00:00", "quotes": [{"price": "305.86"}]}
+    await ts.record_tool_call(
+        run_id,
+        1,
+        ToolCall("a", "get_quote", {"symbols": ["AAPL"]}),
+        ToolOutcome(payload={"quotes": []}, is_error=False, stored=full, stored_bytes=64),
+    )
+
+    retrieved = await ts.fetch(1)
+
+    assert retrieved is not None
+    assert retrieved.ref == "t1"
+    assert retrieved.tool == "get_quote"
+    assert retrieved.args == {"symbols": ["AAPL"]}
+    # The complete result, not the copy the model was shown.
+    assert retrieved.result == full
+    assert await ts.refs() == ("t1",)
+
+
+async def test_an_ordinal_that_was_never_recorded_reads_nothing(conn: AsyncConnection):
+    ts = turn_store(conn)
+    await ts.begin_run(preset_for("chat"))
+
+    assert await ts.fetch(9) is None
+
+
+async def test_another_users_run_is_unreachable(conn: AsyncConnection):
+    """The ref is an ordinal inside a run the caller fixed, so this is not
+    reachable from the model at all. The join is defence in depth: a run id that
+    arrives wrong for any other reason should read nothing rather than read
+    somebody else's turn."""
+    owner = turn_store(conn)
+    run_id = await owner.begin_run(preset_for("chat"))
+    await owner.record_tool_call(
+        run_id,
+        1,
+        ToolCall("a", "get_quote", {}),
+        ToolOutcome(payload={"n": 1}, is_error=False, stored={"n": 1}, stored_bytes=8),
+    )
+
+    # `app_user.id` is not generated -- migration 012 seeds user 1 with an
+    # explicit id -- so the second user gets one here too.
+    cur = await conn.execute(
+        "INSERT INTO app_user (id, email, password_hash, base_currency, timezone) "
+        "VALUES (2, 'other@example.com', 'x', 'USD', 'UTC') RETURNING id"
+    )
+    other_id = (await cur.fetchone())["id"]
+
+    assert await store.fetch_tool_call(conn, run_id=run_id, seq=1, user_id=other_id) is None
+    assert await store.tool_call_seqs(conn, run_id=run_id, user_id=other_id) == []
+
+
+async def test_a_failed_call_reads_back_as_a_failure_over_postgres_too(
+    conn: AsyncConnection,
+):
+    """`record_tool_call` stores `outcome.stored` whatever it holds, so a failed
+    call has a `result` -- `{"error": ...}`. Passed through as data it would splat
+    an `error` key into the retrieval and claim coverage 1/1 for a call that
+    answered nothing, which is the opposite of what the in-memory source says
+    about the same call. One shape, and this is the test that holds both to it."""
+    ts = turn_store(conn)
+    run_id = await ts.begin_run(preset_for("chat"))
+    await ts.record_tool_call(
+        run_id,
+        1,
+        ToolCall("a", "get_quote", {}),
+        ToolOutcome(
+            payload={"error": "get_quote failed: KeyError"},
+            is_error=True,
+            stored={"error": "KeyError: 'symbols'"},
+            stored_bytes=0,
+        ),
+    )
+
+    retrieved = await ts.fetch(1)
+
+    assert retrieved is not None
+    assert retrieved.result is None
+    assert retrieved.error == "KeyError: 'symbols'"
+
