@@ -133,6 +133,7 @@ app/
       handlers/        ensure_partitions, evaluate_alerts, send_outbox          partial
     alerts.py          load, evaluate, persist, queue the mail                 built
     outbox.py          transactional outbox sender, the only SMTP caller       built
+    market.py          quote + alert-status DTOs with the as_of envelope       built
     ingest_poll.py     REST polling with a fallback chain                      planned
     portfolio.py       get_portfolio / get_period_pnl / get_risk_metrics ...    planned
     report.py          deterministic facts + LLM narrative                     planned
@@ -144,10 +145,18 @@ app/
     finnhub.py         trade decoder, no sequence number, 50-symbol cap        built
                        Alpaca / AkShare / Frankfurter (REST side)              planned
   agent/
-    tools/             argument validation, service call, serialization        planned
-    runtime.py         tool loop, budget, context assembly, compaction, replay  planned
-    numeric_verify.py  L0/L1/L2 checks of model output against the transcript  planned
+    core.py            run_turn: the tool loop. Imports no driver, no database  built
+    budget.py          five limits, list-price cost accounting, pure           built
+    context.py         the nine prompt segments and the cache breakpoint       built
+    llm/base.py        the LLMClient seam: one protocol, narrow on purpose     built
+    llm/replay.py      replay regime A -- recorded responses, no model         built
+    llm/real.py        the provider client                                     planned
+    tools/registry.py  registration, sorted definitions, the 32KB cap          built
+    tools/impl.py      the tools themselves; two so far                        partial
+    compaction.py      layer 1, tool-result clearing, plus context_retrieve    planned
     skills/            four skills, three-tier loading                         planned
+  domain/
+    numeric_verify.py  L0-L3 checks of model output against the transcript     planned
   store/               Postgres and Redis access
     db.py              psycopg3 async pool                                     built
     redis.py           Redis client lifecycle                                  built
@@ -196,8 +205,8 @@ One line of responsibility each.
 | `alert_engine` | The alert state machine and its rule evaluation | partial (the machine is complete; one of four rule types is evaluated, on two of its four references) |
 | `outbox` | Transactional outbox; exactly-once-observable notification | built |
 | `report` | Deterministic facts plus regenerable narrative | planned |
-| `agent_tools` | Validate, call, serialize. No calculation | planned |
-| `agent_runtime` | Tool loop, budget, context assembly, compaction, replay | planned |
+| `agent_tools` | Validate, call, serialize. No calculation | partial (two tools over data that exists; the portfolio tools wait for Block 03's `services/`) |
+| `agent_runtime` | Tool loop, budget, context assembly, compaction, replay | partial (loop, budget, context and replay regime A; compaction is planned) |
 | `numeric_verify` | Check every number in model output against the tool transcript | planned |
 | `evals` | Frozen, versioned evaluation across three regimes | planned |
 | `web_api` | Read-only REST plus chat SSE; runs no scheduled work | partial |
@@ -315,7 +324,12 @@ notify nobody). Do not use one threshold table for both.
 - **Summaries never restate specific numbers**, or they become permanent "facts"
   with no `as_of`.
 - **Within one thread the tool list and the preference snapshot are frozen** --
-  prefix cache reuse, and zero instruction conflict.
+  prefix cache reuse, and zero instruction conflict. Freezing them is necessary
+  and not sufficient: the provider renders `tools` ahead of `system` and
+  `messages`, so tool definitions sit at the very front of the cached prefix and
+  are emitted in sorted order. A registry iterating a dict in insertion order
+  would change the prefix between two processes that registered the same tools in
+  a different sequence -- a cache miss with nothing in the diff to explain it.
 - **Holdings never go into a prompt**; they are reachable only through a tool.
   Two reasons: cache stability and correctness.
 - A preference with `source='default'` and `seen_at IS NULL` **must not be called
@@ -413,7 +427,9 @@ Unit 2    job queue runtime + worker scheduling + /metrics          done
 Unit 3    streamer tick pipeline + Redis Lua CAS + minute bars      done
 Unit 4    QuoteProvider + two real WS clients + captured fixtures    done
 Unit 5    alert FSM + outbox + MailHog  <- skeleton acceptance       done
-Unit 6    agent harness: tool loop, context, numeric_verify          next
+Unit 6a   tool loop + budget + context + replay regime A            done
+Unit 6b   numeric_verify L0-L3, the hard gate before chat           next
+Unit 6c   compaction layer 1 + context_retrieve                     after 6b
 ```
 
 **Walking-skeleton acceptance**: replay ticks, trigger three minute-evaluations
