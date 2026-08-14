@@ -118,7 +118,7 @@ reports `PASS` / `FAIL` / `SKIP` as three distinct outcomes:
 | `lint-imports` | `domain/` imports no `store`, `providers` or driver |
 | `check_openapi_drift.py` | committed `openapi.json` matches the code |
 | `check_skills.py` | skill frontmatter, token ceilings, tool names exist |
-| `pytest tests/unit` | 143 tests, zero services required |
+| `pytest tests/unit` | the domain and decoder tests; zero services required |
 | `pytest tests/contract` | contract + fixture replay (needs live Postgres) |
 | `eslint` | including the frontend money rule |
 

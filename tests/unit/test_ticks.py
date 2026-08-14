@@ -25,15 +25,48 @@ from tests.ordering_cases import CASES
 T0 = datetime(2026, 8, 5, 14, 23, 0, tzinfo=UTC)
 
 
-def tick(offset_seconds: int, price: str, *, iid: int = 1, seq: int = NO_SEQ, volume=None) -> Tick:
+def tick(
+    offset_seconds: int,
+    price: str,
+    *,
+    iid: int = 1,
+    seq: int = NO_SEQ,
+    volume=None,
+    src: str = "test",
+) -> Tick:
     return Tick(
         instrument_id=iid,
         price=Decimal(price),
         as_of=T0 + timedelta(seconds=offset_seconds),
-        src="test",
+        src=src,
         seq=seq,
         volume=Decimal(volume) if volume is not None else None,
     )
+
+
+def test_the_accumulators_src_follows_the_latest_tick():
+    """src tracks close: both describe the most recent tick folded in.
+
+    It used to be captured when the bucket opened and never updated, so this
+    layer said "first provider" while the database upsert said "last" -- two
+    opposite answers for one field from the two places that both produce it.
+    """
+    acc = MinuteBarAccumulator()
+    acc.add(tick(0, "10", src="binance"))
+    acc.add(tick(1, "11", src="finnhub_ws"))
+
+    frozen = acc.close_through(T0 + timedelta(minutes=2))
+    assert len(frozen) == 1
+    assert frozen[0].src == "finnhub_ws"
+    assert frozen[0].close == Decimal("11")
+
+
+def test_a_single_provider_bar_keeps_its_src():
+    acc = MinuteBarAccumulator()
+    acc.add(tick(0, "10", src="binance"))
+    acc.add(tick(1, "11", src="binance"))
+
+    assert acc.close_through(T0 + timedelta(minutes=2))[0].src == "binance"
 
 
 # -- validation ---------------------------------------------------------------

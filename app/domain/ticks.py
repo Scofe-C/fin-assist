@@ -186,6 +186,13 @@ class _OpenBar:
         self.high = max(self.high, tick.price)
         self.low = min(self.low, tick.price)
         self.close = tick.price
+        # src tracks close, because they answer the same question: both
+        # describe the most recent tick folded in. It used to be set once when
+        # the bucket opened and never updated, which made this layer say
+        # "first provider" while the database upsert said "last provider" --
+        # two opposite rules for one field, in the two places that both
+        # produce it, and neither of them written down.
+        self.src = tick.src
         self.tick_count += 1
         if tick.volume is None:
             # One tick without volume makes the bar's total unknowable, and an

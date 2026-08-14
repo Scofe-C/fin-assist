@@ -161,3 +161,55 @@ async def test_crypto_quantities_keep_their_precision(conn, instrument_id):
     """qty is numeric(38,18); a bar volume of 0.015 BTC must not round to 0."""
     await upsert_minute_bars(conn, [bar(instrument_id, volume=Decimal("0.000000000000000015"))])
     assert (await read(conn, instrument_id))["volume"] == Decimal("0.000000000000000015")
+
+
+# -- provenance ----------------------------------------------------------------
+
+async def test_src_names_the_latest_writer_not_the_first(conn, instrument_id):
+    """Every other merge case in this file uses the same src on both sides, so
+    until now `src = EXCLUDED.src` could have been deleted and the suite would
+    still have passed. Two providers on one instrument-minute is the case that
+    tells the two rules apart -- and it is what the column comment promises.
+    """
+    await upsert_minute_bars(conn, [bar(instrument_id, src="binance")])
+    await upsert_minute_bars(conn, [bar(instrument_id, src="finnhub_ws")])
+
+    assert (await read(conn, instrument_id))["src"] == "finnhub_ws"
+
+
+async def test_a_merged_bar_does_not_reveal_that_it_combined_providers(conn, instrument_id):
+    """The reason the column carries a comment rather than a constraint.
+
+    A bar merged across two feeds is indistinguishable from one that was not:
+    the numbers combine, tick_count sums, and src names only the last writer.
+    Nothing reads src today, so this is documented rather than prevented -- but
+    it should fail here if anyone ever makes the row self-describing, because
+    then the comment is the thing that is wrong.
+    """
+    await upsert_minute_bars(
+        conn, [bar(instrument_id, open=Decimal("10"), close=Decimal("11"), tick_count=4, src="a")]
+    )
+    await upsert_minute_bars(
+        conn, [bar(instrument_id, open=Decimal("99"), close=Decimal("20"), tick_count=3, src="b")]
+    )
+
+    row = await read(conn, instrument_id)
+    assert row["open"] == Decimal("10"), "open still comes from the first writer"
+    assert row["close"] == Decimal("20"), "close from the second"
+    assert row["tick_count"] == 7, "summed across providers, which is the hazard"
+    assert row["src"] == "b"
+
+
+@pytest.mark.parametrize("column", ["open", "high", "low"])
+async def test_the_price_columns_reject_null(conn, instrument_id, column: str):
+    """The px DOMAIN carries no NOT NULL, and in `open px, high px, low px,
+    close px NOT NULL` the constraint binds to close alone -- so three of the
+    four price columns accepted NULL until migration 015. GREATEST and LEAST
+    skip NULL arguments silently, so a null high would have merged away without
+    an error, on the one field the alert sustain check reads.
+    """
+    import psycopg
+
+    with pytest.raises(psycopg.errors.NotNullViolation):
+        await upsert_minute_bars(conn, [bar(instrument_id, **{column: None})])
+    await conn.rollback()

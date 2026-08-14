@@ -30,6 +30,21 @@ So the merge is per-column, and each column merges by what it means:
               makes the total unknown; summing around it would silently
               understate, and "absent" and "zero" never share a
               representation.
+  src         take the incoming one, like close and for the same reason: it
+              names the provider of the most recent tick folded in, not the
+              provider of the bar. In the restart case this merge exists for
+              both halves carry the same value and the choice is invisible;
+              across two providers it is the latest contributor, and the row
+              says nothing about where `open`, `low`, `volume` or `tick_count`
+              came from.
+
+The disjointness that `tick_count` depends on is not a property of the merge.
+It comes from there being exactly one writer: one streamer process holds one
+accumulator over one source, so the halves it produces are separated in time.
+Two streamer processes over overlapping instruments would break the premise
+rather than the rule -- both feeds would report the same trades, and summing
+them is double counting, not merging. Nothing enforces the single writer; it
+is the same clause store.lastprice already relies on.
 """
 
 from __future__ import annotations

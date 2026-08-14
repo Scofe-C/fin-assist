@@ -160,7 +160,7 @@ migrations/versions/   001-013: 26 tables, 5 DOMAIN types, partitions, seed    b
 schemas/               alert_rule.v1.json (committed, not yet consumed)        partial
 scripts/               four gates + check_all.py                               built
 tests/
-  unit/                zero I/O, 143 tests                                     built
+  unit/                zero I/O, the bulk of the suite                         built
   contract/            contracts + fixture replay, needs Postgres              built
   ordering_cases.py    one table driving both the Python and Lua implementations  built
   e2e/                 needs the compose stack up                              planned
@@ -251,6 +251,14 @@ notify nobody). Do not use one threshold table for both.
   This is not hypothetical: a DOMAIN named `money` was shadowed by
   `pg_catalog.money` and had to be renamed `amt`.
 - **Every external seam has a recorded fixture**, and CI makes no network access.
+- **A `src` column names a writer, not a guarantee about the whole row.** On
+  `minute_bar` the row is a column-wise merge, so `src` is the provider of the
+  most recent tick folded in and says nothing about where `open` or `tick_count`
+  came from. What keeps that honest is one writer per instrument at a time, not
+  the merge rule; a `COMMENT ON` records this where a reader of the schema will
+  meet it. A `DOMAIN` does not carry `NOT NULL`, so per-column nullability has
+  to be stated per column -- three of `minute_bar`'s four price columns were
+  nullable because a trailing `NOT NULL` bound only to the last one.
 
 ### Jobs and delivery
 
