@@ -48,6 +48,7 @@ XIA_DIE = "\u4e0b\u8dcc"  # xiadie: "fell"
 ZHAN_ZU_HE = "\u5360\u7ec4\u5408"  # zhan zuhe: "of the portfolio"
 GUO_QU_SAN_GE_YUE = "\u8fc7\u53bb3\u4e2a\u6708"  # the past 3 months
 QIAN_WU_DA = "\u524d5\u5927"  # the top 5
+ZONG_ZHI = "\u603b\u503c"  # zongzhi: "total value"
 DATE_2026 = "2026\u5e748\u670814\u65e5"  # 2026-08-14 written in Chinese
 
 
@@ -517,3 +518,22 @@ def test_a_price_off_by_any_amount_at_its_own_precision_is_always_rejected(
     wrong = price + Decimal(cents) / 100
     receipt = ToolReceipt(1, "get_quote", {"quotes": [{"symbol": "AAPL", "price": str(price)}]})
     assert not verify(f"AAPL is at {wrong}.", [receipt]).passed
+
+
+def test_est_is_refused_on_a_bare_amount_with_no_currency_mark():
+    """The adversarial case for the [est] rule, and the reason the unit alone
+    is not enough to enforce it.
+
+    "worth 47000[est]" has no currency symbol, so its unit is `none` -- and
+    [est] is the one marker that switches comparison off entirely. Testing only
+    the unit let a fabricated portfolio value through unexamined while the
+    identical claim written "$47,000[est]" was refused, which is the wrong way
+    round: dropping the dollar sign should not be a way to lower the bar.
+    """
+    result = verify("Your portfolio is worth 47000[est].", TRANSCRIPT)
+    assert not result.passed
+    assert "not permitted" in result.failures[0].detail
+
+
+def test_est_is_refused_on_a_bare_amount_written_in_chinese():
+    assert not verify(f"{ZONG_ZHI} 47000[est]", TRANSCRIPT).passed

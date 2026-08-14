@@ -676,6 +676,30 @@ def entity_of(ref: str, receipts: Sequence[ToolReceipt]) -> str | None:
     return None
 
 
+# Words that make a bare number an amount of money. Not an attempt at natural
+# language understanding -- it only has to be good enough that marking a
+# fabricated portfolio value as an estimate is harder than writing it plainly,
+# and anything it misses is still checked against the whitelist unless the
+# model spent an [est] on it.
+_MONEY_CONTEXT = re.compile(
+    # Words that name money, not words that name things which have money.
+    # "holdings" and "portfolio" belong to the second group: "7 holdings" is a
+    # count, and listing them here refused an [est] on exactly the qualitative
+    # number the marker exists for. "worth" already catches "the portfolio is
+    # worth 47000", which is the claim being guarded against.
+    r"\b(?:worth|valued|value|balance|amount|cost|USD|CNY|HKD|EUR|GBP"
+    r"|dollars?|yuan|cash)\b"
+    "|[\u5143\u91d1\u989d\u5e02\u503c\u603b\u503c\u4f59\u989d]",  # yuan/amount/value/total/balance
+    re.IGNORECASE,
+)
+
+
+def _reads_as_money(text: str, number: TextNumber) -> bool:
+    left = max(0, number.start - ENTITY_WINDOW)
+    window = text[left : number.end + ENTITY_WINDOW]
+    return bool(_MONEY_CONTEXT.search(window)) or any(mark in window for mark in CURRENCY)
+
+
 def entities_near(text: str, number: TextNumber, known: Iterable[str]) -> list[str]:
     """Entity names mentioned within the window around a number."""
     left = max(0, number.start - ENTITY_WINDOW)
@@ -741,10 +765,16 @@ def _check_one(
     kinds = {a.kind for a in annotations}
 
     if "est" in kinds:
-        if number.unit in {"percent", "currency"}:
-            # Block 04 permits [est] on qualitative statements only. An
-            # estimated return or an estimated amount is the exact claim the
-            # product boundary forbids being vague about.
+        # Block 04 permits [est] on qualitative statements only. An estimated
+        # return or an estimated amount is the exact claim the product boundary
+        # forbids being vague about, and [est] is the one marker that switches
+        # comparison off -- so a gap in this test is a gap in the whole check.
+        #
+        # The unit alone is not enough to find one. "worth 47000[est]" carries
+        # no currency mark, so its unit is `none`, and testing only the unit
+        # let the single most valuable thing to fake through unexamined. The
+        # sentence around the number has to be read too.
+        if number.unit in {"percent", "currency"} or _reads_as_money(text, number):
             yield Finding(
                 "L1",
                 "fail",
