@@ -26,6 +26,7 @@ so no later conversion can undo it.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import date, datetime
 
 from psycopg import AsyncConnection
 
@@ -193,3 +194,69 @@ async def record_event(
     )
     row = await cur.fetchone()
     return row["id"]
+
+
+@dataclass(frozen=True, slots=True)
+class AlertView:
+    """One alert as a reader sees it, rather than as the engine sees it.
+
+    `Status` is what `decide()` needs; this is what a person needs, which is a
+    different set of fields: the symbol rather than the instrument id, the rule
+    key rather than its row id, and the reason the last transition gave. Keeping
+    them separate stops the engine's input shape from drifting to accommodate a
+    display concern.
+    """
+
+    rule_key: str
+    display_symbol: str
+    state: str
+    trading_day: date
+    condition_met_since: datetime | None
+    fire_count_today: int
+    last_fired_at: datetime | None
+    last_reason: str | None
+
+
+async def user_alert_view(conn: AsyncConnection, user_id: int) -> list[AlertView]:
+    """Current alert state for every one of a user's instrument-scoped rules.
+
+    A LEFT JOIN onto the newest event supplies the reason. The alternative --
+    reading `alert_event` separately and stitching in Python -- would need a
+    second round trip per alert, and the reason is only ever wanted alongside the
+    state it explains.
+
+    Ordered so two calls in one thread produce byte-identical results; an
+    unordered tool result changes the growing region of a cached prompt for no
+    reason.
+    """
+    cur = await conn.execute(
+        """
+        SELECT r.rule_key, i.display_symbol, s.state, s.trading_day,
+               s.condition_met_since, s.fire_count_today, s.last_fired_at,
+               e.reason AS last_reason
+        FROM alert_state s
+        JOIN alert_rule r ON r.id = s.alert_rule_id
+        JOIN instrument  i ON i.id = s.instrument_id
+        LEFT JOIN LATERAL (
+            SELECT reason FROM alert_event
+            WHERE alert_rule_id = s.alert_rule_id AND instrument_id = s.instrument_id
+            ORDER BY id DESC LIMIT 1
+        ) e ON true
+        WHERE r.user_id = %s AND s.instrument_id IS NOT NULL
+        ORDER BY i.display_symbol, r.rule_key
+        """,
+        (user_id,),
+    )
+    return [
+        AlertView(
+            rule_key=row["rule_key"],
+            display_symbol=row["display_symbol"],
+            state=row["state"],
+            trading_day=row["trading_day"],
+            condition_met_since=row["condition_met_since"],
+            fire_count_today=row["fire_count_today"],
+            last_fired_at=row["last_fired_at"],
+            last_reason=row["last_reason"],
+        )
+        for row in await cur.fetchall()
+    ]
