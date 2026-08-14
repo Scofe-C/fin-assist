@@ -226,13 +226,22 @@ def test_the_spec_serializes_its_cost_as_a_string():
 # -- the provider chain, which every entry of has to be priced ------------------
 
 
-def test_every_model_in_the_configured_chain_is_priced():
-    """The chain is what the client may fall back to, so an unpriced entry is a
-    turn that dies the moment a rate limit sends it there -- in production, under
-    load, which is the worst place to discover a missing dictionary key."""
+def test_every_model_in_the_default_chain_is_priced(monkeypatch):
+    """The shipped defaults, and only those -- a deployment is free to configure
+    something else, which is why this is not the guard that matters. That one is
+    below, in `Budget` itself.
+
+    The environment is cleared first. Without it, pydantic-settings reads the
+    developer's `.env` locally and the source defaults in CI, so the same test
+    asserted different things on different machines and the one it asserted here
+    was the one nobody was deploying."""
     from app.settings import Settings
 
-    chain = Settings(database_url="postgresql:///x", redis_url="redis:///0").model_chain
+    monkeypatch.delenv("LLM_MODEL", raising=False)
+    monkeypatch.delenv("LLM_FALLBACK_MODELS", raising=False)
+    chain = Settings(
+        database_url="postgresql:///x", redis_url="redis:///0", _env_file=None
+    ).model_chain
 
     unpriced = [model for model in chain if model not in PRICING]
     assert not unpriced, f"no price for {unpriced}"
@@ -245,6 +254,27 @@ def test_a_budget_refuses_an_unpriced_model_before_anything_is_spent():
     charged and the `agent_run` row was left open with a NULL outcome."""
     with pytest.raises(UnknownModelError):
         Budget(preset_for("chat"), "some-model-we-have-not-priced")
+
+
+def test_a_budget_refuses_an_unpriced_fallback_too():
+    """The same hole, one step along the chain. Pricing only the model the turn
+    opens with let a misconfigured fallback pass startup and fail later -- after a
+    429, after a paid call, in the one place `core` cannot catch it. This is the
+    check that covers a chain nobody has hard-coded."""
+    with pytest.raises(UnknownModelError, match="gemini-2.5-flash"):
+        Budget(preset_for("chat"), "gemini-3.7-flash", fallbacks=["gemini-2.5-flash"])
+
+
+def test_a_response_naming_an_unpriced_model_does_not_kill_the_turn():
+    """The configured chain is verified at construction, so an unpriced name
+    reaching `add` can only be the provider echoing something we never asked for.
+    Ending the turn there would spend the answer the user is waiting on to settle
+    an accounting question, from a call the loop makes outside its only try."""
+    budget = Budget(preset_for("chat"), "gemini-3.7-flash")
+
+    budget.add(Usage(input_tokens=1_000_000), "gemini-3.7-flash-preview-09-2025")
+
+    assert budget.cost_usd == PRICING["gemini-3.7-flash"].input_per_mtok
 
 
 def test_a_fallback_response_is_priced_at_the_model_that_answered():

@@ -270,6 +270,7 @@ async def test_the_budget_checkpoint_fires_before_the_next_model_call():
 async def test_an_unreachable_model_is_a_model_error():
     class Broken:
         model = "claude-opus-5"
+        fallbacks = ()
 
         async def complete(self, **_kw: Any):
             raise ModelError("connection reset")

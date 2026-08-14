@@ -34,6 +34,7 @@ from app.agent.llm.gemini import (
     to_request,
     tool_call_key,
 )
+from app.agent.llm.replay import RecordedTurn
 
 pytestmark = pytest.mark.asyncio
 
@@ -543,8 +544,6 @@ async def test_the_trace_is_written_in_the_dialect_replay_reads():
     """`replay.py` has claimed since Unit 6a that `from_trace` reads "the same
     shape the real client writes", while nothing wrote it. This is that claim
     becoming true: a captured production run replays without translation."""
-    from app.agent.llm.replay import RecordedTurn
-
     client = GeminiClient("k", models=["a"], client=stub(ok(text="BTC is at 1")))
     await client.complete(system=[], messages=[], tools=[])
 
@@ -555,6 +554,54 @@ async def test_the_trace_is_written_in_the_dialect_replay_reads():
     assert turn.usage.input_tokens == 1
     assert turn.usage.output_tokens == 2
     assert entry["model"] == "gemini-3.7-flash"
+
+
+async def test_a_call_that_never_answered_is_still_traced():
+    """The trace used to be appended only after a response decoded, so a turn that
+    died on its first call stored `[]` -- and the runs worth turning into
+    regression cases are exactly the ones that died."""
+    client = GeminiClient("k", models=["a"], client=stub(rate_limited()))
+
+    with pytest.raises(ModelError):
+        await client.complete(system=[], messages=[], tools=[])
+
+    assert len(client.trace) == 1
+    # The entry carries the error the caller saw -- a spent chain, since one
+    # model is still a chain -- and the attempt underneath carries the cause.
+    assert client.trace[0]["error_type"] == "ModelError"
+    assert "quota" in client.trace[0]["error"]
+    assert client.trace[0]["attempts"][0]["error_type"] == "RateLimited"
+
+
+async def test_a_recovered_degrade_is_one_traced_call_not_two():
+    """A degrade is an attempt inside one `complete`, not a round of its own.
+    Recorded as a separate entry it would replay as a turn that failed where
+    production recovered, because replay serves one entry per call."""
+    client = GeminiClient(
+        "k", models=["a", "b"], client=stub(rate_limited(), ok(model="b"))
+    )
+
+    await client.complete(system=[], messages=[], tools=[])
+
+    assert len(client.trace) == 1, "one call, one entry"
+    assert "error" not in client.trace[0], "the call succeeded"
+    assert client.trace[0]["attempts"][0]["model"] == "a"
+
+
+async def test_a_traced_failure_replays_as_a_failure():
+    """Without an `error` field the entry loads as a `RecordedTurn` with empty
+    text and `end_turn` -- the captured fault vanishing into a silent success,
+    which is the same hazard as a truncated transcript reading as complete."""
+    from app.agent.llm.replay import ReplayLLMClient
+
+    client = GeminiClient("k", models=["a"], client=stub(rate_limited()))
+    with pytest.raises(ModelError):
+        await client.complete(system=[], messages=[], tools=[])
+
+    replayed = ReplayLLMClient([RecordedTurn.from_json(e) for e in client.trace])
+
+    with pytest.raises(ModelError, match="quota"):
+        await replayed.complete(system=[], messages=[], tools=[])
 
 
 async def test_model_params_records_the_whole_chain():

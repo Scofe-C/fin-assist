@@ -37,7 +37,7 @@ from pathlib import Path
 from typing import Any
 
 from app.agent.budget import Usage
-from app.agent.llm.base import Completion, ToolCall
+from app.agent.llm.base import Completion, ModelError, ToolCall
 
 
 class ReplayExhaustedError(AssertionError):
@@ -74,6 +74,11 @@ class RecordedTurn:
     usage: Usage = Usage()
     expect_tool_count: int | None = None
     expect_system_contains: str | None = None
+    # A call that produced no answer. The real client records these, so without a
+    # field for it here a failed round would load as a `RecordedTurn` with empty
+    # text and `end_turn` -- replaying as a silent success where production
+    # errored, which is precisely the run you copied the column to reproduce.
+    error: str | None = None
 
     @classmethod
     def from_json(cls, raw: Mapping[str, Any]) -> RecordedTurn:
@@ -97,6 +102,7 @@ class RecordedTurn:
             ),
             expect_tool_count=raw.get("expect_tool_count"),
             expect_system_contains=raw.get("expect_system_contains"),
+            error=raw.get("error"),
         )
 
 
@@ -127,6 +133,11 @@ class ReplayLLMClient:
     @property
     def model(self) -> str:
         return self._model
+
+    @property
+    def fallbacks(self) -> tuple[str, ...]:
+        """None. A recording has exactly one model in it, by construction."""
+        return ()
 
     @property
     def turns_served(self) -> int:
@@ -167,6 +178,13 @@ class ReplayLLMClient:
                     f"turn {self._index} expected the system prefix to contain "
                     f"{turn.expect_system_contains!r} and it does not"
                 )
+
+        if turn.error is not None:
+            # The recorded call produced no answer, so neither does this one. A
+            # replay that turned a failure into an empty success would be a worse
+            # regression case than no replay at all: the run reads as complete and
+            # the fault it was captured for has vanished.
+            raise ModelError(turn.error)
 
         return Completion(
             text=turn.text,

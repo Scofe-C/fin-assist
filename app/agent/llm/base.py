@@ -107,6 +107,20 @@ class LLMClient(Protocol):
     @property
     def model(self) -> str: ...
 
+    @property
+    def fallbacks(self) -> Sequence[str]:
+        """Models that may answer *instead of* `model` before this turn ends.
+
+        Empty for a client that cannot degrade. It is on the seam rather than
+        left to the client's own business because `Budget` has to price every
+        model that might answer *before* the run opens -- pricing only `model`
+        let an unpriced fallback pass startup and then fail after a 429, in
+        `budget.add`, outside the loop's only try block and after the call was
+        paid for. That is the exact failure eager pricing was added to remove,
+        one step further along the chain.
+        """
+        return ()
+
     async def complete(
         self,
         *,

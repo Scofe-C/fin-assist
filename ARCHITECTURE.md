@@ -508,6 +508,37 @@ already parsed, so a bad production run becomes a regime-A regression case by
 copying a column. The driver writes it rather than `TurnStore`, which keeps a
 provider concept out of the loop's Protocol.
 
+**What a review of the finished unit found, all of it in the same seam.** Three
+of the six defects were one shape: state the client keeps *per round* that was
+keyed by an ordinal rather than by the round.
+
+- Thought signatures were indexed by counting assistant messages, and a
+  verification repair produces a round whose assistant message is deliberately
+  withheld -- so from the first repair onward every request carried one round's
+  opaque signatures attached to another round's content. They are now keyed by
+  the round's own tool-call ids, which also makes a thread's prior turns miss
+  instead of colliding, and a model switch drops them because a signature belongs
+  to the model that made it.
+- Eager pricing had closed the unpriced-model hole for the primary and left it
+  open for the fallbacks, which is where a rate limit actually goes. `LLMClient`
+  now publishes `fallbacks` and `Budget` prices the whole chain before the run
+  opens; a response naming something unpriced no longer raises at all, because by
+  then the only reachable cause is the provider echoing an id we never configured
+  and ending the turn over it would spend the answer to settle an accounting
+  question.
+- The trace was appended only after a response decoded, so the runs most worth
+  replaying stored `[]`. Failures are now recorded too, one entry per call with
+  the degrade attempts hanging off it rather than beside it -- a degrade is not a
+  round, and recorded as one it would replay as a turn that failed where
+  production recovered. `RecordedTurn` gained `error` so a failed round replays as
+  a failure instead of as a silent empty success.
+
+The other three were smaller and of a piece with them: the one-shot driver closed
+its connection without committing, discarding the whole run record on exactly the
+failures worth keeping; `--bad-key` wrote a fixture filename no test reads; and
+the chain-pricing test read source defaults rather than any deployed chain, so
+the case it existed for was the one case it could not see.
+
 One thing is deliberately unsettled: whether `total_input_tokens` already
 includes cached tokens. Both recordings report zero cached tokens, so the
 arithmetic closes either way, and a test written now would only enshrine a guess.
@@ -662,7 +693,7 @@ in the Block 01 job list).
 | Evaluation rhythm | **Nothing.** The state machine uses timestamps, not counters. If behaviour changes, that is a bug |
 | Adding or removing a provider | The `instrument_alias.src`, `daily_bar.src` and `minute_bar.src` value sets; the fallback chain |
 | Aliasing one instrument to a second live feed | Two writers then share a `minute_bar` row, and `src`, `tick_count` and `volume` stop describing one feed. The seed keeps one feed per instrument for this reason |
-| The model or its fallback chain | `budget.PRICING` must hold every entry, or a rate limit degrades into an unpriced model and the turn dies where it was supposed to recover; `model_params` records the chain, so a cost question later reads it from the run |
+| The model or its fallback chain | `budget.PRICING` must hold every entry, or a rate limit degrades into an unpriced model and the turn dies where it was supposed to recover. Enforced rather than remembered: `LLMClient.fallbacks` puts the rest of the chain on the seam and `Budget` prices all of it at construction, so a bad chain fails before the run opens. `model_params` records the chain, so a cost question later reads it from the run |
 | System prompt or skill | Evaluations must re-run; bump `prompt_version` / `skillset_version` |
 | `numeric_verify` rules | Injected-hallucination cases; the provenance badge in the UI |
 | `portfolio_metric` metrics | The `metric` value set; `metric_threshold` rules; the `risk` section of facts |

@@ -195,7 +195,7 @@ class TurnResult:
 
 async def run_turn(ctx: TurnContext) -> TurnResult:
     """Drive one agent turn to a terminal outcome. Never raises for a model fault."""
-    budget = Budget(ctx.budget_spec, ctx.llm.model)
+    budget = Budget(ctx.budget_spec, ctx.llm.model, fallbacks=ctx.llm.fallbacks)
     run_id = await ctx.store.begin_run(ctx.budget_spec)
 
     thread = ctx.thread

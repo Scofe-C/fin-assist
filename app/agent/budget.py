@@ -29,14 +29,23 @@ Nothing here reads a clock it was not handed, opens a connection, or imports
 anything from `store`. It is pure so that every limit is unit-testable without a
 model, a database, or real elapsed time -- which is what makes replay regime A
 able to assert budget enforcement deterministically.
+
+A logger is the one exception and does not weaken any of that: it takes no
+input, changes no result, and `tools/registry.py` -- equally free of I/O --
+already carries one. It is here for a single case, and that case is one where
+saying nothing would be the worse failure. See `Budget.add`.
 """
 
 from __future__ import annotations
 
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from decimal import Decimal
+
+from app.logging_setup import get_logger
+
+log = get_logger(__name__)
 
 
 # Per-million-token list prices. Declared here rather than read from a config
@@ -236,6 +245,7 @@ class Budget:
         spec: BudgetSpec,
         model: str,
         *,
+        fallbacks: Sequence[str] = (),
         clock: Callable[[], int] = time.monotonic_ns,
     ) -> None:
         # A monotonic clock, and injected. Monotonic because wall-clock time can
@@ -253,7 +263,15 @@ class Budget:
         # real call, escaped a function documented never to raise, and left
         # `agent_run` open with a NULL outcome. `core` constructs the budget
         # before `begin_run`, so failing here costs nothing and orphans nothing.
-        cost_of(Usage(), model)
+        #
+        # **The whole chain, not just the model the turn opens with.** Pricing
+        # only the primary left the same hole one step further along: a client
+        # with a rate-limit fallback can degrade mid-turn, so an unpriced
+        # *fallback* passed startup, waited for a 429, and then failed in exactly
+        # the place this line exists to move away from. The chain is configuration
+        # and it is all knowable now, so all of it is checked now.
+        for candidate in (model, *fallbacks):
+            cost_of(Usage(), candidate)
         self._started_ns = clock()
         self.usage = Usage()
         self.cost_usd = Decimal(0)
@@ -282,6 +300,24 @@ class Budget:
         expensive model's rate is a recorded number that was never true. Free
         tiers are exactly when this goes unnoticed, which is why it is here before
         it starts mattering.
+
+        ## It does not raise, and the constructor is why it can afford not to
+
+        Every model that may answer is priced at construction, so a name arriving
+        here that has no price is not a misconfiguration -- that was already
+        refused before the run opened. It can only be the provider echoing back
+        something we never asked for, a resolved or versioned id being the obvious
+        candidate. Raising on that would end a turn the user is waiting on, from a
+        function the loop calls outside its only try block, after the call has
+        already been paid for -- trading the answer for an accounting question.
+
+        So it prices at the configured model and says so in the log, loudly enough
+        to find. What the number is *not* is invented: the id that actually
+        answered is recorded on `agent_run.llm_trace` either way, so the log line
+        and the trace together say exactly which price was applied to whose
+        tokens. Note the substitution is not a bound in either direction -- the
+        3.5 fallback costs more per token than the 3.7 primary, not less -- which
+        is why this is a logged approximation and not a comfortable one.
         """
         self.usage = Usage(
             input_tokens=self.usage.input_tokens + usage.input_tokens,
@@ -293,7 +329,14 @@ class Budget:
                 self.usage.cache_read_input_tokens + usage.cache_read_input_tokens
             ),
         )
-        self.cost_usd += cost_of(usage, model or self._model)
+        priced = model or self._model
+        if priced not in PRICING:
+            log.warning(
+                "no price for the model that answered; charging the configured one",
+                extra={"answered": priced, "priced_as": self._model},
+            )
+            priced = self._model
+        self.cost_usd += cost_of(usage, priced)
 
     def add_tool_call(self, count: int = 1) -> None:
         self.tool_calls += count

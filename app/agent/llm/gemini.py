@@ -422,10 +422,25 @@ class GeminiClient:
         # Keyed by `tool_call_key`, not indexed by round. See `_steps`.
         self._thoughts: dict[str, list[dict[str, Any]]] = {}
         self._trace: list[dict[str, Any]] = []
+        # Attempts within the call currently running, reset by `complete`.
+        self._attempts: list[dict[str, Any]] = []
 
     @property
     def model(self) -> str:
-        return self._models[self._index]
+        """The model in use, or the last one tried once the chain is spent.
+
+        Clamped rather than left to run off the end. The index walks past the
+        last entry when every model has refused, and until something read this
+        property on that path it was an `IndexError` waiting for whoever wanted
+        to report which model a failed turn died on -- which is precisely when it
+        gets read. Reporting the one it stopped at is both true and useful.
+        """
+        return self._models[min(self._index, len(self._models) - 1)]
+
+    @property
+    def fallbacks(self) -> tuple[str, ...]:
+        """Everything left in the chain. `Budget` prices these before the run opens."""
+        return self._models[self._index + 1 :]
 
     @property
     def trace(self) -> list[dict[str, Any]]:
@@ -455,6 +470,32 @@ class GeminiClient:
         messages: Sequence[Mapping[str, Any]],
         tools: Sequence[Mapping[str, Any]],
     ) -> Completion:
+        """One round, traced whether it worked or not.
+
+        The trace used to be appended only after a response decoded, so every
+        failure path raised past it and a turn that died on its first call stored
+        `[]` -- leaving `replay.py`'s promise, that a bad production run becomes a
+        regression case by copying a column, true for good runs and false for
+        exactly the bad ones it names.
+
+        One entry per call, still. A degrade is an attempt *inside* one call, not
+        a round of its own, and recording it as a round would make a replay end
+        the turn where production recovered from it -- so attempts hang off the
+        entry rather than beside it.
+        """
+        self._attempts = []
+        try:
+            return await self._answer(system, messages, tools)
+        except ModelError as exc:
+            self._trace.append(self._failure(exc))
+            raise
+
+    async def _answer(
+        self,
+        system: Sequence[Mapping[str, Any]],
+        messages: Sequence[Mapping[str, Any]],
+        tools: Sequence[Mapping[str, Any]],
+    ) -> Completion:
         tried: list[str] = []
         last: ModelError | None = None
         while self._index < len(self._models):
@@ -466,6 +507,13 @@ class GeminiClient:
             except (RateLimited, ModelUnavailable) as exc:
                 last = exc
                 tried.append(self.model)
+                self._attempts.append(
+                    {
+                        "model": self.model,
+                        "error": str(exc),
+                        "error_type": type(exc).__name__,
+                    }
+                )
                 log.warning(
                     "this model cannot answer, degrading for the rest of this turn",
                     extra={
@@ -506,6 +554,7 @@ class GeminiClient:
                         ),
                         "cache_read_input_tokens": completion.usage.cache_read_input_tokens,
                     },
+                    **({"attempts": list(self._attempts)} if self._attempts else {}),
                 }
             )
             return completion
@@ -519,6 +568,21 @@ class GeminiClient:
             f"no model in the chain could answer ({', '.join(tried)}); "
             f"last was {last}" + (f" (retry after {retry_after}s)" if retry_after else "")
         )
+
+    def _failure(self, exc: ModelError) -> dict[str, Any]:
+        """A call that produced no answer, in the shape replay reads.
+
+        `error` is the field that makes it distinguishable. Without it the entry
+        would parse as a `RecordedTurn` with empty text and `end_turn` -- a failed
+        round replaying as a silent successful one, which is the same class of
+        error as a truncated transcript reading as a complete one.
+        """
+        return {
+            "model": self.model,
+            "error": str(exc),
+            "error_type": type(exc).__name__,
+            **({"attempts": list(self._attempts)} if self._attempts else {}),
+        }
 
     async def _post(self, body: Mapping[str, Any]) -> dict[str, Any]:
         """One request, with a single retry for a server-side blip.

@@ -2,7 +2,7 @@
 
     uv run python scripts/capture_llm_fixture.py text
     uv run python scripts/capture_llm_fixture.py tools
-    uv run python scripts/capture_llm_fixture.py text --bad-key   # the 401
+    uv run python scripts/capture_llm_fixture.py text --bad-key   # -> api_key_invalid.json
 
 THIS IS NOT A GATE. It makes a network call and spends free-tier quota, so it is
 never added to check_all.py or to CI, and CI makes no network access at all.
@@ -160,7 +160,14 @@ def write_fixture(
         "endpoint": ENDPOINT,
         "model": model,
         "scenario": scenario,
-        "why": SCENARIOS[scenario]["why"] if scenario in SCENARIOS else "auth failure",
+        # `argparse` constrains `scenario` to `SCENARIOS`, so the old
+        # `if scenario in SCENARIOS else "auth failure"` never chose its second
+        # branch -- which is how the committed 400 recording ended up headed "a
+        # turn that answers in text". What the capture is *for* is the credential,
+        # not the prompt it happened to send.
+        "why": "a rejected credential; pins that a bad key is 400, not 401"
+        if key_used == "deliberately invalid"
+        else SCENARIOS[scenario]["why"],
         "http_status": status,
         "credential": key_used,
         "captured_at": datetime.now(UTC).isoformat(),
@@ -218,7 +225,15 @@ def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("scenario", choices=tuple(SCENARIOS))
     ap.add_argument("--model", default="gemini-3.7-flash")
-    ap.add_argument("--bad-key", action="store_true", help="capture the 401 instead")
+    ap.add_argument(
+        "--bad-key",
+        action="store_true",
+        # 400, not 401, and the wrong number here is not a typo worth shrugging
+        # at: the whole reason this flag exists is that the status code does not
+        # identify a dead credential, so help text repeating "401" argues against
+        # the recording it produces.
+        help="send a deliberately invalid key and record the 400 INVALID_ARGUMENT",
+    )
     ap.add_argument("--timeout", type=int, default=60)
     ap.add_argument("--out", default=None)
     args = ap.parse_args(argv)
@@ -227,7 +242,11 @@ def main(argv: list[str]) -> int:
         args.scenario, args.model, bad_key=args.bad_key, timeout=args.timeout
     )
 
-    name = "unauthorized.json" if args.bad_key else f"interaction_{args.scenario}.json"
+    # The name the tests read. It was `unauthorized.json`, which no test has ever
+    # opened, so re-capturing left the real fixture stale beside a fresh orphan --
+    # and the recording is the only thing keeping the decoder honest about a
+    # provider that answers 400 for a dead key.
+    name = "api_key_invalid.json" if args.bad_key else f"interaction_{args.scenario}.json"
     out = Path(args.out) if args.out else FIXTURE_DIR / name
     write_fixture(
         out,

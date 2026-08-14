@@ -32,6 +32,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import sys
+from contextlib import suppress
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -153,6 +154,18 @@ async def one_turn(question: str, *, trigger: str) -> int:
         if result.run_id is not None:
             await run_store.set_llm_trace(conn, run_id=result.run_id, trace=client.trace)
         await conn.commit()
+    except BaseException:
+        # Keep whatever the turn managed to record. The connection is not in
+        # autocommit, so closing without this discards the open transaction --
+        # and with it the `agent_run` row, every `agent_tool_call`, and any
+        # evidence that a turn ran at all. A run that ended badly is the one most
+        # worth having on disk, and an open row with a NULL outcome says
+        # truthfully that it started and never finished. The commit is guarded
+        # because a database fault is one of the ways to arrive here, and by then
+        # the transaction is already aborted.
+        with suppress(Exception):
+            await conn.commit()
+        raise
     finally:
         await conn.close()
         await redis.aclose()
