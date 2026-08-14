@@ -267,6 +267,21 @@ class Budget:
     def add_compaction(self) -> None:
         self.compactions += 1
 
+    def can_afford_round_trip(self) -> bool:
+        """Room for one more charged call *and* the model turn that follows it.
+
+        Asked before the verification repair, and the strictness is the point.
+        `violated()` trips on `tool_calls >= max_tool_calls`, so spending the
+        last slot leaves the budget already violated at the next checkpoint --
+        the repair is charged, the model is never asked, and the turn ends as
+        `budget_exceeded`. That reports a tuning problem when what actually
+        happened was a verification failure, and those go to different people.
+
+        Not folded into `violated()`: having no room for a *further* round trip
+        is not an overrun, exactly as `can_compact()` is not.
+        """
+        return self.tool_calls + 1 < self._spec.max_tool_calls
+
     def can_compact(self) -> bool:
         """Whether another compaction is allowed.
 

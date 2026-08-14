@@ -25,6 +25,8 @@ from app.agent.core import TurnContext, run_turn
 from app.agent.llm.base import ModelError, ToolCall
 from app.agent.llm.replay import RecordedTurn, ReplayExhaustedError, ReplayLLMClient
 from app.agent.tools.registry import Registry, ToolError, ToolOutcome, ToolSpec
+from app.agent.verification import receipts_from, verify_answer
+from app.domain.numeric_verify import VerificationResult
 
 pytestmark = pytest.mark.asyncio
 
@@ -43,6 +45,8 @@ class RecordingStore:
         self.run_id = 0
         self.tool_calls: list[tuple[int, ToolCall, ToolOutcome]] = []
         self.finished: tuple[str, str, Mapping[str, object], str | None] | None = None
+        self.verification: VerificationResult | None = None
+        self.rejected_text: str | None = None
 
     async def begin_run(self, spec: BudgetSpec) -> int:
         self.run_id = 1
@@ -61,8 +65,12 @@ class RecordingStore:
         text: str,
         budget: Mapping[str, object],
         error: str | None = None,
+        verification: VerificationResult | None = None,
+        rejected_text: str | None = None,
     ) -> None:
         self.finished = (outcome, text, budget, error)
+        self.verification = verification
+        self.rejected_text = rejected_text
 
 
 def thread(**overrides: Any) -> ThreadContext:
@@ -510,3 +518,170 @@ async def test_three_identical_calls_inside_one_round_also_trip_the_detector():
     ]
     result = await run_turn(context(turns, tools=[echo_tool()]))
     assert result.outcome == "tool_loop"
+
+
+# -- verification, wired ----------------------------------------------------
+#
+# The point of regime A: a recorded model that fabricates a number, then one
+# that does not, proves the whole repair round trip with no model, no database
+# and no network.
+
+
+def quote_tool() -> ToolSpec:
+    async def handler(args: Mapping[str, Any]) -> Mapping[str, Any]:
+        return {
+            "as_of": NOW.isoformat(),
+            "quotes": [
+                {"symbol": "AAPL", "price": "305.86", "change_pct": "-0.0324"},
+                {"symbol": "MSFT", "price": "410.20", "change_pct": "-0.011"},
+            ],
+        }
+
+    return ToolSpec(
+        name="get_quote",
+        description="quotes",
+        input_schema={"type": "object", "properties": {}},
+        handler=handler,
+    )
+
+
+def fetch_then(*texts: str) -> list[RecordedTurn]:
+    """One tool round, then one recorded answer per text."""
+    return [
+        RecordedTurn(tool_calls=(ToolCall("t1", "get_quote", {"symbols": ["AAPL"]}),)),
+        *[RecordedTurn(text=t) for t in texts],
+    ]
+
+
+def checked(turns: Sequence[RecordedTurn], **kw: Any) -> TurnContext:
+    return context(turns, tools=[quote_tool()], verify=verify_answer, **kw)
+
+
+async def test_a_fabricated_number_is_sent_back_once_and_the_correction_stands():
+    store = RecordingStore()
+    result = await run_turn(
+        checked(fetch_then("AAPL is at 999.99.", "AAPL is at 305.86."), store=store)
+    )
+
+    assert result.completed
+    assert result.text == "AAPL is at 305.86."
+    assert result.verification is not None and result.verification.passed
+    assert not result.partial
+    # The repair costs a round trip and is charged like one.
+    assert result.budget["tool_call_count"] == 2
+
+
+async def test_a_second_failure_withholds_the_prose_and_keeps_the_numbers():
+    """The degradation direction is "give the numbers, not the narrative".
+
+    Withholding is not rewriting: the answer is not edited into agreement with
+    the transcript, it is simply not published. The tool results stay on the
+    result, which is what the facts table is rendered from.
+    """
+    store = RecordingStore()
+    result = await run_turn(
+        checked(fetch_then("AAPL is at 999.99.", "AAPL is at 888.88."), store=store)
+    )
+
+    assert result.outcome == "completed"
+    assert result.text == ""
+    assert result.withheld
+    assert result.partial
+    assert result.verification is not None and not result.verification.passed
+    # The rejected prose is kept on the run, or the failure is untriageable.
+    assert store.rejected_text == "AAPL is at 888.88."
+    assert store.verification is not None and not store.verification.passed
+    # The numbers survive, which is the whole point of degrading rather than failing.
+    assert len(result.tool_calls) == 1
+
+
+async def test_an_unverified_turn_is_not_a_clean_one():
+    """`verify=None` must leave the verdict absent rather than passing. Writing
+    True here would say the answer was checked, and the column is nullable
+    precisely so "not checked" and "checked and clean" stay apart."""
+    store = RecordingStore()
+    result = await run_turn(context([RecordedTurn(text="AAPL is at 999.99.")], store=store))
+
+    assert result.completed
+    assert result.verification is None
+    assert store.verification is None
+    assert not result.withheld
+
+
+async def test_a_warning_does_not_block_and_is_still_recorded():
+    """The proximity heuristic. Both numbers are real and the sentence attaches
+    one to the wrong company, unannotated -- so it is a suspicion, and a
+    suspicion on the blocking path is what gets a verifier switched off."""
+    store = RecordingStore()
+    result = await run_turn(checked(fetch_then("MSFT fell 3.24%."), store=store))
+
+    assert result.completed
+    assert result.text == "MSFT fell 3.24%."
+    assert result.verification is not None
+    assert result.verification.passed
+    assert any(f.severity == "warn" for f in result.verification.findings)
+    # Recorded even though nothing blocked: verification_failures is the trend
+    # metric, and a warning that is never written cannot be counted.
+    assert store.verification is not None
+    assert store.verification.findings
+
+
+async def test_a_failure_with_no_room_to_retry_reports_the_real_cause():
+    """The budget interaction, made deliberate.
+
+    The repair is charged as a tool call and `violated()` trips on `>=`, so
+    spending the last slot ends the next checkpoint as `budget_exceeded` -- a
+    tuning problem reported where a verification failure happened. Those go to
+    different people, so the turn checks for room first.
+    """
+    store = RecordingStore()
+    spec = scaled(preset_for("chat"), max_tool_calls=2)
+    result = await run_turn(
+        checked(fetch_then("AAPL is at 999.99.", "AAPL is at 305.86."), spec=spec, store=store)
+    )
+
+    assert result.outcome == "completed", "not budget_exceeded"
+    assert result.withheld
+    assert result.verification is not None and not result.verification.passed
+    assert "999.99" in (result.reason or "")
+    # The second recorded turn was never asked for.
+    assert result.budget["tool_call_count"] == 1
+
+
+async def test_the_receipt_is_numbered_the_way_the_annotation_grammar_is():
+    """`[t1:...]` means the first tool call of the turn, and `agent_tool_call.seq`
+    is the same number. If they disagreed, an annotation in a stored answer would
+    point at the wrong call and the run would be unauditable afterwards."""
+    transcript = [
+        (ToolCall("a", "get_quote", {}), _outcome({"price": "1"})),
+        (ToolCall("b", "get_alert_status", {}), _outcome({"price": "2"})),
+    ]
+    receipts = receipts_from(transcript)
+
+    assert [r.seq for r in receipts] == [1, 2]
+    assert [r.name for r in receipts] == ["get_quote", "get_alert_status"]
+
+
+async def test_verification_reads_what_the_model_saw_not_what_was_stored():
+    """The deliberate mirror of the database, which stores the opposite.
+
+    `payload` is the truncated result the model actually received; `stored` is
+    the complete one. Verifying against `stored` would ground a number that
+    truncation removed before the model could read it -- scoring a lucky guess
+    as sourced, which is the one thing the check exists to prevent.
+    """
+    outcome = ToolOutcome(
+        payload={"quotes": [{"symbol": "AAPL", "price": "305.86"}], "truncated": True},
+        is_error=False,
+        stored={"quotes": [{"symbol": "AAPL", "price": "305.86"}, {"symbol": "X", "price": "42"}]},
+        stored_bytes=99,
+        truncated=True,
+    )
+    (receipt,) = receipts_from([(ToolCall("a", "get_quote", {}), outcome)])
+
+    assert receipt.result == outcome.payload
+    assert "42" not in str(receipt.result)
+
+
+def _outcome(payload: Mapping[str, Any]) -> ToolOutcome:
+    return ToolOutcome(payload=payload, is_error=False, stored=dict(payload), stored_bytes=0)

@@ -52,6 +52,8 @@ from app.agent.budget import Budget, BudgetSpec
 from app.agent.context import AssembledPrompt, ThreadContext, build_context, for_provider
 from app.agent.llm.base import Completion, LLMClient, ModelError, ToolCall
 from app.agent.tools.registry import Registry, ToolOutcome
+from app.agent.verification import describe_failures
+from app.domain.numeric_verify import VerificationResult
 from app.logging_setup import get_logger
 
 log = get_logger(__name__)
@@ -97,6 +99,8 @@ class TurnStore(Protocol):
         text: str,
         budget: Mapping[str, object],
         error: str | None = None,
+        verification: VerificationResult | None = None,
+        rejected_text: str | None = None,
     ) -> None: ...
 
 
@@ -121,7 +125,18 @@ class TurnContext:
     count_tokens: Callable[[AssembledPrompt], int] | None = None
     compact_threshold: int = 0
     compact: Callable[[TurnContext], Awaitable[ThreadContext]] | None = None
-    verify: Callable[[TurnContext, str, Sequence[ToolOutcome]], Awaitable[str | None]] | None = None
+    # The whole transcript, not just the outcomes: a receipt needs the tool's
+    # name and its ordinal, and the ordinal is what `[t1:...]` refers to.
+    # Returning the verdict rather than a message is what lets the three
+    # verification columns be filled -- a hook that answered `str | None` threw
+    # away `passed`, the findings and the annotation coverage at the seam.
+    verify: (
+        Callable[
+            [TurnContext, str, Sequence[tuple[ToolCall, ToolOutcome]]],
+            Awaitable[VerificationResult | None],
+        ]
+        | None
+    ) = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -133,10 +148,24 @@ class TurnResult:
     reason: str | None = None
     partial: bool = False
     tool_calls: tuple[tuple[ToolCall, ToolOutcome], ...] = field(default=())
+    # None means the answer was never checked, which is not the same as checked
+    # and clean. The column is nullable for the same reason.
+    verification: VerificationResult | None = None
 
     @property
     def completed(self) -> bool:
         return self.outcome == "completed"
+
+    @property
+    def withheld(self) -> bool:
+        """The turn produced prose and it is deliberately not here.
+
+        Block 06 renders this as `{"text": null, "verification": "failed",
+        "fallback": "facts_table"}`. Distinguishing it from a turn that simply
+        had nothing to say is what stops a caller treating an empty string as
+        an empty answer.
+        """
+        return self.verification is not None and not self.verification.passed and not self.text
 
 
 async def run_turn(ctx: TurnContext) -> TurnResult:
@@ -217,18 +246,37 @@ async def run_turn(ctx: TurnContext) -> TurnResult:
 
         # -- no tools: the model is answering ---------------------------------
         if not response.wants_tools:
-            failure = None
+            verdict = None
             if ctx.verify is not None:
-                failure = await ctx.verify(ctx, last_text, [o for _, o in transcript])
-            if failure is None or repair_used:
+                verdict = await ctx.verify(ctx, last_text, transcript)
+
+            if verdict is None or verdict.passed:
+                # A verdict carrying only warnings lands here: the answer goes
+                # out unchanged and the findings are still recorded, which is
+                # what the proximity heuristic is for.
                 return await _finish(
                     ctx, run_id, budget, "completed", last_text, transcript,
-                    reason=failure, partial=failure is not None,
+                    verification=verdict,
                 )
-            # One repair attempt, fed back in the shape of a tool result so it
-            # arrives where the model already reads corrections, and counted
-            # against the tool budget because it costs a round trip.
-            thread = _append_repair(thread, failure)
+
+            # One repair attempt, and only one. Charged against the tool budget
+            # because it costs a round trip, and refused when that round trip
+            # would not fit -- spending the last slot would end the next
+            # checkpoint as `budget_exceeded` and bury the real cause.
+            if repair_used or not budget.can_afford_round_trip():
+                # Degrade: the numbers stay, the prose does not. Withholding is
+                # not rewriting -- the answer is not edited into agreement, it
+                # is not published. The rejected text is kept on the run so the
+                # failure can be read afterwards.
+                return await _finish(
+                    ctx, run_id, budget, "completed", "", transcript,
+                    reason=describe_failures(verdict),
+                    partial=True,
+                    verification=verdict,
+                    rejected_text=last_text,
+                )
+
+            thread = _append_repair(thread, describe_failures(verdict))
             budget.add_tool_call()
             repair_used = True
             continue
@@ -352,7 +400,12 @@ def _append_round(
 
 
 def _append_repair(thread: ThreadContext, failure: str) -> ThreadContext:
-    """Feed a verification failure back for one correction attempt."""
+    """Feed a verification failure back for one correction attempt.
+
+    A plain user message, not a `tool_result` block. A tool result has to name
+    the `tool_use_id` it answers, and at this point there is none open -- the
+    model has stopped calling tools, which is why it is being verified at all.
+    """
     return replace(
         thread,
         history=(
@@ -380,9 +433,19 @@ async def _finish(
     *,
     reason: str | None = None,
     partial: bool = False,
+    verification: VerificationResult | None = None,
+    rejected_text: str | None = None,
 ) -> TurnResult:
     snapshot = budget.snapshot()
-    await ctx.store.finish(run_id, outcome, text=text, budget=snapshot, error=reason)
+    await ctx.store.finish(
+        run_id,
+        outcome,
+        text=text,
+        budget=snapshot,
+        error=reason,
+        verification=verification,
+        rejected_text=rejected_text,
+    )
     log.info(
         "agent turn finished",
         extra={
@@ -390,6 +453,9 @@ async def _finish(
             "trigger": ctx.trigger,
             "outcome": outcome,
             "reason": reason,
+            # Logged separately from `outcome` on purpose: a turn can complete
+            # and still be untrustworthy, and one field cannot say both.
+            "verification_passed": None if verification is None else verification.passed,
             **snapshot,
         },
     )
@@ -401,4 +467,5 @@ async def _finish(
         reason=reason,
         partial=partial,
         tool_calls=tuple(transcript),
+        verification=verification,
     )
