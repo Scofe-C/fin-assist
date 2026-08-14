@@ -22,10 +22,12 @@ of them may fall back to a number:
   * the last price is older than `staleness.alert_max_age_seconds(exchange)`
   * there is no reference bar before today
   * the reference bar is older than `staleness.REFERENCE_MAX_AGE_DAYS`
+  * `ref='day_open'` and no minute bar has been written for today yet
+  * `ref='day_open'` and the first bar we have starts too late to be an open
 
 Each carries its own `unavailable_reason` into `alert_event.reason`, because
-"INSUFFICIENT_DATA" on its own tells an operator nothing about which of the four
-to go and fix.
+"INSUFFICIENT_DATA" on its own tells an operator nothing about which of them to
+go and fix.
 """
 
 from __future__ import annotations
@@ -68,6 +70,28 @@ log = get_logger(__name__)
 # handled at all. Until that job exists, this is a documented hole rather than a
 # silent one, and it cannot bite the seeded crypto instrument.
 REFERENCE_ADJUST_KIND = "raw"
+
+# Exchanges whose trading day has no session structure, so the whole UTC day is
+# one continuous stretch of trading and its first minute bar is the day's open.
+#
+# This is the smallest piece of market_clock that `ref='day_open'` cannot do
+# without, and it is a set literal rather than a call into that module because
+# the module does not exist: ARCHITECTURE.md defers it until a caller needs
+# trading *days*, and `exchange-calendars` costs 198MB of image to answer a
+# question this rule does not ask. A session-based exchange is refused outright
+# rather than approximated -- see `_read`. Delete this when market_clock lands.
+CONTINUOUS_EXCHANGES = frozenset({"CRYPTO"})
+
+# How late the first minute bar of the day may start before its `open` stops
+# being an opening price.
+#
+# The failure this exists for: a streamer started at 14:00 leaves the day's
+# earliest bar at 14:00, and using its open would measure the drawdown against
+# an arbitrary mid-session price while reporting it as the day's move. Nothing
+# about that row says it is not the open, so the guard has to come from the
+# clock. Erring tight is free -- refusing produces INSUFFICIENT_DATA, which is
+# the safe direction everywhere else in this file too.
+DAY_OPEN_MAX_LATENESS = timedelta(minutes=5)
 
 
 @dataclass(frozen=True, slots=True)
@@ -301,12 +325,40 @@ async def _read(
     is not implemented, which is a gap in our code rather than in the data. It
     must not be reported as INSUFFICIENT_DATA: that state says "the market data
     is missing" and would send an operator to look at the feed.
+
+    Every such check happens first, before a single read. Capability does not
+    depend on data, so letting the two interleave would classify one rule two
+    ways: a `day_open` rule on a session-based exchange came back `unsupported`
+    when a price happened to be in Redis and INSUFFICIENT_DATA when it did not,
+    and the second answer sends somebody to fix a feed that was never the
+    problem. Ask what this code can do, then ask what the data supports.
     """
     kind = spec.get("type")
     if kind != "drawdown_from_ref":
         log.warning(
             "alert rule type not implemented, skipping",
             extra={"type": kind, "rule_key": target.rule_key},
+        )
+        return None
+
+    ref = spec.get("ref")
+    if ref not in ("prev_close", "day_open"):
+        # cost_basis needs domain/ledger.py and a txn history; trailing_high_n
+        # needs N days of daily_bar. Neither exists, and guessing a reference
+        # would be worse than declining to alert.
+        log.warning(
+            "drawdown reference not implemented, skipping",
+            extra={"ref": ref, "rule_key": target.rule_key},
+        )
+        return None
+
+    if ref == "day_open" and target.exchange not in CONTINUOUS_EXCHANGES:
+        # On an exchange with sessions the first bar of the UTC day is not the
+        # session open, and no amount of data fixes that -- it needs
+        # market_clock.
+        log.warning(
+            "day_open needs market_clock on an exchange with sessions, skipping",
+            extra={"exchange": target.exchange, "rule_key": target.rule_key},
         )
         return None
 
@@ -332,39 +384,45 @@ async def _read(
             stored.price,
         )
 
-    ref = spec.get("ref")
-    if ref != "prev_close":
-        # cost_basis needs domain/ledger.py and a txn history; trailing_high_n
-        # needs N days of daily_bar. Neither exists, and guessing a reference
-        # would be worse than declining to alert.
-        log.warning(
-            "drawdown reference not implemented, skipping",
-            extra={"ref": ref, "rule_key": target.rule_key},
+    if ref == "prev_close":
+        previous = await bar_store.close_before(
+            conn, target.instrument_id, trading_day, adjust_kind=REFERENCE_ADJUST_KIND
         )
-        return None
+        if previous is None:
+            return unavailable(
+                "no reference bar before today; fetch_prev_close has never run",
+                stored.price,
+            )
+        bar_date, reference = previous
+        reference_age = (trading_day - bar_date).days
+        if reference_age > staleness.REFERENCE_MAX_AGE_DAYS:
+            return unavailable(
+                f"reference bar is {reference_age} days old, over the "
+                f"{staleness.REFERENCE_MAX_AGE_DAYS}-day limit",
+                stored.price,
+            )
 
-    reference = await bar_store.close_before(
-        conn, target.instrument_id, trading_day, adjust_kind=REFERENCE_ADJUST_KIND
-    )
-    if reference is None:
-        return unavailable(
-            "no reference bar before today; fetch_prev_close has never run",
-            stored.price,
-        )
+    else:
+        first = await bar_store.day_open(conn, target.instrument_id, trading_day)
+        if first is None:
+            # Normal for the first minute of every UTC day: the accumulator
+            # still holds the 00:00 bucket in memory and flushes it when the
+            # minute closes, so there is genuinely nothing to read yet.
+            return unavailable("no minute bar on this trading day yet", stored.price)
 
-    bar_date, close = reference
-    reference_age = (trading_day - bar_date).days
-    if reference_age > staleness.REFERENCE_MAX_AGE_DAYS:
-        return unavailable(
-            f"reference bar is {reference_age} days old, over the "
-            f"{staleness.REFERENCE_MAX_AGE_DAYS}-day limit",
-            stored.price,
-        )
+        bucket, reference = first
+        lateness = bucket - bar_store.utc_day_start(trading_day)
+        if lateness > DAY_OPEN_MAX_LATENESS:
+            return unavailable(
+                f"the first bar of the day starts {int(lateness.total_seconds() // 60)}m "
+                f"in, too late for its open to be the day's open",
+                stored.price,
+            )
 
     return Reading(
         at=moment,
         trading_day=trading_day,
-        severity=drawdown_from(close, stored.price),
+        severity=drawdown_from(reference, stored.price),
         price=stored.price,
     )
 

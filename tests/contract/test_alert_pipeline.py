@@ -11,6 +11,7 @@ Every test rolls back, so the seeded rule is read but never modified.
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
@@ -20,8 +21,9 @@ import pytest_asyncio
 from redis.asyncio import Redis
 
 from app.domain.alert_engine import State
-from app.domain.ticks import Tick
+from app.domain.ticks import MinuteBar, Tick
 from app.services import alerts
+from app.store import bars as bar_store
 from app.store import lastprice
 from app.tracing import new_traceparent
 
@@ -265,6 +267,153 @@ async def test_the_observed_numbers_land_in_the_event_row(
     # the only rounding anywhere on the path. Asserting the tidy number instead
     # would have been asserting that something quietly rounded for us.
     assert event["observed_metric"] == Decimal("0.06000007")
+
+
+# -- ref='day_open' ---------------------------------------------------------
+#
+# The second of the four `drawdown_from_ref` references. Its reference lives in
+# `minute_bar` rather than `daily_bar`, so the failure modes are different ones:
+# not "the reference is stale" but "the reference is not an opening price".
+#
+# A fixed day in the past, not today. Nothing on this path checks a reference
+# against the wall clock -- the range is closed on one day, so REFERENCE_MAX_AGE_DAYS
+# has nothing to guard -- and pinning the day makes the tests independent of what
+# time they run at. `prev_close` could not do this.
+DAY_START = datetime(2026, 8, 5, 0, 0, tzinfo=UTC)
+MID_SESSION = DAY_START + timedelta(hours=2)
+
+DAY_OPEN_SPEC = {
+    "type": "drawdown_from_ref",
+    "ref": "day_open",
+    "threshold_pct": 0.05,
+    "sustain_seconds": 60,
+    "hysteresis_pct": 0.01,
+    "notify": {"channel": "email", "cooldown_minutes": 60, "max_per_trading_day": 1},
+}
+
+
+@pytest_asyncio.fixture
+async def day_open_rule(clean_alerts: psycopg.AsyncConnection) -> psycopg.AsyncConnection:
+    """Replace the seeded prev_close rule with a day_open one, in-transaction.
+
+    `is_current = false` rather than a DELETE: it is the mechanism the schema
+    already uses to retire a rule version, and it avoids reaching around the
+    foreign keys that point at the seeded row. Both come back on rollback.
+    """
+    conn = clean_alerts
+    await conn.execute("UPDATE alert_rule SET is_current = false")
+    await conn.execute(
+        "INSERT INTO alert_rule (user_id, rule_key, version, is_current, spec) "
+        "VALUES (1, 'btc-day-open-test', 1, true, %s::jsonb)",
+        (json.dumps(DAY_OPEN_SPEC),),
+    )
+    return conn
+
+
+async def write_first_bar(conn: psycopg.AsyncConnection, at: datetime, open_: Decimal) -> None:
+    await bar_store.upsert_minute_bars(
+        conn,
+        [
+            MinuteBar(
+                instrument_id=INSTRUMENT_ID,
+                bucket=at,
+                open=open_,
+                high=open_,
+                low=open_,
+                close=open_,
+                volume=None,
+                tick_count=1,
+                src="test",
+            )
+        ],
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_day_open_rule_measures_against_the_first_bar_of_the_day(
+    day_open_rule: psycopg.AsyncConnection, redis_client: Redis
+):
+    """The whole point of the reference: today's move, against today's open."""
+    conn = day_open_rule
+    await write_first_bar(conn, DAY_START, REFERENCE)
+
+    await push(redis_client, BREACHED, MID_SESSION)
+    await alerts.evaluate(conn, redis_client, new_traceparent(), now=MID_SESSION)
+    assert (await state_of(conn))["state"] == State.PENDING
+
+    later = MID_SESSION + timedelta(seconds=60)
+    await push(redis_client, BREACHED, later)
+    second = await alerts.evaluate(conn, redis_client, new_traceparent(), now=later)
+
+    assert second.notifications == 1
+    assert (await state_of(conn))["state"] == State.FIRING
+    assert (await events(conn))[-1]["observed_metric"] == Decimal("0.06000007")
+
+
+@pytest.mark.asyncio
+async def test_a_first_bar_that_starts_late_is_not_an_opening_price(
+    day_open_rule: psycopg.AsyncConnection, redis_client: Redis
+):
+    """A streamer started at 06:00 leaves the day's earliest bar at 06:00.
+
+    Its open is a mid-session price, and measuring a "day move" against it would
+    be wrong while looking entirely healthy -- nothing in the row says it is not
+    the open. INSUFFICIENT_DATA rather than a number, and the reason has to name
+    the lateness or an operator cannot tell it from a dead feed.
+    """
+    conn = day_open_rule
+    await write_first_bar(conn, DAY_START + timedelta(hours=6), REFERENCE)
+
+    moment = DAY_START + timedelta(hours=8)
+    await push(redis_client, BREACHED, moment)
+    result = await alerts.evaluate(conn, redis_client, new_traceparent(), now=moment)
+
+    assert result.insufficient == 1
+    assert (await state_of(conn))["state"] == State.INSUFFICIENT_DATA
+    assert "360m in" in (await events(conn))[0]["reason"]
+    assert await outbox_rows(conn) == []
+
+
+@pytest.mark.asyncio
+async def test_no_bar_yet_today_is_insufficient_data_not_yesterdays_open(
+    day_open_rule: psycopg.AsyncConnection, redis_client: Redis
+):
+    """True for the first minute of every UTC day: the accumulator is still
+    holding the 00:00 bucket. Reaching back a day would report the wrong day's
+    move, so absent stays absent."""
+    conn = day_open_rule
+    await write_first_bar(conn, DAY_START - timedelta(hours=1), REFERENCE)
+
+    await push(redis_client, BREACHED, MID_SESSION)
+    result = await alerts.evaluate(conn, redis_client, new_traceparent(), now=MID_SESSION)
+
+    assert result.insufficient == 1
+    assert "no minute bar on this trading day yet" in (await events(conn))[0]["reason"]
+
+
+@pytest.mark.asyncio
+async def test_day_open_is_refused_on_an_exchange_with_sessions(
+    day_open_rule: psycopg.AsyncConnection, redis_client: Redis
+):
+    """Instrument 1 is AAPL on XNAS, where the UTC day's first bar is not the
+    session open. That is a gap in our code, not in the feed, so it is counted
+    unsupported and leaves no state row -- an INSUFFICIENT_DATA here would send
+    somebody to inspect a feed that is working.
+    """
+    conn = day_open_rule
+    await conn.execute(
+        "INSERT INTO watchlist (user_id, instrument_id, tier) VALUES (1, 1, 'position')"
+    )
+    await write_first_bar(conn, DAY_START, REFERENCE)
+    await push(redis_client, BREACHED, MID_SESSION)
+
+    result = await alerts.evaluate(conn, redis_client, new_traceparent(), now=MID_SESSION)
+
+    # The rule fans out over both T1 instruments, and the two counters split
+    # them: `evaluated` counts what reached the engine, not what was considered.
+    assert (result.evaluated, result.unsupported) == (1, 1)
+    cur = await conn.execute("SELECT instrument_id FROM alert_state")
+    assert [r["instrument_id"] for r in await cur.fetchall()] == [INSTRUMENT_ID]
 
 
 @pytest.mark.asyncio

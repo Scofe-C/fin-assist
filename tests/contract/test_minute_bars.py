@@ -8,14 +8,14 @@ merges by accident.
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, time, timedelta
 from decimal import Decimal
 
 import pytest
 import pytest_asyncio
 
 from app.domain.ticks import MinuteBar
-from app.store.bars import upsert_minute_bars
+from app.store.bars import day_open, upsert_minute_bars, utc_day_start
 
 pytestmark = pytest.mark.asyncio
 
@@ -213,3 +213,89 @@ async def test_the_price_columns_reject_null(conn, instrument_id, column: str):
     with pytest.raises(psycopg.errors.NotNullViolation):
         await upsert_minute_bars(conn, [bar(instrument_id, **{column: None})])
     await conn.rollback()
+
+
+# -- day_open ---------------------------------------------------------------
+#
+# The reference `drawdown_from_ref(ref='day_open')` reads. What has to be right
+# is which bar is picked and what comes back with it: the bucket travels with the
+# price so the evaluator can refuse a "day open" that starts at 14:00.
+
+DAY = BUCKET.date()
+
+
+async def test_day_open_takes_the_earliest_bar_of_the_day(conn, instrument_id):
+    """Written out of order on purpose. ORDER BY bucket is doing the work, and
+    inserting them in the right order would have tested nothing."""
+    await upsert_minute_bars(
+        conn,
+        [
+            bar(instrument_id, bucket=BUCKET, open=Decimal("30")),
+            bar(instrument_id, bucket=BUCKET - timedelta(hours=14), open=Decimal("10")),
+            bar(instrument_id, bucket=BUCKET - timedelta(hours=2), open=Decimal("20")),
+        ],
+    )
+
+    found = await day_open(conn, instrument_id, DAY)
+    assert found is not None
+    bucket, price = found
+    assert price == Decimal("10")
+    assert bucket == BUCKET - timedelta(hours=14), "the bucket has to come back too"
+
+
+async def test_day_open_ignores_the_days_either_side(conn, instrument_id):
+    """The range is closed on both ends. An unbounded backwards walk is what
+    close_before does, and it is why that one needs an age guard and this one
+    does not."""
+    await upsert_minute_bars(
+        conn,
+        [
+            bar(instrument_id, bucket=BUCKET - timedelta(days=1), open=Decimal("1")),
+            bar(instrument_id, bucket=BUCKET, open=Decimal("2")),
+            bar(instrument_id, bucket=BUCKET + timedelta(days=1), open=Decimal("3")),
+        ],
+    )
+
+    found = await day_open(conn, instrument_id, DAY)
+    assert found is not None
+    assert found[1] == Decimal("2")
+
+
+async def test_day_open_is_none_when_the_day_is_empty(conn, instrument_id):
+    """None means absent. The evaluator turns it into INSUFFICIENT_DATA rather
+    than reaching for yesterday, which would report the wrong day's move."""
+    await upsert_minute_bars(conn, [bar(instrument_id, bucket=BUCKET - timedelta(days=1))])
+
+    assert await day_open(conn, instrument_id, DAY) is None
+
+
+async def test_the_day_boundary_is_utc_whatever_the_session_timezone_is(conn, instrument_id):
+    """The bar at 00:30 UTC is the whole test.
+
+    `bucket` is timestamptz, so a predicate written as `bucket >= %s::date` lets
+    Postgres widen the date using the *session* TimeZone. Under
+    America/New_York that puts the lower bound at 04:00 UTC, the 00:30 bar drops
+    out of the range, and day_open returns the 23:30 one -- calling an evening
+    price the day's open, with the answer depending on a setting the connection
+    inherited from somewhere else.
+
+    Sending explicit timestamps is what prevents that, so the session timezone is
+    set here deliberately: without a bar early in the UTC day this test would pass
+    either way and the SET would be decoration.
+    """
+    early = datetime.combine(DAY, time(0, 30), tzinfo=UTC)
+    late = datetime.combine(DAY, time(23, 30), tzinfo=UTC)
+    await conn.execute("SET TIME ZONE 'America/New_York'")
+    await upsert_minute_bars(
+        conn,
+        [
+            bar(instrument_id, bucket=early, open=Decimal("7")),
+            bar(instrument_id, bucket=late, open=Decimal("9")),
+        ],
+    )
+
+    found = await day_open(conn, instrument_id, DAY)
+    assert found is not None
+    assert found[0] == early, "the day starts at 00:00 UTC, not at 00:00 local"
+    assert found[1] == Decimal("7")
+    assert utc_day_start(DAY) == datetime(2026, 8, 5, 0, 0, tzinfo=UTC)
