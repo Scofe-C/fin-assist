@@ -43,16 +43,27 @@ KEY_PREFIX = "lp:"
 # This must stay behaviourally identical to domain.ticks.supersedes. The
 # contract test drives both over one shared case table; if you edit either
 # side, that test is the thing that notices.
-CAS_UPSERT_LUA = """
+#
+# NO_SEQ is interpolated from the domain constant rather than written as a
+# literal -1 here. The sentinel was already defined once, in the rule's own
+# module, and this is the second implementation of that rule -- a hardcoded
+# copy is exactly how the two drift.
+CAS_UPSERT_LUA = f"""
 local stored_ms = redis.call('HGET', KEYS[1], 'as_of_ms')
 local cand_ms   = tonumber(ARGV[2])
 local cand_seq  = tonumber(ARGV[4])
+local no_seq    = {NO_SEQ}
 
 if stored_ms then
   local s_ms  = tonumber(stored_ms)
-  local s_seq = tonumber(redis.call('HGET', KEYS[1], 'seq')) or -1
+  local s_seq = tonumber(redis.call('HGET', KEYS[1], 'seq')) or no_seq
   if cand_ms < s_ms then return 0 end
-  if cand_ms == s_ms and cand_seq <= s_seq then return 0 end
+  -- Both sequences absent means the provider gave no ordering information for
+  -- either tick, so they cannot be shown to be the same tick and must not be
+  -- discarded. See domain.ticks.supersedes for what this cost when NO_SEQ was
+  -- compared as an ordinary value.
+  local both_unknown = cand_seq == no_seq and s_seq == no_seq
+  if cand_ms == s_ms and not both_unknown and cand_seq <= s_seq then return 0 end
 end
 
 redis.call('HSET', KEYS[1],

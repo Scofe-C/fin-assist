@@ -122,6 +122,27 @@ def supersedes(candidate: Point, stored: Point | None) -> bool:
     order. An exactly equal (timestamp, seq) is rejected, so redelivering a
     tick after a reconnect is a no-op rather than a rewrite.
 
+    Two ticks that both carry NO_SEQ are the exception, and it took a second
+    provider to expose why. NO_SEQ means the provider gave no ordering
+    information; it is a marker for absent, not a sequence number that happens
+    to be -1. Comparing it as a value made "we do not know the order of these
+    two" indistinguishable from "these are the same tick", and every provider
+    without sequence numbers pays for it: Finnhub sends 80% of its trades
+    sharing a millisecond with another, all of them NO_SEQ, so -1 > -1 was
+    false and 85% of real trades were rejected. Rejected ticks never reach the
+    bar accumulator, so minute_bar volume and tick_count were understated by
+    the same proportion.
+
+    The rule that replaces it: an unknown sequence cannot establish
+    duplication, so it must not be used to discard. The cost is that a
+    reconnect redelivering trades inside one millisecond double-counts them,
+    which is a far smaller error than dropping four fifths of the feed.
+
+    Deliberately unchanged: NO_SEQ against a real sequence at the same instant
+    still loses. That case only arises when two providers feed one instrument,
+    which is an open question of its own, and the conservative answer keeps
+    the more informative record.
+
     Rejection is not an error. Out-of-order delivery is normal on a reconnect,
     and the count of rejections is a data-quality signal worth exporting -- it
     is the guard doing its job, visible.
@@ -130,6 +151,8 @@ def supersedes(candidate: Point, stored: Point | None) -> bool:
         return True
     if candidate.as_of_ms != stored.as_of_ms:
         return candidate.as_of_ms > stored.as_of_ms
+    if candidate.seq == NO_SEQ and stored.seq == NO_SEQ:
+        return True
     return candidate.seq > stored.seq
 
 

@@ -25,9 +25,26 @@ CASES: tuple[tuple[str, tuple[int, int] | None, tuple[int, int], bool], ...] = (
     # rewrite: rewriting would refresh the TTL off a tick that is not new,
     # making a dead feed look alive for as long as it keeps repeating itself.
     ("exact duplicate loses", (BASE_MS, 5), (BASE_MS, 5), False),
+    # Only reachable when two providers feed one instrument, since a provider
+    # either supplies sequence numbers or does not. Left conservative on
+    # purpose: keep the record that carries more information.
     ("no-seq cannot displace a seq at the same instant", (BASE_MS, 5), (BASE_MS, NO_SEQ), False),
     ("a seq displaces no-seq at the same instant", (BASE_MS, NO_SEQ), (BASE_MS, 0), True),
-    ("no-seq vs no-seq at the same instant loses", (BASE_MS, NO_SEQ), (BASE_MS, NO_SEQ), False),
+    # This case said False until a second provider was wired up, and that was
+    # wrong in the way this codebase cares about most: NO_SEQ marks an absent
+    # sequence, and comparing it as a value made "order unknown" mean "same
+    # tick". Finnhub sends no sequence numbers and 80% of its trades share a
+    # millisecond with another, so 85% of real trades were rejected -- and
+    # rejected ticks never reach the bar accumulator, so minute_bar volume and
+    # tick_count were short by the same proportion.
+    #
+    # An unknown sequence cannot prove duplication, so it must not discard.
+    (
+        "two trades in one millisecond, neither sequenced, are distinct",
+        (BASE_MS, NO_SEQ),
+        (BASE_MS, NO_SEQ),
+        True,
+    ),
     # Epoch milliseconds are compared as numbers in Python and as Lua doubles.
     # Both are exact below 2^53; this case is here so a future move to
     # microseconds (which is still fine, ~2.8e15 < 9e15) has to think about it.
