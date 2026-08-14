@@ -49,10 +49,18 @@ dev = [
 package = false
 
 [tool.pytest.ini_options]
-testpaths = ["tests"]
+# Not "tests": that would collect tests/e2e, and a bare `pytest` would sit for
+# four minutes waiting on the worker container's scheduler. An explicit path
+# still overrides this, so `pytest tests/e2e` works when it is what you meant.
+testpaths = ["tests/unit", "tests/contract"]
 asyncio_mode = "auto"
 markers = [
     "slow: slow tests, not run by default in CI",
+    # The e2e tier needs the whole compose stack, not just Postgres and Redis:
+    # it waits on the worker container's own scheduler and on MailHog accepting
+    # SMTP. That is a precondition no CI job has, so it is opt-in
+    # (`check_all.py --e2e`) and never part of the default run.
+    "e2e: needs the full compose stack up, including worker and mailhog",
 ]
 
 [tool.ruff]

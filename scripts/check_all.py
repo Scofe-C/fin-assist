@@ -96,6 +96,11 @@ def main() -> int:
         action="store_true",
         help="skip checks that need Postgres or node_modules",
     )
+    ap.add_argument(
+        "--e2e",
+        action="store_true",
+        help="also run tests/e2e, which needs the full compose stack and takes minutes",
+    )
     args = ap.parse_args()
 
     uv = shutil.which("uv") or "uv"
@@ -136,6 +141,18 @@ def main() -> int:
         results.append(run("pytest contract", [uv, "run", "pytest", "tests/contract", "-q"]))
         if env_before is None:
             os.environ.pop("TEST_DATABASE_URL", None)
+
+    # -- e2e: needs the whole stack, and takes minutes --------------------------
+    #
+    # Opt-in rather than probe-and-run. The probe would succeed on any developer
+    # machine with compose up, which is most of them, and would quietly turn a
+    # 20-second gate run into a four-minute one -- the tier waits on the worker's
+    # own scheduler by design. A SKIP that names the flag is honest; a check
+    # nobody runs because the suite got slow is not.
+    if not args.e2e:
+        results.append(skipped("pytest e2e", "not requested (--e2e)"))
+    else:
+        results.append(run("pytest e2e", [uv, "run", "pytest", "tests/e2e", "-q"]))
 
     # -- frontend --------------------------------------------------------------
     eslint = FRONTEND / "node_modules" / ".bin" / ("eslint.cmd" if os.name == "nt" else "eslint")
