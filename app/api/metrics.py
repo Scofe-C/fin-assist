@@ -37,6 +37,7 @@ from datetime import UTC, datetime
 from app.health.heartbeat import ROLES, age
 from app.health.stream_status import read as read_stream_status
 from app.store import jobs as job_store
+from app.store import outbox as outbox_store
 from app.store.db import connection
 from app.store.partitions import PARTITIONED_TABLES, default_partition_name
 
@@ -74,12 +75,6 @@ async def _default_partition_rows(conn) -> list[tuple[dict[str, str], int]]:
         count = await cur.fetchone()
         out.append(({"table": table}, count["n"] if count else 0))
     return out
-
-
-async def _outbox_pending(conn) -> int:
-    cur = await conn.execute("SELECT count(*) AS n FROM outbox WHERE state='pending'")
-    row = await cur.fetchone()
-    return row["n"] if row else 0
 
 
 async def _heartbeat_ages() -> list[tuple[dict[str, str], int]]:
@@ -162,7 +157,10 @@ async def render() -> str:
         lines += _render(
             "fin_outbox_pending",
             "Outbox rows awaiting delivery.",
-            [({}, await _outbox_pending(conn))],
+            # The same statement the sender's own depth check runs, so the
+            # scrape and the service can never disagree about what "pending"
+            # means -- two copies of one predicate is how they drift.
+            [({}, await outbox_store.pending_depth(conn))],
         )
 
     lines += _render(

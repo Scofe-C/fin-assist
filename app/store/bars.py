@@ -50,6 +50,8 @@ is the same clause store.lastprice already relies on.
 from __future__ import annotations
 
 from collections.abc import Sequence
+from datetime import date
+from decimal import Decimal
 
 from psycopg import AsyncConnection
 
@@ -94,3 +96,36 @@ async def upsert_minute_bars(conn: AsyncConnection, bars: Sequence[MinuteBar]) -
         ],
     )
     return len(bars)
+
+
+async def close_before(
+    conn: AsyncConnection,
+    instrument_id: int,
+    day: date,
+    *,
+    adjust_kind: str,
+) -> tuple[date, Decimal] | None:
+    """The most recent daily close strictly before `day`, with its date.
+
+    The date comes back with the price because the caller has to judge how old
+    the reference is, and cannot do that from a number. Returning the price
+    alone would make a bar from March indistinguishable from yesterday's, which
+    is exactly the failure this guards: `fetch_prev_close` dying quietly while
+    alerts keep firing against whatever it last wrote.
+
+    `adjust_kind` is a required keyword rather than a default. It is part of the
+    primary key and the two values answer different questions -- a caller that
+    has not decided which one it wants has not finished thinking.
+    """
+    cur = await conn.execute(
+        """
+        SELECT bar_date, close
+        FROM daily_bar
+        WHERE instrument_id = %s AND adjust_kind = %s AND bar_date < %s
+        ORDER BY bar_date DESC
+        LIMIT 1
+        """,
+        (instrument_id, adjust_kind, day),
+    )
+    row = await cur.fetchone()
+    return (row["bar_date"], row["close"]) if row else None

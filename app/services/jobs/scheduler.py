@@ -67,6 +67,8 @@ class Periodic:
 # a slow, noisy way to discover a missing import. validate_schedule() below
 # turns that into a startup failure instead.
 SCHEDULE: tuple[Periodic, ...] = (
+    Periodic("evaluate_alerts", minute_bucket, "T1 alert state machine, zero external calls"),
+    Periodic("send_outbox", half_minute_bucket, "drain the transactional outbox to SMTP"),
     Periodic("ensure_partitions", monthly_bucket, "pre-create timeseries partitions"),
 )
 

@@ -79,6 +79,22 @@ def test_every_scheduled_kind_has_a_handler():
     scheduler.validate_schedule()
 
 
+def test_the_scheduled_cadences_match_the_job_list():
+    """Block 01 section 7 fixes these frequencies, and the cross-block table
+    makes registering a job there mandatory. Asserting the pairing here is what
+    stops the code and the job list drifting apart -- the drift that table
+    exists because of.
+
+    `evaluate_alerts` at one minute is a performance dial, not a semantic one
+    (the state machine keys off timestamps). `send_outbox` at 30 seconds is the
+    delivery latency a user actually feels.
+    """
+    cadences = {p.kind: p.bucket.__name__ for p in scheduler.SCHEDULE}
+    assert cadences["evaluate_alerts"] == "minute_bucket"
+    assert cadences["send_outbox"] == "half_minute_bucket"
+    assert cadences["ensure_partitions"] == "monthly_bucket"
+
+
 def test_schedule_validation_catches_a_missing_handler(monkeypatch: pytest.MonkeyPatch):
     """Adversarial case for that defence: an unregistered kind must be rejected."""
     bogus = scheduler.Periodic("no_such_kind", scheduler.daily_bucket, "test")

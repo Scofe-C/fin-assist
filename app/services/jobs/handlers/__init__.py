@@ -6,6 +6,10 @@ symptom is jobs going 'dead' for lack of a handler rather than an import error.
 scheduler.validate_schedule() turns that into a startup failure.
 """
 
-from app.services.jobs.handlers import ensure_partitions  # noqa: F401
+from app.services.jobs.handlers import (  # noqa: F401
+    ensure_partitions,
+    evaluate_alerts,
+    send_outbox,
+)
 
-__all__ = ["ensure_partitions"]
+__all__ = ["ensure_partitions", "evaluate_alerts", "send_outbox"]
