@@ -141,6 +141,21 @@ class LLMAuthError(ModelError):
     """
 
 
+class ServerError(ModelError):
+    """The provider broke on its own side, and it may well not next time.
+
+    The only failure here worth simply repeating. Two of the first six real turns
+    died on an HTTP 500 that succeeded when the identical request was sent again,
+    so a turn that gives up on the first one throws away a third of its chances
+    for nothing.
+
+    Deliberately not a reason to walk the model chain, which is what separates it
+    from `RateLimited` and `ModelUnavailable`: those say "this model cannot answer
+    you", while this says "the endpoint stumbled" -- and every model in the chain
+    is behind the same endpoint.
+    """
+
+
 class ModelUnavailable(ModelError):
     """This model cannot be called, but another one might be.
 

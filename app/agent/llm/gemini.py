@@ -61,6 +61,7 @@ from app.agent.llm.base import (
     ModelError,
     ModelUnavailable,
     RateLimited,
+    ServerError,
     ToolCall,
 )
 from app.logging_setup import get_logger
@@ -483,12 +484,11 @@ class GeminiClient:
         """
         try:
             return await self._post_once(body)
-        except ModelError as exc:
-            if not getattr(exc, "retryable", False):
-                raise
-            log.warning("gemini returned a server error, retrying once", extra={
-                "model": self.model, "error": str(exc)
-            })
+        except ServerError as exc:
+            log.warning(
+                "gemini returned a server error, retrying once",
+                extra={"model": self.model, "error": str(exc)},
+            )
         await asyncio.sleep(RETRY_DELAY_SECONDS)
         return await self._post_once(body)
 
@@ -551,11 +551,12 @@ def _error_for(response: httpx.Response) -> ModelError:
         # turn, because that is what the chain is for -- and reported as its own
         # cause, because unlike a rate limit it will never clear by itself.
         return ModelUnavailable(f"gemini has no such model for this key: {message}")
-    error = ModelError(f"gemini HTTP {response.status_code}: {message}")
-    # Only a server-side fault is worth repeating. A 4xx that reaches here is a
-    # request this code built wrong, and sending it again changes nothing.
-    error.retryable = response.status_code >= 500  # type: ignore[attr-defined]
-    return error
+    if response.status_code >= 500:
+        # Only a server-side fault is worth repeating. A 4xx that reaches here is
+        # a request this code built wrong, and sending it again changes nothing
+        # but the latency.
+        return ServerError(f"gemini HTTP {response.status_code}: {message}")
+    return ModelError(f"gemini HTTP {response.status_code}: {message}")
 
 
 def _error_object(response: httpx.Response) -> dict[str, Any]:
