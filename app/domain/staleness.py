@@ -34,3 +34,21 @@ DEFAULT_ALERT_MAX_AGE_SECONDS = min(ALERT_MAX_AGE_SECONDS.values())
 
 def alert_max_age_seconds(exchange: str) -> int:
     return ALERT_MAX_AGE_SECONDS.get(exchange, DEFAULT_ALERT_MAX_AGE_SECONDS)
+
+
+# Calendar days. A reference price older than this is treated as absent, so a
+# drawdown measured against it becomes INSUFFICIENT_DATA rather than a number.
+#
+# This is a stand-in for market_clock, and it is deliberately crude. The right
+# question is "is there a trading day between that bar and today", and nothing
+# in the codebase can answer it yet -- so the wrong-but-safe question is "how
+# many calendar days can an exchange legitimately be shut". The binding case is
+# not a US holiday weekend (about four days) but the A-share Spring Festival
+# and Golden Week closures, which run to roughly nine calendar days once the
+# adjacent weekends are counted [Assumption: from the published 2024 and 2025
+# closure calendars, not re-derived here]. Fourteen leaves margin over that and
+# still catches the failure this exists for: fetch_prev_close having been dead
+# for a month while alerts kept firing against a reference nobody refreshed.
+#
+# Tighten it to a real trading-day count when market_clock lands.
+REFERENCE_MAX_AGE_DAYS = 14
