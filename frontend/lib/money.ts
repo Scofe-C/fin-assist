@@ -17,15 +17,15 @@
  * backend computed with Decimal into a float, and the resulting error is a few
  * cents, appears only on particular values, and is invisible on inspection.
  *
- * The backend serializes money as strings at the JSON boundary (CLAUDE.md
- * conventions) through one entry point, format(d.normalize(), 'f'). So what
+ * The backend serializes money as strings at the JSON boundary (ARCHITECTURE.md
+ * invariants) through one entry point, format(d.normalize(), 'f'). So what
  * arrives here is always a plain decimal string -- never scientific notation.
  */
 
 import Decimal from "decimal.js";
 
 /**
- * Absent and zero never share a representation (CLAUDE.md convention).
+ * Absent and zero never share a representation (ARCHITECTURE.md invariant).
  * The backend sends null for anything it could not compute, and the frontend
  * must render that as something visibly different from 0.
  */

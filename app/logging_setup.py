@@ -1,7 +1,6 @@
 """Structured logging.
 
-CLAUDE.md: stdlib logging over print; JSON structured for prod; no secrets in
-logs.
+stdlib logging over print; JSON structured for prod; no secrets in logs.
 
 Every record carries a trace_id as a top-level field. The skeleton acceptance
 criterion is that one X-Trace-Id greps out a complete chain across six

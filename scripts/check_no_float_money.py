@@ -1,6 +1,6 @@
 """Gate: no float for money.
 
-CLAUDE.md "Do Not":
+ARCHITECTURE.md, "Money and numbers":
     No float for money. `float(` may appear only in domain/risk_model.py;
     anywhere else it fails CI.
 

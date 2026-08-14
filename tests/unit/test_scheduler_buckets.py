@@ -58,7 +58,7 @@ def test_daily_and_monthly_buckets():
 def test_buckets_are_computed_in_utc_regardless_of_input_offset(bucket_fn):
     """The same instant expressed in two zones must produce one bucket.
 
-    Everything is UTC and tz-aware (CLAUDE.md). If a bucket depended on the
+    Everything is UTC and tz-aware (ARCHITECTURE.md). If a bucket depended on the
     caller's offset, a worker in a different timezone would enqueue a second
     job for the same instant and both would run.
     """

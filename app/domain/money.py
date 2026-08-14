@@ -1,6 +1,6 @@
 """The single serialization entry point for decimal values crossing a boundary.
 
-CLAUDE.md fixes the pair: `format(d.normalize(), 'f')` on the way out. Both
+ARCHITECTURE.md fixes the pair: `format(d.normalize(), 'f')` on the way out. Both
 halves matter and they are only correct together --
 
   normalize()  strips trailing zeros so that two Decimals that compare equal

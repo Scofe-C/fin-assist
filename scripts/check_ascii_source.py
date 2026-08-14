@@ -1,9 +1,11 @@
 """Gate: source files stay ASCII-only.
 
-The codebase language is English. Chinese lives in exactly three places, all
-of them outside the source tree and all of them untracked or human-authored:
-docs/, CLAUDE.md, MEMORY.md. Bilingual UI copy is a Block 06 i18n concern and
-has nothing to do with the language the source is written in.
+The codebase language is English, and that now includes the tracked docs
+(README.md, ARCHITECTURE.md, CLAUDE.md) -- they are the only orientation a
+fresh clone gets. Chinese lives only in local, untracked working files (docs/,
+MEMORY.md), which are not part of the repository and are never scanned.
+Bilingual UI copy is a Block 06 i18n concern and has nothing to do with the
+language the source is written in.
 
 Two reasons this is a gate rather than a convention:
 
@@ -42,6 +44,9 @@ SOURCE_ROOTS = (
 
 # Individual files outside those roots that must also stay ASCII.
 SOURCE_FILES = (
+    "README.md",
+    "ARCHITECTURE.md",
+    "CLAUDE.md",
     "Dockerfile",
     "frontend/Dockerfile",
     "compose.dev.yml",
@@ -157,8 +162,9 @@ def main(argv: list[str]) -> int:
         if len(violations) > 50:
             print(f"  ... and {len(violations) - 50} more")
         print(
-            "\nThe codebase language is English. Chinese belongs in docs/, "
-            "CLAUDE.md or MEMORY.md, none of which are scanned."
+            "\nThe codebase language is English, tracked docs included. "
+            "Non-English text belongs only in local untracked working files, "
+            "which are not part of this repository."
         )
         return 1
 

@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "Personal finance assistant - portfolio ledger, event-driven risk alerts, evaluable LLM agent"
 requires-python = "==3.12.*"
 
-# Versions are pinned to the patch level; no ^ or ~ ranges (CLAUDE.md).
+# Versions are pinned to the patch level; no ^ or ~ ranges (README.md).
 # These == values were filled in from an actual `uv lock` resolution, not
 # written from memory.
 dependencies = [
@@ -18,9 +18,10 @@ dependencies = [
 ]
 
 # Deliberately not pulled in yet:
-#   exchange-calendars  -> drags in pandas + numpy, which breaks the <400MB
-#                          backend image budget. It is needed by market_clock
-#                          (Unit 2) and the budget gets settled there.
+#   exchange-calendars  -> drags in pandas + numpy: measured +198MB, which
+#                          breaks the <400MB backend image budget. It is needed
+#                          by market_clock, which has no caller until the daily
+#                          job chain exists; the budget gets settled there.
 #   websockets          -> streamer's concern (Unit 3); uvicorn[standard]
 #                          already ships one.
 #   numpy / arch        -> risk_model's concern (Block 03).
@@ -67,7 +68,7 @@ root_package = "app"
 # include them in the graph.
 include_external_packages = true
 
-# CLAUDE.md conventions:
+# ARCHITECTURE.md invariants:
 #   The domain layer does zero I/O: domain/* must not import store / providers
 #   / the database driver, enforced with import-linter.
 # The driver is psycopg3, so what is forbidden is psycopg rather than asyncpg.

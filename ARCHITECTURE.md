@@ -1,0 +1,437 @@
+# Architecture
+
+The planned shape of fin-assist, and how much of it exists. This is the design
+document; [README.md](README.md) is the introduction.
+
+Every section marks build status:
+
+- **built** -- implemented and exercised by tests
+- **partial** -- exists but incomplete, with the gap named
+- **planned** -- fully designed, no code
+
+---
+
+## 1. Runtime topology
+
+Six long-lived services, plus a one-shot migrator and a development mail sink.
+One command brings the whole thing up, identically on Windows and Linux.
+
+| Service | Role | Status |
+|---|---|---|
+| `postgres` | System of record, job queue, transactional outbox | built |
+| `redis` | Last price and rate-limit token bucket only; `--save ""`, no persistence | built |
+| `migrate` | One-shot `alembic upgrade head`, runs before anything else | built |
+| `web-api` | FastAPI. Read-only REST plus chat SSE. Runs no scheduled work | partial (health + metrics only) |
+| `web-ui` | Next.js App Router. Thin BFF, no business logic | partial (one placeholder page) |
+| `streamer` | WebSocket ingestion, last price, minute bars | partial (replay source only) |
+| `worker` | Poller, alert engine, outbox sender, agent runs | partial (job runtime only) |
+| `mailhog` | Development mail sink, never sends real mail | built |
+
+`migrate` is a separate service rather than an entrypoint step: multiple
+replicas starting at once would race over the migration. There is one replica
+today, but this shape costs nothing now and changing it later means touching
+both the entrypoint and the orchestration.
+
+Redis holds no durable state by design. A cold Redis means `INSUFFICIENT_DATA`,
+not a price of zero -- which is the missing-versus-zero invariant applied to
+infrastructure.
+
+### Health contract
+
+`/healthz` is liveness and checks no dependency. `/readyz` checks Postgres,
+Redis and the Alembic head. Compose `depends_on` uses liveness, because a
+readiness-based dependency turns one dependency blip into a cascading restart.
+
+The `streamer` and `worker` have no HTTP server and are probed by `python -m
+app.health.probe <name>`, which checks a heartbeat plus -- for sources that
+promise a continuous feed -- the age of the last tick. Heartbeat alone cannot
+tell you the connection is alive but has produced nothing for 90 seconds.
+
+## 2. Data flow
+
+```
+Finnhub WS ---+
+Binance WS ---+--> streamer --> Redis lp:{id} --+
+                                                |  per-minute job
+Alpaca / AkShare / Frankfurter --> poller --> Postgres --> alert_engine
+                                                                |  same txn
+                                                        outbox --> SMTP
+
+browser --cookie--> Next.js (server fetch) --token--> FastAPI --> Postgres/Redis
+```
+
+Two independent rhythms, and conflating them is the classic mistake:
+**ingestion is continuous** (WebSocket push, polling), **evaluation is discrete**
+(once a minute). Changing the evaluation rhythm must not change alerting
+behaviour -- the state machine keys off a `condition_met_since` timestamp, not a
+counter, so the rhythm is a pure performance knob. If changing it changes
+behaviour, that is a bug.
+
+The alert write and the outbox insert share one transaction. That is the entire
+reason Postgres is the outbox: an alert that fired and a mail that will be sent
+commit together or not at all.
+
+## 3. Layering
+
+```
+              domain/     pure functions, zero I/O
+              fold_positions - value_positions - estimate_vol - anomaly
+                              |
+              services/   load data -> call domain -> return a Pydantic DTO
+                 +------------+------------+
+              API / UI    report.facts   agent tools
+```
+
+**One calculation, three consumers.** The DTO is the shared contract: the chart,
+the report facts and the agent's tool result are the same Pydantic object
+serialized three ways (HTTP JSON, `jsonb`, tool result JSON). When the chart
+shows -3.2% and the model says -3.2%, that is because they are two consumers of
+one function return -- not two calculations that happen to agree. Disagreement is
+structurally impossible rather than merely unlikely.
+
+The direct consequence: **agent tools contain no calculation logic.** A tool
+validates arguments, calls a service, and serializes. A tool that needs logic
+absent from `services/` is a signal that `services/` is incomplete -- the logic
+goes there, never into the tool.
+
+`domain/` doing zero I/O is enforced, not merely documented: two import-linter
+contracts in `pyproject.toml` forbid `app.domain` from importing `app.store`,
+`app.providers`, `psycopg`, `redis`, and (more strictly than the written rule)
+`app.api`, `app.services` and `app.health`.
+
+## 4. Directory structure
+
+Present-day layout with planned additions marked.
+
+```
+app/
+  api/
+    main.py            FastAPI app, /healthz /readyz, traceparent middleware   built
+    metrics.py         Prometheus text exposition, hand-written                built
+    v1/                REST endpoints                                          planned
+    sse.py             chat streaming                                          planned
+  domain/              pure, zero I/O, import-linter enforced
+    money.py           the one Decimal -> string entry point                   built
+    ticks.py           tick validation, ordering rule, minute-bar accumulator  built
+    staleness.py       alert-side stale thresholds                             built
+    types.py           frozen dataclasses: Position, Txn, Bar                  planned
+    ledger.py          fold_positions: buy/sell/split/dividend                 planned
+    valuation.py       value_positions, period P&L, FX                         planned
+    risk_model.py      volatility, drawdown, anomaly. The only float zone       planned
+    alert_engine.py    the alert state machine                                 planned
+    market_clock.py    trading days and sessions, multi-session aware          planned
+  services/            all I/O lives here
+    streamer.py        streamer entrypoint                                     built
+    worker.py          worker entrypoint                                       built
+    _runloop.py        composable supervised loops                             built
+    ingest_stream.py   tick -> Redis + minute bar                              built
+    stream_sources.py  replay source (once / live) + NullTickSource            built
+    jobs/
+      registry.py      handler + Pydantic payload model per job kind           built
+      runner.py        dequeue, revalidate, split failures, back off           built
+      scheduler.py     stateless bucket functions                              built
+      handlers/        ensure_partitions                                       partial
+    ingest_poll.py     REST polling with a fallback chain                      planned
+    portfolio.py       get_portfolio / get_period_pnl / get_risk_metrics ...    planned
+    outbox.py          transactional outbox sender                             planned
+    report.py          deterministic facts + LLM narrative                     planned
+  providers/           the one abstraction point, because there are >=2 real
+                       implementations: Finnhub, Binance, Alpaca, AkShare,
+                       Frankfurter                                             planned (empty)
+  agent/
+    tools/             argument validation, service call, serialization        planned
+    runtime.py         tool loop, budget, context assembly, compaction, replay  planned
+    numeric_verify.py  L0/L1/L2 checks of model output against the transcript  planned
+    skills/            four skills, three-tier loading                         planned
+  store/               Postgres and Redis access
+    db.py              psycopg3 async pool                                     built
+    redis.py           Redis client lifecycle                                  built
+    jobs.py            enqueue / dequeue / mark / reap / depth                 built
+    lastprice.py       Lua compare-and-set, put / get                          built
+    bars.py            column-wise minute-bar upsert                           built
+    instruments.py     id -> exchange lookup                                   built
+    partitions.py      partition management, shared with migration 003         built
+  health/              heartbeat, readiness, exec probe, stream status         built
+  logging_setup.py     JSON logs; renames keys that collide with LogRecord     built
+  tracing.py           W3C traceparent, propagated into job payloads           built
+  settings.py          fail loud at startup and name the missing variable      built
+
+migrations/versions/   001-013: 26 tables, 5 DOMAIN types, partitions, seed    built
+schemas/               alert_rule.v1.json (committed, not yet consumed)        partial
+scripts/               four gates + check_all.py                               built
+tests/
+  unit/                zero I/O, 143 tests                                     built
+  contract/            contracts + fixture replay, needs Postgres              built
+  ordering_cases.py    one table driving both the Python and Lua implementations  built
+  e2e/                 needs the compose stack up                              planned
+fixtures/ticks/        recorded ticks for offline replay                       partial
+frontend/
+  app/page.tsx         portfolio overview                                      partial (placeholder)
+  app/api/health/      BFF health route                                        built
+  lib/money.ts         the only place allowed to parse numbers                 built
+```
+
+## 5. The sixteen components
+
+One line of responsibility each.
+
+| Component | Responsibility | Status |
+|---|---|---|
+| `market_clock` | Sole owner of trading-day and session logic; supports multiple sessions per day (A-share and HK lunch breaks) | planned |
+| `providers/*` | Adapt each external feed to one internal shape; the only abstraction point in the codebase | planned |
+| `ingest_stream` | WebSocket ticks to last price and minute bars | partial |
+| `ingest_poll` | REST polling with an explicit fallback chain | planned |
+| `ledger` | Fold transactions into positions; average-cost method | planned |
+| `valuation` | Value positions, period P&L, FX conversion at historical rates | planned |
+| `risk_model` | Volatility, drawdown, anomaly scoring. Three components, zero prediction | planned |
+| `alert_engine` | The alert state machine and its rule evaluation | planned |
+| `outbox` | Transactional outbox; exactly-once-observable notification | planned |
+| `report` | Deterministic facts plus regenerable narrative | planned |
+| `agent_tools` | Validate, call, serialize. No calculation | planned |
+| `agent_runtime` | Tool loop, budget, context assembly, compaction, replay | planned |
+| `numeric_verify` | Check every number in model output against the tool transcript | planned |
+| `evals` | Frozen, versioned evaluation across three regimes | planned |
+| `web_api` | Read-only REST plus chat SSE; runs no scheduled work | partial |
+| `ui` | Six pages, two display rules, bilingual copy | partial |
+
+## 6. Invariants
+
+These hold across the whole codebase. Several are enforced by a gate; the rest
+are conventions that a reviewer should treat as blocking.
+
+### Money and numbers
+
+- **Never a `float` for money.** `Decimal` in Python, `NUMERIC` in Postgres.
+  `float(` may appear only in `domain/risk_model.py`; anywhere else fails CI
+  (`scripts/check_no_float_money.py`).
+- **Strings at every JSON boundary**, serialized through exactly one entry point:
+  `format(d.normalize(), 'f')`. The `normalize()` and the `'f'` must always
+  travel together -- `normalize()` alone can produce scientific notation.
+- **The frontend never parses numbers** outside `lib/money.ts`. `parseFloat` and
+  `Number()` are blocked by an eslint rule everywhere else.
+- **Converting into the float zone uses `Decimal(repr(x))`, never `Decimal(x)`.**
+- Crypto quantities use the `qty` DOMAIN, never something like `numeric(10,2)`.
+
+### Missing is not zero
+
+**"Cannot be computed" always has a representation distinct from zero**, all the
+way to the rendered pixel. This has been independently required three times:
+`INSUFFICIENT_DATA` is not `OK`; `portfolio_metric.value = NULL` is not `0`;
+`alerts.available = false` is not `alerts.fired = 0`. The same discipline
+applies to test output -- `check_all.py` prints `SKIP` distinctly from `PASS` and
+says outright that a skipped check did not pass, after a swallowed exception
+once disguised a driver bug as a green run of fourteen skips.
+
+Related but distinct: **stale** is a display concept (grey it out, still show
+it), while `INSUFFICIENT_DATA` is an alerting state (freeze the state machine,
+notify nobody). Do not use one threshold table for both.
+
+### Time and adjustment
+
+- **UTC and timezone-aware everywhere.** Every price record carries the `as_of`
+  the provider gave, not the time we stored it.
+- **Tick timestamps are integer milliseconds.** Lexical order equals
+  chronological order only if the text format is byte-identical across
+  providers, which it never is.
+- **`adjust_kind` is part of the primary key**, values `raw` and `back`.
+  Valuation uses `raw`; returns, technical indicators and GARCH use `back`.
+  Function signatures must declare which they expect.
+- Period P&L uses the **exchange rate of the period**, not today's rate. This is
+  the single easiest thing to get wrong in a multi-currency portfolio, and
+  `fx_rate.rate_date` exists solely to make it possible to get right.
+
+### Data model
+
+- **Append-only tables**: `txn`, `alert_event`, `user_preference`,
+  `report_narrative`, `agent_run`, `agent_tool_call`. Corrections are written as
+  reversing records; never `UPDATE` or `DELETE`.
+- **A new `DOMAIN` must not collide with a `pg_catalog` type name.** On
+  collision `CREATE DOMAIN` still succeeds, but `pg_catalog` sits first in
+  `search_path` and every referencing column silently gets the built-in type.
+  This is not hypothetical: a DOMAIN named `money` was shadowed by
+  `pg_catalog.money` and had to be renamed `amt`.
+- **Every external seam has a recorded fixture**, and CI makes no network access.
+
+### Jobs and delivery
+
+- **At-least-once delivery, idempotent handlers.** Exactly-once is not pursued.
+- **Failures split two ways**: transient failures back off and retry; permanent
+  failures (invalid payload, no registered handler) go straight to dead without
+  consuming the retry budget.
+- **The scheduler is stateless.** Each tick enqueues the current bucket for every
+  kind and the unique constraint collapses duplicates. Nothing replays a
+  backlog, so there is no missed-run bookkeeping that could be wrong.
+- **`UNIQUE (kind, idempotency_key)`**, not a global unique -- a prefix naming
+  convention promoted into a structural constraint.
+- **Every enqueued job payload carries `traceparent`**, enforced by a `NOT NULL`
+  column. One `X-Trace-Id` must grep out the full chain across six processes.
+- **Errors are RFC 9457 `application/problem+json`.**
+
+### LLM boundary
+
+- **The LLM never computes a number.** Every figure is produced by `domain/`,
+  returned through a tool, and read by the model.
+- **Tools contain no calculation logic.** The single recorded exception is
+  `context_retrieve`, which reads the `agent_tool_call` table.
+- **Skill directories contain no `scripts/`.** A skill shipping its own script
+  would bypass the tool layer and `numeric_verify` entirely.
+- **Compaction never modifies the `message` table.** `message` stores the
+  conversation that actually happened; `build_context()` re-derives from it each
+  time.
+- **Summaries never restate specific numbers**, or they become permanent "facts"
+  with no `as_of`.
+- **Within one thread the tool list and the preference snapshot are frozen** --
+  prefix cache reuse, and zero instruction conflict.
+- **Holdings never go into a prompt**; they are reachable only through a tool.
+  Two reasons: cache stability and correctness.
+- A preference with `source='default'` and `seen_at IS NULL` **must not be called
+  a user preference.**
+- Every tool result carries top-level `as_of` and `data_quality` (coverage plus
+  the stale list), and a hard 32KB size cap with `truncated: true` and
+  `omitted_count`. Without the cap, a three-year history request returns hundreds
+  of KB and gets clipped by some middle layer -- and **a model will hallucinate
+  the rest of a truncated JSON document**, which is the hardest error class to
+  detect. Truncation drops points; it never downsamples, because a downsampled
+  series would disagree with the chart.
+- **Four version numbers move independently**: `prompt_version`,
+  `toolset_version`, `skillset_version`, `facts_version`. `prompt_version` has
+  three namespaces that evolve separately: `chat@`, `report@`, `alert_enrich@`.
+
+### Product boundaries
+
+No direction prediction, no buy/sell signals, no return forecasting. No LSTM or
+Transformer on price series. Model output must not contain directional
+instructions. No live trading API and no order placement. No third-party skills
+are installed.
+
+### Engineering boundaries
+
+No Celery, no TimescaleDB, no `pg_partman`, no ECharts, no Tremor, no third
+runtime language. No general-purpose expression evaluator -- alert rules and
+`calc` operators are both fixed allowlists. No speculative abstraction:
+`providers/` is the only abstraction point, and it earns that because there are
+at least two real implementations behind it.
+
+### Source language
+
+The codebase is English -- comments, docstrings, logs, test messages, gate
+output -- enforced by `scripts/check_ascii_source.py`. This is a gate rather than
+a convention for two reasons. Unenforced, "English by default" decays into a
+mix within months, and a mixed codebase is worse than either pure choice because
+you can never predict which language a given comment is in. And non-ASCII bytes
+in config files are a real, already-hit failure: import-linter and Alembic read
+ini-style config with `configparser`, which uses the *system* encoding -- GBK on
+a Chinese Windows box -- so a config with non-ASCII comments dies with a
+`UnicodeDecodeError` whose traceback points at the parser rather than the
+comment. Bilingual UI copy is an i18n feature and unrelated to this rule.
+
+## 7. Delivery plan
+
+Design is split into eight blocks, all of which are fully specified.
+
+```
+01 infrastructure -> 02 database -> 03 compute + API -> 06 frontend (skeleton)
+                                                |
+                                    * walking skeleton acceptance
+                                                |
+                             04 harness -> 05 skills -> numeric_verify
+                                                |
+                                    * chat can go live -- hard gate:
+                                      numeric_verify L0-L2 and replay
+                                      regime A both in place
+                                                |
+                          07 trend alerts -> 07 reports -> 08 regimes 2/3
+                                                |
+                                    * image publishing (last)
+```
+
+| Block | Scope |
+|---|---|
+| 01 | Container topology, Postgres-as-queue, ingestion and evaluation rhythm, data sources |
+| 02 | All DDL, DOMAIN types, indexes, partitioning, migration list |
+| 03 | `domain/` pure functions, `services/` DTOs, the tool layer, the REST contract |
+| 04 | Tool loop, budget, context assembly, compaction, replay, `numeric_verify` |
+| 05 | Three-tier skill loading, four skills, versioning and tests |
+| 06 | Six pages, chart libraries, the SSE contract, the two display rules |
+| 07 | Facts schema, trend alerts, preference writes |
+| 08 | Three evaluation regimes, dual-mode replay, layered CI, release |
+
+Two sequencing decisions are deliberate and worth preserving. **Trend alerts are
+scheduled before reports** inside Block 07 because they test the assumption
+"reuse `alert_rule` rather than build a second system" -- the assumption failed
+half-way (it needs `portfolio_metric` plus `metric_threshold`), and building it
+first is what surfaced that early. **Replay regime A cannot be deferred to the
+end**: it is the precondition for putting chat in front of a user, or every
+subsequent model and prompt change ships unprotected.
+
+Execution is broken into review-gated units:
+
+```
+Unit 1    repo skeleton + compose + all migrations                  done
+Unit 1.5  English-only source, private docs, schema fixes, gates    done
+Unit 2    job queue runtime + worker scheduling + /metrics          done
+Unit 3    streamer tick pipeline + Redis Lua CAS + minute bars      done
+Unit 4    four provider protocols + real WS clients + fixtures      next
+Unit 5    alert FSM + outbox + MailHog  <- skeleton acceptance
+```
+
+**Walking-skeleton acceptance**: replay ticks, trigger three minute-evaluations
+by hand, and MailHog receives **exactly one** mail; one `X-Trace-Id` greps out
+the complete chain across six processes; recovery moves the alert to `RESOLVED`
+and sends no second mail.
+
+Deliberately deferred, with reasons:
+
+- **`market_clock`** has no caller until the daily job chain needs a trading day.
+  Pulling in `exchange-calendars` early costs 198MB of image for zero consumers
+  -- measured 315MB -> 513MB at the time, against a backend image that is 316MB
+  today. Writing the calendar by hand was rejected: A-share holidays are
+  announced yearly by the State Council with no pattern, which is the same class
+  of rot as depending on AkShare.
+- **Real WebSocket clients and frame decoders** wait for Unit 4. A hand-written
+  fixture only proves the decoder matches the format we *believe* exists; a real
+  fixture has to be captured from a live endpoint.
+
+## 8. Cross-block dependencies
+
+Changes that require checking somewhere else. This table exists because drift
+has already happened once (Block 07 added five jobs and failed to register them
+in the Block 01 job list).
+
+| Change | Also check |
+|---|---|
+| Tool arguments or return shape | `toolset_version`; tool and field names quoted in skills (CI-checked); frontend types |
+| `alert_rule` schema | The `evaluate_alerts` job; the alerts page |
+| `daily_bar` / `adjust_kind` | `risk_model` inputs; the `drawdown-diagnosis` skill |
+| Evaluation rhythm | **Nothing.** The state machine uses timestamps, not counters. If behaviour changes, that is a bug |
+| Adding or removing a provider | The `instrument_alias.src` and `daily_bar.src` value sets; the fallback chain |
+| System prompt or skill | Evaluations must re-run; bump `prompt_version` / `skillset_version` |
+| `numeric_verify` rules | Injected-hallucination cases; the provenance badge in the UI |
+| `portfolio_metric` metrics | The `metric` value set; `metric_threshold` rules; the `risk` section of facts |
+| Facts schema | Bump `facts_version`; assertion paths in evaluations; report rendering. Adding an optional field is minor; changing semantics or removing a field is major, and only a major break invalidates A/B comparability |
+| A new tool, or a renamed tool | CI catches skill references automatically; bump `toolset_version` |
+| Adding any new defence | **An adversarial test case must land with it.** A defence with no test guarding it does not exist |
+| Any new "cannot compute" case | Confirm it uses a distinct representation, not `0` |
+| **Adding any job** | It must be registered in the Block 01 job list |
+| A new prompt purpose | Register the `prompt_version` namespace |
+| **A new `DOMAIN`** | Confirm the name does not collide with a `pg_catalog` type |
+| Health endpoint contract | Compose `healthcheck` and `depends_on`. If `/healthz` starts checking dependencies, one dependency failure becomes a cascading restart |
+| Probe semantics | A streamer probe must use tick age, not just a heartbeat |
+
+## 9. Glossary
+
+| Term | Meaning |
+|---|---|
+| **T1 / T2 / T3** | Watchlist tiers: held / watched / benchmark. Only T1 may carry alert rules |
+| **ingestion vs evaluation** | Ingestion is continuous (WS push, polling); evaluation is discrete (per minute). Independent rhythms |
+| **stale vs INSUFFICIENT_DATA** | `stale` is a display concept (grey but still shown); `INSUFFICIENT_DATA` is an alerting state (state machine frozen, no notification) |
+| **liveness vs readiness** | `/healthz` answers only "the process is alive"; `/readyz` checks Postgres, Redis and the migration head. Compose `depends_on` uses the former |
+| **facts vs narrative** | Facts are deterministic, unit-testable numbers; narrative is model prose and can be regenerated |
+| **replay regime A / B** | A = fake LLM, real tools (tests the scaffolding, deterministic); B = real LLM, frozen database (tests model behaviour) |
+| **always / on_demand skill** | `always` is injected in full by code unconditionally; `on_demand` puts only metadata in the index and the model chooses |
+
+---
+
+Design rationale beyond what is recorded here lives in local, untracked working
+notes (`docs/`, `MEMORY.md`, `CLAUDE.md`) that do not ship. This file and
+`README.md` are the tracked record.

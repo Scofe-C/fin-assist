@@ -1,6 +1,6 @@
 """W3C traceparent.
 
-CLAUDE.md conventions: W3C traceparent everywhere; every enqueued job payload
+ARCHITECTURE.md invariants: W3C traceparent everywhere; every enqueued job payload
 must carry one (enforced by a NOT NULL column).
 
 The walking-skeleton acceptance criterion is that a single X-Trace-Id can be

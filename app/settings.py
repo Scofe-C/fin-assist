@@ -13,7 +13,7 @@ Two tiers of "required", split on purpose:
                      the check. So they fail loudly in require_secret()
                      instead, naming the same env var.
 
-See the Environment section of CLAUDE.md and .env.example.
+See the Configuration section of README.md and .env.example.
 """
 
 from __future__ import annotations

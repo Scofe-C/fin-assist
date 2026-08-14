@@ -1,6 +1,6 @@
 """Gate: skill format contract.
 
-Each rule below comes straight from Block 05 and CLAUDE.md "Do Not":
+Each rule below comes straight from Block 05 and the ARCHITECTURE.md boundaries:
   - frontmatter parses
   - name <= 64 chars, lowercase letters/digits/hyphens only, no XML tags, and
     must not contain the reserved words anthropic/claude

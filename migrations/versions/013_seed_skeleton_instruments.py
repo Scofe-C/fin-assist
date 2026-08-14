@@ -1,6 +1,6 @@
 """013_seed_skeleton_instruments -- AAPL and BTCUSDT.
 
-CLAUDE.md phase 1 scopes the walking skeleton to one stock and one coin, and
+ARCHITECTURE.md scopes the walking skeleton to one stock and one coin, and
 Unit 3 needs both to exist: minute_bar has a foreign key to instrument, and
 the streamer drops ticks for ids it cannot resolve.
 
