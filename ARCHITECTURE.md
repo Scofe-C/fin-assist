@@ -507,6 +507,16 @@ Settled by Unit 4, kept because the reasoning still applies:
   paid: the captured Finnhub frames are what exposed the `NO_SEQ` defect, which
   was rejecting 85% of that provider's trades and no unit test could have seen.
 
+  It paid a second time. That recording was all `BINANCE:BTCUSDT`, captured out
+  of hours, so it left one question open -- whether US equity symbols stream on
+  the free tier, which the seeded `AAPL` alias assumed on documentation alone.
+  `trades_equity.jsonl` is AAPL during a session and settles it. It also carries
+  a field the crypto frames cannot: `c`, the trade conditions, which for US
+  equities decide whether a trade updates the official last price. The decoder
+  drops it, which was always a deferral rather than a tidy-up; now there is a
+  recording in which the field exists, so the deferral is testable and the
+  asymmetry is asserted rather than assumed.
+
 ## 8. Cross-block dependencies
 
 Changes that require checking somewhere else. This table exists because drift

@@ -1,11 +1,15 @@
 """Finnhub decoder, driven by frames captured from the live endpoint.
 
-The recording is of BINANCE:BTCUSDT rather than an equity, because the free
-tier turns out to serve crypto symbols and crypto does not close -- so the
-frames could be captured immediately instead of waiting for a US session. The
-trade frame has one shape across asset classes, so what an equity recording
-would add is not the decoder's behaviour but the fact that equities stream on
-this tier at all.
+Two recordings. `trades.jsonl` is BINANCE:BTCUSDT, captured first because the
+free tier serves crypto symbols and crypto does not close, so it needed no US
+session. `trades_equity.jsonl` is AAPL during one, and it exists because the
+crypto recording left exactly one question open -- not the decoder's behaviour,
+which is the same shape across asset classes, but whether US equity symbols
+stream on this tier at all. They do.
+
+The equity recording turned out to carry something the crypto one cannot: the
+`c` conditions field, which Finnhub sends only for equities. See the comment in
+providers/finnhub.py for why it is dropped rather than stored.
 """
 
 from __future__ import annotations
@@ -16,12 +20,13 @@ from decimal import Decimal
 
 import pytest
 
-from app.domain.ticks import NO_SEQ
+from app.domain.ticks import NO_SEQ, Point, supersedes
 from app.providers.base import MalformedFrameError
 from app.providers.finnhub import MAX_SYMBOLS, FinnhubQuoteProvider
 from tests.provider_fixtures import FIXTURE_ROOT, load
 
 RECORDING = load("finnhub")
+EQUITY = load("finnhub", "trades_equity.jsonl")
 PROVIDER = FinnhubQuoteProvider(token="test-token")
 
 
@@ -39,9 +44,9 @@ def test_the_fixture_is_captured_not_hand_written():
     was hand-authored from the published schema with a warning attached. That
     assumption was wrong: the free tier serves BINANCE: symbols, crypto trades
     around the clock, and the trade frame has one shape regardless of asset
-    class -- so the recording could be made immediately. What remains unverified
-    is narrower than it looked: whether US equity symbols stream on this tier,
-    which only an open market can answer.
+    class -- so the recording could be made immediately. What remained
+    unverified was narrower than it looked, and the equity recording below
+    closes it.
     """
     assert RECORDING.provisional is False
     assert RECORDING.header["captured_at"]
@@ -163,6 +168,77 @@ def test_non_trade_frames_decode_to_nothing(raw: str):
 def test_malformed_frames_raise(raw: str):
     with pytest.raises(MalformedFrameError):
         PROVIDER.decode(raw)
+
+
+# -- the equity recording -------------------------------------------------------
+
+
+def equity_trades():
+    return [q for frame in EQUITY.frames for q in PROVIDER.decode(frame)]
+
+
+def test_us_equities_do_stream_on_the_free_tier():
+    """The one thing the crypto recording could not answer.
+
+    The free tier documents US trades, and the alias row for AAPL was seeded on
+    that basis, but nothing had ever seen an equity frame arrive -- the whole
+    Finnhub recording was BINANCE:BTCUSDT, captured out of hours. This file is
+    AAPL during a real session, so the seeded alias now rests on an observation
+    rather than on the documentation.
+    """
+    assert EQUITY.provisional is False
+    assert "token=***" in EQUITY.header["endpoint"], "a fixture must not carry a real token"
+    quotes = equity_trades()
+    assert quotes, "the equity recording decoded to nothing"
+    assert {q.provider_symbol for q in quotes} == {"AAPL"}
+    assert all(q.price > 0 for q in quotes)
+
+
+def test_only_an_equity_trade_carries_conditions():
+    """The field providers/finnhub.py deliberately drops, now observed.
+
+    Conditions decide whether a US equity trade updates the official last price,
+    so the decoder dropping `c` is a deferral with consequences rather than a
+    tidy-up. It could not be tested before this recording, because Finnhub sends
+    no `c` on crypto at all -- the earlier fixture had no instance of the field
+    to be wrong about. Asserting the asymmetry here is what makes the comment in
+    the decoder checkable: if `c` ever starts arriving on crypto too, or stops
+    arriving on equities, the deferral is resting on something that changed.
+    """
+    equity_fields = _record_fields(EQUITY.frames)
+    crypto_fields = _record_fields(RECORDING.frames)
+    assert "c" in equity_fields
+    assert "c" not in crypto_fields
+
+    # Dropped, not carried through: ProviderQuote has nowhere to put it, and a
+    # half-understood value stored is worse than one absent.
+    assert not hasattr(equity_trades()[0], "conditions")
+
+
+def _record_fields(frames: list[str]) -> set[str]:
+    fields: set[str] = set()
+    for frame in frames:
+        for record in json.loads(frame).get("data", []):
+            fields.update(record)
+    return fields
+
+
+def test_equities_share_milliseconds_too_so_the_no_seq_branch_is_not_crypto_only():
+    """The NO_SEQ defect was found on crypto and would have been found here.
+
+    Sixteen real AAPL trades arrived on six distinct millisecond timestamps,
+    every one of them without a sequence number. Under the old rule -- comparing
+    NO_SEQ as though -1 were a value -- the second and later trades of each
+    millisecond were discarded. So this is not a property of crypto bursts that
+    equities happen to avoid; it is what a batching feed with no sequence number
+    looks like in general, and the fix has to hold for both.
+    """
+    quotes = equity_trades()
+    assert all(q.seq == NO_SEQ for q in quotes)
+    assert len({q.as_of for q in quotes}) < len(quotes), "recapture: no shared milliseconds left"
+
+    shared = [Point(as_of_ms=1786721936688, seq=NO_SEQ)] * 2
+    assert supersedes(shared[1], shared[0]) is True
 
 
 # -- subscription ---------------------------------------------------------------

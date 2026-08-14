@@ -1,0 +1,8 @@
+{"_fixture": "captured websocket frames, verbatim and unsorted", "provider": "finnhub_ws", "endpoint": "wss://ws.finnhub.io?token=***", "captured_at": "2026-08-14T15:39:40.075363+00:00", "frames": 7, "provisional": false, "note": "Captured from the live endpoint. Do not tidy, reorder or reformat: these bytes are the contract the decoder is tested against."}
+{"type":"trade","data":[{"t":1786721936677,"p":305.86,"v":900,"c":["1","8"],"s":"AAPL"},{"t":1786721936688,"p":305.86,"v":129,"c":["1","8"],"s":"AAPL"},{"t":1786721936688,"p":305.86,"v":71,"c":["1","8"],"s":"AAPL"}]}
+{"type":"trade","data":[{"t":1786721936673,"p":305.83,"v":40,"c":["1"],"s":"AAPL"},{"t":1786721936673,"p":305.83,"v":60,"c":["1","8"],"s":"AAPL"},{"t":1786721936673,"p":305.83,"v":40,"c":["1"],"s":"AAPL"},{"t":1786721936673,"p":305.83,"v":60,"c":["1","8"],"s":"AAPL"},{"t":1786721936677,"p":305.86,"v":900,"c":["1","8"],"s":"AAPL"}]}
+{"type":"trade","data":[{"t":1786721936688,"p":305.86,"v":129,"c":["1","8"],"s":"AAPL"},{"t":1786721936688,"p":305.86,"v":71,"c":["1","8"],"s":"AAPL"}]}
+{"type":"ping"}
+{"type":"trade","data":[{"t":1786721943985,"p":305.83,"v":40,"c":["1","8"],"s":"AAPL"},{"t":1786721943985,"p":305.83,"v":40,"c":["1","8"],"s":"AAPL"}]}
+{"type":"trade","data":[{"t":1786721948877,"p":305.86,"v":40,"c":["1"],"s":"AAPL"},{"t":1786721948877,"p":305.86,"v":40,"c":["1"],"s":"AAPL"}]}
+{"type":"trade","data":[{"t":1786721950011,"p":305.87,"v":40,"c":["1","8"],"s":"AAPL"},{"t":1786721950011,"p":305.87,"v":40,"c":["1","8"],"s":"AAPL"}]}
