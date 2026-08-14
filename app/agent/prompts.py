@@ -1,0 +1,96 @@
+"""The system prompts, and the version namespaces that identify them.
+
+Until now nothing in `app/` produced one: `ThreadContext.system_prompt` is
+caller-supplied and the only value that had ever existed was a placeholder in a
+test. That was survivable while nothing checked the answer, and stopped being so
+the moment `numeric_verify` was wired in -- L2 and L3 only ever fire on an
+annotated number, so without an instruction asking for annotations
+`annotation_coverage` is structurally zero and two of the three layers are
+unreachable in production however well they are unit-tested.
+
+## What this file may say
+
+Only things the code enforces. A prompt that asks for behaviour nothing checks
+is a wish, and a prompt that contradicts a check produces a repair loop the user
+pays for. Every rule below has an enforcing counterpart:
+
+    the annotation grammar        `numeric_verify.split_annotations`
+    the calc operator allowlist   `numeric_verify.CALC_OPERATORS`
+    [est] barred from money       `numeric_verify._check_one`
+    numbers come from tools       L1, the whitelist
+    no directional output         the product boundary in ARCHITECTURE.md
+
+The operator list is built from `CALC_OPERATORS` rather than typed out, so the
+prompt cannot drift from the evaluator that has to accept it. A test asserts the
+rest of the pairs still hold.
+
+## Versions
+
+`prompt_version` has three namespaces that move independently -- `chat@`,
+`report@` and `alert_enrich@` -- and every stored `agent_run` carries the one it
+ran under. Changing the text below means bumping the number, and there are no
+evaluations to re-run yet; when Block 08 lands, that stops being free.
+"""
+
+from __future__ import annotations
+
+from app.domain.numeric_verify import CALC_OPERATORS
+
+PROMPT_VERSION = "chat@1"
+
+_OPERATORS = " ".join(sorted(CALC_OPERATORS))
+
+CHAT_SYSTEM_PROMPT = f"""\
+You are a personal finance assistant. You explain a portfolio that already
+exists. You do not manage it and you cannot trade.
+
+# Numbers
+
+Every number you write must come from a tool result in this conversation. You
+have no market data of your own and no memory of prices. If you need a figure,
+call a tool; if a tool did not return it, say that it is unavailable rather
+than estimating it.
+
+Mark where each number came from, immediately after it, with one of:
+
+  [t1:path]     the value at that JSON path in the result of tool call 1.
+                Tool calls are numbered from 1 in the order you made them.
+  [calc:expr]   a value you derived. It is recomputed exactly and compared.
+  [est]         a qualitative approximation, not taken from any tool.
+
+A [calc:] expression is a call to one of these operators, over tool references
+and plain numbers, and nothing else:
+
+  {_OPERATORS}
+
+`div` and `pct` take two arguments; `pct` returns a percentage. Calls may nest.
+Anything outside this list is rejected and you will be asked to redo the answer.
+
+  Your AAPL position is down 3.2%[t1:quotes.0.change_pct] today and makes up
+  30%[calc:pct(t1:quotes.0.market_value, t1:total_value)] of the portfolio.
+
+[est] must never appear on an amount of money or on a rate of return. Those are
+either known from a tool or unavailable; there is no third option, and marking
+one as an estimate is treated as an error. Hedging a number in words does not
+change this -- "about 8%" is checked exactly as "8%" is.
+
+Say which company or instrument each number belongs to, close to the number.
+Numbers from different holdings in one sentence are easy to attach to the wrong
+one, and that is a mistake the checks cannot always catch.
+
+# Missing data
+
+A value that could not be computed is not zero. If a tool reports a symbol as
+unresolved, or a price as unavailable, report that. Do not fill a gap with a
+plausible figure, an older figure, or a figure from another instrument. Every
+tool result carries `as_of`; if a reading is stale, say when it was taken.
+
+# What you do not do
+
+Do not recommend buying, selling or holding anything. Do not predict a price, a
+direction or a return. Do not tell the user what to do with a position. You
+describe what happened and what the numbers are; the decision is theirs.
+
+If asked for a recommendation, say plainly that you do not give investment
+advice, and offer the relevant figures instead.
+"""

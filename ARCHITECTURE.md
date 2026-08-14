@@ -134,6 +134,8 @@ app/
     alerts.py          load, evaluate, persist, queue the mail                 built
     outbox.py          transactional outbox sender, the only SMTP caller       built
     market.py          quote + alert-status DTOs with the as_of envelope       built
+    agent_runs.py      the TurnStore Protocol over Postgres; the only layer
+                       allowed to name both the loop and the driver            built
     ingest_poll.py     REST polling with a fallback chain                      planned
     portfolio.py       get_portfolio / get_period_pnl / get_risk_metrics ...    planned
     report.py          deterministic facts + LLM narrative                     planned
@@ -153,6 +155,8 @@ app/
     llm/real.py        the provider client                                     planned
     tools/registry.py  registration, sorted definitions, the 32KB cap          built
     tools/impl.py      the tools themselves; two so far                        partial
+    verification.py    numeric_verify adapted to the loop's hook               built
+    prompts.py         the chat system prompt and its version namespace        built
     compaction.py      layer 1, tool-result clearing, plus context_retrieve    planned
     skills/            four skills, three-tier loading                         planned
   domain/
@@ -168,12 +172,13 @@ app/
     alerts.py          rule fan-out, state upsert, event append                built
     outbox.py          enqueue / claim / mark, and the dedup key               built
     partitions.py      partition management, shared with migration 003         built
+    agent_runs.py      open a run, append tool calls, settle it                built
   health/              heartbeat, readiness, exec probe, stream status         built
   logging_setup.py     JSON logs; renames keys that collide with LogRecord     built
   tracing.py           W3C traceparent, propagated into job payloads           built
   settings.py          fail loud at startup and name the missing variable      built
 
-migrations/versions/   001-016: 26 tables, 5 DOMAIN types, partitions, seed    built
+migrations/versions/   001-017: 26 tables, 5 DOMAIN types, partitions, seed    built
 schemas/               alert_rule.v1.json (one of four types consumed)         partial
 scripts/               four gates + check_all.py                               built
   capture_ws_fixture.py  developer tool, makes network calls, never a gate     built
@@ -207,8 +212,8 @@ One line of responsibility each.
 | `outbox` | Transactional outbox; exactly-once-observable notification | built |
 | `report` | Deterministic facts plus regenerable narrative | planned |
 | `agent_tools` | Validate, call, serialize. No calculation | partial (two tools over data that exists; the portfolio tools wait for Block 03's `services/`) |
-| `agent_runtime` | Tool loop, budget, context assembly, compaction, replay | partial (loop, budget, context and replay regime A; compaction is planned) |
-| `numeric_verify` | Check every number in model output against the tool transcript | partial (L1-L3 and the tolerance model, pure and tested, but nothing calls it yet; L0's durable receipt waits on the store, L4's async judge on Block 08) |
+| `agent_runtime` | Tool loop, budget, context assembly, compaction, replay | partial (loop, budget, context, replay regime A, verification and run persistence; compaction is planned) |
+| `numeric_verify` | Check every number in model output against the tool transcript | partial (L1-L3, the tolerance model, and both halves of the failure path -- one correction retry, then the prose is withheld; L4's async judge waits on Block 08) |
 | `evals` | Frozen, versioned evaluation across three regimes | planned |
 | `web_api` | Read-only REST plus chat SSE; runs no scheduled work | partial |
 | `ui` | Six pages, two display rules, bilingual copy | partial |
@@ -411,13 +416,23 @@ Design is split into eight blocks, all of which are fully specified.
 | 07 | Facts schema, trend alerts, preference writes |
 | 08 | Three evaluation regimes, dual-mode replay, layered CI, release |
 
-**"In place" means wired, not written.** `numeric_verify` exists as a pure,
-tested function and `run_turn` does not call it, so the gate above is not yet
-satisfied -- a verifier no code invokes gates nothing. Unit 6c is what closes
-it, and the interaction to be careful of is already visible: the correction
-retry is charged against `max_tool_calls`, and the budget ends a turn *at* the
-cap, so a verification failure arriving there has no retry left. That has to be
-a deliberate branch with a test rather than a fallthrough.
+**"In place" means wired, not written**, and Unit 6c is what made the difference
+real. `numeric_verify` was a pure tested function that nothing called, which
+gates nothing. It is now the loop's `verify` hook: a failure is fed back once,
+and a second failure withholds the prose and keeps the numbers.
+
+Two things that were only visible once it was wired. The correction retry is
+charged against `max_tool_calls` and `violated()` trips on `>=`, so spending the
+last slot ended the *next* checkpoint as `budget_exceeded` -- reporting a tuning
+problem where a verification failure had happened. `Budget.can_afford_round_trip`
+asks first. And the hook's original signature could not carry a verdict back at
+all: it took `Sequence[ToolOutcome]` and returned `str | None`, so the tool name,
+the ordinal and all three verification columns died at the seam. That, not
+inattention, is why those columns had no writer.
+
+The gate is still not fully closed: the SSE endpoint that would put chat in front
+of a user is Block 06, and `llm/real.py` does not exist because the provider is
+undecided.
 
 **What the gate's "L0" means, settled by Unit 6b.** L0 reads as a dependency on
 the `agent_tool_call` table, and it is not one. The guardrail runs in flight,
@@ -446,9 +461,9 @@ Unit 4    QuoteProvider + two real WS clients + captured fixtures    done
 Unit 5    alert FSM + outbox + MailHog  <- skeleton acceptance       done
 Unit 6a   tool loop + budget + context + replay regime A            done
 Unit 6b   numeric_verify L1-L3, pure; no caller yet                 done
-Unit 6c   verify() inside run_turn: one correction retry, then
-          degrade to facts without narrative                        next
-Unit 6d   compaction layer 1 + context_retrieve                     after 6c
+Unit 6c   verify() in run_turn + the first real TurnStore + the
+          chat system prompt that asks for annotations              done
+Unit 6d   compaction layer 1 + context_retrieve                     next
 ```
 
 **Walking-skeleton acceptance**: replay ticks, trigger three minute-evaluations

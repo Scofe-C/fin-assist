@@ -192,16 +192,22 @@ Designed in full, not yet implemented:
 - **The REST API.** `/healthz`, `/readyz` and `/metrics` only. No `/v1/*`
   endpoint exists, so `FIRING -> ACKED` is a transition the state machine
   accepts and nothing can trigger.
-- **The agent.** No tool layer, no runtime, no `numeric_verify`, no skills, no
-  evaluation harness.
+- **The agent.** The tool loop, budget, context assembly, replay regime A,
+  `numeric_verify` L1-L3 and run persistence exist. Two tools, over data that
+  already exists. No provider client -- nothing here has ever called a model --
+  and no skills, no compaction, no evaluation harness.
 - **The frontend.** One placeholder page. Real pages wait on `/v1/positions`.
 - **`market_clock`.** Deliberately deferred: it has no caller until the daily job
   chain needs a trading day, and pulling in `exchange-calendars` early costs
   198MB of image for zero consumers.
 
-The next milestone is the agent harness: the tool loop, context assembly and
-`numeric_verify`. Chat cannot go in front of a user before `numeric_verify`
-L0-L2 and replay regime A are both in place.
+The next milestone is compaction, and then the chat endpoint itself. Chat cannot
+go in front of a user before `numeric_verify` and replay regime A are both in
+place; both now are, in the sense that matters -- the checks run inside the turn,
+a failure is fed back once, and an answer that still does not verify is withheld
+rather than published. What stands between that and a user is the SSE endpoint
+(Block 06) and a provider client, which is unwritten because the provider has
+not been chosen.
 
 ---
 
