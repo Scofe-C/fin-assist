@@ -271,7 +271,9 @@ async def run_turn(ctx: TurnContext) -> TurnResult:
                 reason=str(exc), partial=bool(last_text),
             )
 
-        budget.add(response.usage)
+        # Priced against whoever answered, not whoever the turn started with: a
+        # client with a fallback chain can degrade mid-turn.
+        budget.add(response.usage, response.model or None)
 
         # Checked before the content is read, because a refusal arrives as a
         # successful response whose content may be empty. `agent_run.outcome`

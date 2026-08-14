@@ -61,6 +61,24 @@ PRICING: dict[str, Pricing] = {
     "claude-opus-5": Pricing(Decimal("5"), Decimal("25")),
     "claude-sonnet-5": Pricing(Decimal("3"), Decimal("15")),
     "claude-haiku-4-5": Pricing(Decimal("1"), Decimal("5")),
+    # List price, not zero, even though the tier these run on today is free of
+    # charge. A zero entry would make `max_cost_usd` a limit that can never trip
+    # and every recorded cost a flat lie, so the first expensive month would
+    # arrive with no graph to explain it. What the free tier changes is the bill,
+    # not what the work is worth.
+    #
+    # Gemini charges nothing to write an implicit cache -- there is no cache
+    # creation to bill -- so the write multiplier is 1 rather than Anthropic's
+    # 1.25. The read multiplier is 0.1, which is what the published cached-input
+    # prices already work out to for all three.
+    # The 2.5 family is deliberately absent. It is still listed by
+    # `GET /v1beta/models` and still documented as stable, but generating with it
+    # answers 404 "no longer available to new users" -- found by running it, not
+    # by reading anything. Pricing a model this project cannot call would put a
+    # row in the one table whose job is to refuse a model we cannot account for.
+    "gemini-3.7-flash": Pricing(Decimal("0.75"), Decimal("3.75"), Decimal("1")),
+    "gemini-3.5-flash": Pricing(Decimal("1.50"), Decimal("9.00"), Decimal("1")),
+    "gemini-3.5-flash-lite": Pricing(Decimal("0.30"), Decimal("2.50"), Decimal("1")),
 }
 
 _PER_MTOK = Decimal(1_000_000)
@@ -227,6 +245,15 @@ class Budget:
         self._spec = spec
         self._model = model
         self._clock = clock
+        # Priced now, not on the first response. `UnknownModelError` says "a model
+        # we cannot price is a model we cannot run inside a cost limit, so the run
+        # does not start" -- and until this line that was not true: the lookup
+        # first happened in `add`, which `core` calls *after* the model has
+        # answered and outside the only try block, so an unpriced model burned a
+        # real call, escaped a function documented never to raise, and left
+        # `agent_run` open with a NULL outcome. `core` constructs the budget
+        # before `begin_run`, so failing here costs nothing and orphans nothing.
+        cost_of(Usage(), model)
         self._started_ns = clock()
         self.usage = Usage()
         self.cost_usd = Decimal(0)
@@ -241,13 +268,20 @@ class Budget:
     def elapsed_ms(self) -> int:
         return (self._clock() - self._started_ns) // 1_000_000
 
-    def add(self, usage: Usage) -> None:
+    def add(self, usage: Usage, model: str | None = None) -> None:
         """Record one model response. Tokens and cost are booked together.
 
         Booking them in one call is what stops the two from disagreeing: two
         methods invite a caller that remembers one and forgets the other, and the
         forgotten one is always cost, because tokens are visible in the response
         and cost is not.
+
+        `model` names whoever actually answered, defaulting to the one the turn
+        started with. It exists because a client with a rate-limit fallback chain
+        can degrade mid-turn, and pricing a cheaper model's tokens at the
+        expensive model's rate is a recorded number that was never true. Free
+        tiers are exactly when this goes unnoticed, which is why it is here before
+        it starts mattering.
         """
         self.usage = Usage(
             input_tokens=self.usage.input_tokens + usage.input_tokens,
@@ -259,7 +293,7 @@ class Budget:
                 self.usage.cache_read_input_tokens + usage.cache_read_input_tokens
             ),
         )
-        self.cost_usd += cost_of(usage, self._model)
+        self.cost_usd += cost_of(usage, model or self._model)
 
     def add_tool_call(self, count: int = 1) -> None:
         self.tool_calls += count

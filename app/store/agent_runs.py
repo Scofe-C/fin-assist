@@ -128,6 +128,28 @@ async def finish(
     )
 
 
+async def set_llm_trace(
+    conn: AsyncConnection, *, run_id: int, trace: list[dict[str, Any]]
+) -> None:
+    """Store the model exchange the run actually had.
+
+    `llm_trace` has been a column with no writer since migration 007, while
+    `ReplayLLMClient.from_trace` has claimed to read "the same shape the real
+    client writes" -- so the promise that turning a bad production run into a
+    regression case is "a copy rather than a translation" was not true yet. It is
+    now: the client accumulates the trace in our own field names, and this writes
+    it.
+
+    Separate from `finish` on purpose. `TurnStore` is the loop's Protocol and the
+    loop knows nothing about a provider; the trace belongs to the client, so the
+    driver writes it rather than widening a seam that would then carry a provider
+    concept into `core`.
+    """
+    await conn.execute(
+        "UPDATE agent_run SET llm_trace = %s WHERE id = %s", (Jsonb(trace), run_id)
+    )
+
+
 async def fetch_tool_call(
     conn: AsyncConnection, *, run_id: int, seq: int, user_id: int
 ) -> dict[str, Any] | None:

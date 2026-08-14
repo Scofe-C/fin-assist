@@ -12,6 +12,7 @@ from decimal import Decimal
 import pytest
 
 from app.agent.budget import (
+    PRICING,
     Budget,
     BudgetSpec,
     UnknownModelError,
@@ -220,3 +221,39 @@ def test_the_spec_serializes_its_cost_as_a_string():
     """A Decimal written as a JSON number comes back from json.loads as a float,
     and agent_run.budget is jsonb."""
     assert preset_for("chat").as_json()["max_cost_usd"] == "0.05"
+
+
+# -- the provider chain, which every entry of has to be priced ------------------
+
+
+def test_every_model_in_the_configured_chain_is_priced():
+    """The chain is what the client may fall back to, so an unpriced entry is a
+    turn that dies the moment a rate limit sends it there -- in production, under
+    load, which is the worst place to discover a missing dictionary key."""
+    from app.settings import Settings
+
+    chain = Settings(database_url="postgresql:///x", redis_url="redis:///0").model_chain
+
+    unpriced = [model for model in chain if model not in PRICING]
+    assert not unpriced, f"no price for {unpriced}"
+
+
+def test_a_budget_refuses_an_unpriced_model_before_anything_is_spent():
+    """`UnknownModelError` says "the run does not start", and until Unit 6e that
+    was not true: the lookup first happened in `add`, after a real call had been
+    made and outside the loop's only try block, so the run had already been
+    charged and the `agent_run` row was left open with a NULL outcome."""
+    with pytest.raises(UnknownModelError):
+        Budget(preset_for("chat"), "some-model-we-have-not-priced")
+
+
+def test_a_fallback_response_is_priced_at_the_model_that_answered():
+    """A client with a rate-limit chain can degrade mid-turn. Pricing the cheaper
+    model's tokens at the expensive model's rate records a number that was never
+    true, and a free tier is exactly when nobody notices."""
+    budget = Budget(preset_for("chat"), "gemini-3.7-flash", clock=FakeClock())
+    tokens = Usage(input_tokens=1_000_000, output_tokens=0)
+
+    budget.add(tokens, "gemini-3.5-flash-lite")
+
+    assert budget.cost_usd == Decimal("0.300000"), "the lite model's input price"

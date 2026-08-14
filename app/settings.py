@@ -58,6 +58,17 @@ class Settings(BaseSettings):
     smtp_password: str = ""
     smtp_from: str = "fin-assist@localhost"
 
+    # -- the model --
+    # Two settings and no more. `thinking_level` and `max_output_tokens` live as
+    # constants in `agent/llm/gemini.py` because nothing varies them per
+    # deployment, and both are recorded in `agent_run.model_params` either way.
+    llm_model: str = "gemini-3.7-flash"
+    # Tried in order when the one before is rate limited. A comma-separated
+    # string rather than a list because pydantic-settings wants JSON for a
+    # complex type, and `LLM_FALLBACK_MODELS=["a","b"]` in a .env file is a
+    # thing people get wrong once each.
+    llm_fallback_models: str = "gemini-3.5-flash,gemini-3.5-flash-lite"
+
     # -- optional --
     marketaux_api_key: str = ""
     alphavantage_api_key: str = ""
@@ -92,6 +103,17 @@ class Settings(BaseSettings):
     # Bars are written when their minute is over, so this only decides how
     # soon after the boundary that happens.
     stream_flush_interval_seconds: int = Field(default=5, ge=1, le=60)
+
+    @property
+    def model_chain(self) -> tuple[str, ...]:
+        """The primary model followed by its fallbacks, in the order tried.
+
+        One list rather than two settings to read, because every caller wants
+        the whole chain: the client walks it on a rate limit, `Budget` has to
+        find a price for every entry, and `model_params` records it.
+        """
+        rest = [m.strip() for m in self.llm_fallback_models.split(",") if m.strip()]
+        return (self.llm_model, *rest)
 
     def require_secret(self, field: str) -> str:
         value = getattr(self, field)

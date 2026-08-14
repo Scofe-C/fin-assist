@@ -433,3 +433,31 @@ async def test_a_failed_call_reads_back_as_a_failure_over_postgres_too(
     assert retrieved.result is None
     assert retrieved.error == "KeyError: 'symbols'"
 
+
+async def test_the_llm_trace_round_trips_into_a_replayable_recording(
+    conn: AsyncConnection,
+):
+    """`replay.py` has claimed since Unit 6a that `from_trace` reads "the same
+    shape the real client writes", so that turning a bad production run into a
+    regression case is "a copy rather than a translation". Nothing wrote the
+    column until Unit 6e; this is the claim becoming checkable."""
+    from app.agent.llm.replay import RecordedTurn
+
+    ts = turn_store(conn)
+    run_id = await ts.begin_run(preset_for("chat"))
+    trace = [
+        {
+            "model": "gemini-3.7-flash",
+            "stop_reason": "end_turn",
+            "text": "BTC is at 61250.10",
+            "tool_calls": [],
+            "usage": {"input_tokens": 12, "output_tokens": 34},
+        }
+    ]
+
+    await store.set_llm_trace(conn, run_id=run_id, trace=trace)
+
+    stored = (await row(conn, run_id))["llm_trace"]
+    turn = RecordedTurn.from_json(stored[0])
+    assert turn.text == "BTC is at 61250.10"
+    assert turn.usage.output_tokens == 34

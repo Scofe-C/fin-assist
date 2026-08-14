@@ -130,3 +130,29 @@ def test_skills_gate_runs_for_real_once_skills_exist(tmp_path: Path):
     (tmp_path / "skills").mkdir()
     # None means "no pre-supplied result" -- the caller runs the subprocess.
     assert decide_skills_gate(tmp_path) is None
+
+
+# -- the free-tier data boundary ------------------------------------------------
+
+
+def test_the_one_shot_driver_cannot_be_pointed_at_another_user():
+    """A product boundary, guarded the way the cross-block rule requires: a new
+    defence lands with a test.
+
+    Google's terms for the unpaid tier say submitted content is used to improve
+    its products and that human reviewers may read it, and instruct callers not
+    to send personal information. Holdings never enter a prompt directly, but tool
+    *results* do -- a quote list plus an alert state is a portfolio described. So
+    `try_agent_turn.py` runs as the seeded demo user and takes no user argument.
+
+    True by construction today. This is what stops a later "make it configurable"
+    change from removing the boundary without anyone noticing it was one.
+    """
+    source = (REPO_ROOT / "scripts" / "try_agent_turn.py").read_text(encoding="utf-8")
+
+    assert "DEMO_USER = 1" in source
+    assert "async def one_turn(question: str, *, trigger: str)" in source, (
+        "one_turn grew a parameter; if that parameter is a user id, the free-tier "
+        "boundary in ARCHITECTURE.md no longer holds"
+    )
+    assert "user_id=DEMO_USER" in source
