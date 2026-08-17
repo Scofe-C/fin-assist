@@ -459,6 +459,28 @@ def test_an_attribution_error_inside_one_line_still_fails():
     assert "AAPL" in result.failures[0].detail
 
 
+def test_clipping_the_window_can_add_a_warning_and_never_a_block():
+    """The honest cost of the line clipping, pinned so it reads as known.
+
+    `_proximity_warning` wants exactly one nearby name and returns early on two, so
+    narrowing a two-entity window down to one *enables* a branch that used to be
+    skipped. Here 305.86 is AAPL's price, written with no annotation on a line whose
+    only entity name is MSFT, with "AAPL" on the line above and within 24 characters
+    of it -- so before clipping the heuristic saw two names and said nothing.
+
+    The warning it now emits is the right one: a value belonging to one record with
+    another record's name beside it is exactly what that heuristic is for. What must
+    stay true is the second half -- this direction can only ever produce `warn`.
+    """
+    text = "AAPL\n305.86 was the level, MSFT aside.\n"
+
+    result = verify(text, TRANSCRIPT)
+
+    assert result.passed, "a suspicion must never block"
+    assert any(f.severity == "warn" and f.layer == "L3" for f in result.findings)
+    assert not any(f.severity == "fail" for f in result.findings)
+
+
 def test_an_est_on_money_is_refused_even_when_the_money_word_is_a_line_above():
     """`_reads_as_money` deliberately does not take the line clipping.
 

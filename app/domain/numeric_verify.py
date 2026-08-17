@@ -766,11 +766,18 @@ def entities_near(text: str, number: TextNumber, known: Iterable[str]) -> list[s
     cited number as attributed to the wrong instrument and blocked the run. The
     heading of the next section is not what the sentence is about.
 
-    Clipping can only ever *remove* an entity from consideration, and both users of
-    this function do nothing when the list is empty -- the annotated check tests
-    `nearby and owner not in nearby`, the unannotated one wants exactly one name. So
-    this trades a small amount of detection for the failure mode this module says is
-    the expensive one, which is the trade it makes everywhere else too.
+    Clipping can only ever *remove* an entity from consideration, so it cannot
+    invent a **blocking** finding: the annotated check tests
+    `nearby and owner not in nearby`, and a shorter list is emptier, never wronger.
+
+    It can add a *warning*, and that is worth saying rather than glossing.
+    `_proximity_warning` wants exactly one nearby name and returns early on two, so
+    narrowing a two-entity window down to one enables a branch that used to be
+    skipped. The warning it then emits is the correct one -- one name beside a value
+    that belongs to another record is precisely what that heuristic is for -- and it
+    never blocks. But "clipping only removes findings" would be the tidier sentence
+    and the false one, and this module has already had to correct a docstring that
+    claimed more than the arithmetic did.
     """
     line_start = text.rfind("\n", 0, number.start) + 1
     line_end = text.find("\n", number.end)

@@ -278,10 +278,12 @@ Designed in full, not yet implemented:
   frozen for a thread with a single turn cannot be observed to be frozen.
 - **The rest of the agent.** Three tools over data that already exists, plus
   `context_retrieve`. No skills, no summarizing compaction, no evaluation harness,
-  and `numeric_verify`'s L4 async judge waits on Block 08. **The free tier is a
-  demo surface only**: Google's terms say unpaid content is used to improve its
-  products and may be read by human reviewers, so both drivers run as the seeded
-  user and never a real portfolio.
+  and `numeric_verify`'s L4 async judge waits on Block 08. **Both providers are
+  demo surfaces only**, for unrelated reasons and neither of them the price:
+  Google's terms say unpaid content is used to improve its products and may be
+  read by human reviewers, and DeepSeek -- which has no free tier at all -- says
+  in its privacy policy that inputs train its models. So both drivers run as the
+  seeded user and never a real portfolio.
 - **The frontend.** One placeholder page. A `/chat` page and the BFF route that
   pipes the SSE through are the next unit; the other five pages wait on
   `/v1/positions`.

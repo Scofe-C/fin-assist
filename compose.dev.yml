@@ -16,6 +16,19 @@ x-backend-env: &backend-env
   env_file: [.env]
   environment:
     PYTHONUNBUFFERED: "1"
+    # Which model provider answers a turn. Overridable from the shell for the
+    # same reason STREAM_SOURCE is: checking that the other one works should not
+    # require editing a file, tracked or not.
+    #
+    #   LLM_PROVIDER=deepseek docker compose -f compose.dev.yml up -d web-api
+    #
+    # Compose interpolates this from the shell *and* from `.env`, so setting it
+    # there still works and the shell simply wins. The default repeats the
+    # settings default rather than leaving the variable unset, because an
+    # `environment:` entry takes precedence over `env_file` -- so an empty value
+    # here would blank out a provider chosen in `.env`, which is the one place
+    # somebody would reasonably put it permanently.
+    LLM_PROVIDER: ${LLM_PROVIDER:-gemini}
 
 services:
   # -- infrastructure ---------------------------------------------------------

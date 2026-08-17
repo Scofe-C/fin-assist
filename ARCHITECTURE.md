@@ -627,7 +627,11 @@ by asking it the same questions, and none of them is about the provider.
   it, so L3 read a correctly cited number as misattributed and blocked the run.
   `entities_near` now clips to the number's own line, because the heading of the
   next section is not what a number is about. Clipping can only *remove* an entity
-  and both callers do nothing with an empty list, so it cannot invent a finding --
+  so it cannot invent a *blocking* finding -- a shorter list is emptier, never
+  wronger. It can add a **warning**, because `_proximity_warning` wants exactly one
+  nearby name and returns early on two, so narrowing a two-entity window to one
+  enables a branch that used to be skipped; that warning is the correct one and
+  never blocks, and saying so beats the tidier sentence that would have been false --
   while `_reads_as_money` deliberately does **not** take the same clipping, since
   that window decides whether to *refuse* an `[est]` and narrowing it would remove
   refusals. Same span of characters, opposite consequences, so they do not share a
