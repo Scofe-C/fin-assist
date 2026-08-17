@@ -54,6 +54,13 @@ class Settings(BaseSettings):
     # fails by name.
     llm_api_key: str = ""
     deepseek_llm_api_key: str = ""
+    # Declared and read by nothing, deliberately. It belongs to the browser cookie
+    # session in Block 06, whose only authentication surface today is the internal
+    # token below -- the BFF holds that server-side and there is one user. Kept
+    # rather than deleted because `.env.example` has documented it since Unit 1 and
+    # removing a variable a deployment may already have set is a bigger decision
+    # than leaving one unread; named here so a reader does not go looking for the
+    # caller. README no longer lists it as required, which it never was.
     session_secret: str = ""
     internal_api_token: str = ""
 

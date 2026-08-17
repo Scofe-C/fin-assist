@@ -60,10 +60,11 @@ Everything below has been run, not just designed.
 ### Infrastructure and schema
 
 - **Six-service Docker Compose stack** -- `postgres`, `redis`, `web-api`,
-  `web-ui`, `streamer`, `worker`, plus a one-shot `migrate` and MailHog for
-  development mail. All base images pinned by digest, not tag. Whole stack comes
-  up healthy on Windows and Linux from one command.
-- **13 Alembic migrations**: 26 tables, 5 `DOMAIN` types, range partitioning and
+  `web-ui`, `streamer`, `worker`, plus a one-shot `migrate` and two
+  development-only tools, MailHog for mail and `pgweb` for browsing the tables.
+  All base images pinned by digest, not tag. Whole stack comes up healthy on
+  Windows and Linux from one command.
+- **17 Alembic migrations**: 26 tables, 5 `DOMAIN` types, range partitioning and
   every index, verified `up` / `down` / `up`. Postgres doubles as the job queue
   and the transactional outbox -- no Celery, no separate broker.
 - **Liveness and readiness are distinct.** `/healthz` reports only that the
@@ -246,7 +247,7 @@ uv run python scripts/try_agent_turn.py "what do I hold and what is my unrealize
 
 ### Engineering gates
 
-`uv run python scripts/check_all.py` runs thirteen checks in about 40 seconds and
+`uv run python scripts/check_all.py` runs thirteen checks in about 35 seconds and
 reports `PASS` / `FAIL` / `SKIP` as three distinct outcomes:
 
 | Gate | Enforces |
@@ -391,7 +392,7 @@ uv sync --frozen
 uv run pytest tests/unit -q             # domain layer, zero I/O
 uv run pytest tests/contract -q         # contracts + fixture replay
 uv run alembic upgrade head             # or downgrade -1
-uv run python scripts/check_all.py      # everything, ~20s
+uv run python scripts/check_all.py      # everything, ~35s
 uv run python scripts/check_all.py --fast   # skip anything needing services
 uv run python scripts/check_all.py --e2e    # plus the acceptance, ~3min
 ```
@@ -538,13 +539,23 @@ image is 285MB.
 
 ## Configuration
 
-`.env.example` is committed and documents where to obtain every value. Anything
-required and missing makes the process fail at startup and name the variable.
+`.env.example` is committed and documents where to obtain every value.
 
-Required: `DATABASE_URL` `REDIS_URL` `FINNHUB_API_KEY` `ALPACA_KEY_ID`
-`ALPACA_SECRET_KEY` `SMTP_*` `SESSION_SECRET` `INTERNAL_API_TOKEN`, plus the key
-for whichever LLM provider is selected. Optional: `MARKETAUX_API_KEY`
-`ALPHAVANTAGE_API_KEY` `LLM_PROVIDER` `LLM_MODEL` `LLM_FALLBACK_MODELS`.
+**Two tiers, and the difference is deliberate** (`app/settings.py`). `DATABASE_URL`
+and `REDIS_URL` have no default and fail when settings are constructed -- nothing
+in this system does anything useful without them. Every other secret defaults to
+empty and fails on the one code path that needs it, through `require_secret()`,
+which names the variable. That is what lets `docker compose up` bring the whole
+stack up healthy with no provider keys at all: the streamer replays a recorded
+fixture, MailHog needs no credentials, and only the feature you actually reach
+complains.
+
+Needed at startup: `DATABASE_URL` `REDIS_URL`. Needed by the feature that uses it:
+`INTERNAL_API_TOKEN` (every `/v1` call), the selected LLM provider's key (a chat
+turn), `FINNHUB_API_KEY` or `ALPACA_*` (a live feed, not the replay default),
+`SMTP_*` (real mail rather than MailHog). Read but not yet enforced anywhere:
+`SESSION_SECRET`, which belongs to the cookie session Block 06 describes and has
+no reader until that lands.
 
 **Switching provider is one variable.** `LLM_PROVIDER` is `gemini` (the default)
 or `deepseek`, each with its own key -- `LLM_API_KEY` from

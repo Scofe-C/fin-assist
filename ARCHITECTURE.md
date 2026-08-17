@@ -13,7 +13,7 @@ Every section marks build status:
 
 ## 1. Runtime topology
 
-Six long-lived services, plus a one-shot migrator and a development mail sink.
+Six long-lived services, plus a one-shot migrator and two development-only tools.
 One command brings the whole thing up, identically on Windows and Linux.
 
 | Service | Role | Status |
@@ -26,6 +26,7 @@ One command brings the whole thing up, identically on Windows and Linux.
 | `streamer` | WebSocket ingestion, last price, minute bars | partial (Binance and Finnhub trades; no reconnect proven against a real drop) |
 | `worker` | Poller, alert engine, outbox sender, agent runs | partial (job runtime, alert evaluation, outbox sender) |
 | `mailhog` | Development mail sink, never sends real mail | built |
+| `pgweb` | Development table browser. Bound to `127.0.0.1` only, unlike everything else here: an unauthenticated database console reachable from the LAN is a different class of exposure from a health endpoint | built |
 
 `migrate` is a separate service rather than an entrypoint step: multiple
 replicas starting at once would race over the migration. There is one replica
@@ -207,7 +208,8 @@ app/
 
 migrations/versions/   001-017: 26 tables, 5 DOMAIN types, partitions, seed    built
 schemas/               alert_rule.v1.json (one of four types consumed)         partial
-scripts/               four gates + check_all.py                               built
+scripts/               six gates + check_all.py, and five developer tools
+                       that are deliberately not gates                         built
   capture_ws_fixture.py  developer tool, makes network calls, never a gate     built
 tests/
   unit/                zero I/O, the bulk of the suite                         built

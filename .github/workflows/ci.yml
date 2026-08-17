@@ -7,11 +7,14 @@
 #   Budget: under 5 minutes. That is not a comfort target, it is the
 #   condition under which the discipline survives.
 #
-# STATUS: DORMANT. There is no git remote yet, so this workflow has never
-# run. Local checks are the real gate for now -- see scripts/check_all.py,
-# which runs the same set. Revisit when the backend is mostly built out
-# (Block 08), at which point Regime 3 replay mode A also lands here.
-# Do not invest more in this file until then.
+# STATUS: NOT THE REAL GATE YET. `origin` exists and main has been pushed to
+# it, so this file is no longer hypothetical -- the earlier note here claimed
+# there was no remote, which was simply false and had become load-bearing: a
+# known hole below was filed as harmless *because* CI supposedly never ran.
+# What is still true is that scripts/check_all.py is what actually guards a
+# commit, because it runs the same set plus the ones needing containers, and
+# it reports SKIP as its own outcome. Block 08 is when this file becomes the
+# gate, and when Regime 3 replay mode A lands in it.
 
 name: CI
 
@@ -61,8 +64,16 @@ jobs:
         run: uv run lint-imports
       - name: openapi.json has not drifted
         run: uv run python scripts/check_openapi_drift.py
+      # check_skills.py exits 0 while skills/ does not exist -- legal before
+      # Block 05, and it prints SKIP to say so. A green step in the Actions UI
+      # cannot show the difference between "checked and passed" and "had nothing
+      # to check", which is the exact conflation check_all.py's decide_skills_gate
+      # was written to prevent. So the outcome goes into the job summary, where a
+      # reader sees the word SKIP instead of a tick.
       - name: skill format contract
-        run: uv run python scripts/check_skills.py
+        run: |
+          uv run python scripts/check_skills.py | tee -a "$GITHUB_STEP_SUMMARY"
+          exit "${PIPESTATUS[0]}"
       - name: ruff
         run: uv run ruff check .
 
