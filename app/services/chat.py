@@ -1,0 +1,234 @@
+"""One answer, two consumers: the `answer` event and the run-fetch endpoint.
+
+A turn's reply is serialized twice -- streamed while it happens, and read back by a
+client that lost the stream. If those two were built independently they would
+eventually disagree, and the version a user saw would depend on whether their
+connection held. So there is one DTO and one place that fills it, which is the same
+reason the chart, the report facts and a tool result are three serializations of one
+function return rather than three calculations.
+
+## The markers come off here
+
+The model writes `[t1:quotes.0.price]` after a figure, because that is what makes
+`numeric_verify` able to check it. It is grammar for the verifier, not prose for a
+reader. `message.content` keeps it -- that table is the conversation as it actually
+happened -- and it is removed on the way out, through `split_annotations`, which is
+the same function the verifier parses with. A second stripper in TypeScript would
+be a second definition of the grammar, and the frontend already has one rule of
+this shape: numbers are parsed in exactly one file.
+
+The spans are dropped for now. `split_annotations` returns them and the clickable
+provenance badge in Block 06 will want them; carrying them through the DTO before
+anything renders them would be shipping a contract with no reader.
+
+## `status` is computed, not inferred
+
+Four states a client has to tell apart -- running, answered, withheld, failed --
+and they are not readable off any single column. `outcome IS NULL` is a run in
+flight, but a withheld answer and a published one are both `completed`, separated
+only by whether verification passed. Leaving that arithmetic to the caller would
+put a rule with a genuinely ambiguous corner (a `completed` turn that verified and
+said nothing) in the layer least able to test it.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from decimal import Decimal
+from typing import Any, Literal
+
+from app.agent.core import TurnResult
+from app.domain.money import serialize
+from app.domain.numeric_verify import split_annotations
+
+Status = Literal["running", "answered", "withheld", "failed"]
+Verification = Literal["passed", "failed", "not_checked"]
+
+# The outcome that means the model produced a reply. Every other value of
+# `agent_run.outcome` is a turn that stopped, and a turn that stopped is not a
+# short successful one -- so none of them serialize as an answer.
+COMPLETED = "completed"
+
+
+def display_text(raw: str) -> str:
+    """The answer as a person should read it: provenance markers removed."""
+    clean, _annotations = split_annotations(raw)
+    return clean
+
+
+@dataclass(frozen=True, slots=True)
+class Finding:
+    """One blocking or warning verification finding, with no numbers in it.
+
+    A finding names what went wrong -- an unsourced figure, a mismatched
+    attribution -- and the value it disputes is not repeated. The rejected prose
+    stays on `agent_run.verification_failures`, where a review can read it; putting
+    it on the wire beside a message about it failing invites a client to render it.
+    """
+
+    layer: str
+    severity: str
+    claim: str
+    detail: str
+
+    def as_json(self) -> dict[str, object]:
+        return {
+            "layer": self.layer,
+            "severity": self.severity,
+            "claim": self.claim,
+            "detail": self.detail,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class ChatAnswer:
+    """What a turn produced, or the fact that it produced no publishable answer."""
+
+    run_id: int
+    status: Status
+    outcome: str | None
+    text: str | None
+    verification: Verification
+    findings: tuple[Finding, ...] = ()
+    cost_usd: str | None = None
+    # None means this answer was assembled without looking, which is not the same
+    # as a turn that called no tools. The streamed answer knows its transcript; a
+    # run fetched after the fact would need a second query to say anything, and
+    # zero would be a claim it has not earned.
+    tool_calls: tuple[tuple[int, str], ...] | None = None
+    reason: str | None = None
+
+    @property
+    def fallback(self) -> str | None:
+        """What a client should render instead of prose.
+
+        Named as Block 06 specifies. The facts payload itself is not here: a facts
+        schema is Block 07's, it carries its own `facts_version`, and half of one
+        invented now would be a contract two blocks would then have to agree on.
+        """
+        return "facts_table" if self.status == "withheld" else None
+
+    def as_json(self) -> dict[str, object]:
+        return {
+            "run_id": self.run_id,
+            "status": self.status,
+            "outcome": self.outcome,
+            # Null, never "". A withheld answer is a decision about prose that
+            # exists; an empty string reads as a model with nothing to say.
+            "text": self.text,
+            "verification": self.verification,
+            "fallback": self.fallback,
+            "findings": [f.as_json() for f in self.findings],
+            "cost_usd": self.cost_usd,
+            "tool_calls": (
+                None
+                if self.tool_calls is None
+                else [{"seq": seq, "tool": name} for seq, name in self.tool_calls]
+            ),
+            "reason": self.reason,
+        }
+
+
+def _status(*, outcome: str | None, has_text: bool, verified: bool | None) -> Status:
+    if outcome is None:
+        return "running"
+    if outcome != COMPLETED:
+        return "failed"
+    if has_text:
+        return "answered"
+    # Completed, no prose. Either verification took it away or the model said
+    # nothing; only the first is a withholding, and calling the second one that
+    # would report a check that never objected.
+    return "withheld" if verified is False else "answered"
+
+
+def _verification(passed: bool | None) -> Verification:
+    if passed is None:
+        return "not_checked"
+    return "passed" if passed else "failed"
+
+
+def answer_of(result: TurnResult) -> ChatAnswer:
+    """Build the DTO from a turn that has just finished, in memory.
+
+    Prose is published only by a `completed` turn. A turn that ran out of budget or
+    lost the model may hold a half-written paragraph in `TurnResult.text`, and
+    sending it would make a stopped run read as a short answer -- which is the
+    failure the loop's six distinct outcomes exist to prevent, arriving one layer
+    later. `reason` says what stopped it instead. The dropped fragment is a known
+    cost: nothing stores it, because `message` holds the conversation and a
+    fragment nobody answered with was not part of it.
+    """
+    verdict = result.verification
+    passed = None if verdict is None else verdict.passed
+    published = result.outcome == COMPLETED and bool(result.text)
+    text = display_text(result.text) if published else None
+    return ChatAnswer(
+        # run_id is only None for a store that does not open rows, which no
+        # driver of this endpoint uses; 0 keeps the field non-null rather than
+        # inventing an id.
+        run_id=result.run_id or 0,
+        status=_status(outcome=result.outcome, has_text=bool(text), verified=passed),
+        outcome=result.outcome,
+        text=text,
+        verification=_verification(passed),
+        findings=() if verdict is None else tuple(
+            Finding(f.layer, f.severity, f.claim, f.detail) for f in verdict.findings
+        ),
+        cost_usd=_cost(result.budget.get("cost_usd")),
+        tool_calls=tuple(
+            (seq, call.name) for seq, (call, _outcome) in enumerate(result.tool_calls, start=1)
+        ),
+        reason=result.reason,
+    )
+
+
+def answer_of_row(row: dict[str, Any]) -> ChatAnswer:
+    """Build the same DTO from `store/conversations.fetch_run`.
+
+    The findings come back from `verification_failures`, which is written by
+    `services/agent_runs.failures_payload` and holds the rejected prose as well.
+    The prose is deliberately not read here: it did not pass, and the endpoint that
+    serves it to a browser is not the place it becomes visible.
+    """
+    failures = row.get("verification_failures") or {}
+    findings = tuple(
+        Finding(
+            str(f.get("layer", "")),
+            str(f.get("severity", "")),
+            str(f.get("claim", "")),
+            str(f.get("detail", "")),
+        )
+        for f in failures.get("findings", [])
+    )
+    raw = row.get("answer")
+    text = display_text(raw) if raw else None
+    passed = row.get("verification_passed")
+    return ChatAnswer(
+        run_id=row["id"],
+        status=_status(outcome=row.get("outcome"), has_text=bool(text), verified=passed),
+        outcome=row.get("outcome"),
+        text=text,
+        verification=_verification(passed),
+        findings=findings,
+        cost_usd=_cost(row.get("cost_usd")),
+        # Left None: `agent_tool_call` has them, but a client fetching a finished
+        # run is asking for the answer, and the transcript is an audit question
+        # with its own authorization story. Null says this call did not look;
+        # an empty list would say the turn used no tools.
+        tool_calls=None,
+        reason=row.get("error"),
+    )
+
+
+def _cost(value: object) -> str | None:
+    """Money as a string, through the one entry point, or absent.
+
+    `Budget.snapshot()` has already serialized it; a row from Postgres hands back a
+    Decimal. Both arrive here so that neither path can grow its own formatting.
+    """
+    if value is None:
+        return None
+    if isinstance(value, Decimal):
+        return serialize(value)
+    return str(value)
