@@ -624,6 +624,18 @@ withheld.
   `fee` row. Telling somebody to check a container instead of reading the sentence
   underneath sends them the wrong way.
 
+A review of the finished page then found the same weight defect in the **other branch
+of one function**. `_with_weights` returns every weight untouched when the total is
+null *or* **zero**, so a ledger sold down to zero is fully valued -- nothing excluded,
+`total_value` of `"0"`, no banner -- and every weight was an em dash again with nothing
+saying why. The sentence is now chosen by asking whether any weight survived rather
+than whether the total did, and it is a *different* sentence: a closed portfolio has no
+value to take a share of, which is not a withholding. It also found that
+`key={row.symbol}` is not an identity -- `instrument` is
+`UNIQUE (exchange, display_symbol)`, so a dual-listed symbol is two rows with one key.
+The wire row carries no `instrument_id` on purpose; `PositionValuation` has one and
+`_row` drops it, and it arrives with the page that links to a holding.
+
 No chart library, though both are installed since 7b-1: two holdings is not a donut,
 a proportional bar is one `div`, and the net-worth series needs the daily history the
 database does not have. The e2e smoke asserts **shape and never values** -- money is a
