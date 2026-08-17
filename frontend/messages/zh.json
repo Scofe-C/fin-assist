@@ -1,0 +1,42 @@
+{
+  "app.title": "fin-assist",
+  "nav.board": "看板",
+  "nav.chat": "提问",
+
+  "chat.heading": "提问",
+  "chat.placeholder": "问一个价格、参考价位，或者告警",
+  "chat.send": "问",
+  "chat.sending": "正在问",
+  "chat.preset.quote": "BTCUSDT 现在多少钱？",
+  "chat.preset.reference": "BTCUSDT 离参考价还有多远？",
+  "chat.preset.alerts": "今天有告警在触发吗？",
+
+  "chat.progress.run_started": "正在建立一次运行",
+  "chat.progress.tool_call": "正在调用 {tool}",
+  "chat.progress.tool_result": "{tool} 已返回",
+  "chat.progress.tool_result_failed": "{tool} 失败",
+  "chat.progress.verifying": "正在把每个数字与工具结果核对",
+  "chat.progress.compacting": "正在压缩上下文",
+  "chat.progress.unknown": "{kind}",
+
+  "chat.verified": "已核对",
+  "chat.unverified": "未核对",
+  "chat.withheld.title": "这个回答没通过核对，因此没有发布",
+  "chat.withheld.body": "每一个数字在展示前都会与工具结果核对。这些没有对上，所以整段文字被扣下，而不是被改成一致的样子。工具返回的数字不受影响。",
+  "chat.failed.title": "这一轮没有产生回答",
+  "chat.findings.claim": "被否掉的说法",
+  "chat.findings.detail": "为什么被否",
+  "chat.footer.run": "运行",
+  "chat.footer.tools": "{count} 次工具调用",
+  "chat.footer.cost_unknown": "成本还没落库",
+
+  "chat.recovering": "连接断了。正在读取已经跑完的那次运行，而不是重新问一遍。",
+  "chat.unrecoverable": "连接在拿到运行编号之前就断了，所以没有东西可以读回来。这一轮可能还在跑，稍后再问一次。",
+  "chat.busy": "已经有一轮在跑。同一时间只允许一轮，所以这一次是被拒绝而不是排队。",
+  "chat.busy.recover": "显示正在跑的那一轮",
+  "chat.unavailable": "API 连不上。",
+
+  "common.missing": "没有数据",
+  "common.unavailable": "数据不可用",
+  "common.last_known": "最后已知 {price}，时间 {at}"
+}

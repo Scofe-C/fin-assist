@@ -66,12 +66,16 @@ jobs:
       - name: ruff
         run: uv run ruff check .
 
-      # Second belt alongside the eslint rule (Block 06). Both are needed:
+      - name: the internal token is read in one place
+        run: uv run python scripts/check_frontend_token.py
+
+      # Second belt alongside the eslint rules (Block 06). Both are needed:
       # eslint only sees files it can parse, while grep also catches comments
-      # and template strings.
-      - name: frontend has no parseFloat / Number()
+      # and template strings. `.toNumber(` is here because it is decimal.js's own
+      # way into a float and neither belt saw it before.
+      - name: frontend has no parseFloat / Number() / toNumber()
         run: |
-          if grep -rEn "parseFloat|Number\(" frontend \
+          if grep -rEn "parseFloat|Number\(|\.toNumber\(" frontend \
                --include="*.ts" --include="*.tsx" --include="*.mjs" \
                --exclude-dir=node_modules --exclude-dir=.next \
              | grep -v "^frontend/lib/money.ts:" \
@@ -79,7 +83,7 @@ jobs:
             echo "::error::money is always decimal.js; formatting goes through lib/money.ts"
             exit 1
           fi
-          echo "OK no parseFloat / Number() in the frontend"
+          echo "OK no parseFloat / Number() / toNumber() in the frontend"
 
   frontend:
     name: frontend

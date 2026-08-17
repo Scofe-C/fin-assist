@@ -118,6 +118,9 @@ def main() -> int:
     results.append(
         run("openapi drift", [uv, "run", "python", "scripts/check_openapi_drift.py"])
     )
+    results.append(
+        run("frontend token", [uv, "run", "python", "scripts/check_frontend_token.py"])
+    )
     presupplied = decide_skills_gate(REPO_ROOT)
     if presupplied is not None:
         results.append(presupplied)

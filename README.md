@@ -166,7 +166,7 @@ Everything below has been run, not just designed.
 
 ### Engineering gates
 
-`uv run python scripts/check_all.py` runs eleven checks in about 40 seconds and
+`uv run python scripts/check_all.py` runs twelve checks in about 40 seconds and
 reports `PASS` / `FAIL` / `SKIP` as three distinct outcomes:
 
 | Gate | Enforces |
@@ -177,11 +177,12 @@ reports `PASS` / `FAIL` / `SKIP` as three distinct outcomes:
 | `lint-imports` | `domain/` imports no `store`, `providers` or driver |
 | `check_openapi_drift.py` | committed `openapi.json` matches the code |
 | `check_api_types_drift.py` | committed `frontend/lib/api-types.ts` matches `openapi.json` |
+| `check_frontend_token.py` | `INTERNAL_API_TOKEN` is read in exactly one frontend module |
 | `check_skills.py` | skill frontmatter, token ceilings, tool names exist |
 | `pytest tests/unit` | the domain and decoder tests; zero services required |
 | `pytest tests/contract` | contract + fixture replay (needs live Postgres) |
 | `pytest tests/e2e` | the acceptance against the running stack; `--e2e` only |
-| `eslint` | including the frontend money rule |
+| `eslint` | the frontend money rules, including decimal.js's own `toNumber()` |
 
 The unit suite passes with no Postgres, no Redis and no network. The GitHub
 Actions workflow exists but is **dormant and has never run** -- there is no
@@ -308,6 +309,31 @@ because it prints the outcome, the verdict and the budget in one screen, which i
 what you want when the thing under investigation is the turn rather than the
 transport. Like the endpoint, it withholds the prose when verification failed
 rather than printing an answer the checks rejected.
+
+Frontend development:
+
+```bash
+cd frontend
+cp .env.local.example .env.local     # API_BASE_URL + INTERNAL_API_TOKEN
+corepack pnpm install
+corepack pnpm dev                    # http://localhost:3000, full HMR
+corepack pnpm lint && corepack pnpm build
+```
+
+The compose stack deliberately gives `web-ui` no source bind mount -- bind mounts
+are slow on Windows and `next dev`'s many small reads are the worst case for them
+-- so the fast loop is `pnpm dev` on the host against the API compose already
+publishes on 8000. The cost is real and has to be paid: that loop runs `next dev`
+rather than the standalone build the image ships, so **`pnpm build` before every
+commit and `docker compose -f compose.dev.yml up --build web-ui` before review**.
+
+`lib/api-types.ts` is generated from `openapi.json` and **committed**, because the
+image is built with `./frontend` as its context and cannot reach the spec.
+Regenerate after any API change:
+
+```bash
+uv run python scripts/check_api_types_drift.py --write
+```
 
 ### The walking-skeleton acceptance
 

@@ -33,12 +33,26 @@ const config = [
           message: "Money is always decimal.js. Formatting goes through lib/money.ts.",
         },
       ],
+      // decimal.js's own escape hatch. `new Decimal(s).toNumber()` passes both
+      // belts above -- no restricted global, no `parseFloat` for the grep to find
+      // -- and lands the value in an IEEE 754 double anyway. A chart axis is the
+      // first honest reason anyone will reach for it, which is exactly when the
+      // rule needs to already exist.
+      "no-restricted-syntax": [
+        "error",
+        {
+          selector: "MemberExpression[property.name='toNumber']",
+          message:
+            "toNumber() demotes a Decimal to a float. Keep the string, or add a " +
+            "helper in lib/money.ts where the exemption is reviewed.",
+        },
+      ],
     },
   },
   {
     // The one exemption. See the header of lib/money.ts.
     files: ["lib/money.ts"],
-    rules: { "no-restricted-globals": "off" },
+    rules: { "no-restricted-globals": "off", "no-restricted-syntax": "off" },
   },
 ];
 

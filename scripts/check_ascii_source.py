@@ -42,6 +42,16 @@ SOURCE_ROOTS = (
     "frontend/lib",
 )
 
+# Deliberately NOT scanned: `frontend/messages/`, which holds the UI message
+# catalogues. That is this gate's own position rather than a loophole -- the
+# docstring above says bilingual UI copy is a Block 06 i18n feature with nothing to
+# do with the language the source is written in, and the failure this gate exists
+# for was non-ASCII in *config* files read with `configparser` on a GBK machine. A
+# JSON catalogue loaded by `import` is neither source nor config. Keeping copy there
+# is what lets `frontend/app` stay ASCII by construction instead of by discipline;
+# the alternative was a wall of `\uXXXX` escapes, and `lib/money.ts` shows how
+# unreadable that gets at one em dash.
+
 # Individual files outside those roots that must also stay ASCII.
 SOURCE_FILES = (
     "README.md",
@@ -53,6 +63,7 @@ SOURCE_FILES = (
     "alembic.ini",
     "pyproject.toml",
     ".env.example",
+    "frontend/.env.local.example",
     ".gitignore",
     ".gitattributes",
     ".dockerignore",

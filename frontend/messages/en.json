@@ -1,0 +1,42 @@
+{
+  "app.title": "fin-assist",
+  "nav.board": "board",
+  "nav.chat": "ask",
+
+  "chat.heading": "Ask",
+  "chat.placeholder": "Ask about a price, a reference level, or an alert",
+  "chat.send": "Ask",
+  "chat.sending": "Asking",
+  "chat.preset.quote": "what is BTCUSDT trading at?",
+  "chat.preset.reference": "how far is BTCUSDT from its reference price?",
+  "chat.preset.alerts": "are any alerts firing today?",
+
+  "chat.progress.run_started": "opening a run",
+  "chat.progress.tool_call": "calling {tool}",
+  "chat.progress.tool_result": "{tool} answered",
+  "chat.progress.tool_result_failed": "{tool} failed",
+  "chat.progress.verifying": "checking every number against the tool results",
+  "chat.progress.compacting": "compacting the context",
+  "chat.progress.unknown": "{kind}",
+
+  "chat.verified": "verified",
+  "chat.unverified": "not checked",
+  "chat.withheld.title": "The answer did not verify and was not published",
+  "chat.withheld.body": "Every figure is checked against the tool results before it is shown. These did not match, so the prose is withheld rather than corrected into agreement. The numbers the tools returned are unaffected.",
+  "chat.failed.title": "The turn did not produce an answer",
+  "chat.findings.claim": "claim",
+  "chat.findings.detail": "why it was rejected",
+  "chat.footer.run": "run",
+  "chat.footer.tools": "{count} tool calls",
+  "chat.footer.cost_unknown": "cost not recorded yet",
+
+  "chat.recovering": "The connection dropped. Reading the finished run rather than asking again.",
+  "chat.unrecoverable": "The connection dropped before the run was identified, so there is nothing to read back. The turn may still be running; ask again in a moment.",
+  "chat.busy": "A turn is already running. Only one runs at a time, so this one was refused rather than queued.",
+  "chat.busy.recover": "Show the running turn",
+  "chat.unavailable": "The API is unreachable.",
+
+  "common.missing": "not available",
+  "common.unavailable": "data unavailable",
+  "common.last_known": "last known {price} at {at}"
+}
