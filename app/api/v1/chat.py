@@ -79,7 +79,7 @@ from app.api.sse import (
 )
 from app.logging_setup import get_logger
 from app.services.agent_runs import PostgresTurnStore
-from app.services.chat import answer_of, answer_of_row
+from app.services.chat import answer_of, answer_of_row, failed_answer
 from app.store import agent_runs as run_store
 from app.store import conversations, users
 from app.store.db import get_pool
@@ -310,14 +310,14 @@ async def _run_chat(
         raise
     except Exception as exc:  # noqa: BLE001  the driver is total; see the docstring
         log.exception("chat turn failed outside the loop", extra={"error": str(exc)})
+        # The same shape as every other terminal frame. One event name, one set of
+        # keys -- and this is the frame a developer meets first, so a shape no test
+        # exercises is the worst possible choice here. The exception type but not
+        # its message: a connection string or a key can end up in the latter.
         await put(
             format_event(
                 ERROR,
-                {
-                    "status": "failed",
-                    "outcome": None,
-                    "reason": f"the turn could not be run: {type(exc).__name__}",
-                },
+                failed_answer(f"the turn could not be run: {type(exc).__name__}").as_json(),
             )
         )
 

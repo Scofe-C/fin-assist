@@ -14,7 +14,13 @@ from app.agent.llm.base import ToolCall
 from app.agent.tools.registry import ToolOutcome
 from app.domain.numeric_verify import Finding as VerifyFinding
 from app.domain.numeric_verify import VerificationResult
-from app.services.chat import ChatAnswer, answer_of, answer_of_row, display_text
+from app.services.chat import (
+    ChatAnswer,
+    answer_of,
+    answer_of_row,
+    display_text,
+    failed_answer,
+)
 
 BUDGET = {"tokens_in": 10, "tokens_out": 5, "cost_usd": "0.000123", "tool_call_count": 1}
 
@@ -243,9 +249,38 @@ def test_money_is_a_string_on_the_wire_whichever_side_it_came_from():
     assert fetched.as_json()["cost_usd"] == "1000"
 
 
+def test_every_terminal_frame_carries_the_same_keys():
+    """One event name, one set of keys.
+
+    `event: error` is sent both by a turn that stopped and by a driver that could
+    not run one. Two shapes under one name would mean no single type describes the
+    event, and a client would need two parsers -- for a frame that is also the
+    first one a developer meets.
+    """
+    stopped = answer_of(
+        TurnResult(outcome="model_error", text="", budget=BUDGET, run_id=3, reason="unreachable")
+    )
+    could_not_run = failed_answer("the turn could not be run: OperationalError")
+    answered = answer_of(
+        TurnResult(outcome="completed", text="hi", budget=BUDGET, run_id=4, verification=clean())
+    )
+
+    assert stopped.as_json().keys() == could_not_run.as_json().keys() == answered.as_json().keys()
+    assert could_not_run.status == "failed"
+
+
+def test_a_turn_that_never_opened_a_run_says_so_rather_than_naming_run_zero():
+    """Zero is an id. A client handed one would spend a request discovering it is
+    not, and there is nothing to reconnect to."""
+    body = failed_answer("the turn could not be run: OperationalError").as_json()
+
+    assert body["run_id"] is None
+
+
 def test_the_dto_is_frozen():
-    answer = ChatAnswer(run_id=1, status="running", outcome=None, text=None,
-                        verification="not_checked")
+    answer = ChatAnswer(
+        run_id=1, status="running", outcome=None, text=None, verification="not_checked"
+    )
     try:
         answer.status = "answered"  # type: ignore[misc]
     except Exception as exc:

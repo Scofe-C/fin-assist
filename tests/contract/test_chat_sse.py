@@ -404,6 +404,41 @@ async def test_a_client_that_never_reads_still_gets_its_run_recorded(
     assert any("event: answer" in f for f in discarded)
 
 
+async def test_a_driver_that_cannot_run_a_turn_emits_the_same_shape(
+    api: httpx.AsyncClient, redis_client: Redis, monkeypatch: pytest.MonkeyPatch
+):
+    """The frame a developer meets first -- database down, key missing -- has to
+    carry the same keys as a normal terminal frame, or `event: error` has two
+    shapes and no single type describes it."""
+    import json as _json
+
+    monkeypatch.setattr(
+        chat_v1.users, "fetch", _raise_operational_error, raising=True
+    )
+    frames: list[str] = []
+
+    async def put(frame: str) -> None:
+        frames.append(frame)
+
+    await chat_v1._run_chat("how is BTC", ReplayLLMClient(ANSWERED), put)
+
+    (frame,) = [f for f in frames if f.startswith("event: error")]
+    body = _json.loads(frame.split("data: ", 1)[1].rstrip("\n"))
+    assert body["status"] == "failed"
+    assert body["run_id"] is None, "no run was opened, so there is nothing to reconnect to"
+    assert body.keys() == {
+        "run_id", "status", "outcome", "text", "verification",
+        "fallback", "findings", "cost_usd", "tool_calls", "reason",
+    }
+    # The exception type, never its message: a connection string lives in there.
+    assert "OperationalError" in body["reason"]
+    assert "password" not in body["reason"]
+
+
+async def _raise_operational_error(*_args: Any, **_kwargs: Any) -> None:
+    raise psycopg.OperationalError("connection to server failed: password authentication")
+
+
 class Hangs:
     """A model that answers the first round and then never returns.
 

@@ -89,7 +89,11 @@ class Finding:
 class ChatAnswer:
     """What a turn produced, or the fact that it produced no publishable answer."""
 
-    run_id: int
+    # None when no run was ever opened -- a driver that failed before `begin_run`,
+    # which is the one case where there is nothing for a client to reconnect to.
+    # Zero would be an id, and a client would spend a request discovering it is
+    # not one.
+    run_id: int | None
     status: Status
     outcome: str | None
     text: str | None
@@ -169,10 +173,7 @@ def answer_of(result: TurnResult) -> ChatAnswer:
     published = result.outcome == COMPLETED and bool(result.text)
     text = display_text(result.text) if published else None
     return ChatAnswer(
-        # run_id is only None for a store that does not open rows, which no
-        # driver of this endpoint uses; 0 keeps the field non-null rather than
-        # inventing an id.
-        run_id=result.run_id or 0,
+        run_id=result.run_id,
         status=_status(outcome=result.outcome, has_text=bool(text), verified=passed),
         outcome=result.outcome,
         text=text,
@@ -185,6 +186,26 @@ def answer_of(result: TurnResult) -> ChatAnswer:
             (seq, call.name) for seq, (call, _outcome) in enumerate(result.tool_calls, start=1)
         ),
         reason=result.reason,
+    )
+
+
+def failed_answer(reason: str, *, run_id: int | None = None) -> ChatAnswer:
+    """The turn could not be run at all -- in the same shape as every other answer.
+
+    A driver can fail before or outside the loop: the database is unreachable, the
+    API key is missing, a dependency raised. That frame goes out under the same
+    event name as a turn that stopped, so if it carried a different set of keys
+    there would be no single type describing `event: error` and every client would
+    need two parsers for one event. It is also the first frame a developer meets,
+    which is the worst place for a shape that no test exercises.
+    """
+    return ChatAnswer(
+        run_id=run_id,
+        status="failed",
+        outcome=None,
+        text=None,
+        verification="not_checked",
+        reason=reason,
     )
 
 
