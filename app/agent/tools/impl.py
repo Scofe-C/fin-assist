@@ -1,15 +1,14 @@
 """The tools themselves. Each one is a signature, a schema, and one call.
 
-Two of them, over data that exists today. The portfolio tools the design is built
-around -- `get_positions`, `get_period_pnl`, `get_risk_metrics` -- wait for
-`domain/ledger.py`, `valuation.py` and `risk_model.py`, and building stand-ins for
-them here would be exactly the calculation-in-a-tool the layering forbids.
+Four of them, over data that exists today. `get_positions` arrived with
+`domain/ledger.py` and `domain/valuation.py`; `get_period_pnl` and
+`get_risk_metrics` still wait, on daily bars rather than on domain code, and
+building stand-ins for them here would be exactly the calculation-in-a-tool the
+layering forbids.
 
-Two is enough to be worth having rather than a placeholder. It exercises the whole
-tool path with real data: schema generation, sorted definitions, the 32KB cap, the
-`as_of` and `data_quality` envelope, argument errors coming back as results, and
-the tool-loop signature detection. It also gives `numeric_verify` real numbers
-from a real transcript to check model output against, which a fake tool could not.
+Every one is the same three lines -- validate, call a service, serialize -- and
+that sameness is the property worth protecting. A tool that needed a fourth line
+would mean `services/` was incomplete.
 
 ## Descriptions are written for the model, not for us
 
@@ -29,7 +28,8 @@ from redis.asyncio import Redis
 
 from app.agent.results import ResultSource, RetrievedCall, format_ref, parse_ref
 from app.agent.tools.registry import Registry, ToolError, ToolSpec
-from app.services import market
+from app.domain.ledger import UnfoldableTxnError
+from app.services import market, portfolio
 
 # The cap is on the tool's own argument, not just on the result. A request for
 # four hundred symbols would be refused by the size cap after doing all the work;
@@ -40,8 +40,14 @@ MAX_SYMBOLS = 25
 # here for the reason `PROMPT_VERSION` exists in `prompts.py`: until Unit 6c
 # there was no system prompt in `app/` and the only value that had ever existed
 # was a literal in a test, which is the state this constant found the toolset in.
-# "1" was the two-tool set; adding `context_retrieve` makes it "2".
-TOOLSET_VERSION = "2"
+# "1" was the two-tool set; adding `context_retrieve` made it "2"; adding
+# `get_positions` makes it "3".
+#
+# It has to move for a mechanical reason as well as a bookkeeping one: tool
+# definitions render at the very front of the cached prefix, so a new tool
+# invalidates every prefix, and an evaluation run against toolset 2 is not
+# comparable with one against toolset 3.
+TOOLSET_VERSION = "3"
 
 
 def _symbols_arg(args: Mapping[str, Any]) -> list[str]:
@@ -99,6 +105,58 @@ def quote_tool(conn: AsyncConnection, client: Redis) -> ToolSpec:
                 }
             },
             "required": ["symbols"],
+        },
+        handler=handler,
+    )
+
+
+def positions_tool(conn: AsyncConnection, client: Redis, user_id: int) -> ToolSpec:
+    async def handler(args: Mapping[str, Any]) -> Mapping[str, Any]:
+        if "as_of" in args:
+            # Refused rather than ignored. `get_portfolio` does accept an `as_of`
+            # and it bounds the *ledger* only -- the price path still reads the
+            # latest quote, because historical prices need `daily_bar` rows that do
+            # not exist yet. So a past date would return a past holding at today's
+            # price, which is a coherent answer to a question nobody asked. A model
+            # told "not supported yet" reports that; a model whose argument was
+            # silently dropped reports a valuation as of a date it was never given.
+            raise ToolError(
+                "'as_of' is not supported yet: historical valuation needs daily bars, "
+                "which this deployment does not have. Call with no arguments for the "
+                "current portfolio"
+            )
+        try:
+            result = await portfolio.get_portfolio(conn, client, user_id=user_id)
+        except UnfoldableTxnError as exc:
+            # A ToolError, so the model can say what is wrong instead of the turn
+            # dying as a fault. The message names the kind and the date, which is
+            # exactly what a user would need to go and fix the row.
+            raise ToolError(f"this portfolio cannot be computed: {exc}") from exc
+        return result.as_json()
+
+    return ToolSpec(
+        name="get_positions",
+        description=(
+            "Get everything this user holds, with cost basis, market value and "
+            "unrealized profit or loss in their base currency. Call this whenever the "
+            "answer depends on what they own -- what their portfolio is worth, how a "
+            "holding is doing, which position is largest, what they paid -- rather "
+            "than answering from the conversation. Amounts are strings to preserve "
+            "exact decimals. A null `market_value` means that position could not be "
+            "priced and the reason is in `unavailable_reason`; it is not a value of "
+            "zero, and `total_value` is null whenever any held position is unpriced "
+            "rather than being a partial sum. `freshness` is one of fresh, stale, "
+            "unavailable or missing: `unavailable` means the last known price is too "
+            "old to quote as current, and `missing` means there is no price at all. "
+            "`coverage_by_cost` says how much of the cost basis could be priced."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {},
+            # Same rule as `get_alert_status`: the user comes from the run's own
+            # context and never from an argument. A user id the model could pass is
+            # a user id the model could hallucinate, and this tool returns holdings.
+            "additionalProperties": False,
         },
         handler=handler,
     )
@@ -267,6 +325,7 @@ def default_registry(
     return Registry(
         [
             quote_tool(conn, client),
+            positions_tool(conn, client, user_id),
             alert_status_tool(conn, user_id),
             context_retrieve_tool(source),
         ]

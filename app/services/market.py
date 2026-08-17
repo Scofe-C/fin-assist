@@ -26,17 +26,31 @@ being conservative at the top.
 on the display side of that line: it marks and it reports, and it never drops a
 price for being old.
 
-The threshold it marks with is the alert-side table, which is stricter than a
-display table should be. That is deliberate for now: the alert table is the only
-one transcribed (`domain/staleness.py` says so outright, and says the display-side
-three-tier degradation belongs to the frontend), and erring strict on a *label*
-means greying something that could have been shown. The reverse error would be
-presenting a stale price as current. Loosen when the display table lands with the
-frontend that renders it.
+It used to mark with the *alert* table, because that was the only one
+transcribed, and this docstring said to loosen it when the display table landed.
+It has landed -- valuation needed it -- so `freshness` is now the display-side
+answer and `stale` is derived from it rather than computed against a second
+table. One threshold source, so a quote cannot come back `stale: true` beside
+`freshness: "fresh"`, which is the kind of self-contradiction a model reading a
+tool result has no way to resolve.
+
+## The fallback, and why absence needed a durable source
+
+The Redis last-price key expires at `alert_max_age_seconds(exchange) * 3` --
+ninety seconds for crypto. So without a second source a quote goes from fresh to
+*absent* within two minutes of the streamer stopping, and the display rule's
+third tier ("too old to present as current; here is the last known price") could
+never fire: it has to print a price and there would be nothing to print.
+
+So a missing key degrades to the most recent `minute_bar` close, and `source`
+says which happened. That distinction is not cosmetic. A tick from a second ago
+and a bar that closed twenty minutes ago are different claims, and a model
+answering "what is BTC at" is owed the difference exactly as much as a page is.
 """
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
@@ -45,7 +59,9 @@ from redis.asyncio import Redis
 
 from app.domain import staleness
 from app.domain.money import serialize
+from app.domain.types import PricePoint
 from app.store import alerts as alert_store
+from app.store import bars as bar_store
 from app.store import instruments as instrument_store
 from app.store import lastprice
 
@@ -76,15 +92,30 @@ class DataQuality:
 
 @dataclass(frozen=True, slots=True)
 class Quote:
-    """One instrument's last price, or the fact that there isn't one."""
+    """One instrument's last price, or the fact that there isn't one.
+
+    `freshness` is one of `domain/staleness.DISPLAY_FRESHNESS` and is the field to
+    read: four states, where `unavailable` means the price is too old to present
+    as current and `missing` means there is no price at all. `stale` is the older
+    boolean, kept because the tool result's shape is a contract the model has been
+    prompted against, and derived from `freshness` so the two cannot disagree.
+
+    `source` is `live` for a tick out of Redis and `last_bar` for the close of the
+    most recent minute bar. `None` when there is no price.
+    """
 
     display_symbol: str
     exchange: str
     currency: str
     price: str | None
     as_of: datetime | None
-    stale: bool
+    freshness: str
+    source: str | None = None
     unavailable_reason: str | None = None
+
+    @property
+    def stale(self) -> bool:
+        return self.freshness in (staleness.STALE, staleness.UNAVAILABLE)
 
     def as_json(self) -> dict[str, object]:
         return {
@@ -96,6 +127,8 @@ class Quote:
             # is true when Redis is cold.
             "price": self.price,
             "as_of": self.as_of.isoformat() if self.as_of else None,
+            "freshness": self.freshness,
+            "source": self.source,
             "stale": self.stale,
             "unavailable_reason": self.unavailable_reason,
         }
@@ -115,6 +148,43 @@ class QuoteResult:
         }
 
 
+async def price_points(
+    conn: AsyncConnection,
+    client: Redis,
+    instrument_ids: Sequence[int],
+) -> dict[int, PricePoint]:
+    """The best price available per instrument, and where it came from.
+
+    Redis first; one batched `minute_bar` query for whatever Redis could not
+    answer. The batching matters because the portfolio caller values every holding
+    at once, and a per-instrument round trip would be a query per position.
+
+    Shared by `get_quotes` and `services/portfolio` deliberately. The fallback is
+    a judgement about what counts as a usable price, and two copies of it would
+    eventually disagree -- at which point the quote a page shows and the quote a
+    valuation used would differ, which is precisely the disagreement the
+    "one calculation, three consumers" rule exists to make impossible.
+
+    Returns `PricePoint`, a `domain/` type carrying Decimals. The serialization to
+    strings happens once per consumer at its own JSON boundary, not here: a
+    valuation needs to multiply these, and handing it strings would mean parsing
+    them back.
+    """
+    live: dict[int, PricePoint] = {}
+    for instrument_id in instrument_ids:
+        stored = await lastprice.get(client, instrument_id)
+        if stored is not None:
+            live[instrument_id] = PricePoint(
+                price=stored.price, as_of=stored.as_of, source="live"
+            )
+
+    cold = [i for i in instrument_ids if i not in live]
+    fallback = await bar_store.last_close(conn, cold)
+    for instrument_id, (bucket, close) in fallback.items():
+        live[instrument_id] = PricePoint(price=close, as_of=bucket, source="last_bar")
+    return live
+
+
 async def get_quotes(
     conn: AsyncConnection,
     client: Redis,
@@ -132,6 +202,7 @@ async def get_quotes(
     """
     moment = now or datetime.now(UTC)
     resolved = await instrument_store.resolve_symbols(conn, symbols)
+    points = await price_points(conn, client, [i.id for i in resolved.values()])
 
     quotes: list[Quote] = []
     stale: list[str] = []
@@ -142,8 +213,8 @@ async def get_quotes(
         if instrument is None:
             continue
 
-        stored = await lastprice.get(client, instrument.id)
-        if stored is None:
+        point = points.get(instrument.id)
+        if point is None:
             quotes.append(
                 Quote(
                     display_symbol=instrument.display_symbol,
@@ -151,30 +222,36 @@ async def get_quotes(
                     currency=instrument.currency,
                     price=None,
                     as_of=None,
-                    stale=False,
-                    unavailable_reason="no last price (cold cache, or the key aged out)",
+                    freshness=staleness.MISSING,
+                    source=None,
+                    unavailable_reason=(
+                        "no last price: the cache is cold and no minute bar has ever "
+                        "closed for this instrument"
+                    ),
                 )
             )
             continue
 
-        max_age = staleness.alert_max_age_seconds(instrument.exchange)
-        age_seconds = int((moment - stored.as_of).total_seconds())
-        is_stale = age_seconds > max_age
-        if is_stale:
+        age_seconds = int((moment - point.as_of).total_seconds())
+        freshness = staleness.display_freshness(instrument.exchange, age_seconds)
+        threshold = staleness.display_max_age_seconds(instrument.exchange)
+        if freshness != staleness.FRESH:
             stale.append(instrument.display_symbol)
-        ages.append(stored.as_of)
+        ages.append(point.as_of)
 
         quotes.append(
             Quote(
                 display_symbol=instrument.display_symbol,
                 exchange=instrument.exchange,
                 currency=instrument.currency,
-                price=serialize(stored.price),
-                as_of=stored.as_of,
-                stale=is_stale,
+                price=serialize(point.price),
+                as_of=point.as_of,
+                freshness=freshness,
+                source=point.source,
                 unavailable_reason=(
-                    f"{age_seconds}s old, past the {max_age}s threshold for {instrument.exchange}"
-                    if is_stale
+                    f"{age_seconds}s old, past the {threshold}s threshold for "
+                    f"{instrument.exchange}"
+                    if freshness != staleness.FRESH
                     else None
                 ),
             )

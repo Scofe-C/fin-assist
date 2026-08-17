@@ -1,6 +1,6 @@
 """Fold a transaction ledger into net positions. Average-cost method, zero I/O.
 
-Block 03 §1 fixes the four folding rules and this module is their transcription.
+Block 03 section 1 fixes the four folding rules and this module is their transcription.
 It is the first thing in `domain/` that has to answer "what do I hold", which is
 the product's first question and until now had no code path at all.
 

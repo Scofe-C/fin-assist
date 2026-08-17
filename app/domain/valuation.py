@@ -1,4 +1,4 @@
-"""Value folded positions at a moment. Pure, zero I/O, Block 03 §1.
+"""Value folded positions at a moment. Pure, zero I/O, Block 03 section 1.
 
 `fold_positions` answers "what do I hold" from the ledger alone and needs no
 market. This module answers "what is it worth", which needs a price per

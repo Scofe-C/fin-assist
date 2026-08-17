@@ -24,7 +24,7 @@ from app.agent.compaction import clear_tool_results
 from app.agent.context import EnvironmentContext, ThreadContext
 from app.agent.llm.base import ToolCall
 from app.agent.results import MemoryTurnStore, format_ref, parse_ref
-from app.agent.tools.impl import TOOLSET_VERSION, context_retrieve_tool
+from app.agent.tools.impl import TOOLSET_VERSION, context_retrieve_tool, default_registry
 from app.agent.tools.registry import MAX_RESULT_BYTES, Registry, ToolOutcome
 from app.agent.verification import receipts_from
 from app.domain.numeric_verify import verify
@@ -193,11 +193,25 @@ async def test_the_tool_is_in_the_default_set_and_the_version_names_that_set():
     """Registered from turn one whether or not compaction ever fires. Tools sit
     at the very front of the cached prefix in sorted order, so a thread that
     gained one mid-conversation would rewrite its own prefix and pay for it on
-    every remaining turn, with nothing in the diff to explain the miss."""
-    registry = Registry([context_retrieve_tool(MemoryTurnStore())])
+    every remaining turn, with nothing in the diff to explain the miss.
 
-    assert registry.names == ("context_retrieve",)
-    assert TOOLSET_VERSION == "2"
+    The names and the version are asserted as one tuple rather than on two lines,
+    which is what makes this a guard instead of a reminder. Adding `get_positions`
+    found the earlier version of this test asserting `TOOLSET_VERSION == "2"` and
+    nothing else -- so it failed, correctly, and the cheapest way to make it pass
+    was to edit the literal and ship a new toolset under the old version. Comparing
+    both together means the only way through is to change both.
+
+    `None` for the connection and the Redis client is safe because nothing here
+    invokes a handler; the tools only close over them.
+    """
+    registry = default_registry(None, None, 1, MemoryTurnStore())  # type: ignore[arg-type]
+
+    assert (registry.names, TOOLSET_VERSION) == (
+        ("context_retrieve", "get_alert_status", "get_positions", "get_quote"),
+        "3",
+    )
+    assert "context_retrieve" in registry.names, "registered before compaction fires"
 
 
 # -- the adversarial pair ----------------------------------------------------

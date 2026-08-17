@@ -19,6 +19,9 @@ from check_ascii_source import offenders  # noqa: E402
 from check_no_float_money import FloatFinder  # noqa: E402
 from check_skills import estimate_tokens, split_frontmatter  # noqa: E402
 
+from app.agent.results import MemoryTurnStore  # noqa: E402
+from app.agent.tools.impl import default_registry  # noqa: E402
+
 
 def hits(source: str) -> list[str]:
     finder = FloatFinder()
@@ -177,6 +180,39 @@ def test_the_chat_endpoint_cannot_be_pointed_at_another_user():
         "ChatRequest grew a user-shaped field; the free-tier boundary in "
         "ARCHITECTURE.md no longer holds"
     )
+
+
+def test_no_tool_takes_a_user_id_from_the_model():
+    """The same boundary at the layer where it matters most.
+
+    `get_positions` returns holdings -- the thing the free-tier rule is actually
+    about. A `user_id` argument on it would be a user id the *model* supplies, and a
+    model can hallucinate an integer as easily as it can quote one. So the two
+    user-scoped tools declare no properties at all and set
+    `additionalProperties: false`, which makes the schema itself the refusal rather
+    than a check inside a handler.
+
+    Asserted against the built registry rather than by reading source, so a schema
+    assembled some other way is still caught.
+    """
+    registry = default_registry(None, None, 1, MemoryTurnStore())  # type: ignore[arg-type]
+
+    for spec in registry.definitions():
+        properties = spec["input_schema"].get("properties", {})
+        offenders = [name for name in properties if "user" in name.lower()]
+        assert not offenders, (
+            f"tool {spec['name']} accepts {offenders}; a user id the model can pass is "
+            "a user id the model can get wrong, and the free-tier boundary in "
+            "ARCHITECTURE.md depends on the user coming from the run's own context"
+        )
+
+    scoped = {d["name"]: d for d in registry.definitions()}
+    for name in ("get_positions", "get_alert_status"):
+        schema = scoped[name]["input_schema"]
+        assert schema.get("properties") == {}, f"{name} should take no arguments"
+        assert schema.get("additionalProperties") is False, (
+            f"{name} must refuse unknown arguments in its schema, not in its handler"
+        )
 
 
 def test_the_chat_endpoint_requires_the_internal_token():

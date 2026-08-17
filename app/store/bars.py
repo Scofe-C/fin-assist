@@ -131,6 +131,48 @@ async def close_before(
     return (row["bar_date"], row["close"]) if row else None
 
 
+async def last_close(
+    conn: AsyncConnection,
+    instrument_ids: Sequence[int],
+) -> dict[int, tuple[datetime, Decimal]]:
+    """The most recent minute bar's close for each instrument, with its bucket.
+
+    The display path's fallback when Redis has no last price, and the reason the
+    third display tier can exist at all. The Redis TTL is
+    `alert_max_age_seconds(exchange) * 3` -- ninety seconds for crypto -- so a
+    quote goes from fresh to *absent* inside two minutes of the streamer stopping.
+    Without a durable source, "too old to show as current, here is the last known
+    price" would have to print a price there was nothing left to print.
+
+    Neither existing read answers this. `close_before` reads `daily_bar` and walks
+    backwards by date; `day_open` is bounded to one UTC day and returns an open.
+
+    Batched, unlike its two neighbours, because the caller values a whole
+    portfolio at once and a per-instrument round trip would be one query per
+    holding. `DISTINCT ON` with a matching `ORDER BY` uses the existing
+    `(instrument_id, bucket DESC)` index; the alternative -- a window function
+    over every bar -- would scan every partition.
+
+    **No age bound here.** A bar from March comes back, exactly as `close_before`
+    hands back a stale reference, and for the same reason: how old is too old is a
+    display decision that belongs to `domain/staleness.py`, and a store function
+    silently withholding a row would make "no bar" and "an old bar" arrive
+    identically -- which is the distinction the fourth freshness state exists for.
+    """
+    if not instrument_ids:
+        return {}
+    cur = await conn.execute(
+        """
+        SELECT DISTINCT ON (instrument_id) instrument_id, bucket, close
+        FROM minute_bar
+        WHERE instrument_id = ANY(%s)
+        ORDER BY instrument_id, bucket DESC
+        """,
+        (list(instrument_ids),),
+    )
+    return {row["instrument_id"]: (row["bucket"], row["close"]) for row in await cur.fetchall()}
+
+
 def utc_day_start(day: date) -> datetime:
     """Midnight UTC at the start of `day`, as an aware datetime.
 

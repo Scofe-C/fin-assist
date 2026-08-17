@@ -1,6 +1,6 @@
 """`fold_positions`: the four rules, the three invariants, and the two refusals.
 
-Block 03 §6 asks for property-based tests here and names three invariants that
+Block 03 section 6 asks for property-based tests here and names three invariants that
 have to hold for *any* transaction sequence. They are properties rather than
 examples because the thing being claimed is universal -- "quantity is the signed
 sum, whatever you throw at it" is not a statement about one ledger -- and because

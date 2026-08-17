@@ -112,6 +112,44 @@ async def resolve_symbols(
     return found
 
 
+async def by_ids(conn: AsyncConnection, instrument_ids: Sequence[int]) -> dict[int, Instrument]:
+    """Instruments by id, **including inactive ones**.
+
+    The one read here that does not filter on `is_active`, and the exception is
+    the point. Every other caller starts from something a user typed or
+    subscribed to, where an inactive instrument should not come back. This one
+    starts from the ledger, and a position in a delisted instrument is still a
+    position -- filtering it would drop a holding from a portfolio the
+    transactions say is held, which is worse than showing something inactive.
+
+    A missing id is simply absent, so the caller reports it rather than failing:
+    `value_positions` renders that row unvalued with a reason naming the id,
+    because a position for an instrument the table does not describe is a
+    referential problem in our own data and someone has to be told which id.
+    """
+    if not instrument_ids:
+        return {}
+    cur = await conn.execute(
+        """
+        SELECT id, display_symbol, exchange, currency, asset_class, name
+        FROM instrument
+        WHERE id = ANY(%s)
+        """,
+        (list(instrument_ids),),
+    )
+    return {
+        row["id"]: Instrument(
+            id=row["id"],
+            display_symbol=row["display_symbol"],
+            exchange=row["exchange"],
+            currency=row["currency"],
+            asset_class=row["asset_class"],
+            name=row["name"],
+        )
+        for row in await cur.fetchall()
+    }
+
+
 async def watchlist_for(conn: AsyncConnection, user_id: int) -> list[tuple[Instrument, str]]:
     """Every active watchlist instrument for one user, with its tier.
 
