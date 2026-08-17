@@ -378,6 +378,22 @@ def test_a_correct_attribution_passes():
     assert verify("AAPL fell 3.2%[t1:quotes.0.change_pct] today.", TRANSCRIPT).passed
 
 
+def test_a_currency_code_beside_a_price_is_not_an_attribution_error():
+    """The first real chat turn failed exactly here, and the answer was correct.
+
+    A quote result carries `currency: "USD"` and `exchange: "NASDAQ"`, and while
+    every capitalized leaf counted as an entity, writing the currency after the
+    amount -- which is how money is written -- put a name beside the number that
+    `entity_of` can never return. So the owner could not match it, and the check
+    blocked. Both halves of L3 now read `_ENTITY_FIELDS`.
+    """
+    result = verify(
+        "The current price is 305.86 USD[t1:quotes.0.price] on NASDAQ.", TRANSCRIPT
+    )
+
+    assert result.passed, [f.detail for f in result.failures]
+
+
 def test_an_unannotated_attribution_error_warns_and_does_not_block():
     """The compensating heuristic. It must never reach the blocking path: a
     coordinate clause puts two companies within a few characters of both

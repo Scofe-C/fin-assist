@@ -903,9 +903,26 @@ def _paths_for(number: TextNumber, values: Mapping[Decimal, list[str]]) -> list[
 
 
 def _known_entities(receipts: Sequence[ToolReceipt]) -> list[str]:
+    """Things a value can belong to, harvested from the fields that name one.
+
+    The field filter is `_ENTITY_FIELDS`, the same tuple `entity_of` reads, and
+    the two halves of L3 sharing one definition of "entity" is the whole point.
+    Harvesting every capitalized leaf instead looked more thorough and was
+    strictly worse: a quote result carries `currency: "USD"` and
+    `exchange: "CRYPTO"`, neither of which `entity_of` can ever return, so a
+    sentence that wrote the currency after the amount -- which is how money is
+    written -- had an "entity" beside the number that the owner could not match.
+    The first real chat turn produced exactly that: "belongs to BTCUSDT, but the
+    sentence names USD", blocking, on an answer that was correct.
+
+    A false positive on the blocking path is the expensive kind. It withholds a
+    good answer, and the first fix anyone reaches for is to switch the layer off.
+    """
     names: list[str] = []
     for receipt in receipts:
-        for _, leaf in _walk(receipt.result, ""):
+        for path, leaf in _walk(receipt.result, ""):
+            if path.rsplit(".", 1)[-1] not in _ENTITY_FIELDS:
+                continue
             if isinstance(leaf, str) and re.fullmatch(r"[A-Z][A-Z0-9.\-]{0,9}", leaf):
                 names.append(leaf)
     # Longest first, so that a window containing "BRK.B" does not match "BRK".
