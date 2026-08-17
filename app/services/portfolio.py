@@ -33,6 +33,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from decimal import Decimal
+from typing import TypedDict
 
 from psycopg import AsyncConnection
 from redis.asyncio import Redis
@@ -41,13 +42,87 @@ from app.domain import ledger, valuation
 from app.domain.money import serialize
 from app.domain.types import InstrumentRef
 from app.services import market
-from app.services.market import DataQuality
+from app.services.market import DataQuality, DataQualityOut
 from app.store import fx as fx_store
 from app.store import instruments as instrument_store
 from app.store import ledger as ledger_store
 from app.store import users as user_store
 
 DEFAULT_BASE_CURRENCY = "USD"
+
+
+# -- the wire shape -------------------------------------------------------------
+#
+# Declared here, beside the `as_json()` that produces it, for the reasons
+# `services/chat.ChatAnswerOut` records: a `TypedDict` keeps every DTO in this layer
+# a frozen dataclass, and it is what puts a real schema in `openapi.json` so
+# `openapi-typescript` can type the board instead of handing it `unknown`.
+#
+# The declaration and the serializer can still drift, and the drift is quiet in the
+# dangerous direction: FastAPI validates a response against the declared type and
+# **drops** keys it does not know about. That is a boundary editing its own output,
+# which this project forbids of `numeric_verify` and has no more business happening
+# here. `tests/unit/test_portfolio_wire.py` therefore asserts key-set equality at
+# both levels rather than that the response merely validates -- the row shape is
+# nested, so a top-level check would leave nineteen fields unguarded.
+
+
+class PositionRowOut(TypedDict):
+    """One holding on the wire. Every number is a string; absence is null.
+
+    Dates and timestamps are ISO strings. `freshness` is one of
+    `domain/staleness.DISPLAY_FRESHNESS` and is what the page's three display tiers
+    read; `unavailable_reason` is prose and is never parsed.
+    """
+
+    symbol: str
+    exchange: str
+    currency: str
+    quantity: str
+    avg_cost: str
+    cost_basis: str
+    realized_pnl: str
+    total_fees: str
+    first_acquired: str | None
+    last_txn_date: str | None
+    price: str | None
+    price_as_of: str | None
+    price_source: str | None
+    freshness: str
+    market_value: str | None
+    unrealized: str | None
+    unrealized_pct: str | None
+    weight: str | None
+    unavailable_reason: str | None
+
+
+class PortfolioOut(TypedDict):
+    """A whole portfolio on the wire.
+
+    Three of the totals are never null and three can be, and the split is not
+    arbitrary: `total_cost`, `total_realized` and `total_fees` come out of the
+    ledger and need no market, while `total_value` and `total_unrealized` need every
+    position priced.
+
+    There is deliberately **no partial sum** beside them. A field holding "the rows
+    we could price add up to X" would be read as the portfolio's value by a person
+    and, far worse, cited as one by a model -- this same object is a tool result, so
+    a partial sum is a figure that would pass `numeric_verify` inside a false
+    sentence. What a consumer gets instead is every row's own `market_value`, the
+    count in `data_quality.coverage`, and `coverage_by_cost`; a caller that wants to
+    own the partial sum has to do so explicitly.
+    """
+
+    as_of: str | None
+    data_quality: DataQualityOut
+    base_currency: str
+    coverage_by_cost: str
+    total_value: str | None
+    total_cost: str
+    total_unrealized: str | None
+    total_realized: str
+    total_fees: str
+    positions: list[PositionRowOut]
 
 
 def _maybe(value: Decimal | None) -> str | None:
@@ -85,7 +160,7 @@ class PositionRow:
     weight: str | None
     unavailable_reason: str | None
 
-    def as_json(self) -> dict[str, object]:
+    def as_json(self) -> PositionRowOut:
         return {
             "symbol": self.symbol,
             "exchange": self.exchange,
@@ -122,7 +197,7 @@ class PortfolioResult:
     total_fees: str
     as_of: datetime | None
 
-    def as_json(self) -> dict[str, object]:
+    def as_json(self) -> PortfolioOut:
         return {
             "as_of": self.as_of.isoformat() if self.as_of else None,
             "data_quality": self.data_quality.as_json(),

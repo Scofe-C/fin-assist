@@ -182,6 +182,27 @@ def test_the_chat_endpoint_cannot_be_pointed_at_another_user():
     )
 
 
+def test_the_positions_endpoint_cannot_be_pointed_at_another_user():
+    """The same boundary on the endpoint that serves the holdings themselves.
+
+    Chat carries a portfolio into a prompt as tool results; this one returns it
+    directly. It takes no parameters at all today, so the assertion is about what a
+    later edit would add: a `user_id` query parameter is one line, reads as an
+    obvious generalisation, and is the whole boundary.
+    """
+    source = (REPO_ROOT / "app" / "api" / "v1" / "positions.py").read_text(encoding="utf-8")
+
+    assert "DEMO_USER = 1" in source
+    assert "user_id=DEMO_USER" in source
+
+    signature = source.split("async def positions(", 1)[1].split(")", 1)[0]
+    assert signature.strip() == "", (
+        "the positions endpoint grew a parameter; if it is a user id -- or an as_of, "
+        "which means the ledger date and not the price date -- the contract in "
+        "ARCHITECTURE.md no longer holds"
+    )
+
+
 def test_no_tool_takes_a_user_id_from_the_model():
     """The same boundary at the layer where it matters most.
 

@@ -24,6 +24,7 @@ from fastapi.responses import JSONResponse, PlainTextResponse
 
 from app.api import metrics as metrics_module
 from app.api.v1 import chat as chat_v1
+from app.api.v1 import positions as positions_v1
 from app.health.readiness import run_all
 from app.store.db import close_pool, open_pool
 from app.store.redis import close_client, open_client
@@ -171,6 +172,7 @@ async def metrics() -> Response:
     )
 
 
-# Mounted last so the health contract above reads as one piece. Every route on it
+# Mounted last so the health contract above reads as one piece. Every route on them
 # requires the internal token; see `app/api/deps.py`.
 app.include_router(chat_v1.router)
+app.include_router(positions_v1.router)

@@ -104,6 +104,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/positions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Current holdings, valued at the last price available
+         * @description Fold the ledger, price it, and report what could not be priced.
+         *
+         *     Every money field is a string and anything that could not be computed is null --
+         *     never zero. `total_value` is null unless *every* position was priced, and the
+         *     page renders a banner plus the per-row values rather than a partial sum.
+         */
+        get: operations["positions_v1_positions_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -149,6 +173,33 @@ export interface components {
             /** Question */
             question: string;
         };
+        /**
+         * DataQualityOut
+         * @description The wire shape of `DataQuality`, declared beside the serializer.
+         *
+         *     Same convention and same reason as `services/chat.ChatAnswerOut`: a `TypedDict`
+         *     rather than a Pydantic model, so every DTO in this layer stays a frozen
+         *     dataclass with an `as_json()`, and the declaration sits in the file that
+         *     produces it. What it buys is that an endpoint returning a DTO puts a real schema
+         *     in `openapi.json` -- a handler annotated `-> dict` passes the drift gate and
+         *     still hands the frontend `unknown`.
+         *
+         *     `coverage` is a **count string** ("2/3"), not a ratio. The frontend compares it
+         *     as a string on purpose, because parsing it would put a number parse outside
+         *     `lib/money.ts`.
+         *
+         *     `Quote` and `QuoteResult` have no declaration yet: no endpoint returns them, and
+         *     a wire type nothing reads is the contract 7a learned not to ship. Whichever
+         *     endpoint gets there first declares them here, this way.
+         */
+        DataQualityOut: {
+            /** Coverage */
+            coverage: string;
+            /** Stale */
+            stale: string[];
+            /** Unresolved */
+            unresolved: string[];
+        };
         /** FindingOut */
         FindingOut: {
             /** Claim */
@@ -164,6 +215,92 @@ export interface components {
         HTTPValidationError: {
             /** Detail */
             detail?: components["schemas"]["ValidationError"][];
+        };
+        /**
+         * PortfolioOut
+         * @description A whole portfolio on the wire.
+         *
+         *     Three of the totals are never null and three can be, and the split is not
+         *     arbitrary: `total_cost`, `total_realized` and `total_fees` come out of the
+         *     ledger and need no market, while `total_value` and `total_unrealized` need every
+         *     position priced.
+         *
+         *     There is deliberately **no partial sum** beside them. A field holding "the rows
+         *     we could price add up to X" would be read as the portfolio's value by a person
+         *     and, far worse, cited as one by a model -- this same object is a tool result, so
+         *     a partial sum is a figure that would pass `numeric_verify` inside a false
+         *     sentence. What a consumer gets instead is every row's own `market_value`, the
+         *     count in `data_quality.coverage`, and `coverage_by_cost`; a caller that wants to
+         *     own the partial sum has to do so explicitly.
+         */
+        PortfolioOut: {
+            /** As Of */
+            as_of: string | null;
+            /** Base Currency */
+            base_currency: string;
+            /** Coverage By Cost */
+            coverage_by_cost: string;
+            data_quality: components["schemas"]["DataQualityOut"];
+            /** Positions */
+            positions: components["schemas"]["PositionRowOut"][];
+            /** Total Cost */
+            total_cost: string;
+            /** Total Fees */
+            total_fees: string;
+            /** Total Realized */
+            total_realized: string;
+            /** Total Unrealized */
+            total_unrealized: string | null;
+            /** Total Value */
+            total_value: string | null;
+        };
+        /**
+         * PositionRowOut
+         * @description One holding on the wire. Every number is a string; absence is null.
+         *
+         *     Dates and timestamps are ISO strings. `freshness` is one of
+         *     `domain/staleness.DISPLAY_FRESHNESS` and is what the page's three display tiers
+         *     read; `unavailable_reason` is prose and is never parsed.
+         */
+        PositionRowOut: {
+            /** Avg Cost */
+            avg_cost: string;
+            /** Cost Basis */
+            cost_basis: string;
+            /** Currency */
+            currency: string;
+            /** Exchange */
+            exchange: string;
+            /** First Acquired */
+            first_acquired: string | null;
+            /** Freshness */
+            freshness: string;
+            /** Last Txn Date */
+            last_txn_date: string | null;
+            /** Market Value */
+            market_value: string | null;
+            /** Price */
+            price: string | null;
+            /** Price As Of */
+            price_as_of: string | null;
+            /** Price Source */
+            price_source: string | null;
+            /** Quantity */
+            quantity: string;
+            /** Realized Pnl */
+            realized_pnl: string;
+            /** Symbol */
+            symbol: string;
+            /** Total Fees */
+            total_fees: string;
+            /** Unavailable Reason */
+            unavailable_reason: string | null;
+            /** Unrealized */
+            unrealized: string | null;
+            /** Unrealized Pct */
+            unrealized_pct: string | null;
+            /** Weight */
+            weight: string | null;
         };
         /** ToolCallOut */
         ToolCallOut: {
@@ -328,6 +465,35 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
+            };
+        };
+    };
+    positions_v1_positions_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Internal-Token"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PortfolioOut"];
+                };
+            };
+            /** @description The ledger holds a transaction kind with no folding rule, so the portfolio cannot be computed without misstating it */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };

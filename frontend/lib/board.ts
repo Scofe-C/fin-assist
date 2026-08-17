@@ -1,0 +1,99 @@
+/**
+ * Which of the board's three renderings a holding gets, and which holdings the
+ * coverage banner is about.
+ *
+ * This is the only real logic on the page, so it lives in a pure module with its own
+ * tests rather than inside a component. It computes nothing: every figure is already
+ * a string the backend produced, and these functions only choose between branches.
+ *
+ * ## Block 06's rule 1 has three tiers and `freshness` has four states
+ *
+ * The mapping is not one-to-one, and reading `freshness` alone would be wrong. A row
+ * can be `fresh` and still have no `market_value` -- the price arrived a second ago
+ * and the instrument prices in a currency with no FX rate, so valuation refuses
+ * rather than converting at 1.0. So what decides whether the value columns are shown
+ * is `market_value === null`, and `freshness` only decides whether the row is greyed.
+ *
+ *   priced    a value, and a price no older than its exchange's threshold
+ *   stale     a value, from a price past that threshold -- shown, whole row greyed
+ *   unvalued  no value at all, whatever the reason. The value columns are swallowed
+ *
+ * ## Greying is a property of the row
+ *
+ * Block 06 section 5, and the reason is arithmetic rather than aesthetic: market value and
+ * unrealized P&L are both derived from that one price, so greying only the price cell
+ * makes two figures that are exactly as old look current.
+ */
+
+import type { components } from "./api-types";
+
+export type Portfolio = components["schemas"]["PortfolioOut"];
+export type PositionRow = components["schemas"]["PositionRowOut"];
+
+export type RowTier = "priced" | "stale" | "unvalued";
+
+/** `domain/staleness.DISPLAY_FRESHNESS`, as the wire spells it. */
+export const FRESH = "fresh";
+
+export function rowTier(row: PositionRow): RowTier {
+  // Absence first. A row with no market value has nothing for the value columns to
+  // show, and that is true whether the cause was a missing price, a price too old to
+  // present, or a missing exchange rate -- `unavailable_reason` says which.
+  if (row.market_value === null) return "unvalued";
+  return row.freshness === FRESH ? "priced" : "stale";
+}
+
+/**
+ * Whether a row can still name the last price it saw.
+ *
+ * The third tier of rule 1 is "do not show the number, show the last known price and
+ * its time" -- which needs a price to print. An instrument that has never had one
+ * cannot do that half, and saying so is the difference between a feed that died and
+ * an instrument nobody streams.
+ */
+export function hasLastKnownPrice(row: PositionRow): boolean {
+  return row.price !== null && row.price_as_of !== null;
+}
+
+/**
+ * The holdings the coverage banner is about.
+ *
+ * Derived from the rows, never from `data_quality.coverage`. That field is a count
+ * string ("1/2") which this frontend compares as a string on purpose, and turning it
+ * into a predicate would mean parsing a number outside `lib/money.ts` -- the one
+ * thing the whole money discipline is built to prevent. The rows carry the same fact
+ * in a form that needs no parse.
+ */
+export function unvaluedSymbols(portfolio: Portfolio): string[] {
+  return portfolio.positions.filter((row) => row.market_value === null).map((row) => row.symbol);
+}
+
+/**
+ * Whether the aggregates can be stated at all.
+ *
+ * `total_value === null` is the backend's own answer and is what this reads. It is
+ * not the same question as "is any row unvalued" -- they agree today, and they are
+ * different claims, so the banner asks about rows and the KPI asks about the total.
+ */
+export function totalIsAvailable(portfolio: Portfolio): boolean {
+  return portfolio.total_value !== null;
+}
+
+/**
+ * An `as_of` reduced to a readable time, without parsing it.
+ *
+ * No `Date`, and no locale formatter. Both would put a second interpretation of a
+ * timestamp in the frontend, and this codebase has already been bitten three times by
+ * two definitions of the same thing -- `_known_entities` against `entity_of`, the two
+ * staleness tables, `NO_SEQ` in Python and in Lua. A regex over a string the backend
+ * promises is ISO 8601 needs no interpretation at all.
+ *
+ * A timestamp that is not plainly UTC is returned whole rather than trimmed. Every
+ * `as_of` this system emits is UTC, but the failure mode of assuming it -- printing an
+ * offset time as though it were UTC -- is a wrong time that looks right, and the
+ * fallback is merely a long one that is correct.
+ */
+export function timeOfDayUtc(iso: string): string {
+  const match = /^\d{4}-\d{2}-\d{2}T(\d{2}:\d{2}:\d{2})(?:\.\d+)?(?:Z|\+00:00)$/.exec(iso);
+  return match === null ? iso : `${match[1]}Z`;
+}

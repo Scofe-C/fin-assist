@@ -141,6 +141,36 @@
         "title": "ChatRequest",
         "type": "object"
       },
+      "DataQualityOut": {
+        "description": "The wire shape of `DataQuality`, declared beside the serializer.\n\nSame convention and same reason as `services/chat.ChatAnswerOut`: a `TypedDict`\nrather than a Pydantic model, so every DTO in this layer stays a frozen\ndataclass with an `as_json()`, and the declaration sits in the file that\nproduces it. What it buys is that an endpoint returning a DTO puts a real schema\nin `openapi.json` -- a handler annotated `-> dict` passes the drift gate and\nstill hands the frontend `unknown`.\n\n`coverage` is a **count string** (\"2/3\"), not a ratio. The frontend compares it\nas a string on purpose, because parsing it would put a number parse outside\n`lib/money.ts`.\n\n`Quote` and `QuoteResult` have no declaration yet: no endpoint returns them, and\na wire type nothing reads is the contract 7a learned not to ship. Whichever\nendpoint gets there first declares them here, this way.",
+        "properties": {
+          "coverage": {
+            "title": "Coverage",
+            "type": "string"
+          },
+          "stale": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Stale",
+            "type": "array"
+          },
+          "unresolved": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Unresolved",
+            "type": "array"
+          }
+        },
+        "required": [
+          "coverage",
+          "stale",
+          "unresolved"
+        ],
+        "title": "DataQualityOut",
+        "type": "object"
+      },
       "FindingOut": {
         "properties": {
           "claim": {
@@ -180,6 +210,262 @@
           }
         },
         "title": "HTTPValidationError",
+        "type": "object"
+      },
+      "PortfolioOut": {
+        "description": "A whole portfolio on the wire.\n\nThree of the totals are never null and three can be, and the split is not\narbitrary: `total_cost`, `total_realized` and `total_fees` come out of the\nledger and need no market, while `total_value` and `total_unrealized` need every\nposition priced.\n\nThere is deliberately **no partial sum** beside them. A field holding \"the rows\nwe could price add up to X\" would be read as the portfolio's value by a person\nand, far worse, cited as one by a model -- this same object is a tool result, so\na partial sum is a figure that would pass `numeric_verify` inside a false\nsentence. What a consumer gets instead is every row's own `market_value`, the\ncount in `data_quality.coverage`, and `coverage_by_cost`; a caller that wants to\nown the partial sum has to do so explicitly.",
+        "properties": {
+          "as_of": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "As Of"
+          },
+          "base_currency": {
+            "title": "Base Currency",
+            "type": "string"
+          },
+          "coverage_by_cost": {
+            "title": "Coverage By Cost",
+            "type": "string"
+          },
+          "data_quality": {
+            "$ref": "#/components/schemas/DataQualityOut"
+          },
+          "positions": {
+            "items": {
+              "$ref": "#/components/schemas/PositionRowOut"
+            },
+            "title": "Positions",
+            "type": "array"
+          },
+          "total_cost": {
+            "title": "Total Cost",
+            "type": "string"
+          },
+          "total_fees": {
+            "title": "Total Fees",
+            "type": "string"
+          },
+          "total_realized": {
+            "title": "Total Realized",
+            "type": "string"
+          },
+          "total_unrealized": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Total Unrealized"
+          },
+          "total_value": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Total Value"
+          }
+        },
+        "required": [
+          "as_of",
+          "data_quality",
+          "base_currency",
+          "coverage_by_cost",
+          "total_value",
+          "total_cost",
+          "total_unrealized",
+          "total_realized",
+          "total_fees",
+          "positions"
+        ],
+        "title": "PortfolioOut",
+        "type": "object"
+      },
+      "PositionRowOut": {
+        "description": "One holding on the wire. Every number is a string; absence is null.\n\nDates and timestamps are ISO strings. `freshness` is one of\n`domain/staleness.DISPLAY_FRESHNESS` and is what the page's three display tiers\nread; `unavailable_reason` is prose and is never parsed.",
+        "properties": {
+          "avg_cost": {
+            "title": "Avg Cost",
+            "type": "string"
+          },
+          "cost_basis": {
+            "title": "Cost Basis",
+            "type": "string"
+          },
+          "currency": {
+            "title": "Currency",
+            "type": "string"
+          },
+          "exchange": {
+            "title": "Exchange",
+            "type": "string"
+          },
+          "first_acquired": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "First Acquired"
+          },
+          "freshness": {
+            "title": "Freshness",
+            "type": "string"
+          },
+          "last_txn_date": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Txn Date"
+          },
+          "market_value": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Market Value"
+          },
+          "price": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Price"
+          },
+          "price_as_of": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Price As Of"
+          },
+          "price_source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Price Source"
+          },
+          "quantity": {
+            "title": "Quantity",
+            "type": "string"
+          },
+          "realized_pnl": {
+            "title": "Realized Pnl",
+            "type": "string"
+          },
+          "symbol": {
+            "title": "Symbol",
+            "type": "string"
+          },
+          "total_fees": {
+            "title": "Total Fees",
+            "type": "string"
+          },
+          "unavailable_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unavailable Reason"
+          },
+          "unrealized": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unrealized"
+          },
+          "unrealized_pct": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unrealized Pct"
+          },
+          "weight": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Weight"
+          }
+        },
+        "required": [
+          "symbol",
+          "exchange",
+          "currency",
+          "quantity",
+          "avg_cost",
+          "cost_basis",
+          "realized_pnl",
+          "total_fees",
+          "first_acquired",
+          "last_txn_date",
+          "price",
+          "price_as_of",
+          "price_source",
+          "freshness",
+          "market_value",
+          "unrealized",
+          "unrealized_pct",
+          "weight",
+          "unavailable_reason"
+        ],
+        "title": "PositionRowOut",
         "type": "object"
       },
       "ToolCallOut": {
@@ -423,6 +709,49 @@
         "summary": "Read a finished turn back. Does not re-run anything",
         "tags": [
           "chat"
+        ]
+      }
+    },
+    "/v1/positions": {
+      "get": {
+        "description": "Fold the ledger, price it, and report what could not be priced.\n\nEvery money field is a string and anything that could not be computed is null --\nnever zero. `total_value` is null unless *every* position was priced, and the\npage renders a banner plus the per-row values rather than a partial sum.",
+        "operationId": "positions_v1_positions_get",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "X-Internal-Token",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Internal-Token"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PortfolioOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "The ledger holds a transaction kind with no folding rule, so the portfolio cannot be computed without misstating it"
+          }
+        },
+        "summary": "Current holdings, valued at the last price available",
+        "tags": [
+          "portfolio"
         ]
       }
     }

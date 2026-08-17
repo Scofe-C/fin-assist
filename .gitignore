@@ -39,6 +39,9 @@ node_modules/
 out/
 .pnpm-store/
 next-env.d.ts
+# tsc's incremental cache. Written by a bare `tsc --noEmit`, which is what anyone
+# checking types outside `next build` will run.
+*.tsbuildinfo
 
 # IDE / OS
 .idea/

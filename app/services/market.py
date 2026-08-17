@@ -53,6 +53,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from typing import TypedDict
 
 from psycopg import AsyncConnection
 from redis.asyncio import Redis
@@ -64,6 +65,30 @@ from app.store import alerts as alert_store
 from app.store import bars as bar_store
 from app.store import instruments as instrument_store
 from app.store import lastprice
+
+
+class DataQualityOut(TypedDict):
+    """The wire shape of `DataQuality`, declared beside the serializer.
+
+    Same convention and same reason as `services/chat.ChatAnswerOut`: a `TypedDict`
+    rather than a Pydantic model, so every DTO in this layer stays a frozen
+    dataclass with an `as_json()`, and the declaration sits in the file that
+    produces it. What it buys is that an endpoint returning a DTO puts a real schema
+    in `openapi.json` -- a handler annotated `-> dict` passes the drift gate and
+    still hands the frontend `unknown`.
+
+    `coverage` is a **count string** ("2/3"), not a ratio. The frontend compares it
+    as a string on purpose, because parsing it would put a number parse outside
+    `lib/money.ts`.
+
+    `Quote` and `QuoteResult` have no declaration yet: no endpoint returns them, and
+    a wire type nothing reads is the contract 7a learned not to ship. Whichever
+    endpoint gets there first declares them here, this way.
+    """
+
+    coverage: str
+    stale: list[str]
+    unresolved: list[str]
 
 
 @dataclass(frozen=True, slots=True)
@@ -82,7 +107,7 @@ class DataQuality:
     stale: tuple[str, ...] = ()
     unresolved: tuple[str, ...] = ()
 
-    def as_json(self) -> dict[str, object]:
+    def as_json(self) -> DataQualityOut:
         return {
             "coverage": f"{self.answered}/{self.requested}",
             "stale": list(self.stale),
