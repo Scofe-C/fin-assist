@@ -523,6 +523,16 @@ Three things only a running endpoint could settle.
   under a commit. And because `CancelledError` is a `BaseException`, the salvage
   commit catches that too, and so does the suppression around it -- the commit can
   itself be cancelled.
+- **The run row commits when its id leaves the process, not when the turn ends.**
+  One connection held for the whole turn means one transaction, and with the only
+  commit at the end the row was invisible to every other connection -- so the
+  reconnect endpoint answered 404 for precisely the window it exists to serve. Two
+  more consequences shared that cause: the `running` status was unreachable through
+  the API, and a process *killed* rather than cancelled left no row at all, because
+  only a graceful cancel reaches the salvage commit. `open_runs` could not see the
+  case migration 017 was added for. Committing at `run_started` costs nothing that
+  matters: `context_retrieve` reads rows written afterwards in a new transaction on
+  the same connection, which still sees its own uncommitted writes.
 - **One turn at a time, and the guard is load-bearing rather than defensive.** The
   pool is four connections and a turn may hold one for the whole 45-second budget,
   so a burst of chat would starve `/readyz` and `/metrics` into a restart.
@@ -548,6 +558,16 @@ Single-turn only. `conversation.preference_snapshot` keeps its default and no
 history is loaded, because a snapshot frozen for a thread with one turn cannot be
 observed to be frozen. Annotation spans are computed and dropped: the clickable
 provenance badge is Unit 7b's, and a contract with no reader is not a contract.
+
+One thing 7b has to settle rather than inherit. `GET /v1/chat/runs/{id}` returns a
+plain object, so `openapi.json` carries no schema for the answer and
+`openapi-typescript` will hand the BFF `unknown` -- which defeats the point of
+making that file the cross-language contract, and the money-string assertion is
+supposed to exist on both sides of it. The fix is not free: every DTO in
+`services/` is a frozen dataclass with `as_json`, so typing this one either
+duplicates the shape in a Pydantic model or makes chat the exception to the
+convention. Deciding that is the first thing the page needs and the wrong thing to
+guess at now.
 
 **Unit 6e: the provider, and what only running it could tell us.** Gemini over
 the Interactions API, with a rate-limit fallback chain that degrades and stays
