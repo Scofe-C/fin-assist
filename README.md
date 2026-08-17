@@ -293,6 +293,15 @@ inside the turn, a failure is fed back once, and an answer that still does not
 verify is withheld rather than published. That gate is now closed over HTTP as
 well. The next milestone is the page in front of it.
 
+Being a blocking check, its own failures are the ones worth reading. Every answer
+it has ever withheld -- three, across the whole run history -- was a **correct**
+answer, refused for the same reason: a provenance marker written for something
+that is not a quantity, such as the currency code or the timestamp beside a price,
+was read as a second claim about the price itself. Unit 9 decided which number a
+marker is about by what the marker points at rather than by how close it sits,
+because counting real traffic showed a fifth of well-formed markers sit one space
+away from their number and an adjacency rule would have discarded all of them.
+
 ---
 
 ## Running it

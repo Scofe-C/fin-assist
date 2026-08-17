@@ -339,7 +339,16 @@ def split_annotations(text: str) -> tuple[str, list[Annotation]]:
 # Constructions whose digits are not quantities. Masked with a filler of equal
 # length so that every offset recorded above still points where it did.
 _NON_FINANCIAL = (
-    re.compile(r"\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2})?)?"),  # ISO date/time
+    # ISO date/time, down to the fractional second and the offset. The tail is
+    # not thoroughness: every `as_of` this project emits is
+    # `2026-08-17T17:02:25.128000+00:00`, and a pattern stopping at the seconds
+    # left `.128000+00:00` unmasked -- so a model quoting the timestamp it was
+    # given had `128000` read out of it as a quantity, checked against the
+    # transcript, and reported as fabricated. Three of the four real
+    # misattributions on record came from this one tail.
+    re.compile(
+        r"\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)?"
+    ),
     re.compile(r"\d{1,2}:\d{2}(?::\d{2})?"),  # clock time
     re.compile(r"\d{4}" + f"[{zh.CJK_DATE_UNITS[0]}]"),  # 2026 nian
     re.compile(r"\d{1,2}" + f"[{zh.CJK_DATE_UNITS[1:]}]"),  # 8 yue / 14 ri
@@ -720,11 +729,14 @@ def verify(text: str, receipts: Sequence[ToolReceipt]) -> VerificationResult:
     findings: list[Finding] = []
     by_number = _attach(numbers, annotations)
 
+    annotated = 0
     for number in numbers:
         attached = by_number.get(number.start, ())
-        findings.extend(_check_one(clean, number, attached, receipts, values, known_entities))
+        bound = tuple(a for a in attached if _claims(clean, number, a, receipts))
+        findings.extend(_check_one(clean, number, bound, receipts, values, known_entities))
+        if bound:
+            annotated += 1
 
-    annotated = sum(1 for n in numbers if by_number.get(n.start))
     return VerificationResult(
         findings=tuple(findings),
         numbers_checked=len(numbers),
@@ -754,6 +766,62 @@ def _attach(
     return {start: tuple(items) for start, items in attached.items()}
 
 
+def _claims(
+    text: str, number: TextNumber, annotation: Annotation, receipts: Sequence[ToolReceipt]
+) -> bool:
+    """Does this marker make a claim about *this* number?
+
+    `_attach` binds a marker to the nearest preceding number with no bound on the
+    distance, and that is deliberately loose -- measured against real traffic, a
+    fifth of well-formed markers sit one space after their number rather than
+    flush against it, so demanding adjacency would discard them. What the
+    looseness costs is that a marker written for something that is *not* a
+    quantity walks backwards and steals the last number it finds, and the number
+    is then checked against a citation that was never about it. Every
+    verification failure on record is that shape:
+
+        BTCUSDT is trading at 61340[t1:quotes.0.price] USD[t1:quotes.0.currency]
+
+    A correct answer, withheld, because the marker on "USD" was read as a second
+    claim about 61340. The model was doing the right thing -- citing where the
+    currency came from -- and the grammar has no way to say it.
+
+    So the filter is on what the marker points at, not on how far away it sits:
+
+    - a `ref` resolving to a non-numeric leaf (a currency code, an `as_of`) is
+      not a claim about a number, and the number reverts to the unannotated
+      path, where it is still checked against the whitelist. Dropping a citation
+      can only move a number to a *different* check, never past one.
+    - a `ref` that does not resolve at all is kept and fails. That is a
+      fabricated citation, which is the thing this layer exists to catch, and
+      "it did not resolve" must never be a way to be excused.
+    - an `est` separated from its number by a word is dropped, because `est`
+      switches comparison off and a stray one would excuse a number it was not
+      written for. The asymmetry with `calc` is the point: dropping an `est` can
+      only tighten the check, while dropping a `calc` would leave a derived
+      value with no source and fail a correct answer. So the distance rule is
+      safe for one and not for the other.
+    """
+    if annotation.kind == "est":
+        return not _separated_by_a_word(text, number, annotation)
+    if annotation.kind != "ref":
+        return True
+    try:
+        node = _resolve_node(annotation.payload, receipts)
+    except RefError:
+        return True
+    return bool(tuple(_numeric_forms(node)))
+
+
+def _separated_by_a_word(text: str, number: TextNumber, annotation: Annotation) -> bool:
+    """Is there a letter or a digit between the number and the marker?
+
+    Punctuation and whitespace do not separate: `(-3.43%),[est]` is still about
+    that number, and both shapes occur.
+    """
+    return any(char.isalnum() for char in text[number.end : annotation.offset])
+
+
 def _check_one(
     text: str,
     number: TextNumber,
@@ -762,6 +830,9 @@ def _check_one(
     values: Mapping[Decimal, list[str]],
     known_entities: Sequence[str],
 ) -> Iterator[Finding]:
+    """Check one number. `annotations` is what `_claims` let through, not
+    everything `_attach` bound -- so an empty tuple here means the number has no
+    citation *about it*, whether or not a marker landed on it."""
     kinds = {a.kind for a in annotations}
 
     if "est" in kinds:
@@ -785,9 +856,9 @@ def _check_one(
 
     for annotation in annotations:
         if annotation.kind == "calc":
-            yield from _check_calc(number, annotation, receipts)
+            yield from _check_calc(number, annotation, receipts, values)
         elif annotation.kind == "ref":
-            yield from _check_ref(text, number, annotation, receipts, known_entities)
+            yield from _check_ref(text, number, annotation, receipts, values, known_entities)
 
     if not annotations:
         if not grounded(number, values):
@@ -804,12 +875,15 @@ def _check_one(
 
 
 def _check_calc(
-    number: TextNumber, annotation: Annotation, receipts: Sequence[ToolReceipt]
+    number: TextNumber,
+    annotation: Annotation,
+    receipts: Sequence[ToolReceipt],
+    values: Mapping[Decimal, list[str]],
 ) -> Iterator[Finding]:
     try:
         computed = evaluate_calc(annotation.payload, receipts)
     except (CalcError, RefError) as exc:
-        yield Finding("L2", "fail", number.raw, str(exc))
+        yield Finding("L2", "fail", number.raw, f"{exc}{_where_it_lives(number, values)}")
         return
     if not grounded(number, (computed,)):
         yield Finding(
@@ -825,12 +899,13 @@ def _check_ref(
     number: TextNumber,
     annotation: Annotation,
     receipts: Sequence[ToolReceipt],
+    values: Mapping[Decimal, list[str]],
     known_entities: Sequence[str],
 ) -> Iterator[Finding]:
     try:
         referenced = resolve_ref(annotation.payload, receipts)
     except RefError as exc:
-        yield Finding("L1", "fail", number.raw, str(exc))
+        yield Finding("L1", "fail", number.raw, f"{exc}{_where_it_lives(number, values)}")
         return
 
     if not grounded(number, (referenced,)):
@@ -838,7 +913,8 @@ def _check_ref(
             "L1",
             "fail",
             number.raw,
-            f"{annotation.payload} holds {referenced}, not {number.value}",
+            f"{annotation.payload} holds {referenced}, not {number.value}"
+            f"{_where_it_lives(number, values)}",
         )
         return
 
@@ -891,6 +967,39 @@ def _proximity_warning(
             f"value appears under {sorted(owners)}, but the sentence names {nearby[0]}"
             " -- unannotated, so this is a suspicion rather than a finding",
         )
+
+
+# How many paths a repair message will name. Three is enough to disambiguate and
+# short enough to stay a sentence; a value like 0 or 1 occurs all over a result
+# and listing every path would bury the finding it is attached to.
+_MAX_PATHS_NAMED = 3
+
+
+def _where_it_lives(number: TextNumber, values: Mapping[Decimal, list[str]]) -> str:
+    """Where the number the model actually wrote can be found, if anywhere.
+
+    The turn gets exactly one correction retry, so a finding that says only "that
+    citation is wrong" spends it on a guess. When the figure itself is sound and
+    only the path is off by a field -- which is the common shape, because the
+    interesting fields sit beside each other in the same record -- naming the
+    real path makes the repair a single edit.
+
+    This reports; it does not repair. The model still has to rewrite the sentence
+    and the rewrite is verified again from scratch. And the hint only exists when
+    the value is genuinely in the transcript, so it can never help a fabricated
+    number find a home: for an invented figure `_paths_for` is empty and the
+    finding says nothing extra.
+
+    `harvest` writes its paths in the annotation grammar, `t1:quotes.0.price`,
+    so what is quoted here is pasteable as-is.
+    """
+    paths = _paths_for(number, values)
+    if not paths:
+        return ""
+    named = sorted(paths)[:_MAX_PATHS_NAMED]
+    rest = len(paths) - len(named)
+    more = f" and {rest} other place{'s' if rest > 1 else ''}" if rest else ""
+    return f"; the value you wrote is at {', '.join(named)}{more}"
 
 
 def _paths_for(number: TextNumber, values: Mapping[Decimal, list[str]]) -> list[str]:

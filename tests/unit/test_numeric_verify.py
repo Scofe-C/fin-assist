@@ -403,6 +403,211 @@ def test_an_unannotated_attribution_error_warns_and_does_not_block():
     assert any(f.severity == "warn" and f.layer == "L3" for f in result.findings)
 
 
+# -- which number a marker is about ---------------------------------------------
+#
+# Every verification failure in real traffic was one shape: a marker written for
+# something that is not a quantity, walking backwards and stealing the last
+# number it found. Measured over 39 recorded answers and 79 markers -- 58 flush
+# against their number, 17 one space away, and 4 separated by a word. All 4 of
+# the last group were this defect, and all 3 distinct answers they came from were
+# correct answers that got withheld.
+
+
+def test_a_marker_on_a_currency_code_does_not_steal_the_price():
+    """Recorded, verbatim: run 939, a correct answer withheld.
+
+    The model cited where "USD" came from. That is the right instinct and the
+    grammar has no way to express it, so the marker bound to 61340 -- which
+    already carried its own correct citation -- and `quotes.0.currency` is not a
+    number, so the answer failed.
+    """
+    result = verify(
+        "The current price is 305.86[t1:quotes.0.price] USD[t1:quotes.0.currency].",
+        TRANSCRIPT,
+    )
+
+    assert result.passed, [f.detail for f in result.failures]
+
+
+def test_a_marker_on_a_timestamp_does_not_steal_the_price():
+    """The same defect through `as_of` rather than `currency`, also recorded."""
+    result = verify(
+        "AAPL is at 305.86[t1:quotes.0.price] as of "
+        "2026-08-14T15:39:00+00:00[t1:quotes.0.as_of].",
+        TRANSCRIPT,
+    )
+
+    assert result.passed, [f.detail for f in result.failures]
+
+
+def test_dropping_a_non_numeric_citation_does_not_launder_a_fabricated_number():
+    """The adversarial case, and the reason the relaxation is safe.
+
+    Ignoring a citation must not be a way to be excused from checking. A dropped
+    marker leaves the number unannotated, which sends it to the whitelist -- so
+    the only thing a model gains by citing a currency code is a *stricter* check
+    than the one it was trying to satisfy.
+    """
+    result = verify("The price is 99999.00[t1:quotes.0.currency].", TRANSCRIPT)
+
+    assert not result.passed
+    assert result.failures[0].layer == "L1"
+    assert "no tool result contains this value" in result.failures[0].detail
+
+
+def test_a_citation_that_resolves_to_nothing_is_kept_and_fails():
+    """A ref that does not resolve is a fabricated citation, not a stray marker.
+
+    The two look similar and must not be treated alike: "points at a string" is
+    the model being over-helpful, while "points at a path that does not exist" is
+    the invention this layer exists to catch. Only the first is dropped.
+    """
+    result = verify("The price is 305.86[t1:quotes.0.nonexistent].", TRANSCRIPT)
+
+    assert not result.passed
+    assert "no such path" in result.failures[0].detail
+
+
+def test_a_stray_est_cannot_excuse_a_number_it_was_not_written_for():
+    """`est` switches comparison off, so a stolen one is the expensive direction.
+
+    Without the distance rule the marker on "today" excuses the fabricated
+    amount, and `[est]` on an amount is the one thing the product boundary
+    forbids being vague about.
+    """
+    result = verify("The portfolio is worth 47000 today[est].", TRANSCRIPT)
+
+    assert not result.passed
+    assert "no tool result contains this value" in result.failures[0].detail
+
+
+def test_punctuation_between_a_number_and_an_est_does_not_separate_them():
+    """The distance rule reads words, not characters: a closing bracket or a
+    comma is still the same clause, and both shapes occur in real answers."""
+    result = verify("It fell about (4%),[est] give or take.", TRANSCRIPT)
+
+    assert not result.passed, "the est still belongs to that number"
+    assert "not permitted" in result.failures[0].detail
+
+
+def test_a_calc_separated_by_a_spelled_out_unit_still_binds():
+    """The asymmetry between `est` and `calc`, which is the whole design.
+
+    Dropping an `est` can only tighten the check. Dropping a `calc` sends a
+    derived value to the whitelist, where a genuine derivation is not -- 104.34 is
+    a difference of two prices and appears nowhere in the transcript under any
+    rendering. So the distance rule applies to one marker kind and deliberately
+    not to the other.
+
+    The first version of this test used a ratio written as a percentage, and
+    mutation testing found it toothless: `renderings` already treats -0.0324 and
+    3.24% as the same claim, so dropping that marker changed nothing and the test
+    would have passed with the rule applied to `calc` as well. A derived value
+    the whitelist cannot reach is the only kind that discriminates.
+    """
+    result = verify(
+        "MSFT trades 104.34 dollars above "
+        "AAPL[calc:sub(t1:quotes.1.price,t1:quotes.0.price)].",
+        TRANSCRIPT,
+    )
+
+    assert result.passed, [f.detail for f in result.failures]
+
+
+def test_a_number_whose_only_marker_was_dropped_counts_as_unannotated():
+    """Coverage has to report what was actually checked as a citation.
+
+    Otherwise a stray marker inflates the provenance badge: the answer would be
+    shown as fully sourced on the strength of a citation the verifier ignored.
+    """
+    result = verify("The price is 305.86[t1:quotes.0.currency].", TRANSCRIPT)
+
+    assert result.passed, "305.86 is in the transcript"
+    assert result.numbers_checked == 1
+    assert result.numbers_annotated == 0
+
+
+def test_a_microsecond_timestamp_carries_no_quantity():
+    """Recorded: `.128000+00:00` was left unmasked, so a model quoting the
+    timestamp it had just been given had 128000 read out of it as a claim and
+    reported as fabricated. Every `as_of` this project emits has that tail."""
+    masked = mask_non_financial("as of 2026-08-17T17:02:25.128000+00:00 the price held")
+
+    assert "128000" not in masked
+    assert not extract_numbers(masked)
+
+
+def test_a_zulu_timestamp_carries_no_quantity():
+    assert not extract_numbers(mask_non_financial("as of 2026-08-14T22:45:15Z it held"))
+
+
+def test_masking_a_timestamp_does_not_swallow_a_price_after_it():
+    """The greedy direction is the one to guard: a mask that ran on past the
+    offset would eat the number the sentence is actually about."""
+    numbers = extract_numbers(
+        mask_non_financial("at 2026-08-14T15:39:00+00:00 AAPL traded at 305.86")
+    )
+
+    assert [n.value for n in numbers] == [Decimal("305.86")]
+
+
+# -- what a failure tells the model ---------------------------------------------
+
+
+def test_a_mis_citation_names_the_path_the_value_is_actually_at():
+    """The turn gets one correction retry, so a finding that says only "wrong"
+    spends it on a guess. The fields worth confusing sit beside each other in the
+    same record, so naming the real path makes the repair a single edit."""
+    result = verify("AAPL is at 305.86[t1:quotes.1.price].", TRANSCRIPT)
+
+    assert not result.passed
+    detail = result.failures[0].detail
+    assert "holds 410.20" in detail
+    assert "t1:quotes.0.price" in detail, detail
+
+
+def test_a_reference_to_a_non_existent_path_names_where_the_value_is():
+    result = verify("AAPL is at 305.86[t1:quotes.0.pric].", TRANSCRIPT)
+
+    assert not result.passed
+    assert "t1:quotes.0.price" in result.failures[0].detail
+
+
+def test_a_fabricated_number_is_offered_no_path_at_all():
+    """The hint may never help a made-up figure find a home. It exists only when
+    the value is genuinely in the transcript, which is exactly the case where the
+    figure was right and the citation was off by a field."""
+    result = verify("AAPL is at 999.99[t1:quotes.0.price].", TRANSCRIPT)
+
+    assert not result.passed
+    assert "the value you wrote is at" not in result.failures[0].detail
+
+
+def test_a_broken_derivation_also_names_where_the_value_lives():
+    result = verify("AAPL is at 305.86[calc:div(t1:quotes.0.currency,2)].", TRANSCRIPT)
+
+    assert not result.passed
+    assert result.failures[0].layer == "L2"
+    assert "t1:quotes.0.price" in result.failures[0].detail
+
+
+def test_the_named_paths_are_bounded_so_a_finding_stays_a_sentence():
+    """A value like 0 or 1 occurs all over a result, and listing every path would
+    bury the finding it is attached to."""
+    receipt = ToolReceipt(
+        seq=1,
+        name="get_positions",
+        result={"total": 5, "rows": [{"symbol": "AAPL", "n": 1} for _ in range(9)]},
+    )
+
+    result = verify("There is 1[t1:total] holding.", [receipt])
+
+    assert not result.passed
+    detail = result.failures[0].detail
+    assert detail.count("t1:rows.") == 3
+    assert "and 6 other places" in detail
+
+
 # -- [est] ----------------------------------------------------------------------
 
 

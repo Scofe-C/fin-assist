@@ -512,7 +512,90 @@ Unit 7b-1 the /chat page, the BFF seam, and one shape per SSE
           event name                                              done
 Unit 8    the ledger, current valuation, get_positions, and a
           simulated portfolio to compute it over                  done
+Unit 9    which number a marker is about, measured against the
+          traffic that had been failing on it                     done
 ```
+
+**Unit 9: every verification failure on record was one defect, and it was ours.**
+Three answers had ever been withheld. All three were **correct**, and all three
+failed the same way: a marker written for something that is not a quantity walked
+backwards and stole the last number it could find.
+
+```
+BTCUSDT is trading at 61340[t1:quotes.0.price] USD[t1:quotes.0.currency].
+```
+
+`_attach` binds a marker to the nearest preceding number, so the citation for the
+*word* "USD" was read as a second claim about 61340 -- and `quotes.0.currency` is
+not a number, so a right answer was withheld and the one correction retry was
+spent on a finding the model could do nothing with. The model was doing the right
+thing; the grammar has no way to cite a non-quantity, and the check punished it
+for trying.
+
+**The fix was chosen by measurement, and the measurement refuted the obvious
+one.** The module documents strict adjacency in two places -- `_attach`'s
+docstring says a marker "sits immediately after its number" and `_NUMBER_RE`'s
+comment says an annotation binds to "the number whose span ends where the marker
+begins" -- so demanding `offset == number.end` looked like restoring the
+documented contract. Counted over 39 recorded answers and 79 markers:
+
+| gap between the number and the marker | markers | |
+|---|---|---|
+| none, flush against it | 58 | well-formed |
+| whitespace only | **17** | **well-formed, and strict adjacency would discard every one** |
+| a word or a digit | 4 | all four the defect, no legitimate case |
+
+A fifth of real markers sit one space away. The very portfolio answer that
+verified after this change has all eight of its markers in that bucket, so the
+tidy fix would have dropped the lot and reported a fully-cited answer as
+unsourced. So the rule is about **what a marker points at, not how far away it
+sits**: a `ref` resolving to a non-numeric leaf is not a claim about a number, and
+the number reverts to the whitelist -- a *different* check, never no check.
+
+Three consequences worth keeping.
+
+- **Dropping a citation cannot excuse a number, and the adversarial test says so.**
+  The relaxation's danger is that ignoring a marker becomes a way out, so a
+  fabricated figure carrying a currency-code citation still fails -- on the
+  whitelist, which is the stricter of the two paths. A ref that does not resolve
+  *at all* is deliberately kept and still fails: "points at a string" is the model
+  being over-helpful and "points at a path that does not exist" is the invention
+  this layer exists to catch, and the two must not be treated alike.
+- **`est` takes the distance rule and `calc` must not, and the asymmetry is the
+  design.** Dropping an `est` can only tighten the check, so a stray one that
+  would have excused a fabricated amount is discarded. Dropping a `calc` sends a
+  derived value to the whitelist, where a genuine derivation is not -- so the same
+  rule there would fail correct answers. Mutation testing is what proved the test
+  of this: the first version used a ratio written as a percentage, and
+  `renderings` already treats `-0.0324` and `3.24%` as one claim, so the rule
+  could have been applied to `calc` too and the test would still have passed. Only
+  a derived value the whitelist cannot reach discriminates.
+- **A second false positive was hiding inside the first.** The ISO mask stopped at
+  the seconds, and every `as_of` this project emits looks like
+  `2026-08-17T17:02:25.128000+00:00`. So a model quoting the timestamp it had just
+  been handed had `128000` read out of the unmasked tail as a quantity, checked
+  against the transcript, and reported as fabricated. Three of the four
+  word-separated markers on record were that tail rather than the currency case.
+
+**And the repair message now names the truth it already knew.** A finding that
+says only "that citation is wrong" spends the single correction retry on a guess,
+while the fields worth confusing sit beside each other in the same record. A
+mis-citation now reads `t1:quotes.1.price holds 410.20, not 305.86; the value you
+wrote is at t1:quotes.0.price`, which makes the repair one edit. It reports and
+never repairs: the model rewrites its own sentence and the rewrite is verified
+from scratch. The hint exists only when the value is genuinely in the transcript,
+so it can never help a fabricated number find a home -- for an invented figure the
+finding says nothing extra, which is asserted.
+
+Settled rather than left open: a genuine single mis-citation stays `fail`. The
+model asserted a provenance that is false, the number's identity is unconfirmed,
+and the repair is now one edit. Considered and **not** built: "any clean citation
+on a number degrades the others to `warn`". It would also have fixed the recorded
+cases, but it weakens a defence to cover a shape the measurement says does not
+occur, and it would put a new `warn` on answers that now simply pass.
+
+The system prompt is untouched and `prompt_version` is unbumped. The grammar was
+never what was wrong.
 
 **Unit 8: the ledger, and four places the design could not be built as written.**
 `txn` had existed since migration 002 with no reader and no writer, so the
@@ -959,7 +1042,8 @@ in the Block 01 job list).
 | Aliasing one instrument to a second live feed | Two writers then share a `minute_bar` row, and `src`, `tick_count` and `volume` stop describing one feed. The seed keeps one feed per instrument for this reason |
 | The model or its fallback chain | `budget.PRICING` must hold every entry, or a rate limit degrades into an unpriced model and the turn dies where it was supposed to recover. Enforced rather than remembered: `LLMClient.fallbacks` puts the rest of the chain on the seam and `Budget` prices all of it at construction, so a bad chain fails before the run opens. `model_params` records the chain, so a cost question later reads it from the run. And whatever the client carries *per round* has to survive the switch: thought signatures do, measured, because the provider rejects a `function_call` step that arrives without one -- a degrade that drops per-round state fails on the round after it, not on the round that degraded, which is why one turn in four failed and four in five looked fine |
 | System prompt or skill | Evaluations must re-run; bump `prompt_version` / `skillset_version` |
-| `numeric_verify` rules | Injected-hallucination cases; the provenance badge in the UI. And whether the change is blocking: a `fail` that fires on a correct sentence withholds a good answer, and the first fix anyone reaches for is switching the layer off. `_known_entities` and `entity_of` must keep reading one field list |
+| `numeric_verify` rules | Injected-hallucination cases; the provenance badge in the UI. And whether the change is blocking: a `fail` that fires on a correct sentence withholds a good answer, and the first fix anyone reaches for is switching the layer off. `_known_entities` and `entity_of` must keep reading one field list. Every failure recorded in real traffic so far has been a false positive, so a new rule's first question is which correct sentences it refuses |
+| Which number a marker is about | `_claims`, and it is decided by what the marker points at rather than by how far away it sits -- a fifth of well-formed markers in real traffic sit one space from their number, so an adjacency rule discards them. The kinds are deliberately unlike each other: dropping an `est` only tightens the check, dropping a `calc` fails correct answers, and a `ref` that fails to resolve must stay a failure or "unresolvable" becomes a way out. Anything added to `_NON_FINANCIAL` changes what counts as a number at all, which changes both `numbers_checked` and the coverage the badge shows |
 | The SSE event vocabulary | `Progress.kind` is the loop's own; `api/v1/chat._progress_json` maps it and the BFF renders it. Adding a kind is additive, renaming one is a break for every client, and no kind may carry a tool result |
 | `agent_run.outcome` values | `services/chat._status`, which decides whether a run reads as answered, withheld, failed or still running. A new outcome that is not `completed` reads as `failed` by default, which is right for a stop and wrong for anything else |
 | `portfolio_metric` metrics | The `metric` value set; `metric_threshold` rules; the `risk` section of facts |
