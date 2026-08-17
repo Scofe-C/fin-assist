@@ -21,8 +21,8 @@ One command brings the whole thing up, identically on Windows and Linux.
 | `postgres` | System of record, job queue, transactional outbox | built |
 | `redis` | Last price and rate-limit token bucket only; `--save ""`, no persistence | built |
 | `migrate` | One-shot `alembic upgrade head`, runs before anything else | built |
-| `web-api` | FastAPI. Read-only REST plus chat SSE. Runs no scheduled work | partial (health, metrics and chat SSE; the read-only `/v1` resources wait on Block 03) |
-| `web-ui` | Next.js App Router. Thin BFF, no business logic | partial (one placeholder page) |
+| `web-api` | FastAPI. Read-only REST plus chat SSE. Runs no scheduled work | partial (health, metrics, chat SSE and the first read-only resource, `GET /v1/positions`) |
+| `web-ui` | Next.js App Router. Thin BFF, no business logic | partial (the board and the chat page; four of Block 06's six pages remain) |
 | `streamer` | WebSocket ingestion, last price, minute bars | partial (Binance and Finnhub trades; no reconnect proven against a real drop) |
 | `worker` | Poller, alert engine, outbox sender, agent runs | partial (job runtime, alert evaluation, outbox sender) |
 | `mailhog` | Development mail sink, never sends real mail | built |
@@ -113,7 +113,9 @@ app/
     sse.py             SSE framing. Pure, hand-written, no new dependency      built
     v1/chat.py         POST /v1/chat and GET /v1/chat/runs/{id}; the second
                        driver of run_turn, and the first one a person reaches   built
-    v1/                the read-only REST resources                            planned
+    v1/positions.py    GET /v1/positions; the first read-only resource, and the
+                       reason `PortfolioOut` exists                            built
+    v1/                the rest of the read-only REST resources                planned
   domain/              pure, zero I/O, import-linter enforced
     money.py           the one Decimal -> string entry point                   built
     ticks.py           tick validation, ordering rule, minute-bar accumulator  built
@@ -215,8 +217,16 @@ tests/
 fixtures/ticks/        hand-written ticks for offline replay                   built
 fixtures/providers/    frames captured from the live endpoints                 partial
 frontend/
-  app/page.tsx         portfolio overview                                      partial (placeholder)
+  app/page.tsx         the board: KPIs plus the holdings table                  built
+  app/chat/page.tsx    the chat surface                                        built
   app/api/health/      BFF health route                                        built
+  app/api/chat/        the SSE pipe; the only BFF route, because a read needs
+                       none                                                     built
+  components/board/    the two display rules: CoverageBanner, Kpis,
+                       HoldingsTable, WeightBar                                built
+  components/chat/     the answer, the progress trail, the client              built
+  lib/board.ts         which of the three renderings a row gets, and the one
+                       timestamp reading in the frontend                       built
   lib/money.ts         the only place allowed to parse numbers                 built
 ```
 
@@ -240,8 +250,8 @@ One line of responsibility each.
 | `agent_runtime` | Tool loop, budget, context assembly, compaction, replay | partial (loop, budget, context, replay regime A, verification, run persistence, compaction layer 1, and two provider clients behind one unchanged seam; compaction layers 2 and 3 are planned) |
 | `numeric_verify` | Check every number in model output against the tool transcript | partial (L1-L3, the tolerance model, and both halves of the failure path -- one correction retry, then the prose is withheld; L4's async judge waits on Block 08) |
 | `evals` | Frozen, versioned evaluation across three regimes | planned |
-| `web_api` | Read-only REST plus chat SSE; runs no scheduled work | partial (chat SSE and the run-fetch endpoint are built; the read-only resources wait on Block 03, so `FIRING -> ACKED` still has no trigger) |
-| `ui` | Six pages, two display rules, bilingual copy | partial |
+| `web_api` | Read-only REST plus chat SSE; runs no scheduled work | partial (chat SSE, the run-fetch endpoint and `GET /v1/positions`; watchlist, alerts and reports remain, so `FIRING -> ACKED` still has no trigger) |
+| `ui` | Six pages, two display rules, bilingual copy | partial (two of six pages; both display rules built and exercised in every tier) |
 
 ## 6. Invariants
 
@@ -538,7 +548,94 @@ Unit 8    the ledger, current valuation, get_positions, and a
 Unit 9    which number a marker is about, measured against the
           traffic that had been failing on it                     done
 Unit 10   a second provider, and the paid-is-not-safe correction   done
+Unit 7b-2 the board, GET /v1/positions, and the two display
+          rules exercised in every tier                          done
 ```
+
+**Unit 7b-2: the board, and what only rendering it could settle.** `GET /v1/positions`
+and `/`, the portfolio overview. Its scope was set before Unit 8 existed and was
+wrong by the time it ran: `page.tsx`'s own docstring, Unit 8's deferral of the
+endpoint "until the page that renders it", and Block 06's skeleton stage all name
+positions, so `watchlist` and `alerts` moved out to the page whose point is the ack
+button -- a **write**, on an API that is read-only today.
+
+**The return annotation is the whole mechanism, not a formality.** The handler is
+declared `-> PortfolioOut`, a `TypedDict` beside the serializer, which is the
+convention 7a settled for `ChatAnswerOut`. `check_openapi_drift` guards whatever the
+app *declares*: a handler returning `-> dict` passes every gate, puts an untyped
+object in `openapi.json`, and hands the frontend `unknown` -- which is exactly the
+`Quote`/openapi gap Unit 8 recorded and this closes. The key-set test **recurses**,
+because `PositionRowOut` is nested and a top-level assertion would have guarded ten
+keys and left nineteen unguarded, and because FastAPI *drops* keys a declared type
+does not name. A boundary quietly editing its own output is what this project forbids
+of `numeric_verify`; it is no more acceptable here.
+
+**Rule 1's three tiers do not map one-to-one onto `freshness`'s four states, and
+reading `freshness` alone would have been wrong.** A row can be `fresh` with no
+`market_value` -- a price from a second ago for an instrument in a currency with no FX
+rate, where valuation refuses rather than converting at 1.0. So `market_value === null`
+decides whether the value columns render and `freshness` only decides the greying.
+Three consequences, each measured against a rendered page rather than argued:
+
+- **The greying is on the `<tr>`.** Market value and unrealized P&L are that one price
+  times something, so they are exactly as old as it is, and greying only the price cell
+  leaves two derived figures looking current.
+- **The four dependent columns collapse into one `colSpan` cell, not four em dashes.**
+  With no usable price they are not missing but *uncomputable*, and four dashes invite
+  a reader to hunt for numbers that do not exist. The cell has room for the last known
+  price and its time -- and prints it only when there is one, which is the difference
+  between a feed that died and an instrument nobody ever streamed. Both were rendered.
+- **`unavailable_reason` is backend prose and therefore English in a Chinese UI**, so
+  it lives in a `title` attribute while the visible copy is translated. The diagnostic
+  ("711s old, past the 600s threshold for XNAS") is one hover away for whoever wants
+  the number.
+
+**Rule 2 names the symbols and quotes the cost-weighted coverage**, and it derives the
+predicate by filtering the rows rather than parsing `data_quality.coverage`. That field
+is a count string the frontend compares as a string on purpose, and turning it into a
+predicate would put a number parse outside `lib/money.ts`. The bar's width goes through
+a new `barWidth` there for the same reason -- it is the one place a page genuinely wants
+a number out of a decimal string, and it returns `null` rather than `"0%"` because a
+zero-width bar and an absent weight look identical.
+
+**`total_value` stays null when any position is unpriced, decided rather than
+inherited.** Block 06's banner copy presupposes a partial total ("the total below does
+not include them"), and a distinctly-named `priced_value` beside it was designed and
+rejected: this same object is a tool result, so "the priced rows add up to X" is a
+figure a model could cite as the portfolio's value inside a sentence that would pass
+verification. What the page does instead is lead the KPI row with the three totals the
+ledger always answers -- cost basis, realized P&L, fees -- and say why the other two are
+withheld.
+
+**Three things only running it found.**
+
+- **`data_quality.stale` had two producers and they disagreed.** `get_quotes` lists
+  every symbol whose price is not `fresh`; `value_positions` listed only the `STALE`
+  state. So a portfolio holding a two-hour-old price reported `stale: []` -- a field
+  whose whole job is to warn, saying nothing is wrong -- while a quote for the same
+  instrument listed it. `Quote.stale` already settles which is right, being
+  `freshness in (STALE, UNAVAILABLE)`. Fourth instance of the shape the cross-block
+  table tracks twice already, and visible only in the one state nobody had rendered.
+- **A priced row showed an em dash for weight with nothing saying why.** Weights are
+  withheld with the total, correctly, and the page never said so. The withheld sentence
+  now does: a share of a partial sum reads as a share of the portfolio.
+- **The failure copy was one message where two were needed.** An API answering 422 is
+  not an unreachable API, and the 422 that will actually happen is a ledger holding a
+  `fee` row. Telling somebody to check a container instead of reading the sentence
+  underneath sends them the wrong way.
+
+No chart library, though both are installed since 7b-1: two holdings is not a donut,
+a proportional bar is one `div`, and the net-worth series needs the daily history the
+database does not have. The e2e smoke asserts **shape and never values** -- money is a
+string or null, the four freshness states, the four dependent fields absent together --
+and *skips* rather than passes on an empty ledger, because every row assertion would
+otherwise be vacuous while the run went green.
+
+Two states the demo database cannot produce were rendered against a stub `/v1/positions`
+in the scratchpad: an empty ledger, which is what a fresh clone shows before the seed
+script has ever run, and a holding that never had a price. Everything else was live --
+including a hand-inserted `fee` transaction, refused as a 422 carrying `domain/ledger`'s
+own sentence, and removed afterwards.
 
 **Unit 10: the seam held, and the invariant did not.** DeepSeek over its
 chat-completions API, selected by one environment variable. `LLMClient` needed no
@@ -1227,15 +1324,18 @@ in the Block 01 job list).
 | What counts as a timestamp | Two definitions with different scope, and this codebase has been bitten by that shape three times already (`_known_entities` versus `entity_of`, the two staleness tables, `NO_SEQ` in Python and in Lua). `_NON_FINANCIAL[0]` reads prose and must match the whole of an ISO string including the fractional second and the offset; `_looks_like_timestamp` reads a JSON leaf and only needs the prefix. They do not disagree today because a leaf with a fractional tail fails `Decimal()` anyway -- so the coupling is real but currently harmless, which is exactly when it is cheapest to write down |
 | The window around a number | Two of them, and they must not be merged. `entities_near` is clipped to the number's own line, because it decides whether to **raise** an attribution failure and a structured list puts the next record's heading a few characters away -- that withheld a wholly correct answer. `_reads_as_money` is not clipped, because it decides whether to **refuse** an `[est]` and narrowing it would remove refusals. Same span, opposite consequences |
 | Which number a marker is about | `_bind`, and it is decided by what the marker points at rather than by how far away it sits -- a fifth of well-formed markers in real traffic sit one space from their number, so an adjacency rule discards them. The kinds are deliberately unlike each other: a `calc` never consults distance because dropping one fails correct answers, a `ref` that fails to resolve must stay a failure or "unresolvable" becomes a way out, and a word-separated `est` is dropped only when the number is already cited -- unconditionally is what reintroduced the defect the unit removes. Anything added to `_NON_FINANCIAL` changes what counts as a number at all, which changes both `numbers_checked` and the coverage the badge shows |
+| **Any endpoint's response shape** | Declare it as a `TypedDict` beside the `as_json()` that produces it -- `ChatAnswerOut`, `PortfolioOut`, `DataQualityOut` -- and annotate the handler with it. `check_openapi_drift` guards what the app *declares*, so a handler returning `-> dict` passes every gate, puts an untyped object in `openapi.json`, and hands the frontend `unknown`. The key-set test must recurse into nested shapes, because FastAPI **drops** keys a declared type does not name: the endpoint keeps returning 200 with the field silently gone. Then regenerate `openapi.json` and `frontend/lib/api-types.ts` through their scripts; both are committed, so both can be stale |
+| What counts as `stale` | One field, two producers. `data_quality.stale` is filled by `get_quotes` for every price that is not `fresh` and by `value_positions` for the same set -- and it listed only the `STALE` state until the board rendered a price aged past an hour, so a portfolio holding one reported `stale: []` while a quote for the same instrument listed it. `services/market.Quote.stale` is the definition to match: `freshness in (STALE, UNAVAILABLE)`. Fourth instance of the shape the row above describes |
 | The SSE event vocabulary | `Progress.kind` is the loop's own; `api/v1/chat._progress_json` maps it and the BFF renders it. Adding a kind is additive, renaming one is a break for every client, and no kind may carry a tool result |
 | `agent_run.outcome` values | `services/chat._status`, which decides whether a run reads as answered, withheld, failed or still running. A new outcome that is not `completed` reads as `failed` by default, which is right for a stop and wrong for anything else |
+| A display tier, or a `freshness` state | `frontend/lib/board.rowTier` and `components/board/HoldingsTable.tsx`. Four states map onto three renderings and **not** one-to-one: a row can be `fresh` with no `market_value` (a price in a currency with no FX rate), so the value columns branch on `market_value === null` and only the greying branches on `freshness`. The greying belongs to the whole `<tr>`, because everything in the row derives from that one price. A new state defaults to the greyed-but-shown branch, which fails open |
 | `portfolio_metric` metrics | The `metric` value set; `metric_threshold` rules; the `risk` section of facts |
 | Facts schema | Bump `facts_version`; assertion paths in evaluations; report rendering. Adding an optional field is minor; changing semantics or removing a field is major, and only a major break invalidates A/B comparability |
 | A new tool, or a renamed tool | CI catches skill references automatically; bump `toolset_version` |
 | Adding any new defence | **An adversarial test case must land with it.** A defence with no test guarding it does not exist |
 | Any new "cannot compute" case | Confirm it uses a distinct representation, not `0` |
 | `txn.kind`, or a folding rule | `domain/ledger.FOLDABLE_KINDS`. Four of the seven kinds have a rule and the other three **raise**; adding a value to the CHECK constraint without adding a rule turns every portfolio read for a user who has one into an error, which is deliberate -- silently skipping it would understate a holding |
-| `coverage` anywhere | Two names, two meanings, and they must not be merged. `data_quality.coverage` is a count string (`"2/5"`) and the frontend compares it as a string on purpose; `coverage_by_cost` is a cost-weighted ratio serialized as a string. An unpriced position that is 1% of the money and one that is 70% read identically on the count |
+| `coverage` anywhere | Two names, two meanings, and they must not be merged. `data_quality.coverage` is a count string (`"2/5"`) and the frontend compares it as a string on purpose; `coverage_by_cost` is a cost-weighted ratio serialized as a string. An unpriced position that is 1% of the money and one that is 70% read identically on the count. The board's banner derives which rows it is about by filtering `positions[]`, never by parsing the count -- that would put a number parse outside `lib/money.ts` |
 | **Adding any job** | It must be registered in the Block 01 job list |
 | A new prompt purpose | Register the `prompt_version` namespace |
 | **A new `DOMAIN`** | Confirm the name does not collide with a `pg_catalog` type |

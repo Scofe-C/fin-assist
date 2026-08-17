@@ -10,9 +10,11 @@ built here is the intersection nobody ships: **a real holdings ledger + frozen,
 versioned evaluation + a single agent whose cost is accountable.**
 
 > **Status: walking skeleton passed, in progress.** The ingestion path, job
-> runtime, database schema, alerting and the agent exist and run: `POST /v1/chat`
-> streams a real turn whose numbers are checked before they are published. The
-> read-only REST resources, the ledger and the frontend are designed but not built.
+> runtime, database schema, alerting, the ledger and the agent exist and run:
+> `POST /v1/chat` streams a real turn whose numbers are checked before they are
+> published, and `GET /v1/positions` feeds a board that says how old every figure
+> is. Four of the six pages and most of the read-only REST surface are designed but
+> not built.
 > See [ARCHITECTURE.md](ARCHITECTURE.md) for the full target structure with every
 > unbuilt part marked, and the *What is not built yet* section below for the short
 > version.
@@ -166,6 +168,37 @@ Everything below has been run, not just designed.
   provider answers is one environment variable, and both configured today are
   development surfaces -- for unrelated reasons, neither of them the price.
 
+### The board, and the two display rules
+
+`http://localhost:3000` after `seed_demo_portfolio.py`. A server component fetching
+`GET /v1/positions` directly -- no BFF route, because only SSE needs to be piped and
+the internal token never leaves the server either way.
+
+- **Every figure is framed by its own `as_of`, and an old one degrades in three
+  steps.** A fresh price renders normally with its time beside it. Past its
+  exchange's display threshold the **whole row** greys, keeps its figures, and puts
+  the exact age on hover -- the row rather than the price cell, because market value
+  and P&L are that same price times something and are exactly as old. Past an hour
+  the price, market value, P&L and weight collapse into one cell reading "data
+  unavailable" plus the last known price and its time, because with no usable price
+  those four are not missing but uncomputable.
+- **An instrument that never had a price says so differently** from one whose feed
+  died: there is no last known price to print, and collapsing the two would make a
+  dead feed look like an instrument nobody streams.
+- **An incomplete total is withheld, not partial.** When any holding cannot be
+  priced, the market value and unrealized P&L read as unavailable and a banner names
+  the symbols and the share of *cost basis* that is covered. The KPI row leads with
+  the three totals the ledger always answers -- cost basis, realized P&L and fees --
+  because those need no market at all. The weight column goes with the total, since
+  a share of a partial sum reads as a share of the portfolio.
+- **The frontend still parses no numbers.** Every figure arrives as a string;
+  `lib/money.ts` is the only file allowed to touch a JS number, including the
+  percentage that becomes a weight bar's width, and the coverage banner decides which
+  rows it is about by filtering them rather than by parsing `"1/2"`.
+- **A failed read shows nothing rather than something stale**, and distinguishes an
+  unreachable API from one that answered and declined -- the 422 for a ledger holding
+  a transaction kind with no folding rule is the one that will actually happen.
+
 ### The portfolio, and a simulated one to compute it over
 
 - **Positions are a function, not a table.** `txn` is append-only and holdings are
@@ -270,9 +303,10 @@ Designed in full, not yet implemented:
   assumed: `data-api.binance.vision` serves BTCUSDT daily bars keylessly, Finnhub's
   free tier answers 403 for candles, and Alpaca -- the designed US-equity source --
   needs a key that is not set.
-- **The read-only REST resources.** `/v1/chat` exists; `/v1/positions`,
-  `/v1/alerts` and the rest do not, so `FIRING -> ACKED` is a transition the state
-  machine accepts and nothing can trigger.
+- **Most of the read-only REST resources.** `/v1/chat` and `/v1/positions` exist;
+  `/v1/watchlist`, `/v1/alerts` and the rest do not, so `FIRING -> ACKED` is a
+  transition the state machine accepts and nothing can trigger. The ack is a
+  *write*, which is why the alerts page and its endpoints land together.
 - **Multi-turn chat.** One question, one answer, one `conversation` row. History
   loading and the frozen preference snapshot land together, because a snapshot
   frozen for a thread with a single turn cannot be observed to be frozen.
@@ -284,9 +318,11 @@ Designed in full, not yet implemented:
   read by human reviewers, and DeepSeek -- which has no free tier at all -- says
   in its privacy policy that inputs train its models. So both drivers run as the
   seeded user and never a real portfolio.
-- **The frontend.** One placeholder page. A `/chat` page and the BFF route that
-  pipes the SSE through are the next unit; the other five pages wait on
-  `/v1/positions`.
+- **Four of the six pages.** `/` (the board) and `/chat` are built. A single
+  holding, alerts, reports and settings are not, and none of them is blocked on
+  design -- each waits on the endpoints it would read. No chart library is used yet:
+  the net-worth series needs daily history the database does not have, and a
+  two-slice allocation donut is a worse bar.
 - **`market_clock`.** Deliberately deferred: it has no caller until the daily job
   chain needs a trading day, and pulling in `exchange-calendars` early costs
   198MB of image for zero consumers.
@@ -322,7 +358,7 @@ docker compose -f compose.dev.yml down -v
 
 | Service | URL |
 |---|---|
-| API | http://localhost:8000/healthz `/readyz` `/metrics` `/v1/chat` |
+| API | http://localhost:8000/healthz `/readyz` `/metrics` `/v1/chat` `/v1/positions` |
 | UI | http://localhost:3000 |
 | MailHog | http://localhost:8025 |
 | pgweb | http://localhost:8081 -- browse the tables, dev only |
@@ -553,7 +589,8 @@ Development uses MailHog as the mail sink, so no real mail is ever sent.
 ```
 app/
   agent/       the tool loop, budget, context, verification, the model client
-  api/         FastAPI app, health endpoints, /metrics, /v1/chat and its SSE framing
+  api/         FastAPI app, health endpoints, /metrics, /v1/chat and its SSE
+               framing, /v1/positions
   domain/      pure functions, zero I/O, import-linter enforced -- the ledger fold,
                valuation, the alert machine, both staleness tables
   health/      liveness, readiness, heartbeat, exec probes
@@ -564,8 +601,9 @@ migrations/    17 Alembic migrations
 schemas/       JSON Schema for alert rules
 scripts/       CI gates, the local check runner, and three developer tools that
                are deliberately not gates: two fixture captures and the portfolio seeder
-tests/         unit (no I/O, property-based over the ledger) and contract (needs Postgres)
-frontend/      Next.js App Router
+tests/         unit (no I/O, property-based over the ledger), contract (needs
+               Postgres) and e2e (needs the whole stack, opt-in)
+frontend/      Next.js App Router -- the board, the chat page, and one BFF route
 fixtures/      recorded provider frames, synthetic ticks, and the demo portfolio
 ```
 
