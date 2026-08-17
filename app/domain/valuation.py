@@ -1,0 +1,492 @@
+"""Value folded positions at a moment. Pure, zero I/O, Block 03 §1.
+
+`fold_positions` answers "what do I hold" from the ledger alone and needs no
+market. This module answers "what is it worth", which needs a price per
+instrument and a rate per currency -- and, far more often than not in a
+half-built system, needs to say that it cannot.
+
+## `policy` is a parameter, and that is the design
+
+The same function serves two callers with opposite tolerances:
+
+| caller | `on_stale` | behaviour |
+|---|---|---|
+| alerting | `exclude` | an old price is no price; low coverage becomes INSUFFICIENT_DATA |
+| display / report / agent | `flag` | use the last known price, label it, show the reader both |
+
+Two call sites, one arithmetic. Had the tolerance been a module constant, the
+second caller would have needed a second implementation of the same sums, and
+the two would have drifted -- which is the failure the "one calculation, three
+consumers" rule exists to prevent.
+
+## Where this refuses, and why refusing is the feature
+
+Three things can stop a position being valued, and each is reported as itself
+rather than as a zero:
+
+  * **no price at all** -- Redis cold and no bar to fall back to
+  * **a price too old to present as current** -- past
+    `staleness.DISPLAY_UNAVAILABLE_AFTER_SECONDS`, or past the policy's own
+    threshold when `on_stale='exclude'`
+  * **no exchange rate** -- the instrument prices in a currency that is not the
+    user's base currency and `fx_rate` has no rate for the pair
+
+The third has no live consumer today: both seeded instruments and the seeded
+user are USD, so it cannot fire. It is implemented and tested anyway, because
+the alternative to refusing is converting at 1.0, and a portfolio silently
+valued as though HKD were USD is wrong by a factor of about eight in a number
+nothing downstream would question.
+
+## Two totals that are never null, and one that often is
+
+`total_cost`, `total_realized` and `total_fees` come out of the ledger and need
+no market, so they are always computable and are not `Decimal | None`. Making
+them optional would teach every consumer to defend against a `None` that cannot
+happen, and the defence would eventually be a `or 0`.
+
+`total_value` is `None` unless **every** position with a non-zero quantity was
+valued. Not a partial sum: a partial sum rendered as "your portfolio is worth X"
+is exactly the reading of a number that "missing is not zero" exists to stop, and
+the per-row `market_value` fields are right there for a consumer that wants to
+own that choice explicitly. `coverage_by_cost` says how much of the portfolio the
+answer covers.
+
+`weight` follows `total_value`: `None` for every row when coverage is incomplete.
+The alternative -- weighting against the priced subset -- produces "AAPL is 60% of
+your portfolio" while 40% of it is unpriced, and that sentence is false in a way
+the reader cannot detect.
+
+## `as_of` is the oldest contributing price
+
+Never `now()`, and never the newest. An answer is exactly as current as its
+weakest input, and taking the maximum would let one fresh quote vouch for four
+stale ones -- the same rule `services/market.py` already follows for the same
+reason. Each row keeps its own `price_as_of`, so being conservative at the top
+loses nothing.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import dataclass
+from datetime import date, datetime
+from decimal import ROUND_HALF_EVEN, Decimal, localcontext
+from typing import Literal
+
+from app.domain import staleness
+from app.domain.types import InstrumentRef, Position, PricePoint
+
+_SCALE = Decimal("1E-18")
+_DIVISION_PRECISION = 60
+
+OnStale = Literal["exclude", "flag"]
+
+
+def _divide(numerator: Decimal, denominator: Decimal) -> Decimal:
+    with localcontext() as ctx:
+        ctx.prec = _DIVISION_PRECISION
+        return (numerator / denominator).quantize(_SCALE, rounding=ROUND_HALF_EVEN)
+
+
+@dataclass(frozen=True, slots=True)
+class FxTable:
+    """Rates for one valuation, keyed `(base, quote)`.
+
+    A frozen mapping rather than a lookup function so `value_positions` stays
+    pure and a test can state the whole rate environment as a literal. Loading it
+    -- and choosing `rate_date`, which for a period P&L is the period's date and
+    not today's -- belongs to `services/`.
+
+    A same-currency conversion is 1 without needing a row, which is not a special
+    case so much as the identity: `fx_rate` should never carry USD/USD, and a
+    caller that had to seed one would be storing a tautology.
+    """
+
+    rates: Mapping[tuple[str, str], Decimal]
+
+    def rate(self, base: str, quote: str) -> Decimal | None:
+        if base == quote:
+            return Decimal(1)
+        return self.rates.get((base, quote))
+
+
+@dataclass(frozen=True, slots=True)
+class StalePolicy:
+    """How old a price may be, and what to do when it is older.
+
+    `max_age` is seconds per exchange, matching `domain/staleness.py`. Block 03
+    wrote `dict[str, timedelta]`; seconds is what the rest of the system already
+    speaks, and one unit for one concept beats a more expressive type that has to
+    be converted at every boundary.
+    """
+
+    max_age: Mapping[str, int]
+    unavailable_after: int
+    on_stale: OnStale
+    default_max_age: int
+
+    @classmethod
+    def for_display(cls) -> StalePolicy:
+        """Show an old price, labelled. What a page, a report or a tool wants."""
+        return cls(
+            max_age=staleness.DISPLAY_MAX_AGE_SECONDS,
+            unavailable_after=staleness.DISPLAY_UNAVAILABLE_AFTER_SECONDS,
+            on_stale="flag",
+            default_max_age=staleness.DEFAULT_DISPLAY_MAX_AGE_SECONDS,
+        )
+
+    @classmethod
+    def for_alerting(cls) -> StalePolicy:
+        """An old price is no price. Stricter table, and it drops the row."""
+        return cls(
+            max_age=staleness.ALERT_MAX_AGE_SECONDS,
+            unavailable_after=staleness.DISPLAY_UNAVAILABLE_AFTER_SECONDS,
+            on_stale="exclude",
+            default_max_age=staleness.DEFAULT_ALERT_MAX_AGE_SECONDS,
+        )
+
+    def threshold(self, exchange: str) -> int:
+        return self.max_age.get(exchange, self.default_max_age)
+
+
+@dataclass(frozen=True, slots=True)
+class PositionValuation:
+    """One holding, priced or explicitly not.
+
+    Every value field is `Decimal | None` and `None` never means zero. A row with
+    `quantity` of zero is a different thing again: its `market_value` really is
+    zero, because nothing times a price is nothing.
+    """
+
+    instrument_id: int
+    symbol: str
+    exchange: str
+    currency: str
+    quantity: Decimal
+    avg_cost: Decimal
+    cost_basis: Decimal
+    realized_pnl: Decimal
+    total_fees: Decimal
+    first_acquired: date | None
+    last_txn_date: date | None
+    price: Decimal | None
+    price_as_of: datetime | None
+    price_source: str | None
+    freshness: str
+    market_value: Decimal | None
+    unrealized: Decimal | None
+    unrealized_pct: Decimal | None
+    weight: Decimal | None
+    unavailable_reason: str | None
+
+    @property
+    def valued(self) -> bool:
+        return self.market_value is not None
+
+
+@dataclass(frozen=True, slots=True)
+class ValuationResult:
+    rows: tuple[PositionValuation, ...]
+    base_currency: str
+    total_value: Decimal | None
+    total_cost: Decimal
+    total_unrealized: Decimal | None
+    total_realized: Decimal
+    total_fees: Decimal
+    coverage_by_cost: Decimal
+    valued_count: int
+    position_count: int
+    excluded: tuple[int, ...]
+    stale: tuple[str, ...]
+    as_of: datetime | None
+
+
+def value_positions(
+    positions: Mapping[int, Position],
+    instruments: Mapping[int, InstrumentRef],
+    prices: Mapping[int, PricePoint],
+    fx: FxTable,
+    base_currency: str,
+    now: datetime,
+    policy: StalePolicy,
+) -> ValuationResult:
+    """Value every position, in the user's base currency.
+
+    `prices` may be missing keys and that is the normal case, not an error. An
+    instrument missing from `instruments` is different: it means a position exists
+    for something the instrument table does not describe, which is a referential
+    problem in our own data rather than a market one, and the row is reported
+    unvalued with a reason that says so instead of being dropped.
+    """
+    if now.tzinfo is None:
+        raise ValueError(f"now must be tz-aware: {now!r}")
+
+    rows: list[PositionValuation] = []
+    excluded: list[int] = []
+    stale_symbols: list[str] = []
+    contributing: list[datetime] = []
+
+    total_cost = Decimal(0)
+    total_realized = Decimal(0)
+    total_fees = Decimal(0)
+    valued_market = Decimal(0)
+    valued_cost = Decimal(0)
+    valued_unrealized = Decimal(0)
+
+    for instrument_id in sorted(positions):
+        position = positions[instrument_id]
+        instrument = instruments.get(instrument_id)
+        priced = _price_for(position, instrument, prices, fx, base_currency, now, policy)
+
+        cost_in_base = _cost_in_base(position, instrument, fx, base_currency)
+        if cost_in_base is not None:
+            total_cost += cost_in_base
+        # Realized P&L and fees are historical amounts in the instrument's
+        # currency. Converting them properly needs the rate of each transaction's
+        # own date, which is `get_period_pnl`'s problem and needs `fx_rate` rows
+        # that do not exist. They are summed unconverted, which is exact while
+        # every instrument shares the base currency and is the first thing to fix
+        # when one does not -- so the mismatch is refused above rather than
+        # quietly summed here.
+        total_realized += position.realized_pnl
+        total_fees += position.total_fees
+
+        if priced.market_value is not None:
+            valued_market += priced.market_value
+            valued_cost += cost_in_base if cost_in_base is not None else Decimal(0)
+            if priced.unrealized is not None:
+                valued_unrealized += priced.unrealized
+        elif position.quantity != 0:
+            excluded.append(instrument_id)
+
+        if priced.freshness == staleness.STALE and instrument is not None:
+            stale_symbols.append(instrument.symbol)
+        if priced.price_as_of is not None and priced.market_value is not None:
+            contributing.append(priced.price_as_of)
+
+        rows.append(priced)
+
+    complete = not excluded
+    total_value = valued_market if complete else None
+    total_unrealized = valued_unrealized if complete else None
+
+    return ValuationResult(
+        rows=tuple(_with_weights(rows, total_value)),
+        base_currency=base_currency,
+        total_value=total_value,
+        total_cost=total_cost,
+        total_unrealized=total_unrealized,
+        total_realized=total_realized,
+        total_fees=total_fees,
+        coverage_by_cost=_coverage_by_cost(valued_cost, total_cost),
+        valued_count=sum(1 for row in rows if row.valued),
+        position_count=len(rows),
+        excluded=tuple(excluded),
+        stale=tuple(stale_symbols),
+        as_of=min(contributing) if contributing else None,
+    )
+
+
+def _coverage_by_cost(valued_cost: Decimal, total_cost: Decimal) -> Decimal:
+    """What share of the portfolio's cost basis could be priced.
+
+    Block 03 defines coverage as priced market value over *all* market value, and
+    that formula cannot be evaluated: the market value of a position you could
+    not price is precisely the unknown. Cost basis is the honest denominator --
+    it is known for every position, it is in the same units as the numerator once
+    converted, and it answers a question a reader actually has ("how much of what
+    I put in is this figure covering").
+
+    Named `coverage_by_cost` rather than `coverage` because `data_quality.coverage`
+    is already a count string ("2/2") on every tool result and in the frontend,
+    which parses it as a string on purpose. Two questions, two names: one of your
+    two positions is unpriced, and it is 3% of your cost basis -- or 70% of it,
+    which is a different afternoon.
+
+    A portfolio with no cost basis at all -- everything closed, or nothing held --
+    has nothing to weight and reads as complete. That mirrors the `"0/0"` decision
+    on the count side, where an empty request is fully answered.
+    """
+    if total_cost == 0:
+        return Decimal(1)
+    return _divide(valued_cost, total_cost)
+
+
+def _with_weights(
+    rows: list[PositionValuation], total_value: Decimal | None
+) -> list[PositionValuation]:
+    """Attach each row's share of the total, or `None` for all of them.
+
+    All or nothing, deliberately. See the module docstring: a weight computed
+    against the priced subset reads as a weight against the portfolio.
+    """
+    if total_value is None or total_value == 0:
+        return rows
+    return [
+        row
+        if row.market_value is None
+        else _replace_weight(row, _divide(row.market_value, total_value))
+        for row in rows
+    ]
+
+
+def _replace_weight(row: PositionValuation, weight: Decimal) -> PositionValuation:
+    # dataclasses.replace does not work on a frozen slots dataclass under every
+    # supported Python without __getstate__ gymnastics, and spelling the fields
+    # out here is checked by the type checker anyway.
+    return PositionValuation(
+        instrument_id=row.instrument_id,
+        symbol=row.symbol,
+        exchange=row.exchange,
+        currency=row.currency,
+        quantity=row.quantity,
+        avg_cost=row.avg_cost,
+        cost_basis=row.cost_basis,
+        realized_pnl=row.realized_pnl,
+        total_fees=row.total_fees,
+        first_acquired=row.first_acquired,
+        last_txn_date=row.last_txn_date,
+        price=row.price,
+        price_as_of=row.price_as_of,
+        price_source=row.price_source,
+        freshness=row.freshness,
+        market_value=row.market_value,
+        unrealized=row.unrealized,
+        unrealized_pct=row.unrealized_pct,
+        weight=weight,
+        unavailable_reason=row.unavailable_reason,
+    )
+
+
+def _cost_in_base(
+    position: Position,
+    instrument: InstrumentRef | None,
+    fx: FxTable,
+    base_currency: str,
+) -> Decimal | None:
+    if instrument is None:
+        return None
+    rate = fx.rate(instrument.currency, base_currency)
+    if rate is None:
+        return None
+    return position.cost_basis * rate
+
+
+def _price_for(
+    position: Position,
+    instrument: InstrumentRef | None,
+    prices: Mapping[int, PricePoint],
+    fx: FxTable,
+    base_currency: str,
+    now: datetime,
+    policy: StalePolicy,
+) -> PositionValuation:
+    """One row, valued or refused with a reason. Every branch names its cause."""
+    symbol = instrument.symbol if instrument else f"instrument:{position.instrument_id}"
+    exchange = instrument.exchange if instrument else ""
+    currency = instrument.currency if instrument else ""
+    base = dict(
+        instrument_id=position.instrument_id,
+        symbol=symbol,
+        exchange=exchange,
+        currency=currency,
+        quantity=position.quantity,
+        avg_cost=position.avg_cost,
+        cost_basis=position.cost_basis,
+        realized_pnl=position.realized_pnl,
+        total_fees=position.total_fees,
+        first_acquired=position.first_acquired,
+        last_txn_date=position.last_txn_date,
+        weight=None,
+    )
+
+    def unvalued(
+        reason: str,
+        *,
+        freshness: str,
+        price: Decimal | None = None,
+        price_as_of: datetime | None = None,
+        price_source: str | None = None,
+    ) -> PositionValuation:
+        return PositionValuation(
+            **base,
+            price=price,
+            price_as_of=price_as_of,
+            price_source=price_source,
+            freshness=freshness,
+            market_value=None,
+            unrealized=None,
+            unrealized_pct=None,
+            unavailable_reason=reason,
+        )
+
+    if instrument is None:
+        return unvalued(
+            f"instrument {position.instrument_id} has no row in the instrument table, "
+            "so there is nothing to price it against",
+            freshness=staleness.MISSING,
+        )
+
+    point = prices.get(position.instrument_id)
+    if point is None:
+        return unvalued(
+            "no last price: the cache is cold and no minute bar has ever closed "
+            f"for {symbol}",
+            freshness=staleness.MISSING,
+        )
+
+    age_seconds = int((now - point.as_of).total_seconds())
+    freshness = staleness.display_freshness(exchange, age_seconds)
+    threshold = policy.threshold(exchange)
+
+    if age_seconds > policy.unavailable_after:
+        return unvalued(
+            f"the last price for {symbol} is {age_seconds}s old, past the "
+            f"{policy.unavailable_after}s point where it stops being presentable as "
+            "current",
+            freshness=staleness.UNAVAILABLE,
+            price=point.price,
+            price_as_of=point.as_of,
+            price_source=point.source,
+        )
+
+    is_stale = age_seconds > threshold
+    if is_stale and policy.on_stale == "exclude":
+        return unvalued(
+            f"the last price for {symbol} is {age_seconds}s old, past the {threshold}s "
+            f"threshold for {exchange}, and this valuation excludes stale prices",
+            freshness=staleness.STALE,
+            price=point.price,
+            price_as_of=point.as_of,
+            price_source=point.source,
+        )
+
+    rate = fx.rate(currency, base_currency)
+    if rate is None:
+        return unvalued(
+            f"{symbol} prices in {currency} and there is no {currency}/{base_currency} "
+            "rate, so its value cannot be stated in the base currency",
+            freshness=freshness,
+            price=point.price,
+            price_as_of=point.as_of,
+            price_source=point.source,
+        )
+
+    market_value = position.quantity * point.price * rate
+    cost_in_base = position.cost_basis * rate
+    unrealized = market_value - cost_in_base
+    return PositionValuation(
+        **base,
+        price=point.price,
+        price_as_of=point.as_of,
+        price_source=point.source,
+        freshness=freshness,
+        market_value=market_value,
+        unrealized=unrealized,
+        unrealized_pct=(_divide(unrealized, cost_in_base) if cost_in_base != 0 else None),
+        unavailable_reason=(
+            f"{age_seconds}s old, past the {threshold}s threshold for {exchange}"
+            if is_stale
+            else None
+        ),
+    )

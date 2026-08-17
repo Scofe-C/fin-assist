@@ -1,0 +1,322 @@
+"""`fold_positions`: the four rules, the three invariants, and the two refusals.
+
+Block 03 §6 asks for property-based tests here and names three invariants that
+have to hold for *any* transaction sequence. They are properties rather than
+examples because the thing being claimed is universal -- "quantity is the signed
+sum, whatever you throw at it" is not a statement about one ledger -- and because
+the interesting sequences are the ones nobody thinks to write down: a split
+between two buys, a sell that closes a position that a later buy reopens.
+
+The table-driven cases beside them pin the arithmetic to numbers a reader can
+check by hand, which a property test deliberately does not do.
+"""
+
+from __future__ import annotations
+
+from datetime import date
+from decimal import Decimal
+
+import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
+
+from app.domain.ledger import UnfoldableTxnError, fold_positions
+from app.domain.types import InvalidTxnError, Txn
+
+AAPL = 1
+DAY = date(2026, 1, 5)
+LATER = date(2026, 6, 5)
+
+
+def buy(quantity: str, price: str, *, fee: str = "0", day: date = DAY) -> Txn:
+    return Txn(AAPL, "buy", day, Decimal(quantity), Decimal(price), Decimal(fee), "USD")
+
+
+def sell(quantity: str, price: str, *, fee: str = "0", day: date = LATER) -> Txn:
+    return Txn(AAPL, "sell", day, Decimal(quantity), Decimal(price), Decimal(fee), "USD")
+
+
+def split(ratio: str, *, day: date = LATER) -> Txn:
+    return Txn(
+        AAPL, "split", day, Decimal(0), None, Decimal(0), "USD", split_ratio=Decimal(ratio)
+    )
+
+
+def dividend(shares: str, per_share: str, *, fee: str = "0", day: date = LATER) -> Txn:
+    return Txn(
+        AAPL, "dividend", day, Decimal(shares), Decimal(per_share), Decimal(fee), "USD"
+    )
+
+
+def fold(*txns: Txn, as_of: date = date(2026, 12, 31)):
+    return fold_positions(list(txns), as_of)
+
+
+# -- the four rules, by hand ---------------------------------------------------
+
+
+def test_a_buy_averages_the_cost_and_capitalizes_the_fee():
+    """Two buys at different prices, and the fee lands inside `avg_cost`.
+
+    10 at 100 with a 1 fee is 1001 for 10 shares, so 100.1 -- not 100. That is
+    the whole of "the fee is capitalized", and it is why `total_fees` is carried
+    separately: a reader shown 100.1 with no fee figure cannot reconstruct the
+    price anything traded at.
+    """
+    position = fold(buy("10", "100", fee="1"), buy("10", "120", fee="1", day=LATER))[AAPL]
+
+    assert position.quantity == Decimal("20")
+    assert position.avg_cost == Decimal("110.1")  # (1001 + 1200 + 1) / 20
+    assert position.total_fees == Decimal("2")
+    assert position.realized_pnl == 0
+    assert position.first_acquired == DAY
+    assert position.last_txn_date == LATER
+
+
+def test_a_sell_realizes_against_the_average_and_leaves_it_alone():
+    """The average-cost/FIFO divergence, in one assertion.
+
+    `avg_cost` after a partial sale is unchanged. Under FIFO it would move,
+    because FIFO consumes specific lots; this is the line that makes a broker
+    statement and this ledger disagree on a partially sold position, which
+    `reconciliation.diff_class` has a `cost_basis_method` value for.
+    """
+    position = fold(buy("20", "110.1"), sell("-5", "130", fee="1"))[AAPL]
+
+    assert position.quantity == Decimal("15")
+    assert position.avg_cost == Decimal("110.1"), "a sale must not move the average"
+    assert position.realized_pnl == Decimal("98.5")  # 5 * (130 - 110.1) - 1
+
+
+def test_a_split_conserves_the_cost_basis():
+    position = fold(buy("15", "110.1"), split("4"))[AAPL]
+
+    assert position.quantity == Decimal("60")
+    assert position.avg_cost == Decimal("27.525")
+    assert position.cost_basis == Decimal("1651.5")  # unchanged by the split
+
+
+def test_a_dividend_is_income_and_touches_neither_quantity_nor_cost():
+    """The field-overload guard, and the reason it exists.
+
+    A dividend row carries a non-zero `quantity` -- the share count it was paid
+    on -- which is **not** a position delta. A later change that folded
+    `quantity` uniformly across every kind would inflate the holding by that
+    count, silently and in a number the model is then asked to reason about.
+    This test is what fails when someone does that.
+    """
+    position = fold(buy("15", "100"), dividend("15", "0.25"))[AAPL]
+
+    assert position.quantity == Decimal("15"), "a dividend is not 15 more shares"
+    assert position.avg_cost == Decimal("100"), "a cash dividend is income, not capital"
+    assert position.realized_pnl == Decimal("3.75")
+
+
+def test_a_dividend_fee_is_withholding_and_comes_off_the_income():
+    position = fold(buy("100", "10"), dividend("100", "0.5", fee="7.5"))[AAPL]
+
+    assert position.realized_pnl == Decimal("42.5")  # 50 gross, 7.5 withheld
+    assert position.total_fees == Decimal("7.5")
+
+
+# -- the three property invariants Block 03 names -----------------------------
+
+# Money-shaped Decimals: bounded, exact, and never so large that a
+# quantize-to-18-places would need more than the division precision allows.
+quantities = st.decimals(
+    min_value=Decimal("0.001"), max_value=Decimal("10000"), places=3, allow_nan=False
+)
+prices = st.decimals(
+    min_value=Decimal("0.01"), max_value=Decimal("100000"), places=2, allow_nan=False
+)
+fees = st.decimals(min_value=Decimal(0), max_value=Decimal("50"), places=2, allow_nan=False)
+ratios = st.sampled_from([Decimal(2), Decimal(3), Decimal(4), Decimal(10)])
+
+
+@st.composite
+def buy_only_ledgers(draw) -> list[Txn]:
+    """Buys alone, so quantity is a plain sum with nothing else moving it."""
+    count = draw(st.integers(min_value=1, max_value=8))
+    return [
+        Txn(
+            AAPL,
+            "buy",
+            DAY,
+            draw(quantities),
+            draw(prices),
+            draw(fees),
+            "USD",
+        )
+        for _ in range(count)
+    ]
+
+
+@given(buy_only_ledgers())
+@settings(max_examples=200, deadline=None)
+def test_quantity_is_the_signed_sum_of_every_transaction(txns: list[Txn]):
+    """Invariant 1. Nothing in the fold may lose or invent a share."""
+    position = fold_positions(txns, date(2026, 12, 31))[AAPL]
+
+    assert position.quantity == sum(t.quantity for t in txns)
+
+
+@given(quantities, prices, fees, ratios)
+@settings(max_examples=200, deadline=None)
+def test_a_split_conserves_quantity_times_average_cost(
+    quantity: Decimal, price: Decimal, fee: Decimal, ratio: Decimal
+):
+    """Invariant 2, with a derived tolerance rather than a chosen one.
+
+    `avg_cost /= ratio` is the only division in the fold and it lands on the
+    schema's eighteen-place scale, so it carries at most half a unit in the last
+    place -- 0.5e-18. Everything else is addition and multiplication of Decimals,
+    which is exact. That per-unit error is then multiplied by the **post-split**
+    quantity to make the cost basis, so the bound scales with `after.quantity`,
+    not with the quantity before.
+
+    Getting that multiplicand wrong is what this property caught on its first
+    run: a bound written against `before.quantity` is short by exactly the split
+    ratio, and it passes for a 2:1 and fails for a 3:1 on a large position.
+
+    The consequence worth knowing, since the bound makes it visible: repeated
+    splits accumulate. Block 03's flat "tolerance 1e-18" holds for one.
+    """
+    before = fold_positions([Txn(AAPL, "buy", DAY, quantity, price, fee, "USD")], LATER)[AAPL]
+    after = fold_positions(
+        [
+            Txn(AAPL, "buy", DAY, quantity, price, fee, "USD"),
+            Txn(AAPL, "split", LATER, Decimal(0), None, Decimal(0), "USD", split_ratio=ratio),
+        ],
+        LATER,
+    )[AAPL]
+
+    assert after.quantity == before.quantity * ratio
+    half_an_ulp = Decimal("0.5E-18")
+    assert abs(after.cost_basis - before.cost_basis) <= half_an_ulp * after.quantity
+
+
+@given(quantities, prices, prices)
+@settings(max_examples=200, deadline=None)
+def test_selling_out_zeroes_the_average_and_keeps_the_realized_result(
+    quantity: Decimal, bought: Decimal, sold_at: Decimal
+):
+    """Invariant 3, and the asymmetry is the content.
+
+    `avg_cost` goes to zero because the average cost of nothing is not a number.
+    `realized_pnl` survives because the ledger still has a result to report --
+    and because a closed position that forgot its realized P&L would make the
+    year's gains disappear the moment the last share was sold.
+    """
+    position = fold_positions(
+        [
+            Txn(AAPL, "buy", DAY, quantity, bought, Decimal(0), "USD"),
+            Txn(AAPL, "sell", LATER, -quantity, sold_at, Decimal(0), "USD"),
+        ],
+        LATER,
+    )[AAPL]
+
+    assert position.quantity == 0
+    assert position.avg_cost == 0
+    assert position.realized_pnl == quantity * (sold_at - bought)
+    assert position.first_acquired == DAY, "a closed position still has a history"
+
+
+# -- the two refusals ---------------------------------------------------------
+
+
+@pytest.mark.parametrize("kind", ["fee", "transfer_in", "transfer_out"])
+def test_a_kind_with_no_rule_refuses_and_names_itself(kind: str):
+    """Skipping would understate the holding, which is the worst available failure.
+
+    `transfer_in` is the sharp case: the schema's `need_px` CHECK does not require
+    a price for it, so its cost basis is genuinely unknown rather than merely
+    unspecified, and no amount of care in this module could invent one.
+    """
+    txn = Txn(AAPL, kind, DAY, Decimal("5"), None, Decimal(0), "USD")
+
+    with pytest.raises(UnfoldableTxnError, match=kind):
+        fold_positions([txn], LATER)
+
+
+def test_a_reversing_transaction_refuses_rather_than_inventing_realized_pnl():
+    """A correction is not a sale.
+
+    Folding a reversing buy as an ordinary sell would report realized P&L for a
+    data-entry fix -- a number that looks like a trading result and has no
+    economic event behind it. Undoing a reversal properly means un-applying the
+    row it points at, which is order-dependent in a way the four rules are not.
+    """
+    txn = Txn(AAPL, "buy", DAY, Decimal("5"), Decimal("100"), Decimal(0), "USD", is_reversal=True)
+
+    with pytest.raises(UnfoldableTxnError, match="reverses another row"):
+        fold_positions([txn], LATER)
+
+
+def test_a_dividend_with_no_price_refuses_rather_than_reading_as_no_income():
+    txn = Txn(AAPL, "dividend", DAY, Decimal("15"), None, Decimal(0), "USD")
+
+    with pytest.raises(UnfoldableTxnError, match="no price"):
+        fold_positions([txn], LATER)
+
+
+@pytest.mark.parametrize("ratio", ["0", "-2"])
+def test_a_non_positive_split_ratio_refuses(ratio: str):
+    with pytest.raises(UnfoldableTxnError, match="ratio must be positive"):
+        fold_positions([split(ratio)], LATER)
+
+
+def test_a_kind_the_database_would_reject_is_a_different_error():
+    """`InvalidTxnError`, not `UnfoldableTxnError`, and they go to different files.
+
+    One says this code has drifted from migration 002; the other says a
+    legitimate kind has no rule yet. A single exception type would send whoever
+    reads the traceback to the wrong place half the time.
+    """
+    with pytest.raises(InvalidTxnError, match="unknown txn kind"):
+        Txn(AAPL, "rehypothecate", DAY, Decimal("1"), Decimal("1"), Decimal(0), "USD")
+
+
+# -- ordering and scope -------------------------------------------------------
+
+
+def test_as_of_excludes_later_transactions():
+    """The filter is here as well as in the store, so the function stands alone."""
+    txns = [buy("10", "100", day=date(2026, 1, 5)), buy("10", "200", day=date(2026, 9, 5))]
+
+    early = fold_positions(txns, date(2026, 6, 1))[AAPL]
+    late = fold_positions(txns, date(2026, 12, 1))[AAPL]
+
+    assert early.quantity == Decimal("10")
+    assert late.quantity == Decimal("20")
+
+
+def test_a_same_day_buy_then_sell_folds_in_recorded_order():
+    """Why `store/ledger.py` sorts by `(trade_date, id)` and not by date alone.
+
+    `trade_date` is a `date`, so these two are indistinguishable by it. Folded
+    the other way round the sell would realize against a cost basis that did not
+    exist yet -- against zero, reporting the entire proceeds as profit.
+    """
+    same_day = date(2026, 3, 3)
+    position = fold(
+        buy("10", "100", day=same_day), sell("-4", "110", day=same_day)
+    )[AAPL]
+
+    assert position.quantity == Decimal("6")
+    assert position.realized_pnl == Decimal("40"), "4 * (110 - 100), not 4 * 110"
+
+
+def test_a_position_sold_to_zero_is_kept_not_dropped():
+    positions = fold(buy("10", "100"), sell("-10", "120"))
+
+    assert AAPL in positions, "a closed position still reports a realized result"
+    assert positions[AAPL].quantity == 0
+    assert positions[AAPL].realized_pnl == Decimal("200")
+
+
+def test_positions_are_folded_per_instrument():
+    btc = Txn(2, "buy", DAY, Decimal("0.5"), Decimal("60000"), Decimal("10"), "USD")
+    positions = fold(buy("10", "100"), btc)
+
+    assert set(positions) == {1, 2}
+    assert positions[2].quantity == Decimal("0.5")

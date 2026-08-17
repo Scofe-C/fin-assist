@@ -1,15 +1,21 @@
-"""How old a quote may be before the alert side refuses to use it.
+"""How old a quote may be before the alert side refuses it, or the display side hides it.
 
 Block 03 gives two threshold tables, alert-side and display-side, and is
-explicit that they must not be mixed. Only the alert-side one is here: it is
-what the last-price TTL is derived from in Unit 3 and what the evaluator will
-read in Unit 5. The display-side three-tier degradation belongs to the
-frontend and is not transcribed until something renders it.
+explicit that they must not be mixed. Both are here now. The alert table is
+what the last-price TTL is derived from in Unit 3 and what the evaluator reads
+in Unit 5; the display table arrived with valuation, which is the first thing
+that had to decide whether to *show* an old price rather than whether to alert
+on one.
 
 Why the two differ at all: a quote 5 minutes old is fine to *show* (greyed
 out, labelled) and unacceptable to *alert* on. Showing a stale number to a
 human who can see the label costs nothing; firing an email off one is a false
 alarm. Same data, opposite tolerance.
+
+They are two dicts and not one parameterised table on purpose. A single table
+with a multiplier would tie the two tolerances together, and the next time one
+of them needs to move the other would move with it silently -- which is the
+mixing the design forbids, arrived at by refactoring rather than by decision.
 """
 
 from __future__ import annotations
@@ -34,6 +40,74 @@ DEFAULT_ALERT_MAX_AGE_SECONDS = min(ALERT_MAX_AGE_SECONDS.values())
 
 def alert_max_age_seconds(exchange: str) -> int:
     return ALERT_MAX_AGE_SECONDS.get(exchange, DEFAULT_ALERT_MAX_AGE_SECONDS)
+
+
+# Seconds. Up to this age a price renders as current; past it, it renders greyed
+# and labelled with its age -- still shown, because a reader who can see the
+# label loses nothing and gains the number.
+DISPLAY_MAX_AGE_SECONDS: dict[str, int] = {
+    "XNYS": 600,
+    "XNAS": 600,
+    "CRYPTO": 300,
+    "XSHG": 1800,
+    "XSHE": 1800,
+    "XHKG": 1800,
+}
+
+# Unlike the alert default, an unknown exchange gets the most *lenient* display
+# threshold, and the asymmetry is the point. Failing strict on the alert side
+# means a missed email; failing strict here means hiding a number we have from a
+# person who asked for it, over an exchange code missing from our own config.
+DEFAULT_DISPLAY_MAX_AGE_SECONDS = max(DISPLAY_MAX_AGE_SECONDS.values())
+
+# Past this, no number is presented as current at all -- the row says "last known
+# 61,251 at 14:52" instead. One hour for every exchange, deliberately flat: the
+# question it answers is not "is this exchange slow" but "would a reader mistake
+# this for a live price", and an hour is past mistaking for every market.
+#
+# This is the tier that cannot exist without a durable price source. The Redis
+# TTL is `alert_max_age_seconds * 3` -- ninety seconds for CRYPTO -- so by the
+# time a quote reaches this age the key is long gone, and there would be nothing
+# to print. `services/market.get_quotes` degrading to the last `minute_bar` close
+# is what makes this line reachable rather than theoretical.
+DISPLAY_UNAVAILABLE_AFTER_SECONDS = 3600
+
+# What a renderer or a tool result is allowed to say about a price's age.
+#
+# Four states, not the design's three, and the fourth is the important one:
+# `unavailable` means we had a price and it is too old to show as current, while
+# `missing` means we never had one. They lead to different sentences -- "last
+# known 61,251 at 14:52" against "no price for this instrument" -- and collapsing
+# them would make a dead feed indistinguishable from an instrument nobody streams.
+FRESH = "fresh"
+STALE = "stale"
+UNAVAILABLE = "unavailable"
+MISSING = "missing"
+
+DISPLAY_FRESHNESS = (FRESH, STALE, UNAVAILABLE, MISSING)
+
+
+def display_max_age_seconds(exchange: str) -> int:
+    return DISPLAY_MAX_AGE_SECONDS.get(exchange, DEFAULT_DISPLAY_MAX_AGE_SECONDS)
+
+
+def display_freshness(exchange: str, age_seconds: int | None) -> str:
+    """Which of the four display states a price of this age is in.
+
+    `age_seconds is None` is how a caller says there is no price, and it returns
+    `MISSING` rather than raising -- absence is an ordinary answer here, not an
+    error. A negative age (a price stamped in the future) reads as `FRESH`: the
+    streamer already drops ticks more than 60 seconds ahead of now, and clock
+    skew inside that window is not something a display rule should editorialise
+    about.
+    """
+    if age_seconds is None:
+        return MISSING
+    if age_seconds > DISPLAY_UNAVAILABLE_AFTER_SECONDS:
+        return UNAVAILABLE
+    if age_seconds > display_max_age_seconds(exchange):
+        return STALE
+    return FRESH
 
 
 # Calendar days. A reference price older than this is treated as absent, so a

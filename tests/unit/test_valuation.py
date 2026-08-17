@@ -1,0 +1,291 @@
+"""`value_positions`: what it computes, and every way it refuses to.
+
+Most of these are about the refusals, which is the right proportion. Valuing a
+priced position in the base currency is two multiplications; the work is in the
+five distinct reasons a number may not exist and in keeping each of them
+distinguishable from zero and from each other all the way out.
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
+
+import pytest
+
+from app.domain import staleness
+from app.domain.types import InstrumentRef, Position, PricePoint
+from app.domain.valuation import FxTable, StalePolicy, value_positions
+
+NOW = datetime(2026, 8, 17, 16, 0, tzinfo=UTC)
+
+AAPL = InstrumentRef(1, "AAPL", "XNAS", "USD")
+BTC = InstrumentRef(2, "BTCUSDT", "CRYPTO", "USD")
+TENCENT = InstrumentRef(3, "0700.HK", "XHKG", "HKD")
+
+NO_RATES = FxTable({})
+
+
+def position(
+    instrument_id: int, quantity: str, avg_cost: str, *, realized: str = "0", fees: str = "0"
+) -> Position:
+    return Position(
+        instrument_id=instrument_id,
+        quantity=Decimal(quantity),
+        avg_cost=Decimal(avg_cost),
+        realized_pnl=Decimal(realized),
+        total_fees=Decimal(fees),
+        first_acquired=date(2026, 1, 5),
+        last_txn_date=date(2026, 6, 5),
+    )
+
+
+def price(value: str, *, age_seconds: int = 0, source: str = "live") -> PricePoint:
+    return PricePoint(
+        price=Decimal(value), as_of=NOW - timedelta(seconds=age_seconds), source=source
+    )
+
+
+def value(positions, instruments, prices, *, policy=None, fx=NO_RATES, base="USD"):
+    return value_positions(
+        positions,
+        instruments,
+        prices,
+        fx,
+        base,
+        NOW,
+        policy or StalePolicy.for_display(),
+    )
+
+
+# -- the ordinary case ---------------------------------------------------------
+
+
+def test_a_priced_position_values_and_reports_its_unrealized_result():
+    result = value(
+        {1: position(1, "60", "27.525")}, {1: AAPL}, {1: price("30")}
+    )
+    row = result.rows[0]
+
+    assert row.market_value == Decimal("1800")
+    assert row.unrealized == Decimal("148.5")  # 1800 - 1651.5
+    # 148.5 / 1651.5, on the eighteen-place scale. About 9%.
+    assert row.unrealized_pct == Decimal("0.089918256130790191")
+    assert row.freshness == staleness.FRESH
+    assert row.price_source == "live"
+    assert row.weight == Decimal("1")
+    assert result.total_value == Decimal("1800")
+    assert result.coverage_by_cost == Decimal("1")
+
+
+def test_the_ledger_totals_are_never_null_because_they_need_no_market():
+    """`total_cost`, `total_realized` and `total_fees` come out of the fold.
+
+    Typing them as optional would teach every consumer to guard against a `None`
+    that cannot occur, and that guard is eventually spelled `or 0` -- which is the
+    one thing the missing-is-not-zero rule forbids. So they are plain Decimals
+    even in the case where nothing at all could be priced.
+    """
+    result = value({1: position(1, "10", "100", realized="55", fees="3")}, {1: AAPL}, {})
+
+    assert result.total_value is None, "nothing could be priced"
+    assert result.total_cost == Decimal("1000")
+    assert result.total_realized == Decimal("55")
+    assert result.total_fees == Decimal("3")
+
+
+# -- the five refusals ---------------------------------------------------------
+
+
+def test_no_price_at_all_is_missing_and_not_zero():
+    result = value({1: position(1, "10", "100")}, {1: AAPL}, {})
+    row = result.rows[0]
+
+    assert row.market_value is None
+    assert row.unrealized is None
+    assert row.freshness == staleness.MISSING
+    assert row.price is None
+    assert "cache is cold" in (row.unavailable_reason or "")
+    assert result.excluded == (1,)
+
+
+def test_a_price_past_an_hour_is_not_presented_as_current():
+    """The third display tier, and the one that needs a durable price source.
+
+    Redis would have dropped this key long ago -- the TTL is
+    `alert_max_age_seconds * 3`, ninety seconds for crypto -- so this row can only
+    exist because `get_quotes` falls back to the last `minute_bar` close. The row
+    still carries the price, because "last known 61,251 at 14:52" is a sentence a
+    reader can use; what it does not carry is a market value, because that would
+    read as current.
+    """
+    result = value(
+        {2: position(2, "0.5", "60000")},
+        {2: BTC},
+        {2: price("61251.30", age_seconds=7200, source="last_bar")},
+    )
+    row = result.rows[0]
+
+    assert row.freshness == staleness.UNAVAILABLE
+    assert row.price == Decimal("61251.30"), "the last known price is still worth saying"
+    assert row.price_source == "last_bar"
+    assert row.market_value is None, "but it is not what the position is worth now"
+    assert result.total_value is None
+
+
+def test_stale_is_flagged_and_kept_for_display_and_dropped_for_alerting():
+    """One arithmetic, two tolerances -- the reason `policy` is a parameter.
+
+    Six minutes is past the crypto display threshold (300s) and far past the
+    alert one (30s). Display keeps the number and labels it; alerting refuses it.
+    Had the tolerance been a module constant, the second caller would have needed
+    a second copy of these sums.
+    """
+    positions = {2: position(2, "0.5", "60000")}
+    prices = {2: price("62000", age_seconds=360)}
+
+    shown = value(positions, {2: BTC}, prices, policy=StalePolicy.for_display())
+    alerted = value(positions, {2: BTC}, prices, policy=StalePolicy.for_alerting())
+
+    assert shown.rows[0].market_value == Decimal("31000")
+    assert shown.rows[0].freshness == staleness.STALE
+    assert shown.stale == ("BTCUSDT",)
+    assert shown.total_value == Decimal("31000")
+
+    assert alerted.rows[0].market_value is None
+    assert alerted.excluded == (2,)
+    assert alerted.total_value is None
+
+
+def test_a_currency_with_no_rate_is_refused_rather_than_converted_at_one():
+    """The case with no live consumer, tested because the failure is invisible.
+
+    Both seeded instruments and the seeded user are USD, so this cannot fire
+    today. The alternative to refusing is converting at 1.0, which would value an
+    HKD position as though it were dollars -- wrong by roughly a factor of eight,
+    in a number with nothing downstream to question it. A test now costs less than
+    the discovery later.
+    """
+    result = value({3: position(3, "100", "300")}, {3: TENCENT}, {3: price("320")})
+    row = result.rows[0]
+
+    assert row.price == Decimal("320"), "we know the price"
+    assert row.market_value is None, "we cannot state it in USD"
+    assert "no HKD/USD rate" in (row.unavailable_reason or "")
+    assert result.total_value is None
+
+
+def test_a_rate_that_exists_is_used():
+    result = value(
+        {3: position(3, "100", "300")},
+        {3: TENCENT},
+        {3: price("320")},
+        fx=FxTable({("HKD", "USD"): Decimal("0.1275")}),
+    )
+
+    assert result.rows[0].market_value == Decimal("4080.0000")  # 100 * 320 * 0.1275
+    assert result.total_cost == Decimal("3825.0000")
+
+
+def test_a_position_for_an_unknown_instrument_says_so_rather_than_vanishing():
+    """A referential problem in our own data, not a market one.
+
+    Dropping the row would make the position disappear from a portfolio the
+    ledger says the user holds. The reason names the instrument id, because that
+    is what someone would go looking for.
+    """
+    result = value({9: position(9, "10", "100")}, {}, {9: price("120")})
+    row = result.rows[0]
+
+    assert row.symbol == "instrument:9"
+    assert row.market_value is None
+    assert "no row in the instrument table" in (row.unavailable_reason or "")
+
+
+# -- coverage, weights, and as_of ----------------------------------------------
+
+
+def test_coverage_by_cost_weights_by_value_not_by_count():
+    """Why both coverage figures exist, in the case where they disagree sharply.
+
+    One position of two is unpriced either way, so the count reads 1/2 whichever
+    of them it is. But an unpriced 1% of the portfolio and an unpriced 99% are
+    different situations, and only the cost-weighted figure can tell them apart.
+    """
+    positions = {1: position(1, "1", "100"), 2: position(2, "1", "9900")}
+
+    small_gap = value(positions, {1: AAPL, 2: BTC}, {2: price("10000")})
+    large_gap = value(positions, {1: AAPL, 2: BTC}, {1: price("110")})
+
+    assert small_gap.valued_count == 1
+    assert large_gap.valued_count == 1, "identical by count"
+    assert small_gap.coverage_by_cost == Decimal("0.99")
+    assert large_gap.coverage_by_cost == Decimal("0.01")
+
+
+def test_an_empty_portfolio_has_nothing_to_weigh_and_reads_as_complete():
+    """Mirrors the `"0/0"` decision on the count side: an empty ask is answered."""
+    result = value({}, {}, {})
+
+    assert result.coverage_by_cost == Decimal("1")
+    assert result.total_value == Decimal("0")
+    assert result.rows == ()
+
+
+def test_weights_are_all_none_when_any_position_is_unpriced():
+    """Not weighted against the priced subset, and the reason is a sentence.
+
+    Weighting against what could be priced produces "AAPL is 60% of your
+    portfolio" while 40% of it is unpriced -- false in a way the reader cannot
+    detect from the number. All or nothing.
+    """
+    result = value(
+        {1: position(1, "10", "100"), 2: position(2, "1", "60000")},
+        {1: AAPL, 2: BTC},
+        {1: price("110")},
+    )
+
+    assert [row.weight for row in result.rows] == [None, None]
+    assert result.rows[0].market_value == Decimal("1100"), "the row is still valued"
+
+
+def test_as_of_is_the_oldest_contributing_price_not_the_newest():
+    """An answer is exactly as current as its weakest input."""
+    result = value(
+        {1: position(1, "10", "100"), 2: position(2, "1", "60000")},
+        {1: AAPL, 2: BTC},
+        {1: price("110", age_seconds=240), 2: price("61000", age_seconds=5)},
+    )
+
+    assert result.as_of == NOW - timedelta(seconds=240)
+
+
+def test_a_closed_position_is_worth_zero_which_is_a_number():
+    """Zero quantity times a price is genuinely zero, not unknown.
+
+    This is the one place a zero is the right answer, and it is why `excluded`
+    keys off `quantity != 0`: a closed position must not make the portfolio total
+    unknowable.
+    """
+    result = value(
+        {1: position(1, "0", "0", realized="200")}, {1: AAPL}, {1: price("110")}
+    )
+
+    assert result.rows[0].market_value == Decimal("0")
+    assert result.total_value == Decimal("0")
+    assert result.total_realized == Decimal("200")
+    assert result.excluded == ()
+
+
+def test_a_closed_position_with_no_price_still_does_not_break_the_total():
+    result = value({1: position(1, "0", "0", realized="200")}, {1: AAPL}, {})
+
+    assert result.excluded == (), "nothing is held, so nothing needed pricing"
+    assert result.total_value == Decimal("0")
+
+
+def test_now_must_be_timezone_aware():
+    with pytest.raises(ValueError, match="tz-aware"):
+        value_positions(
+            {}, {}, {}, NO_RATES, "USD", datetime(2026, 8, 17, 16, 0), StalePolicy.for_display()
+        )

@@ -1,0 +1,277 @@
+"""Fold a transaction ledger into net positions. Average-cost method, zero I/O.
+
+Block 03 §1 fixes the four folding rules and this module is their transcription.
+It is the first thing in `domain/` that has to answer "what do I hold", which is
+the product's first question and until now had no code path at all.
+
+## The four rules, and why each is the way it is
+
+| kind | quantity | avg_cost | realized_pnl |
+|---|---|---|---|
+| `buy` | `+= q` | `(avg*q0 + px*q + fee) / (q0+q)` | unchanged |
+| `sell` | `+= q` (q is negative) | **unchanged** | `+= |q|*(px - avg) - fee` |
+| `split` | `*= ratio` | `/= ratio` | unchanged |
+| `dividend` | **unchanged** | unchanged | `+= q*px - fee` |
+
+- **A buy's fee is capitalized into the cost basis.** That matches most brokers
+  and most tax treatments, and the cost is that `avg_cost` is then not the price
+  anything traded at -- so `total_fees` is carried separately and a renderer that
+  shows a cost basis without it is showing half the story.
+- **A sell leaves `avg_cost` untouched.** This single line is the whole
+  difference between average-cost and FIFO, and it is the reason a broker's
+  statement and this ledger will disagree about cost basis on a partially sold
+  position. `reconciliation.diff_class` has a `cost_basis_method` value for
+  exactly that disagreement.
+- **A split conserves `quantity * avg_cost`**, which is what makes it a
+  non-event economically and what Block 03's second property invariant asserts
+  directly.
+- **A dividend does not reduce the cost basis.** Cash dividends are income, not
+  a return of capital.
+
+`realized_pnl` therefore mixes realized capital gains with dividend income,
+because Block 03's table puts both there and `Position` has one field. Worth
+knowing when reading the number; changing it would be a design decision with a
+gate in front of it, not a tidy-up.
+
+## Two refusals, both deliberate, both the same argument
+
+`txn.kind` allows seven values and the rules above cover four. `fee`,
+`transfer_in` and `transfer_out` have no rule, and `transfer_in` cannot be given
+one by guessing: the schema's `need_px` CHECK does not require a price for it, so
+its cost basis is *genuinely unknown* rather than merely unspecified.
+
+A transaction this module cannot fold raises. It does not skip. Skipping a
+`transfer_in` would silently understate a holding, which is "missing treated as
+zero" in the one place where it directly falsifies what the user owns -- and it
+would do so in a number the model is then asked to reason about.
+
+The same applies to a **reversing** transaction. A correction is not a sale, so
+folding a reversing buy as a sell would manufacture realized P&L out of a
+data-entry fix -- a plausible-looking number with no economic event behind it.
+Undoing a reversal properly means finding the row it reverses and un-applying it,
+which is order-dependent in a way the four rules are not; it is a real design
+question and this module does not pretend to answer it.
+
+## The one field overload, and what guards it
+
+For a `dividend` the schema's columns are reused: `quantity` is the share count
+the dividend was paid on and `price` is the cash per share, so the cash received
+is `quantity * price` less `fee` (withholding). That keeps both columns meaning
+what their domains say -- `qty` is a share count, `px` is a price per unit -- and
+it is the only reading under which `fee` has somewhere natural to go.
+
+The hazard is precise: a `dividend` row carries a non-zero `quantity` that is
+**not** a position delta. A later change that folded `quantity` uniformly across
+every kind would inflate the holding by the dividend's share count, silently.
+`test_ledger.py` asserts a dividend leaves quantity untouched for that reason,
+and a dividend with no price is refused rather than read as zero income.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Sequence
+from datetime import date
+from decimal import ROUND_HALF_EVEN, Decimal, localcontext
+
+from app.domain.types import Position, Txn
+
+# The four kinds with a rule. The rest are named in `types.TXN_KINDS` and refused.
+FOLDABLE_KINDS = frozenset({"buy", "sell", "split", "dividend"})
+
+# Quantities and prices are `numeric(38,18)` in Postgres, so eighteen places is
+# the scale the rest of the system already works in.
+_SCALE = Decimal("1E-18")
+
+# Only used around a division, and generous on purpose. Eighteen places of scale
+# on a value with a large integer part needs more significant digits than the
+# default context's 28 -- and `quantize` raises rather than silently truncating
+# when it cannot represent the result, which is the good failure but still a
+# failure. Sixty covers any quantity or price this system could hold.
+_DIVISION_PRECISION = 60
+
+
+class UnfoldableTxnError(ValueError):
+    """A legitimate transaction kind with no folding rule.
+
+    Not `InvalidTxnError`: the row is well-formed and the database was right to
+    accept it. What is missing is a decision about what it means, which is this
+    project's to make and has not been made.
+    """
+
+
+def _divide(numerator: Decimal, denominator: Decimal) -> Decimal:
+    """Divide and land on the 18-place scale the schema uses.
+
+    The only rounding in this module. Every other operation is addition or
+    multiplication of Decimals, which is exact, so this is also the only place
+    the split invariant's tolerance comes from -- Block 03 states it as 1e-18 for
+    precisely this reason.
+    """
+    with localcontext() as ctx:
+        ctx.prec = _DIVISION_PRECISION
+        return (numerator / denominator).quantize(_SCALE, rounding=ROUND_HALF_EVEN)
+
+
+class _Running:
+    """One instrument's state part-way through the fold. Mutable on purpose.
+
+    `Position` is frozen because it is a result. Rebuilding a frozen dataclass
+    once per transaction would allocate for no benefit and would make each rule
+    read as a constructor call rather than as the arithmetic it is.
+    """
+
+    __slots__ = (
+        "quantity",
+        "avg_cost",
+        "realized_pnl",
+        "total_fees",
+        "first_acquired",
+        "last_txn_date",
+    )
+
+    def __init__(self) -> None:
+        self.quantity = Decimal(0)
+        self.avg_cost = Decimal(0)
+        self.realized_pnl = Decimal(0)
+        self.total_fees = Decimal(0)
+        self.first_acquired: date | None = None
+        self.last_txn_date: date | None = None
+
+    def frozen(self, instrument_id: int) -> Position:
+        return Position(
+            instrument_id=instrument_id,
+            quantity=self.quantity,
+            avg_cost=self.avg_cost,
+            realized_pnl=self.realized_pnl,
+            total_fees=self.total_fees,
+            first_acquired=self.first_acquired,
+            last_txn_date=self.last_txn_date,
+        )
+
+
+def fold_positions(txns: Sequence[Txn], as_of: date) -> dict[int, Position]:
+    """Net positions as of a date, keyed by instrument id.
+
+    `txns` must already be in the order they were recorded -- `(trade_date, id)`
+    is what `store/ledger.py` sorts by. Order matters and the id is the
+    tiebreaker rather than a nicety: `trade_date` is a `date`, so a buy and a
+    sell on the same day are indistinguishable by it, and folding the sell first
+    would compute realized P&L against a cost basis that did not exist yet.
+
+    `as_of` filters rather than being assumed to have been filtered already. The
+    store does filter, and a pure function whose answer depends on its caller
+    having done so is one that cannot be tested on its own.
+
+    A position whose quantity has reached zero is **kept**. It still has a
+    realized result and a first-acquired date, and dropping it would make a
+    closed position indistinguishable from one that never existed.
+    """
+    running: dict[int, _Running] = {}
+
+    for txn in _in_scope(txns, as_of):
+        _refuse_unfoldable(txn)
+        state = running.setdefault(txn.instrument_id, _Running())
+        _apply(state, txn)
+        state.last_txn_date = txn.trade_date
+
+    return {instrument_id: state.frozen(instrument_id) for instrument_id, state in running.items()}
+
+
+def _in_scope(txns: Sequence[Txn], as_of: date) -> Iterable[Txn]:
+    return (txn for txn in txns if txn.trade_date <= as_of)
+
+
+def _refuse_unfoldable(txn: Txn) -> None:
+    if txn.is_reversal:
+        raise UnfoldableTxnError(
+            f"txn for instrument {txn.instrument_id} on {txn.trade_date} reverses another "
+            "row, and undoing a reversal has no rule yet. Folding it as an ordinary "
+            f"{txn.kind} would report realized P&L for a correction"
+        )
+    if txn.kind not in FOLDABLE_KINDS:
+        raise UnfoldableTxnError(
+            f"no folding rule for kind {txn.kind!r} (instrument {txn.instrument_id}, "
+            f"{txn.trade_date}). Block 03 defines {sorted(FOLDABLE_KINDS)} and is silent on "
+            "the rest; skipping this row would understate the position instead of saying so"
+        )
+
+
+def _apply(state: _Running, txn: Txn) -> None:
+    if txn.kind == "buy":
+        _buy(state, txn)
+    elif txn.kind == "sell":
+        _sell(state, txn)
+    elif txn.kind == "split":
+        _split(state, txn)
+    else:
+        _dividend(state, txn)
+
+
+def _price_of(txn: Txn) -> Decimal:
+    """The price a rule needs, or a refusal naming the row.
+
+    `need_px` guarantees this for `buy` and `sell`, so reaching the raise means
+    either a `dividend` recorded without a per-share amount or a schema change.
+    Either way there is no income figure to compute and zero would be a claim.
+    """
+    if txn.price is None:
+        raise UnfoldableTxnError(
+            f"a {txn.kind} for instrument {txn.instrument_id} on {txn.trade_date} has no "
+            "price, so there is no amount to fold. For a dividend, `price` is the cash "
+            "per share and `quantity` the shares it was paid on"
+        )
+    return txn.price
+
+
+def _buy(state: _Running, txn: Txn) -> None:
+    price = _price_of(txn)
+    opening = state.quantity
+    closing = opening + txn.quantity
+
+    # The fee rides into the cost basis. `total_fees` keeps it visible so a
+    # renderer can show what `avg_cost` already absorbed.
+    spent = state.avg_cost * opening + price * txn.quantity + txn.fee
+    state.quantity = closing
+    state.avg_cost = _divide(spent, closing) if closing != 0 else Decimal(0)
+    state.total_fees += txn.fee
+    if state.first_acquired is None:
+        state.first_acquired = txn.trade_date
+
+
+def _sell(state: _Running, txn: Txn) -> None:
+    price = _price_of(txn)
+    # `quantity` is negative on a sell, so the size sold is its magnitude and the
+    # position update is still an addition. Branching on the kind to subtract
+    # would double the sign and is the mistake the signed convention prevents.
+    sold = -txn.quantity
+
+    state.realized_pnl += sold * (price - state.avg_cost) - txn.fee
+    state.quantity += txn.quantity
+    state.total_fees += txn.fee
+    # avg_cost is deliberately not touched -- see the module docstring.
+    if state.quantity == 0:
+        state.avg_cost = Decimal(0)
+
+
+def _split(state: _Running, txn: Txn) -> None:
+    if txn.split_ratio is None:
+        raise UnfoldableTxnError(
+            f"a split for instrument {txn.instrument_id} on {txn.trade_date} has no ratio"
+        )
+    if txn.split_ratio <= 0:
+        raise UnfoldableTxnError(
+            f"split ratio must be positive, got {txn.split_ratio} for instrument "
+            f"{txn.instrument_id} on {txn.trade_date}"
+        )
+    state.quantity *= txn.split_ratio
+    state.avg_cost = _divide(state.avg_cost, txn.split_ratio)
+    state.total_fees += txn.fee
+
+
+def _dividend(state: _Running, txn: Txn) -> None:
+    price = _price_of(txn)
+    # `txn.quantity` here is the share count the dividend was paid on, NOT a
+    # position delta, and the position is deliberately untouched. See the module
+    # docstring; a test asserts this, because folding it would inflate a holding.
+    state.realized_pnl += txn.quantity * price - txn.fee
+    state.total_fees += txn.fee
