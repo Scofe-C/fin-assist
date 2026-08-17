@@ -58,12 +58,17 @@ def display_text(raw: str) -> str:
 
 @dataclass(frozen=True, slots=True)
 class Finding:
-    """One blocking or warning verification finding, with no numbers in it.
+    """Why an answer did not pass, in the verifier's own words.
 
-    A finding names what went wrong -- an unsourced figure, a mismatched
-    attribution -- and the value it disputes is not repeated. The rejected prose
-    stays on `agent_run.verification_failures`, where a review can read it; putting
-    it on the wire beside a message about it failing invites a client to render it.
+    `claim` is the disputed figure and `detail` says what the transcript actually
+    held, so a rejected number does reach the client -- deliberately, and never
+    alone. "A number was not sourced" is unactionable; "$99999.99, but
+    t1:quotes.0.price holds 61250.1" is the whole diagnosis, and it carries its own
+    correction beside it.
+
+    What is withheld is the *sentence* that asserted it. The rejected prose stays on
+    `agent_run.verification_failures` for a review to read and is not served, because
+    a paragraph reads as an answer in a way a finding does not.
     """
 
     layer: str

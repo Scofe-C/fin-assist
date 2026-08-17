@@ -156,3 +156,32 @@ def test_the_one_shot_driver_cannot_be_pointed_at_another_user():
         "boundary in ARCHITECTURE.md no longer holds"
     )
     assert "user_id=DEMO_USER" in source
+
+
+def test_the_chat_endpoint_cannot_be_pointed_at_another_user():
+    """The same boundary, now that a second driver exists and this one is reachable
+    over HTTP.
+
+    The script's version of this test guarded a file nobody but a developer runs.
+    An endpoint is different in kind: a `user_id` in a body, a query parameter or a
+    header would be the smallest possible change that removes the boundary, and it
+    would look like a feature.
+    """
+    source = (REPO_ROOT / "app" / "api" / "v1" / "chat.py").read_text(encoding="utf-8")
+
+    assert "DEMO_USER = 1" in source
+    assert "user_id=DEMO_USER" in source
+    # The request body is the likeliest place a user id would arrive.
+    body = source.split("class ChatRequest", 1)[1].split("\n\n\n", 1)[0]
+    assert "user" not in body.lower().replace("user_message", ""), (
+        "ChatRequest grew a user-shaped field; the free-tier boundary in "
+        "ARCHITECTURE.md no longer holds"
+    )
+
+
+def test_the_chat_endpoint_requires_the_internal_token():
+    """Auth is on the router, not on one handler, so a route added later inherits
+    it. A per-handler dependency is one copy-paste away from an open endpoint."""
+    source = (REPO_ROOT / "app" / "api" / "v1" / "chat.py").read_text(encoding="utf-8")
+
+    assert "dependencies=[Depends(require_internal_token)]" in source

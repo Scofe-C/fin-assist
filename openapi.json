@@ -1,4 +1,77 @@
 {
+  "components": {
+    "schemas": {
+      "ChatRequest": {
+        "description": "One question. No conversation id, because a turn is single-turn today.\n\nMulti-turn needs history loading and a frozen preference snapshot, which are\nthread concerns and land together; accepting an id now would promise\ncontinuity that nothing provides.",
+        "properties": {
+          "question": {
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Question",
+            "type": "string"
+          }
+        },
+        "required": [
+          "question"
+        ],
+        "title": "ChatRequest",
+        "type": "object"
+      },
+      "HTTPValidationError": {
+        "properties": {
+          "detail": {
+            "items": {
+              "$ref": "#/components/schemas/ValidationError"
+            },
+            "title": "Detail",
+            "type": "array"
+          }
+        },
+        "title": "HTTPValidationError",
+        "type": "object"
+      },
+      "ValidationError": {
+        "properties": {
+          "ctx": {
+            "title": "Context",
+            "type": "object"
+          },
+          "input": {
+            "title": "Input"
+          },
+          "loc": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "title": "Location",
+            "type": "array"
+          },
+          "msg": {
+            "title": "Message",
+            "type": "string"
+          },
+          "type": {
+            "title": "Error Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "loc",
+          "msg",
+          "type"
+        ],
+        "title": "ValidationError",
+        "type": "object"
+      }
+    }
+  },
   "info": {
     "title": "fin-assist",
     "version": "0.1.0"
@@ -59,6 +132,130 @@
           }
         },
         "summary": "Readiness: Postgres, Redis and migration head must all pass"
+      }
+    },
+    "/v1/chat": {
+      "post": {
+        "description": "Run one turn for the demo user and stream it.\n\nAuthentication and validation happen here, before the first byte: once a 200 and\n`text/event-stream` are on the wire the status can no longer change, so an error\nafter that point can only be an event, and a client would have to parse a\nfailure out of a successful response.",
+        "operationId": "chat_v1_chat_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "X-Internal-Token",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Internal-Token"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChatRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "An SSE stream: zero or more `progress` events, then exactly one `answer` or one `error`."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "429": {
+            "description": "A turn is already running in this process"
+          }
+        },
+        "summary": "Ask one question. Streams progress, then exactly one answer",
+        "tags": [
+          "chat"
+        ]
+      }
+    },
+    "/v1/chat/runs/{run_id}": {
+      "get": {
+        "description": "What a client asks after losing the stream.\n\nDeliberately not a re-run: the turn already cost a model call, and a reconnect\nthat spent another one would charge twice for one question and produce a second\nanswer that might not match the first.",
+        "operationId": "get_run_v1_chat_runs__run_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "title": "Run Id",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Internal-Token",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Internal-Token"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Get Run V1 Chat Runs  Run Id  Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Read a finished turn back. Does not re-run anything",
+        "tags": [
+          "chat"
+        ]
       }
     }
   }

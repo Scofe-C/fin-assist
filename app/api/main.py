@@ -1,6 +1,7 @@
 """FastAPI application. Read-only REST plus chat SSE; runs no scheduled work.
 
-Unit 1 exposes health endpoints only. /v1/* and SSE are Blocks 03 and 04.
+Health endpoints landed in Unit 1; `POST /v1/chat` and `GET /v1/chat/runs/{id}` in
+Unit 7a. The rest of `/v1/*` waits on Block 03's `services/`.
 
 Health contract:
   GET /healthz  always 200 {"status":"ok"}, checks no dependency -- liveness
@@ -12,14 +13,17 @@ Health contract:
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any
 
-from fastapi import FastAPI, Request, Response
+from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, PlainTextResponse
 
 from app.api import metrics as metrics_module
+from app.api.v1 import chat as chat_v1
 from app.health.readiness import run_all
 from app.store.db import close_pool, open_pool
 from app.store.redis import close_client, open_client
@@ -29,12 +33,21 @@ PROBLEM_JSON = "application/problem+json"
 
 
 @asynccontextmanager
-async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+async def lifespan(app_: FastAPI) -> AsyncIterator[None]:
     await open_pool()
     await open_client()
+    # A chat turn outlives its request on purpose, so the tasks running them are
+    # tracked here rather than inside the router: shutdown has to wait for them
+    # before the pool goes away.
+    setattr(app_.state, chat_v1.TASKS_ATTR, set[asyncio.Task[None]]())
     try:
         yield
     finally:
+        # Order matters and is the whole reason this is three lines rather than
+        # two. A turn holds a pooled connection and is in the middle of a commit;
+        # closing the pool first tears the connection out from under it, and the
+        # result is a torn transaction with nothing in the log to explain it.
+        await chat_v1.drain_turns(app_.state)
         await close_client()
         await close_pool()
 
@@ -78,6 +91,53 @@ def problem(status: int, title: str, detail: str, instance: str, **extra: Any) -
     return JSONResponse(status_code=status, content=body, media_type=PROBLEM_JSON)
 
 
+@app.exception_handler(HTTPException)
+async def http_exception_handler(request: Request, exc: HTTPException) -> JSONResponse:
+    """Every refusal is `problem+json`, including the framework's own.
+
+    The invariant is stated in ARCHITECTURE.md and was true only of the handler
+    that wrote it by hand. FastAPI's default renders `{"detail": ...}` with a
+    `application/json` content type, so before this a client had two error shapes
+    to parse and no way to know which it would get.
+    """
+    return problem(
+        status=exc.status_code,
+        title=_title(exc.status_code),
+        detail=str(exc.detail),
+        instance=request.url.path,
+    )
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_handler(request: Request, exc: RequestValidationError) -> JSONResponse:
+    """A malformed body is 422, and says which field, in the same envelope."""
+    return problem(
+        status=422,
+        title="Unprocessable Entity",
+        detail="the request body did not validate",
+        instance=request.url.path,
+        errors=[
+            {"loc": [str(p) for p in err.get("loc", ())], "msg": err.get("msg", "")}
+            for err in exc.errors()
+        ],
+    )
+
+
+def _title(status_code: int) -> str:
+    """RFC 9457 wants a short, human-readable summary of the status code."""
+    return {
+        400: "Bad Request",
+        401: "Unauthorized",
+        403: "Forbidden",
+        404: "Not Found",
+        409: "Conflict",
+        422: "Unprocessable Entity",
+        429: "Too Many Requests",
+        500: "Internal Server Error",
+        503: "Service Unavailable",
+    }.get(status_code, "Error")
+
+
 @app.get("/healthz", summary="Liveness: 200 while the process is up; checks no dependency")
 async def healthz() -> dict[str, str]:
     return {"status": "ok"}
@@ -109,3 +169,8 @@ async def metrics() -> Response:
         content=await metrics_module.render(),
         media_type=metrics_module.CONTENT_TYPE,
     )
+
+
+# Mounted last so the health contract above reads as one piece. Every route on it
+# requires the internal token; see `app/api/deps.py`.
+app.include_router(chat_v1.router)
