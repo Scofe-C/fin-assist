@@ -40,6 +40,8 @@ SOURCE_ROOTS = (
     "fixtures",
     "frontend/app",
     "frontend/lib",
+    "frontend/components",
+    "frontend/tests",
 )
 
 # Deliberately NOT scanned: `frontend/messages/`, which holds the UI message
@@ -71,6 +73,7 @@ SOURCE_FILES = (
     "frontend/next.config.mjs",
     "frontend/postcss.config.mjs",
     "frontend/eslint.config.mjs",
+    "frontend/vitest.config.ts",
     "frontend/tsconfig.json",
     "frontend/package.json",
     "frontend/pnpm-workspace.yaml",

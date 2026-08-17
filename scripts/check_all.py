@@ -168,6 +168,17 @@ def main() -> int:
     else:
         results.append(run("eslint", [str(eslint), "."], cwd=FRONTEND))
 
+    # vitest covers the pure frontend modules only -- frame parsing, freshness,
+    # money. No jsdom, no component rendering: a DOM test would assert what a
+    # person reviewing the page asserts better, and would cost a second runtime.
+    vitest = bin_dir / f"vitest{suffix}"
+    if args.fast:
+        results.append(skipped("vitest", "--fast"))
+    elif not vitest.exists():
+        results.append(skipped("vitest", "frontend/node_modules missing (pnpm install)"))
+    else:
+        results.append(run("vitest", [str(vitest), "run"], cwd=FRONTEND))
+
     # api-types.ts is generated from openapi.json and committed, because the
     # frontend image is built with ./frontend as its context and cannot reach the
     # spec. A committed generated file is one that can go stale, and a stale one

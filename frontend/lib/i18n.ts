@@ -24,33 +24,43 @@ export const LOCALES = ["en", "zh"] as const;
 export type Locale = (typeof LOCALES)[number];
 export const DEFAULT_LOCALE: Locale = "en";
 
-const CATALOGUES: Record<Locale, Record<string, string>> = { en, zh };
+export type Messages = Record<string, string>;
+
+const CATALOGUES: Record<Locale, Messages> = { en, zh };
 
 export function isLocale(value: string | undefined): value is Locale {
   return value !== undefined && (LOCALES as readonly string[]).includes(value);
 }
 
 /**
- * Look up a key, substituting `{name}` placeholders.
+ * One locale's copy, for handing to a client component as a prop.
  *
- * A missing key renders as the key itself. That is deliberate: it is visible in
- * the page, it is greppable, and it cannot crash a render -- whereas throwing
- * would take down a whole page over a copy edit.
+ * A client component could import both catalogues instead, and the size would not
+ * matter -- but then every page ships copy for a language it is not rendering, and
+ * the boundary stops saying which strings a component actually uses.
  */
-export function translate(
-  locale: Locale,
-  key: string,
-  vars: Record<string, string | number> = {},
-): string {
-  const template = CATALOGUES[locale][key] ?? CATALOGUES[DEFAULT_LOCALE][key] ?? key;
-  return template.replace(/\{(\w+)\}/g, (whole, name: string) =>
-    name in vars ? String(vars[name]) : whole,
-  );
+export function catalogue(locale: Locale): Messages {
+  return { ...CATALOGUES[DEFAULT_LOCALE], ...CATALOGUES[locale] };
 }
 
 /** A bound translator, so components take one function rather than a locale. */
 export type Translate = (key: string, vars?: Record<string, string | number>) => string;
 
+/**
+ * Build a translator over a catalogue.
+ *
+ * A missing key renders as the key itself. That is deliberate: it is visible in
+ * the page, it is greppable, and it cannot crash a render -- whereas throwing would
+ * take a whole page down over a copy edit. A `{name}` with no matching variable is
+ * left as written, for the same reason.
+ */
+export function makeTranslate(messages: Messages): Translate {
+  return (key, vars = {}) =>
+    (messages[key] ?? key).replace(/\{(\w+)\}/g, (whole, name: string) =>
+      name in vars ? String(vars[name]) : whole,
+    );
+}
+
 export function translator(locale: Locale): Translate {
-  return (key, vars) => translate(locale, key, vars);
+  return makeTranslate(catalogue(locale));
 }

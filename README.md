@@ -166,7 +166,7 @@ Everything below has been run, not just designed.
 
 ### Engineering gates
 
-`uv run python scripts/check_all.py` runs twelve checks in about 40 seconds and
+`uv run python scripts/check_all.py` runs thirteen checks in about 40 seconds and
 reports `PASS` / `FAIL` / `SKIP` as three distinct outcomes:
 
 | Gate | Enforces |
@@ -183,6 +183,7 @@ reports `PASS` / `FAIL` / `SKIP` as three distinct outcomes:
 | `pytest tests/contract` | contract + fixture replay (needs live Postgres) |
 | `pytest tests/e2e` | the acceptance against the running stack; `--e2e` only |
 | `eslint` | the frontend money rules, including decimal.js's own `toNumber()` |
+| `vitest` | the pure frontend modules: money formatting, SSE framing |
 
 The unit suite passes with no Postgres, no Redis and no network. The GitHub
 Actions workflow exists but is **dormant and has never run** -- there is no

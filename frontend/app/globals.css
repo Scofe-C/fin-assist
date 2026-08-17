@@ -1,5 +1,35 @@
 @import "tailwindcss";
 
+/* Instrument panel on paper. Dense, hairline-ruled, no cards, near-zero radius,
+   monospace for anything that is data.
+
+   Colours are the light column of the data-viz reference palette, named with
+   shadcn's token names -- not because shadcn is coming, but because it makes the
+   whole visual language a one-file change and costs nothing now.
+
+   Light only, deliberately: a dark palette is a second set of steps chosen and
+   validated against a dark surface, not an inversion of this one, so it is a
+   second job rather than a media query. */
+@theme {
+  --color-background: #f9f9f7; /* page plane */
+  --color-surface: #fcfcfb; /* a panel, one step up from the plane */
+  --color-foreground: #0b0b0b; /* primary ink */
+  --color-secondary: #52514e; /* prose that is not the headline */
+  --color-muted: #898781; /* labels, axis ticks, timestamps */
+  --color-border: #e1e0d9; /* hairline */
+  --color-baseline: #c3c2b7; /* a heavier rule, and disabled ink */
+
+  /* Status, fixed and never themed. On this surface `warning` and `serious` are
+     below 3:1 by design, so a status colour never carries meaning alone -- every
+     use pairs it with the state's name. */
+  --color-good: #0ca30c;
+  --color-warning: #fab219;
+  --color-serious: #ec835a;
+  --color-critical: #d03b3b;
+
+  --color-accent: #2a78d6; /* categorical slot 1, for the one series there is */
+}
+
 /* Numbers are right-aligned in a monospace face: scanning a column vertically
    only works for comparison when the decimal points line up (Block 06).
    .num is the class for every money, ratio and quantity cell. */
@@ -7,4 +37,33 @@
   font-variant-numeric: tabular-nums;
   font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospace;
   text-align: right;
+}
+
+/* The same face without the alignment, for symbols, states and timestamps --
+   things that are data but read left to right. */
+@utility mono {
+  font-variant-numeric: tabular-nums;
+  font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospace;
+}
+
+/* A section label: small, spaced, muted. The panel title in the terminal look,
+   carrying no border and no background of its own. */
+@utility label {
+  font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospace;
+  font-size: 0.6875rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--color-muted);
+}
+
+/* A whole row whose price is too old to present as current. Greying is a row
+   property, not a cell property: everything derived from that price is just as
+   stale, and greying only the price makes the rest look fresh. */
+@utility row-stale {
+  color: var(--color-baseline);
+}
+
+body {
+  background: var(--color-background);
+  color: var(--color-foreground);
 }
