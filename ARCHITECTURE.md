@@ -616,6 +616,47 @@ unit later: `test_every_model_in_the_default_chain_is_priced` read
 nothing, so it iterated an empty list and passed having checked nothing. It
 resolves through the factory now and asserts the chain is non-empty first.
 
+**Three defects only a second provider's prose could reach.** All three were found
+by asking it the same questions, and none of them is about the provider.
+
+- **A correct answer was withheld, again, and the cause was the shape of the
+  writing.** DeepSeek answers the portfolio question as a structured list where
+  Gemini answered in prose, so the last figure of one record sits a few characters
+  before the *next* record's heading. Every citation was right; "AAPL" was two
+  hundred characters back and outside the entity window while "BTCUSDT" was inside
+  it, so L3 read a correctly cited number as misattributed and blocked the run.
+  `entities_near` now clips to the number's own line, because the heading of the
+  next section is not what a number is about. Clipping can only *remove* an entity
+  and both callers do nothing with an empty list, so it cannot invent a finding --
+  while `_reads_as_money` deliberately does **not** take the same clipping, since
+  that window decides whether to *refuse* an `[est]` and narrowing it would remove
+  refusals. Same span of characters, opposite consequences, so they do not share a
+  rule. This is the fourth instance of one pattern: every answer this project has
+  ever withheld was correct, and each time the immediate cause was a shape of prose
+  nobody had seen yet.
+- **A model writes different Unicode.** DeepSeek uses U+2212, the true minus sign,
+  where Gemini uses an ASCII hyphen, so a sign class of `[-+]` read its negative
+  amounts as positive. Mild only by luck -- `renderings` already tolerates a sign
+  carried by the verb, so the figures still verified and what was lost was the
+  claim's own sign, which is what a finding quotes back.
+- **The fix for that introduced something worse, and 706 tests could not see it.**
+  `sign` is an optional group, so it is `""` for every unsigned number, and
+  `"" in "<two characters>"` is `True` -- a substring test where membership was
+  meant. It returned `"-"` for every number in the codebase, and the whole suite
+  passed with every positive figure negated, because the sign tolerance treats
+  `305.86` and `-305.86` as the same claim. Found by extracting "a range of 3-5
+  names" and noticing the 3 came back as -3. The guard now asserts the boring half,
+  which is the half that broke -- the same lesson Unit 9 paid for one unit earlier
+  and did not generalise: **a test that passes for a reason unrelated to what it
+  checks is worse than one that fails.**
+
+A fourth was in the developer tool rather than the product, and is worth a line
+because it made a good run look like a bad one: `try_agent_turn.py` printed the
+answer through a GBK console, so a turn that had completed, verified and committed
+raised `UnicodeEncodeError` from the *reporting* code. Same class as the
+`configparser` failure that motivated the source-ASCII gate -- an encoding
+assumption that holds only on the author's machine.
+
 **And the product boundary was wrong, which is the finding worth keeping.** The
 rule said no real portfolio goes to an *unpaid* tier and that "a paid key removes
 the constraint; nothing else does". DeepSeek has no free tier at all -- the key
@@ -1180,6 +1221,7 @@ in the Block 01 job list).
 | System prompt or skill | Evaluations must re-run; bump `prompt_version` / `skillset_version` |
 | `numeric_verify` rules | Injected-hallucination cases; the provenance badge in the UI. And whether the change is blocking: a `fail` that fires on a correct sentence withholds a good answer, and the first fix anyone reaches for is switching the layer off. `_known_entities` and `entity_of` must keep reading one field list. Every failure recorded in real traffic so far has been a false positive, so a new rule's first question is which correct sentences it refuses |
 | What counts as a timestamp | Two definitions with different scope, and this codebase has been bitten by that shape three times already (`_known_entities` versus `entity_of`, the two staleness tables, `NO_SEQ` in Python and in Lua). `_NON_FINANCIAL[0]` reads prose and must match the whole of an ISO string including the fractional second and the offset; `_looks_like_timestamp` reads a JSON leaf and only needs the prefix. They do not disagree today because a leaf with a fractional tail fails `Decimal()` anyway -- so the coupling is real but currently harmless, which is exactly when it is cheapest to write down |
+| The window around a number | Two of them, and they must not be merged. `entities_near` is clipped to the number's own line, because it decides whether to **raise** an attribution failure and a structured list puts the next record's heading a few characters away -- that withheld a wholly correct answer. `_reads_as_money` is not clipped, because it decides whether to **refuse** an `[est]` and narrowing it would remove refusals. Same span, opposite consequences |
 | Which number a marker is about | `_bind`, and it is decided by what the marker points at rather than by how far away it sits -- a fifth of well-formed markers in real traffic sit one space from their number, so an adjacency rule discards them. The kinds are deliberately unlike each other: a `calc` never consults distance because dropping one fails correct answers, a `ref` that fails to resolve must stay a failure or "unresolvable" becomes a way out, and a word-separated `est` is dropped only when the number is already cited -- unconditionally is what reintroduced the defect the unit removes. Anything added to `_NON_FINANCIAL` changes what counts as a number at all, which changes both `numbers_checked` and the coverage the badge shows |
 | The SSE event vocabulary | `Progress.kind` is the loop's own; `api/v1/chat._progress_json` maps it and the BFF renders it. Adding a kind is additive, renaming one is a break for every client, and no kind may carry a tool result |
 | `agent_run.outcome` values | `services/chat._status`, which decides whether a run reads as answered, withheld, failed or still running. A new outcome that is not `completed` reads as `failed` by default, which is right for a stop and wrong for anything else |
