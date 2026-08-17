@@ -384,9 +384,39 @@ def mask_non_financial(text: str) -> str:
     return masked
 
 
+# Characters a model may write where arithmetic means "minus". Found by running a
+# second provider: DeepSeek writes U+2212, the true minus sign, where Gemini writes
+# an ASCII hyphen -- so a sign class of `[-+]` read its negative amounts as
+# positive. The consequence was mild only by luck: `renderings` already tolerates a
+# sign carried by the verb ("fell 3.2%" against a stored -0.032), so the figure
+# still verified. What it lost was the claim's own sign, which is what a finding
+# quotes back and what a reader of `verification_failures` sees.
+#
+# U+FF0D is the full-width form, which belongs to the same keyboard as the CJK
+# vocabulary this module already reads.
+_MINUS_SIGNS = "\u2212\uff0d"  # true minus, full-width hyphen-minus
+# A set, not the string, and the difference is not stylistic. `sign` is an
+# optional regex group, so it is `""` for every unsigned number -- and `"" in
+# "<two chars>"` is True, because that is a substring test. Written against the
+# string, this function returned "-" for every number in every answer, flipping
+# the sign of every positive figure in the codebase.
+#
+# Nothing failed. `renderings` tolerates a sign carried by the verb, so 305.86 and
+# -305.86 are the same claim to it, and 706 tests passed with every number negated.
+# Found by extracting from "a range of 3-5 names" and noticing the 3 came back as
+# -3. The lesson is the one Unit 9 already paid for: a test that passes for a
+# reason unrelated to what it checks is worse than one that fails.
+_MINUS_SET = frozenset(_MINUS_SIGNS)
+
+
+def _ascii_sign(sign: str) -> str:
+    """A sign `Decimal` will accept. It parses neither U+2212 nor U+FF0D."""
+    return "-" if sign in _MINUS_SET else sign
+
+
 _NUMBER_RE = re.compile(
     f"(?P<currency>[{re.escape(CURRENCY)}]\\s*)?"
-    r"(?P<sign>[-+]?)"
+    f"(?P<sign>[-+{_MINUS_SIGNS}]?)"
     r"(?P<digits>\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)"
     # The whitespace is inside the optional group, not before it. Written as
     # `\s*(unit)?` the run of spaces matches even when no unit follows, so a
@@ -411,7 +441,7 @@ def extract_numbers(text: str) -> list[TextNumber]:
     for match in _NUMBER_RE.finditer(masked):
         digits = match.group("digits").replace(",", "")
         try:
-            value = Decimal(match.group("sign") + digits)
+            value = Decimal(_ascii_sign(match.group("sign")) + digits)
         except InvalidOperation:  # pragma: no cover - the regex forbids it
             continue
         places = len(digits.partition(".")[2])
@@ -704,15 +734,51 @@ _MONEY_CONTEXT = re.compile(
 
 
 def _reads_as_money(text: str, number: TextNumber) -> bool:
+    """Does the writing around this number make it an amount of money?
+
+    Deliberately *not* clipped to the number's own line, unlike `entities_near`
+    below, and the asymmetry is the point. This window decides whether to **refuse**
+    an `[est]`, so narrowing it removes refusals -- it would let a bare
+    "Portfolio total:" on one line excuse an estimated amount on the next. The other
+    window decides whether to **raise** an attribution failure, so narrowing it
+    removes findings. Same number of characters, opposite consequences, so they do
+    not get to share a rule.
+    """
     left = max(0, number.start - ENTITY_WINDOW)
     window = text[left : number.end + ENTITY_WINDOW]
     return bool(_MONEY_CONTEXT.search(window)) or any(mark in window for mark in CURRENCY)
 
 
 def entities_near(text: str, number: TextNumber, known: Iterable[str]) -> list[str]:
-    """Entity names mentioned within the window around a number."""
-    left = max(0, number.start - ENTITY_WINDOW)
-    window = text[left : number.end + ENTITY_WINDOW]
+    """Entity names mentioned near a number, within its own line.
+
+    The line boundary is not tidiness: without it this withheld a wholly correct
+    answer. A second provider writes structured lists where the first wrote prose,
+    and the last figure of a record sits a few characters before the *next*
+    record's heading:
+
+        - Portfolio weight: 68.9%[t1:positions.0.weight]
+
+        **BTCUSDT (Bitcoin)**
+
+    Every citation there is right. But "AAPL" was two hundred characters back,
+    outside the window, while "BTCUSDT" was inside it -- so L3 read a correctly
+    cited number as attributed to the wrong instrument and blocked the run. The
+    heading of the next section is not what the sentence is about.
+
+    Clipping can only ever *remove* an entity from consideration, and both users of
+    this function do nothing when the list is empty -- the annotated check tests
+    `nearby and owner not in nearby`, the unannotated one wants exactly one name. So
+    this trades a small amount of detection for the failure mode this module says is
+    the expensive one, which is the trade it makes everywhere else too.
+    """
+    line_start = text.rfind("\n", 0, number.start) + 1
+    line_end = text.find("\n", number.end)
+    if line_end == -1:
+        line_end = len(text)
+    left = max(line_start, number.start - ENTITY_WINDOW)
+    right = min(line_end, number.end + ENTITY_WINDOW)
+    window = text[left:right]
     return [name for name in known if name and name in window]
 
 

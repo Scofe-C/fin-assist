@@ -39,6 +39,22 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 
+# A model answer is not ASCII, and this console is not UTF-8. On a Chinese Windows
+# box `sys.stdout` encodes as GBK, so printing an answer containing U+2212 -- the
+# true minus sign, which DeepSeek writes where Gemini writes a hyphen -- raised
+# `UnicodeEncodeError` from the *reporting* code after a turn had completed,
+# verified and committed. A paid-for successful run looked like a crash, and the
+# traceback pointed at `print`.
+#
+# `errors="replace"` rather than a hard switch to UTF-8: the goal is that no answer
+# can ever be unprintable, and a console that cannot render a glyph should show a
+# placeholder rather than lose the run report. Same class of failure as
+# `configparser` reading a non-ASCII config as GBK, which is why the source-ASCII
+# gate exists -- an encoding assumption that holds on the author's machine.
+for stream in (sys.stdout, sys.stderr):
+    with suppress(AttributeError, ValueError):
+        stream.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[union-attr]
+
 from psycopg import AsyncConnection  # noqa: E402
 from psycopg.rows import dict_row  # noqa: E402
 from redis.asyncio import Redis  # noqa: E402

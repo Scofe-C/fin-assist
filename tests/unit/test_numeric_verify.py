@@ -50,6 +50,9 @@ GUO_QU_SAN_GE_YUE = "\u8fc7\u53bb3\u4e2a\u6708"  # the past 3 months
 QIAN_WU_DA = "\u524d5\u5927"  # the top 5
 ZONG_ZHI = "\u603b\u503c"  # zongzhi: "total value"
 DATE_2026 = "2026\u5e748\u670814\u65e5"  # 2026-08-14 written in Chinese
+# The two characters a model may write where arithmetic means "minus".
+TRUE_MINUS = "\u2212"  # U+2212, which DeepSeek writes and Gemini does not
+FULL_WIDTH_MINUS = "\uff0d"
 
 
 QUOTES = ToolReceipt(
@@ -143,6 +146,32 @@ def test_a_thousands_separator_and_a_currency_mark_are_read():
     numbers = extract_numbers("Total value is $100,000.")
     assert [n.value for n in numbers] == [Decimal(100000)]
     assert numbers[0].unit == "currency"
+
+
+def test_a_true_minus_sign_is_read_as_a_minus():
+    """Found by running a second provider: DeepSeek writes U+2212 where Gemini
+    writes an ASCII hyphen, and a sign class of `[-+]` read its negative amounts as
+    positive."""
+    assert extract_numbers(f"a loss of {TRUE_MINUS}2,014.50 today")[0].value == Decimal("-2014.50")
+    assert extract_numbers(f"down {FULL_WIDTH_MINUS}3.43%")[0].value == Decimal("-3.43")
+
+
+def test_an_unsigned_number_is_not_quietly_negated():
+    """The guard for a bug that 706 tests could not see.
+
+    `sign` is an optional group, so it is `""` for every unsigned number, and the
+    first version of this tested `"" in _MINUS_SIGNS` -- a substring test, True for
+    the empty string. Every positive figure in every answer came back negative and
+    nothing failed, because `renderings` treats a sign carried by the verb as the
+    same claim. So this asserts the boring half, which is the half that broke.
+    """
+    assert extract_numbers("a price of 305.86")[0].value == Decimal("305.86")
+    assert extract_numbers("up 3.43%")[0].value == Decimal("3.43")
+    # A dash between two numbers signs the second one and must leave the first.
+    assert [n.value for n in extract_numbers(f"3{TRUE_MINUS}5 names")] == [
+        Decimal("3"),
+        Decimal("-5"),
+    ]
 
 
 def test_a_percentage_keeps_the_precision_the_text_committed_to():
@@ -392,6 +421,55 @@ def test_a_currency_code_beside_a_price_is_not_an_attribution_error():
     )
 
     assert result.passed, [f.detail for f in result.failures]
+
+
+def test_the_next_records_heading_is_not_what_this_number_is_about():
+    """A correct answer this withheld, before the window was clipped to one line.
+
+    Found by pointing a second provider at the portfolio question: DeepSeek answers
+    in a structured list where Gemini answered in prose, so the last figure of one
+    record sits a few characters before the next record's heading. Every citation in
+    the real answer was right. "AAPL" was two hundred characters back and outside the
+    window, "MSFT" was inside it, and L3 blocked the run.
+    """
+    text = (
+        "**AAPL**\n"
+        "- Market value: $30,000[t1:quotes.0.market_value]\n"
+        "- Weight: 3.2%[t1:quotes.0.change_pct]\n"
+        "\n"
+        "**MSFT**\n"
+        "- Market value: $70,000[t1:quotes.1.market_value]\n"
+    )
+
+    result = verify(text, TRANSCRIPT)
+
+    assert result.passed, [f.detail for f in result.failures]
+
+
+def test_an_attribution_error_inside_one_line_still_fails():
+    """The other direction, so clipping the window cannot quietly switch L3 off.
+
+    Same transcript, same citation, and the wrong name on the *same line* as the
+    number -- which is where a real misattribution lives.
+    """
+    result = verify("- MSFT weight: 3.2%[t1:quotes.0.change_pct]\n", TRANSCRIPT)
+
+    assert not result.passed
+    assert result.failures[0].layer == "L3"
+    assert "AAPL" in result.failures[0].detail
+
+
+def test_an_est_on_money_is_refused_even_when_the_money_word_is_a_line_above():
+    """`_reads_as_money` deliberately does not take the line clipping.
+
+    That window decides whether to refuse an `[est]`, so narrowing it would remove
+    refusals -- the opposite direction from the entity window, where narrowing
+    removes findings. This is the case that would have been let through.
+    """
+    result = verify("Portfolio value:\n47000[est]\n", TRANSCRIPT)
+
+    assert not result.passed
+    assert "not permitted" in result.failures[0].detail
 
 
 def test_an_unannotated_attribution_error_warns_and_does_not_block():
