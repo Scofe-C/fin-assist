@@ -209,14 +209,19 @@ def answer_of_row(row: dict[str, Any]) -> ChatAnswer:
     raw = row.get("answer")
     text = display_text(raw) if raw else None
     passed = row.get("verification_passed")
+    status = _status(outcome=row.get("outcome"), has_text=bool(text), verified=passed)
     return ChatAnswer(
         run_id=row["id"],
-        status=_status(outcome=row.get("outcome"), has_text=bool(text), verified=passed),
+        status=status,
         outcome=row.get("outcome"),
         text=text,
         verification=_verification(passed),
         findings=findings,
-        cost_usd=_cost(row.get("cost_usd")),
+        # `agent_run.cost_usd` is NOT NULL DEFAULT 0 and only written at `finish`,
+        # so a running turn's row says 0 while tokens are being spent. Reporting
+        # that would be a claim about the cost rather than about our knowledge of
+        # it; null says the right thing until the run settles.
+        cost_usd=None if status == "running" else _cost(row.get("cost_usd")),
         # Left None: `agent_tool_call` has them, but a client fetching a finished
         # run is asking for the answer, and the transcript is an audit question
         # with its own authorization story. Null says this call did not look;

@@ -180,7 +180,7 @@ def test_a_row_and_a_result_produce_the_same_answer():
 
 
 def test_a_run_still_in_flight_is_running_not_failed():
-    row = {"id": 12, "outcome": None, "error": None, "cost_usd": None,
+    row = {"id": 12, "outcome": None, "error": None, "cost_usd": Decimal("0"),
            "verification_passed": None, "verification_failures": None, "answer": None}
 
     answer = answer_of_row(row)
@@ -188,6 +188,10 @@ def test_a_run_still_in_flight_is_running_not_failed():
     assert answer.status == "running"
     assert answer.outcome is None
     assert answer.text is None
+    # The column is NOT NULL DEFAULT 0 and is only written when the run settles,
+    # so its zero is "not recorded yet" while tokens are being spent. Passing it
+    # through would be a claim about the cost instead of about our knowledge.
+    assert answer.cost_usd is None
 
 
 def test_a_fetched_run_says_it_did_not_look_at_the_transcript():

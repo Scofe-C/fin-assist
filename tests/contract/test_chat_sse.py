@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator
+from contextlib import suppress
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
@@ -435,6 +436,50 @@ class Hangs:
         self.first_round_done.set()
         await asyncio.Event().wait()
         raise AssertionError("unreachable")
+
+
+async def test_a_run_in_flight_reads_back_as_running_not_as_missing(
+    api: httpx.AsyncClient, redis_client: Redis
+):
+    """The window the endpoint pair exists for, and it was broken.
+
+    The driver holds one non-autocommit connection, so while the only commit was
+    at the end of the turn the `agent_run` row was invisible to every other
+    connection -- and a client that reconnected mid-turn was told its run did not
+    exist. `_status`'s "running" branch was unreachable through the API, and the
+    unit test that covers it feeds a synthetic row.
+
+    The turn is fetched from a second connection while the model is still
+    thinking, which is the only arrangement that can see this. The driver is
+    started directly rather than over HTTP because a request whose response is
+    never finished cannot be closed from inside the same event loop -- the
+    streaming half of the endpoint is covered by the tests above, and what is
+    under test here is what the *other* connection can see.
+    """
+    import json as _json
+
+    await seed_price(redis_client)
+    frames_seen: list[str] = []
+
+    async def put(frame: str) -> None:
+        frames_seen.append(frame)
+
+    llm: LLMClient = Hangs()  # type: ignore[assignment]
+    task = asyncio.create_task(chat_v1._run_chat("how is BTC", llm, put))
+    try:
+        await asyncio.wait_for(llm.first_round_done.wait(), timeout=10)  # type: ignore[attr-defined]
+        run_id = _json.loads(frames_seen[0].split("data: ", 1)[1])["run_id"]
+        fetched = await api.get(f"/v1/chat/runs/{run_id}", headers=HEADERS)
+    finally:
+        task.cancel()
+        with suppress(asyncio.CancelledError):
+            await task
+
+    assert fetched.status_code == 200, "a running turn is not a missing one"
+    body = fetched.json()
+    assert body["status"] == "running"
+    assert body["outcome"] is None
+    assert body["text"] is None
 
 
 async def test_a_cancelled_turn_keeps_what_it_had_already_recorded(

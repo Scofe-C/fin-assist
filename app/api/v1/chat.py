@@ -216,6 +216,27 @@ async def _run_chat(
                 registry = default_registry(conn, get_client(), DEMO_USER, store)
 
                 async def emit(event: Progress) -> None:
+                    if event.kind == "run_started":
+                        # The run row has to be durable before its id leaves the
+                        # process, and this is the moment it does. Until this
+                        # commit the row is invisible to every other connection,
+                        # so `GET /v1/chat/runs/{id}` answered 404 for exactly the
+                        # window the endpoint pair exists to serve -- a client that
+                        # reconnected while the turn was still running was told its
+                        # run did not exist. Measured, not reasoned about.
+                        #
+                        # It also makes migration 017's count real. A turn that is
+                        # *cancelled* reaches the salvage commit; a process that is
+                        # killed does not, and before this it left no row at all --
+                        # so `open_runs`, whose whole purpose is "processes are
+                        # dying mid-turn", could not see the case it was added for.
+                        #
+                        # The conversation and the question commit with it, and the
+                        # connection carries on: `context_retrieve` reads
+                        # `agent_tool_call` rows written after this point in a new
+                        # transaction on the same connection, which still sees its
+                        # own uncommitted writes.
+                        await conn.commit()
                     await put(format_event(PROGRESS, _progress_json(event)))
 
                 ctx = TurnContext(
