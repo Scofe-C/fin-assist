@@ -9,11 +9,13 @@ another multi-agent trading demo (TradingAgents covers that). The thing being
 built here is the intersection nobody ships: **a real holdings ledger + frozen,
 versioned evaluation + a single agent whose cost is accountable.**
 
-> **Status: walking skeleton, in progress.** The ingestion path, job runtime and
-> database schema exist and run. Alerting, the REST API, and the agent are
-> designed but not built. See [ARCHITECTURE.md](ARCHITECTURE.md) for the full
-> target structure with every unbuilt part marked, and the *What is not built
-> yet* section below for the short version.
+> **Status: walking skeleton passed, in progress.** The ingestion path, job
+> runtime, database schema, alerting and the agent exist and run: `POST /v1/chat`
+> streams a real turn whose numbers are checked before they are published. The
+> read-only REST resources, the ledger and the frontend are designed but not built.
+> See [ARCHITECTURE.md](ARCHITECTURE.md) for the full target structure with every
+> unbuilt part marked, and the *What is not built yet* section below for the short
+> version.
 
 ---
 
@@ -51,7 +53,7 @@ exposure", not "what should I buy".
 
 ## What is built and runs today
 
-Three units are complete. Everything below has been run, not just designed.
+Everything below has been run, not just designed.
 
 ### Infrastructure and schema
 
@@ -140,6 +142,28 @@ Three units are complete. Everything below has been run, not just designed.
   "INSUFFICIENT_DATA" according to whether a price happened to be in Redis -- the
   second answer sends somebody to fix a feed that was never the problem.
 
+### The agent, and the chat endpoint
+
+- **`POST /v1/chat` streams a real turn.** Progress events name the tool that is
+  running; one `answer` event carries the whole verified reply. Prose is *not*
+  streamed token by token, and that is a consequence rather than a preference:
+  `numeric_verify` checks a complete response, so a figure rendered as it arrives
+  is a figure a reader has already believed, and striking it through afterwards is
+  worse than waiting a few seconds.
+- **Every number in the answer is checked against the tool transcript before the
+  answer exists.** A failure is fed back to the model once; a second failure
+  withholds the prose and keeps the numbers, and the client is told which figure
+  was rejected and what the transcript actually held.
+- **A disconnect does not cancel the turn.** The run has already been paid for, so
+  it finishes and commits with nobody listening, and
+  `GET /v1/chat/runs/{run_id}` returns exactly what would have been streamed.
+  Verified by killing a client three seconds into a real turn.
+- **The provenance markers never reach a reader.** The model writes
+  `$61,251[t1:quotes.0.price]` because that is what makes the figure checkable;
+  `message.content` keeps it, and one function strips it on the way out.
+- **The free tier is a demo surface, structurally.** The endpoint runs as the
+  seeded user and takes no user id, and a test asserts it cannot grow one.
+
 ### Engineering gates
 
 `uv run python scripts/check_all.py` runs ten checks in about 20 seconds and
@@ -189,29 +213,30 @@ Designed in full, not yet implemented:
   `metric_threshold` is Block 07. Only `drawdown_from_ref(prev_close)` is
   evaluated today; the others are recognised and skipped with a log line rather
   than silently ignored.
-- **The REST API.** `/healthz`, `/readyz` and `/metrics` only. No `/v1/*`
-  endpoint exists, so `FIRING -> ACKED` is a transition the state machine
-  accepts and nothing can trigger.
-- **The agent.** The tool loop, budget, context assembly, replay regime A,
-  `numeric_verify` L1-L3, run persistence, compaction layer 1 and a Gemini client
-  exist, and `scripts/try_agent_turn.py` runs a real turn end to end. Two tools
-  over data that already exists, plus `context_retrieve`, which reads back a
-  result compaction cleared. No skills, no summarizing compaction, no evaluation
-  harness. **The free tier is a demo surface only**: Google's terms say unpaid
-  content is used to improve its products and may be read by human reviewers, so
-  the script runs as the seeded user and never a real portfolio.
-- **The frontend.** One placeholder page. Real pages wait on `/v1/positions`.
+- **The read-only REST resources.** `/v1/chat` exists; `/v1/positions`,
+  `/v1/alerts` and the rest do not, so `FIRING -> ACKED` is a transition the state
+  machine accepts and nothing can trigger.
+- **Multi-turn chat.** One question, one answer, one `conversation` row. History
+  loading and the frozen preference snapshot land together, because a snapshot
+  frozen for a thread with a single turn cannot be observed to be frozen.
+- **The rest of the agent.** Two tools over data that already exists, plus
+  `context_retrieve`. No skills, no summarizing compaction, no evaluation harness,
+  and `numeric_verify`'s L4 async judge waits on Block 08. **The free tier is a
+  demo surface only**: Google's terms say unpaid content is used to improve its
+  products and may be read by human reviewers, so both drivers run as the seeded
+  user and never a real portfolio.
+- **The frontend.** One placeholder page. A `/chat` page and the BFF route that
+  pipes the SSE through are the next unit; the other five pages wait on
+  `/v1/positions`.
 - **`market_clock`.** Deliberately deferred: it has no caller until the daily job
   chain needs a trading day, and pulling in `exchange-calendars` early costs
   198MB of image for zero consumers.
 
-The next milestone is the chat endpoint itself. Chat cannot
-go in front of a user before `numeric_verify` and replay regime A are both in
-place; both now are, in the sense that matters -- the checks run inside the turn,
-a failure is fed back once, and an answer that still does not verify is withheld
-rather than published. What stands between that and a user is the SSE endpoint
-(Block 06) and a provider client, which is unwritten because the provider has
-not been chosen.
+The hard gate before chat could go in front of anyone was `numeric_verify` plus
+replay regime A, and both are in place in the sense that matters: the checks run
+inside the turn, a failure is fed back once, and an answer that still does not
+verify is withheld rather than published. That gate is now closed over HTTP as
+well. The next milestone is the page in front of it.
 
 ---
 
@@ -229,9 +254,24 @@ docker compose -f compose.dev.yml down -v
 
 | Service | URL |
 |---|---|
-| API | http://localhost:8000/healthz `/readyz` `/metrics` |
+| API | http://localhost:8000/healthz `/readyz` `/metrics` `/v1/chat` |
 | UI | http://localhost:3000 |
 | MailHog | http://localhost:8025 |
+
+Asking it something, which needs `LLM_API_KEY` and `INTERNAL_API_TOKEN` set:
+
+```bash
+curl -N http://localhost:8000/v1/chat \
+  -H "X-Internal-Token: $INTERNAL_API_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"question":"what is BTCUSDT trading at?"}'
+```
+
+The stream is `progress` events naming each tool, then one `answer`. Losing the
+connection does not lose the answer: `GET /v1/chat/runs/{run_id}` returns it, and
+the run is never re-run. The token is a shared secret between the BFF and the API
+and never reaches a browser; an unconfigured one refuses every caller rather than
+allowing all of them.
 
 Backend development:
 
@@ -254,11 +294,12 @@ uv run python scripts/try_agent_turn.py "what is BTCUSDT trading at?"
 ```
 
 `try_agent_turn.py` is one real agent turn against the running stack -- context
-assembly, tools, budget, compaction, `numeric_verify` and the model, in one call
--- and it is the only place `run_turn` is driven outside tests until the SSE
-endpoint lands. It prints the outcome, the verdict and the budget, and it
-withholds the prose if verification failed rather than printing an answer the
-checks rejected.
+assembly, tools, budget, compaction, `numeric_verify` and the model, in one call.
+The endpoint has taken over as the way a person asks a question; the script stays
+because it prints the outcome, the verdict and the budget in one screen, which is
+what you want when the thing under investigation is the turn rather than the
+transport. Like the endpoint, it withholds the prose when verification failed
+rather than printing an answer the checks rejected.
 
 ### The walking-skeleton acceptance
 
@@ -394,13 +435,14 @@ Development uses MailHog as the mail sink, so no real mail is ever sent.
 
 ```
 app/
-  api/         FastAPI app, health endpoints, /metrics
+  agent/       the tool loop, budget, context, verification, the model client
+  api/         FastAPI app, health endpoints, /metrics, /v1/chat and its SSE framing
   domain/      pure functions, zero I/O, import-linter enforced
   health/      liveness, readiness, heartbeat, exec probes
-  providers/   external market data adapters (empty)
-  services/    streamer, worker, job runtime, ingestion pipeline
+  providers/   external market data adapters (the websocket half)
+  services/    streamer, worker, job runtime, ingestion, alerts, outbox, DTOs
   store/       Postgres and Redis access
-migrations/    13 Alembic migrations
+migrations/    17 Alembic migrations
 schemas/       JSON Schema for alert rules
 scripts/       CI gates and the local check runner
 tests/         unit (no I/O) and contract (needs Postgres)

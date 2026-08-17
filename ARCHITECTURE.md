@@ -21,7 +21,7 @@ One command brings the whole thing up, identically on Windows and Linux.
 | `postgres` | System of record, job queue, transactional outbox | built |
 | `redis` | Last price and rate-limit token bucket only; `--save ""`, no persistence | built |
 | `migrate` | One-shot `alembic upgrade head`, runs before anything else | built |
-| `web-api` | FastAPI. Read-only REST plus chat SSE. Runs no scheduled work | partial (health + metrics only) |
+| `web-api` | FastAPI. Read-only REST plus chat SSE. Runs no scheduled work | partial (health, metrics and chat SSE; the read-only `/v1` resources wait on Block 03) |
 | `web-ui` | Next.js App Router. Thin BFF, no business logic | partial (one placeholder page) |
 | `streamer` | WebSocket ingestion, last price, minute bars | partial (Binance and Finnhub trades; no reconnect proven against a real drop) |
 | `worker` | Poller, alert engine, outbox sender, agent runs | partial (job runtime, alert evaluation, outbox sender) |
@@ -106,10 +106,14 @@ Present-day layout with planned additions marked.
 ```
 app/
   api/
-    main.py            FastAPI app, /healthz /readyz, traceparent middleware   built
+    main.py            FastAPI app, /healthz /readyz, traceparent middleware,
+                       and RFC 9457 for the framework's own refusals            built
     metrics.py         Prometheus text exposition, hand-written                built
-    v1/                REST endpoints                                          planned
-    sse.py             chat streaming                                          planned
+    deps.py            the internal-token check and the model client seam      built
+    sse.py             SSE framing. Pure, hand-written, no new dependency      built
+    v1/chat.py         POST /v1/chat and GET /v1/chat/runs/{id}; the second
+                       driver of run_turn, and the first one a person reaches   built
+    v1/                the read-only REST resources                            planned
   domain/              pure, zero I/O, import-linter enforced
     money.py           the one Decimal -> string entry point                   built
     ticks.py           tick validation, ordering rule, minute-bar accumulator  built
@@ -134,8 +138,12 @@ app/
     alerts.py          load, evaluate, persist, queue the mail                 built
     outbox.py          transactional outbox sender, the only SMTP caller       built
     market.py          quote + alert-status DTOs with the as_of envelope       built
+    chat.py            one answer DTO, serialized by the stream and by the
+                       run-fetch endpoint. Strips the annotation markers        built
     agent_runs.py      the TurnStore Protocol over Postgres; the only layer
                        allowed to name both the loop and the driver            built
+                       (`chat.py` names the loop too, for `TurnResult`, but
+                        never a driver)
     ingest_poll.py     REST polling with a fallback chain                      planned
     portfolio.py       get_portfolio / get_period_pnl / get_risk_metrics ...    planned
     report.py          deterministic facts + LLM narrative                     planned
@@ -174,6 +182,8 @@ app/
     outbox.py          enqueue / claim / mark, and the dedup key               built
     partitions.py      partition management, shared with migration 003         built
     agent_runs.py      open a run, append tool calls, settle it                built
+    conversations.py   conversation + message, and reading one run back        built
+    users.py           the first reader base_currency and timezone have had    built
   health/              heartbeat, readiness, exec probe, stream status         built
   logging_setup.py     JSON logs; renames keys that collide with LogRecord     built
   tracing.py           W3C traceparent, propagated into job payloads           built
@@ -216,7 +226,7 @@ One line of responsibility each.
 | `agent_runtime` | Tool loop, budget, context assembly, compaction, replay | partial (loop, budget, context, replay regime A, verification, run persistence, compaction layer 1 and a Gemini client; compaction layers 2 and 3 are planned) |
 | `numeric_verify` | Check every number in model output against the tool transcript | partial (L1-L3, the tolerance model, and both halves of the failure path -- one correction retry, then the prose is withheld; L4's async judge waits on Block 08) |
 | `evals` | Frozen, versioned evaluation across three regimes | planned |
-| `web_api` | Read-only REST plus chat SSE; runs no scheduled work | partial |
+| `web_api` | Read-only REST plus chat SSE; runs no scheduled work | partial (chat SSE and the run-fetch endpoint are built; the read-only resources wait on Block 03, so `FIRING -> ACKED` still has no trigger) |
 | `ui` | Six pages, two display rules, bilingual copy | partial |
 
 ## 6. Invariants
@@ -354,6 +364,12 @@ notify nobody). Do not use one threshold table for both.
   loop, and the failure it prevents is the one directly above: a truncated
   transcript that reads as complete invites exactly the same invention as a
   truncated JSON document.
+- **Prose is never streamed token by token, and no progress event carries a tool
+  result.** The first half follows from verification running on a complete answer:
+  a figure on screen before the check finishes is a figure already believed, and a
+  correction afterwards is worse than a wait. The second is the free-tier boundary
+  applied to the way out -- a channel that exists to say "fetching quotes" must not
+  become a second path for the quotes.
 - **Four version numbers move independently**: `prompt_version`,
   `toolset_version`, `skillset_version`, `facts_version`. `prompt_version` has
   three namespaces that evolve separately: `chat@`, `report@`, `alert_enrich@`.
@@ -443,9 +459,10 @@ all: it took `Sequence[ToolOutcome]` and returned `str | None`, so the tool name
 the ordinal and all three verification columns died at the seam. That, not
 inattention, is why those columns had no writer.
 
-The gate is closed on everything except the surface. A provider client exists and
-has answered real questions with verified numbers; what stands between that and a
-user is the SSE endpoint, which is Block 06.
+The gate is closed, and as of Unit 7a it is closed over HTTP: `POST /v1/chat`
+streams a real turn, verification runs inside it, and an answer that does not
+verify is withheld rather than published. What is left between that and a person is
+a page, which is Unit 7b.
 
 **What the gate's "L0" means, settled by Unit 6b.** L0 reads as a dependency on
 the `agent_tool_call` table, and it is not one. The guardrail runs in flight,
@@ -479,7 +496,58 @@ Unit 6c   verify() in run_turn + the first real TurnStore + the
 Unit 6d   compaction layer 1 + context_retrieve + the two seam
           bugs wiring it exposed                                    done
 Unit 6e   the Gemini client, and the first real turn               done
+Unit 7a   POST /v1/chat over SSE + the run-fetch endpoint, and the
+          first writer conversation and message have had           done
 ```
+
+**Unit 7a: the surface, and what a real client changed.** The loop gained one
+optional hook -- `progress`, injected beside `verify` and `compact` -- because a
+`TurnStore` wrapper cannot report a tool *before* it runs and cannot report
+verification at all. `core` still imports no transport. The event carries a tool
+name and an ordinal and never a result: progress is not a second egress path for
+holdings-shaped data.
+
+Progress streams and the answer does not, which is a consequence of
+`numeric_verify` rather than a preference: a figure rendered as it arrives is a
+figure a reader has already believed, and striking it through afterwards is worse
+than waiting. What a client sees instead is which tool is running, which is the
+reproducibility work made visible.
+
+Three things only a running endpoint could settle.
+
+- **A disconnect must not cancel the turn.** The run is already paid for, so it
+  finishes and commits with nobody listening and the client reads it back by id --
+  proven live by killing a client three seconds in and fetching the answer
+  afterwards. That makes shutdown ordering load-bearing: the lifespan drains the
+  turn tasks *before* closing Redis and the pool, or the pool is torn out from
+  under a commit. And because `CancelledError` is a `BaseException`, the salvage
+  commit catches that too, and so does the suppression around it -- the commit can
+  itself be cancelled.
+- **One turn at a time, and the guard is load-bearing rather than defensive.** The
+  pool is four connections and a turn may hold one for the whole 45-second budget,
+  so a burst of chat would starve `/readyz` and `/metrics` into a restart.
+- **A false positive on a blocking path is the expensive kind.** The very first
+  turn through the endpoint withheld a correct answer: L3 read `currency: "USD"`
+  out of a quote result as an entity a number could belong to, so
+  "BTCUSDT is currently trading at $61,251 USD" was reported as an attribution
+  error. `entity_of` and `_known_entities` disagreed about what an entity is, and
+  the half that harvested more looked more thorough. Both now read
+  `_ENTITY_FIELDS`. The unannotated half of that same check has been a warning
+  from the start for exactly this reason; the annotated half was one deduction
+  away from needing it.
+
+`agent_run` deliberately has no text column, so reading an answer back required
+`conversation` and `message` to gain their first writer since migration 007.
+`message.content` keeps the raw `[t1:...]` markers -- it is the conversation as it
+happened -- and stripping goes through `split_annotations`, the verifier's own
+parser, so there is no second definition of the grammar. A stopped run publishes
+no prose at all: a budget overrun can leave half a paragraph in `TurnResult.text`,
+and sending it would make a stopped run read as a short answer.
+
+Single-turn only. `conversation.preference_snapshot` keeps its default and no
+history is loaded, because a snapshot frozen for a thread with one turn cannot be
+observed to be frozen. Annotation spans are computed and dropped: the clickable
+provenance badge is Unit 7b's, and a contract with no reader is not a contract.
 
 **Unit 6e: the provider, and what only running it could tell us.** Gemini over
 the Interactions API, with a rate-limit fallback chain that degrades and stays
@@ -695,7 +763,9 @@ in the Block 01 job list).
 | Aliasing one instrument to a second live feed | Two writers then share a `minute_bar` row, and `src`, `tick_count` and `volume` stop describing one feed. The seed keeps one feed per instrument for this reason |
 | The model or its fallback chain | `budget.PRICING` must hold every entry, or a rate limit degrades into an unpriced model and the turn dies where it was supposed to recover. Enforced rather than remembered: `LLMClient.fallbacks` puts the rest of the chain on the seam and `Budget` prices all of it at construction, so a bad chain fails before the run opens. `model_params` records the chain, so a cost question later reads it from the run |
 | System prompt or skill | Evaluations must re-run; bump `prompt_version` / `skillset_version` |
-| `numeric_verify` rules | Injected-hallucination cases; the provenance badge in the UI |
+| `numeric_verify` rules | Injected-hallucination cases; the provenance badge in the UI. And whether the change is blocking: a `fail` that fires on a correct sentence withholds a good answer, and the first fix anyone reaches for is switching the layer off. `_known_entities` and `entity_of` must keep reading one field list |
+| The SSE event vocabulary | `Progress.kind` is the loop's own; `api/v1/chat._progress_json` maps it and the BFF renders it. Adding a kind is additive, renaming one is a break for every client, and no kind may carry a tool result |
+| `agent_run.outcome` values | `services/chat._status`, which decides whether a run reads as answered, withheld, failed or still running. A new outcome that is not `completed` reads as `failed` by default, which is right for a stop and wrong for anything else |
 | `portfolio_metric` metrics | The `metric` value set; `metric_threshold` rules; the `risk` section of facts |
 | Facts schema | Bump `facts_version`; assertion paths in evaluations; report rendering. Adding an optional field is minor; changing semantics or removing a field is major, and only a major break invalidates A/B comparability |
 | A new tool, or a renamed tool | CI catches skill references automatically; bump `toolset_version` |
