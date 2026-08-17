@@ -102,10 +102,22 @@ class UnfoldableTxnError(ValueError):
 def _divide(numerator: Decimal, denominator: Decimal) -> Decimal:
     """Divide and land on the 18-place scale the schema uses.
 
-    The only rounding in this module. Every other operation is addition or
-    multiplication of Decimals, which is exact, so this is also the only place
-    the split invariant's tolerance comes from -- Block 03 states it as 1e-18 for
-    precisely this reason.
+    The only *deliberate* rounding in this module, and the dominant one: half a
+    unit in the eighteenth place, per division.
+
+    It is not the only rounding, which an earlier version of this docstring
+    claimed. Decimal addition and multiplication are exact only while the result
+    fits the context's precision, which defaults to 28 significant digits -- and
+    `Position.cost_basis` is a quantity times an average cost, so a portfolio
+    around ten million with eighteen decimal places lands exactly on that limit
+    and the product rounds too. The property test found it: the measured error
+    exceeded a bound derived from the division alone by four parts in 1e21.
+
+    Left as it is rather than widened. Twenty-eight significant digits over a
+    scale of eighteen leaves ten digits of integer part, so money stays exact to
+    four places until a position is worth more than 1e24, and raising the
+    precision inside a property read in a loop would buy digits below the
+    eighteenth place that no consumer can store.
     """
     with localcontext() as ctx:
         ctx.prec = _DIVISION_PRECISION

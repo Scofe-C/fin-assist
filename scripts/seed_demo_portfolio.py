@@ -38,13 +38,29 @@ refuses to fold those -- undoing a reversal has no rule yet. Offering a flag who
 output the reader cannot process would be worse than offering nothing. To start
 over, `docker compose down -v`.
 
-## The watchlist row is part of seeding a holding
+## It deliberately does not touch the watchlist, and that was learned the hard way
 
-Block 02 makes it the application layer's job -- not a trigger's -- to keep
-`watchlist.tier = 'position'` in step with actually holding something, on the
-grounds that a trigger would give a `txn` insert an implicit side effect and would
-be hard to test. Only BTCUSDT is seeded onto the watchlist (migration 016), so
-without this the held AAPL position would be invisible to everything watchlist-driven.
+The first version promoted every held instrument to `watchlist.tier = 'position'`,
+on Block 02's rule that holding something implies tier `position` and that the
+application layer -- not a trigger -- keeps them in step.
+
+Running it broke five alert contract tests, and the cause is worth writing down
+because nothing about it is visible from here: **`alert_rule` has no
+`instrument_id`.** Rules are stored per user and fan out over every T1 watchlist
+instrument. So putting AAPL on the watchlist made the seeded `btc-drawdown-dev`
+rule start evaluating AAPL -- and AAPL has no reference price, because only
+instrument 2 got a seeded `daily_bar` and `ingest_poll` does not exist. The result
+is a rule permanently reporting INSUFFICIENT_DATA for an instrument nobody asked
+it to watch.
+
+Block 02 also says outright that tier is subscription *intent* while a holding is
+a *fact*, and that the two are allowed to disagree; what it forbids is automatic
+**downgrade**. Not promoting is not a downgrade.
+
+Nothing in this unit needs it either: `get_positions` reads the ledger, not the
+watchlist. When the board does need held instruments listed, the promotion belongs
+in whatever records a transaction -- where Block 02 puts it -- with the fan-out
+consequence above decided on purpose rather than discovered.
 """
 
 from __future__ import annotations
@@ -182,30 +198,6 @@ async def insert_txns(
     return inserted
 
 
-async def ensure_watchlist(conn: AsyncConnection, instrument_ids: set[int]) -> int:
-    """A `position` tier row per held instrument. See the module docstring.
-
-    Upgrades an existing `watchlist` or `benchmark` row rather than leaving it:
-    Block 02 says holding something implies tier `position` and that the tier is
-    never automatically downgraded. This is the promotion half only.
-    """
-    promoted = 0
-    for instrument_id in sorted(instrument_ids):
-        cur = await conn.execute(
-            """
-            INSERT INTO watchlist (user_id, instrument_id, tier)
-            VALUES (%s, %s, 'position')
-            ON CONFLICT (user_id, instrument_id) DO UPDATE SET tier = 'position'
-            WHERE watchlist.tier <> 'position'
-            RETURNING instrument_id
-            """,
-            (DEMO_USER, instrument_id),
-        )
-        if await cur.fetchone() is not None:
-            promoted += 1
-    return promoted
-
-
 async def report(conn: AsyncConnection) -> None:
     """Fold what is in the table and print it, so the script proves its own work.
 
@@ -250,12 +242,10 @@ async def seed(*, show_only: bool) -> int:
         rows = load_rows(DATA_FILE)
         ids = await resolve_instruments(conn, {r["instrument"] for r in rows})
         inserted = await insert_txns(conn, rows, ids)
-        promoted = await ensure_watchlist(conn, set(ids.values()))
         await conn.commit()
 
         print(f"{len(rows)} row(s) in {DATA_FILE.name}: {inserted} inserted, "
               f"{len(rows) - inserted} already present")
-        print(f"{promoted} watchlist row(s) set to tier 'position'")
         await report(conn)
         return 0
     finally:

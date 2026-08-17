@@ -99,31 +99,110 @@ async def test_one_bad_symbol_still_answers_about_the_others(registry, redis_cli
     assert len(outcome.payload["quotes"]) == 1
 
 
-async def test_a_missing_price_is_null_and_never_zero(registry):
-    """Redis is flushed, so there is no price at all. Zero would be a claim about
-    the market; null is a claim about our knowledge, and only one of them is
+async def private_instrument(conn: psycopg.AsyncConnection) -> tuple[str, int]:
+    """An instrument no streamer writes to, created inside the test's transaction.
+
+    Two tests need one, for the same underlying reason: `get_quotes` now falls back
+    to the last `minute_bar` close, so neither "there is no price at all" nor "the
+    fallback returns *this* bar" is a state the seeded instruments can be put into.
+    Both of them have thousands of bars on any machine that has run the streamer,
+    and on a machine where the streamer is running *now* the newest bar is newer
+    than anything a test could insert.
+
+    So the setup that used to be "flush Redis" is now "own the instrument".
+    Rolled back with the connection, like everything else here.
+    """
+    cur = await conn.execute(
+        """
+        INSERT INTO instrument (asset_class, exchange, display_symbol, currency, name)
+        VALUES ('crypto', 'CRYPTO', 'TESTONLY', 'USD', 'created and rolled back by a test')
+        RETURNING id
+        """
+    )
+    row = await cur.fetchone()
+    assert row is not None
+    return "TESTONLY", row["id"]
+
+
+async def test_a_missing_price_is_null_and_never_zero(
+    registry, conn: psycopg.AsyncConnection
+):
+    """No Redis key and no bar, so there is no price at all. Zero would be a claim
+    about the market; null is a claim about our knowledge, and only one of them is
     true."""
-    outcome = await registry.invoke("get_quote", {"symbols": ["BTCUSDT"]})
+    symbol, _ = await private_instrument(conn)
+
+    outcome = await registry.invoke("get_quote", {"symbols": [symbol]})
 
     quote = outcome.payload["quotes"][0]
     assert quote["price"] is None
+    assert quote["freshness"] == "missing"
+    assert quote["source"] is None
     assert "no last price" in quote["unavailable_reason"]
     assert outcome.payload["data_quality"]["coverage"] == "0/1"
+
+
+async def test_a_cold_cache_falls_back_to_the_last_minute_bar(
+    registry, conn: psycopg.AsyncConnection
+):
+    """The reason the fallback exists, against a real bar in a real table.
+
+    The Redis key expires at `alert_max_age_seconds * 3` -- ninety seconds for
+    crypto -- so this is not an edge case, it is what the display path sees two
+    minutes after the streamer stops. `source` distinguishes it from a live tick,
+    because a bar that closed twenty minutes ago and a tick from a second ago are
+    different claims and the model is owed the difference.
+
+    The bar is inserted here rather than relied upon, and against an instrument this
+    test owns. On a fresh clone `minute_bar` is empty; on a machine with the
+    streamer running, BTCUSDT's newest bar is newer than anything inserted here and
+    would win. Either way the assertion would be about the machine.
+    """
+    symbol, instrument_id = await private_instrument(conn)
+    bucket = datetime.now(UTC).replace(second=0, microsecond=0) - timedelta(minutes=20)
+    await conn.execute(
+        """
+        INSERT INTO minute_bar (instrument_id, bucket, open, high, low, close,
+                                volume, tick_count, src)
+        VALUES (%s, %s, 61000, 61500, 60900, 61234.56, 12.5, 40, 'test')
+        """,
+        (instrument_id, bucket),
+    )
+
+    outcome = await registry.invoke("get_quote", {"symbols": [symbol]})
+
+    quote = outcome.payload["quotes"][0]
+    assert quote["price"] == "61234.56"
+    assert quote["source"] == "last_bar"
+    # Twenty minutes is past the 300s crypto display threshold and well inside the
+    # hour after which no price is presented as current.
+    assert quote["freshness"] == "stale"
+    assert quote["as_of"] == bucket.isoformat()
+    assert outcome.payload["data_quality"]["coverage"] == "1/1"
 
 
 async def test_a_stale_price_is_labelled_and_still_returned(registry, redis_client: Redis):
     """`stale` is a display concept -- grey it out, still show it. This layer marks
     and reports; it never withholds. Withholding is what INSUFFICIENT_DATA does on
-    the alerting side, and the two must not share a threshold table."""
+    the alerting side, and the two must not share a threshold table.
+
+    Four hundred seconds, not the hundred and twenty this used to push. The age had
+    to move because `stale` now derives from the *display* table (300s for crypto)
+    rather than the alert table (30s), which is what `market.py`'s docstring said
+    to do once the display table landed. At 120s this test would still have passed
+    for the wrong reason under the old table and started failing under the new one
+    -- the label moved, not the behaviour being asserted.
+    """
     now = datetime.now(UTC)
-    await push(redis_client, BTC, PRICE, now - timedelta(seconds=120))
+    await push(redis_client, BTC, PRICE, now - timedelta(seconds=400))
 
     outcome = await registry.invoke("get_quote", {"symbols": ["BTCUSDT"]})
 
     quote = outcome.payload["quotes"][0]
     assert quote["stale"] is True
+    assert quote["freshness"] == "stale"
     assert quote["price"] == "61250.1", "labelled, not withheld"
-    assert "120s old" in quote["unavailable_reason"]
+    assert "400s old" in quote["unavailable_reason"]
     assert outcome.payload["data_quality"]["stale"] == ["BTCUSDT"]
 
 

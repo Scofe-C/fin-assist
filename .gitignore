@@ -22,6 +22,10 @@ __pycache__/
 *.py[cod]
 .pytest_cache/
 .ruff_cache/
+# Hypothesis's example database. Local by design: it remembers the inputs that
+# last falsified a property so the next run tries them first, which makes a
+# developer's runs sharper and would make a shared one non-deterministic.
+.hypothesis/
 .coverage
 coverage.xml
 htmlcov/

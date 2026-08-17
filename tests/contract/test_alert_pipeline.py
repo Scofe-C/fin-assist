@@ -401,8 +401,16 @@ async def test_day_open_is_refused_on_an_exchange_with_sessions(
     somebody to inspect a feed that is working.
     """
     conn = day_open_rule
+    # `ON CONFLICT` because this states a precondition rather than assuming one.
+    # A bare INSERT passed only while nothing else had ever put instrument 1 on
+    # user 1's watchlist, which stopped being true the moment a demo portfolio was
+    # seeded -- and a contract test that depends on the *absence* of a row outside
+    # its control is depending on something it cannot see.
     await conn.execute(
-        "INSERT INTO watchlist (user_id, instrument_id, tier) VALUES (1, 1, 'position')"
+        """
+        INSERT INTO watchlist (user_id, instrument_id, tier) VALUES (1, 1, 'position')
+        ON CONFLICT (user_id, instrument_id) DO UPDATE SET tier = 'position'
+        """
     )
     await write_first_bar(conn, DAY_START, REFERENCE)
     await push(redis_client, BREACHED, MID_SESSION)

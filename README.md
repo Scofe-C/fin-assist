@@ -164,6 +164,51 @@ Everything below has been run, not just designed.
 - **The free tier is a demo surface, structurally.** The endpoint runs as the
   seeded user and takes no user id, and a test asserts it cannot grow one.
 
+### The portfolio, and a simulated one to compute it over
+
+- **Positions are a function, not a table.** `txn` is append-only and holdings are
+  folded out of it on every read -- average-cost method, with a buy's fee
+  capitalized into the cost basis and a sale deliberately leaving the average
+  alone, which is the whole difference between average-cost and FIFO.
+- **A transaction the fold has no rule for stops the read.** Four of the seven
+  `txn` kinds have a rule; `fee`, `transfer_in`, `transfer_out` and any reversing
+  row raise and name themselves. Skipping one would report a smaller holding than
+  the ledger describes, and `transfer_in` cannot be given a rule by guessing --
+  the schema does not require a price for it, so its cost basis is genuinely
+  unknown.
+- **A price that cannot be had is never a zero.** `market_value` is null with a
+  reason, `total_value` is null while *any* held position is unpriced rather than
+  being a partial sum, and `freshness` distinguishes four states -- `fresh`,
+  `stale`, `unavailable` (we have a price but it is too old to quote as current)
+  and `missing` (we never had one).
+- **A cold cache falls back to the system of record.** The Redis last-price key
+  lives for ninety seconds on crypto, so `get_quotes` degrades to the most recent
+  `minute_bar` close and says `source: "last_bar"` when it does. Without that, a
+  price simply vanished two minutes after the streamer stopped.
+- **A foreign currency with no rate is refused, not assumed.** `fx_rate` is empty
+  and has no writer yet, so a non-USD holding reports that its value cannot be
+  stated in the base currency. Converting at 1.0 would be wrong by a factor of
+  eight with nothing downstream to question it.
+
+Load a simulated portfolio for the seeded demo user:
+
+```bash
+uv run python scripts/seed_demo_portfolio.py          # idempotent; run it twice
+uv run python scripts/seed_demo_portfolio.py --show   # fold and print, write nothing
+```
+
+The trades live in `fixtures/portfolio/demo_txns.jsonl`, one per line, hand-written
+and invented -- **no real portfolio goes through the free model tier**. A data file
+plus a loader rather than a fourth seed migration, because `txn` is append-only: a
+migration's `downgrade` would have to `DELETE FROM txn` and so would be the first
+thing to break the invariant its own table exists to hold.
+
+Then ask a question that needs them:
+
+```bash
+uv run python scripts/try_agent_turn.py "what do I hold and what is my unrealized P&L?"
+```
+
 ### Engineering gates
 
 `uv run python scripts/check_all.py` runs thirteen checks in about 40 seconds and
@@ -212,17 +257,24 @@ Designed in full, not yet implemented:
   which is why `fetch_prev_close` does not exist and the reference price a
   drawdown is measured against is seeded by hand (migration 016).
 - **Three of the four rule types.** `vol_normalized_drop` needs `risk_model`,
-  `cost_basis` needs the ledger, `trailing_high_n` needs daily bars, and
+  `cost_basis` could now be wired to the ledger, `trailing_high_n` needs daily bars, and
   `metric_threshold` is Block 07. Only `drawdown_from_ref(prev_close)` is
   evaluated today; the others are recognised and skipped with a log line rather
   than silently ignored.
+- **Period P&L, and every risk metric.** `get_period_pnl`, `get_risk_metrics`,
+  volatility, drawdown and `portfolio_metric` all need daily history, and
+  `daily_bar` holds one seeded row. Current valuation works; anything with a
+  *period* in it does not. What is reachable today was measured rather than
+  assumed: `data-api.binance.vision` serves BTCUSDT daily bars keylessly, Finnhub's
+  free tier answers 403 for candles, and Alpaca -- the designed US-equity source --
+  needs a key that is not set.
 - **The read-only REST resources.** `/v1/chat` exists; `/v1/positions`,
   `/v1/alerts` and the rest do not, so `FIRING -> ACKED` is a transition the state
   machine accepts and nothing can trigger.
 - **Multi-turn chat.** One question, one answer, one `conversation` row. History
   loading and the frozen preference snapshot land together, because a snapshot
   frozen for a thread with a single turn cannot be observed to be frozen.
-- **The rest of the agent.** Two tools over data that already exists, plus
+- **The rest of the agent.** Three tools over data that already exists, plus
   `context_retrieve`. No skills, no summarizing compaction, no evaluation harness,
   and `numeric_verify`'s L4 async judge waits on Block 08. **The free tier is a
   demo surface only**: Google's terms say unpaid content is used to improve its
@@ -472,17 +524,19 @@ Development uses MailHog as the mail sink, so no real mail is ever sent.
 app/
   agent/       the tool loop, budget, context, verification, the model client
   api/         FastAPI app, health endpoints, /metrics, /v1/chat and its SSE framing
-  domain/      pure functions, zero I/O, import-linter enforced
+  domain/      pure functions, zero I/O, import-linter enforced -- the ledger fold,
+               valuation, the alert machine, both staleness tables
   health/      liveness, readiness, heartbeat, exec probes
   providers/   external market data adapters (the websocket half)
   services/    streamer, worker, job runtime, ingestion, alerts, outbox, DTOs
   store/       Postgres and Redis access
 migrations/    17 Alembic migrations
 schemas/       JSON Schema for alert rules
-scripts/       CI gates and the local check runner
-tests/         unit (no I/O) and contract (needs Postgres)
+scripts/       CI gates, the local check runner, and three developer tools that
+               are deliberately not gates: two fixture captures and the portfolio seeder
+tests/         unit (no I/O, property-based over the ledger) and contract (needs Postgres)
 frontend/      Next.js App Router
-fixtures/      recorded data for offline replay
+fixtures/      recorded provider frames, synthetic ticks, and the demo portfolio
 ```
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for the planned structure, the

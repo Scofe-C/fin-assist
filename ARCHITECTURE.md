@@ -117,10 +117,14 @@ app/
   domain/              pure, zero I/O, import-linter enforced
     money.py           the one Decimal -> string entry point                   built
     ticks.py           tick validation, ordering rule, minute-bar accumulator  built
-    staleness.py       alert-side stale thresholds                             built
-    types.py           frozen dataclasses: Position, Txn, Bar                  planned
-    ledger.py          fold_positions: buy/sell/split/dividend                 planned
-    valuation.py       value_positions, period P&L, FX                         planned
+    staleness.py       both threshold tables, and the four display states     built
+    types.py           frozen dataclasses: Txn, Position, InstrumentRef,
+                       PricePoint. Owned here because domain may import
+                       neither store.Instrument nor services.Quote            built
+    ledger.py          fold_positions: buy/sell/split/dividend, and a loud
+                       refusal for the other three kinds and for a reversal   built
+    valuation.py       value_positions, StalePolicy, coverage_by_cost         partial
+                       (current valuation; period P&L waits on daily bars)
     risk_model.py      volatility, drawdown, anomaly. The only float zone       planned
     alert_engine.py    the alert state machine                                 built
     market_clock.py    trading days and sessions, multi-session aware          planned
@@ -137,7 +141,8 @@ app/
       handlers/        ensure_partitions, evaluate_alerts, send_outbox          partial
     alerts.py          load, evaluate, persist, queue the mail                 built
     outbox.py          transactional outbox sender, the only SMTP caller       built
-    market.py          quote + alert-status DTOs with the as_of envelope       built
+    market.py          quote + alert-status DTOs with the as_of envelope, and
+                       the shared price read both it and portfolio use       built
     chat.py            one answer DTO, serialized by the stream and by the
                        run-fetch endpoint. Strips the annotation markers        built
     agent_runs.py      the TurnStore Protocol over Postgres; the only layer
@@ -145,7 +150,8 @@ app/
                        (`chat.py` names the loop too, for `TurnResult`, but
                         never a driver)
     ingest_poll.py     REST polling with a fallback chain                      planned
-    portfolio.py       get_portfolio / get_period_pnl / get_risk_metrics ...    planned
+    portfolio.py       get_portfolio. get_period_pnl and get_risk_metrics
+                       wait on daily bars, not on domain code             partial
     report.py          deterministic facts + LLM narrative                     planned
   providers/           the one abstraction point, because there are >=2 real
                        implementations: Finnhub, Binance, Alpaca, AkShare,
@@ -176,8 +182,12 @@ app/
     redis.py           Redis client lifecycle                                  built
     jobs.py            enqueue / dequeue / mark / reap / depth                 built
     lastprice.py       Lua compare-and-set, put / get                          built
-    bars.py            column-wise minute-bar upsert, reference-price reads     built
-    instruments.py     id -> exchange, and provider symbol -> id              built
+    bars.py            minute-bar upsert, reference-price reads, last_close    built
+    instruments.py     id -> exchange, provider symbol -> id, and by_ids --
+                       the one read that does not filter is_active           built
+    ledger.py          txns_for: the first reader txn has ever had           built
+    fx.py              latest / on_date. Reads a table with zero rows, so
+                       valuation refuses instead of converting at 1.0        built
     alerts.py          rule fan-out, state upsert, event append                built
     outbox.py          enqueue / claim / mark, and the dedup key               built
     partitions.py      partition management, shared with migration 003         built
@@ -216,13 +226,13 @@ One line of responsibility each.
 | `providers/*` | Adapt each external feed to one internal shape; the only abstraction point in the codebase | partial (two websocket feeds; no REST provider yet) |
 | `ingest_stream` | WebSocket ticks to last price and minute bars | built |
 | `ingest_poll` | REST polling with an explicit fallback chain | planned |
-| `ledger` | Fold transactions into positions; average-cost method | planned |
-| `valuation` | Value positions, period P&L, FX conversion at historical rates | planned |
+| `ledger` | Fold transactions into positions; average-cost method | partial (four of seven `txn` kinds; the other three and a reversal raise rather than skip) |
+| `valuation` | Value positions, period P&L, FX conversion at historical rates | partial (current valuation, with an explicit refusal where no rate exists; period P&L waits on daily bars) |
 | `risk_model` | Volatility, drawdown, anomaly scoring. Three components, zero prediction | planned |
 | `alert_engine` | The alert state machine and its rule evaluation | partial (the machine is complete; one of four rule types is evaluated, on two of its four references) |
 | `outbox` | Transactional outbox; exactly-once-observable notification | built |
 | `report` | Deterministic facts plus regenerable narrative | planned |
-| `agent_tools` | Validate, call, serialize. No calculation | partial (two tools over data that exists, plus `context_retrieve`; the portfolio tools wait for Block 03's `services/`) |
+| `agent_tools` | Validate, call, serialize. No calculation | partial (three tools over data that exists, plus `context_retrieve`; `get_period_pnl` and `get_risk_metrics` wait on daily bars) |
 | `agent_runtime` | Tool loop, budget, context assembly, compaction, replay | partial (loop, budget, context, replay regime A, verification, run persistence, compaction layer 1 and a Gemini client; compaction layers 2 and 3 are planned) |
 | `numeric_verify` | Check every number in model output against the tool transcript | partial (L1-L3, the tolerance model, and both halves of the failure path -- one correction retry, then the prose is withheld; L4's async judge waits on Block 08) |
 | `evals` | Frozen, versioned evaluation across three regimes | planned |
@@ -498,7 +508,125 @@ Unit 6d   compaction layer 1 + context_retrieve + the two seam
 Unit 6e   the Gemini client, and the first real turn               done
 Unit 7a   POST /v1/chat over SSE + the run-fetch endpoint, and the
           first writer conversation and message have had           done
+Unit 7b-1 the /chat page, the BFF seam, and one shape per SSE
+          event name                                              done
+Unit 8    the ledger, current valuation, get_positions, and a
+          simulated portfolio to compute it over                  done
 ```
+
+**Unit 8: the ledger, and four places the design could not be built as written.**
+`txn` had existed since migration 002 with no reader and no writer, so the
+product's first question -- what do I hold -- had no code path at all. It has one
+now, over simulated holdings and real prices, and `get_positions` is the third
+tool.
+
+Block 03 specifies all of this down to the folding formulas, and four things in it
+collided with code that shipped afterwards. Resolving those was the unit; the rest
+was transcription.
+
+- **`value_positions` could not take the types it was written to take.** Its
+  signature names `Instrument` and `Quote`, which now exist in `app/store/` and
+  `app/services/` -- and both import-linter contracts forbid `app.domain` from
+  reaching either. So `domain/types.py` owns `Txn`, `Position`, `InstrumentRef` and
+  `PricePoint`, and `services/portfolio.py` converts. Not a workaround: it is why
+  the ledger's property tests run two hundred examples with no database and no
+  event loop.
+- **`coverage` meant two incompatible things.** A count string (`"2/5"`) on every
+  tool result and in the frontend, which parses it as a string deliberately, and a
+  value-weighted Decimal in the design. Two names now. The weighted one is
+  `coverage_by_cost`, weighted by **cost basis** rather than market value, because
+  the design's formula is not computable -- the market value of a position you
+  could not price is exactly the unknown. Cost basis is known for every position
+  and answers the question a reader has.
+- **The display-side staleness table landed here**, not in the frontend where
+  `market.py` had deferred it, because `StalePolicy(on_stale='flag')` *is* the
+  display path and valuation is the first caller that had to decide whether to
+  *show* an old price. Four states rather than the design's three: `unavailable`
+  means we had a price and it is too old to present as current, `missing` means we
+  never had one, and collapsing them makes a dead feed look like an instrument
+  nobody streams.
+- **Seven `txn` kinds, four rules.** `fee`, `transfer_in` and `transfer_out` raise,
+  naming the kind. Skipping a `transfer_in` would understate a holding -- missing
+  treated as zero in the one place it directly falsifies what the user owns -- and
+  it cannot be given a rule by guessing, because `need_px` does not require a price
+  for it, so its cost basis is genuinely unknown. A fifth case the design never
+  mentions gets the same treatment: a **reversing** row. A correction is not a
+  sale, and folding one as a sale manufactures realized P&L out of a data-entry fix.
+
+**The `minute_bar` fallback is what makes the third display tier reachable.** The
+Redis last-price key expires at `alert_max_age_seconds * 3` -- ninety seconds for
+crypto -- so a quote went from fresh to *absent* within two minutes of the streamer
+stopping, and "too old to quote as current, here is the last known price" could
+never fire: it has to print a price and there was nothing left to print. Proven by
+stopping the streamer and waiting the TTL out rather than by reasoning about it.
+`price_points` is shared by `get_quotes` and `get_portfolio` so the fallback exists
+once; two copies of a judgement about what counts as a usable price would end with
+the quote a page shows disagreeing with the quote a valuation used.
+
+`Quote.stale` now derives from `freshness` instead of reading a second table. It
+had been computed against the *alert* thresholds because that was the only table
+transcribed, and `market.py` said in its own docstring to loosen it when the
+display table landed. Keeping both would let a quote come back `stale: true` beside
+`freshness: "fresh"`, which a model reading a tool result cannot resolve.
+
+**Three things only running it found.**
+
+- **The demo portfolio's first draft was arithmetically perfect and economically
+  nonsense.** AAPL's trades were recorded at post-split prices beside a 4:1 split
+  row, giving a cost basis of 49 against a live price of 190 -- an unrealized gain
+  of 287%. That is precisely the ledger-versus-raw-price-series disagreement
+  `adjust_kind` exists for, walked into by a fixture. Demo data that cannot be
+  sanity-checked cannot be used to sanity-check anything else, so the trades are
+  now recorded pre-split, as they happened, and the split row does the adjusting.
+- **Seeding a holding changed alerting behaviour.** The loader originally promoted
+  every held instrument to `watchlist.tier = 'position'`, on Block 02's rule that
+  holding something implies T1. `alert_rule` has no `instrument_id` -- rules are
+  per user and fan out over every T1 instrument -- so putting AAPL on the watchlist
+  made the seeded BTC drawdown rule start evaluating AAPL, which has no reference
+  price and so reports INSUFFICIENT_DATA forever. Five contract tests failed and
+  that is how it was found. Block 02 also says tier is *intent* while a holding is
+  a *fact* and the two may disagree; what it forbids is automatic **downgrade**.
+  The promotion is deferred to whatever records a transaction, where Block 02 puts
+  it, with the fan-out consequence decided rather than discovered.
+- **Decimal multiplication is not exact, and a docstring here claimed it was.** The
+  split-conservation property found an error four parts in 1e21 larger than a bound
+  derived from the division alone: `cost_basis` is a quantity times an average
+  cost, and Decimal multiplication is exact only while the result fits the
+  context's 28 significant digits -- which a position worth about ten million
+  carried to eighteen places lands exactly on. Left as it is, because 28 digits
+  over a scale of 18 keeps money exact to four places until a position is worth
+  more than 1e24; the claim is what was wrong, not the arithmetic.
+
+That property test found two errors in its own tolerance before it found that one,
+which is the argument for writing invariants as properties rather than as examples:
+the first bound was written against the *pre*-split quantity, so it passed a 2:1
+and failed a 3:1 on a large position.
+
+**What the contract suite learned about itself.** Committing demo data broke six
+contract tests, all in the same way: they asserted against user 1 and against the
+absence of rows they did not create. They now create their own user, their own
+instruments and their own bars. A contract test that reads a user another process
+writes to is depending on state it cannot see -- and one that needed `minute_bar`
+to be empty was, after this unit, depending on how long a developer had left the
+streamer running.
+
+Deliberately not built: `get_period_pnl`, `get_risk_metrics`, volatility, drawdown
+and `portfolio_metric`, all of which need daily history the database does not have;
+FX conversion beyond refusing to fake it; and `GET /v1/positions`, which waits for
+the page that renders it, because 7a's lesson was that an endpoint whose wire shape
+nothing types is a contract with no reader.
+
+**Where historical daily bars can actually come from**, measured rather than
+assumed, so the next unit starts from evidence:
+
+| source | probed | result |
+|---|---|---|
+| `data-api.binance.vision` klines | yes | 200, keyless; years of BTCUSDT daily bars |
+| `api.binance.com` / `api1` | yes | 451, restricted location |
+| Finnhub `/stock/candle` | yes | 403 -- not on the free tier |
+| Alpaca | no | the designed US-equity source; `ALPACA_KEY_ID` is empty |
+| Frankfurter | yes | 200, keyless -- the FX source, still unbuilt |
+| Yahoo `v8/finance/chart` | yes | 200, keyless, real AAPL daily. Unofficial, no terms, no SLA -- the same class of rot as depending on AkShare |
 
 **Unit 7a: the surface, and what a real client changed.** The loop gained one
 optional hook -- `progress`, injected beside `verify` and `compact` -- because a
@@ -839,6 +967,8 @@ in the Block 01 job list).
 | A new tool, or a renamed tool | CI catches skill references automatically; bump `toolset_version` |
 | Adding any new defence | **An adversarial test case must land with it.** A defence with no test guarding it does not exist |
 | Any new "cannot compute" case | Confirm it uses a distinct representation, not `0` |
+| `txn.kind`, or a folding rule | `domain/ledger.FOLDABLE_KINDS`. Four of the seven kinds have a rule and the other three **raise**; adding a value to the CHECK constraint without adding a rule turns every portfolio read for a user who has one into an error, which is deliberate -- silently skipping it would understate a holding |
+| `coverage` anywhere | Two names, two meanings, and they must not be merged. `data_quality.coverage` is a count string (`"2/5"`) and the frontend compares it as a string on purpose; `coverage_by_cost` is a cost-weighted ratio serialized as a string. An unpriced position that is 1% of the money and one that is 70% read identically on the count |
 | **Adding any job** | It must be registered in the Block 01 job list |
 | A new prompt purpose | Register the `prompt_version` namespace |
 | **A new `DOMAIN`** | Confirm the name does not collide with a `pg_catalog` type |

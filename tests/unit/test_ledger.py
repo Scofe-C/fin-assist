@@ -165,18 +165,25 @@ def test_quantity_is_the_signed_sum_of_every_transaction(txns: list[Txn]):
 def test_a_split_conserves_quantity_times_average_cost(
     quantity: Decimal, price: Decimal, fee: Decimal, ratio: Decimal
 ):
-    """Invariant 2, with a derived tolerance rather than a chosen one.
+    """Invariant 2, with a tolerance derived from both roundings that exist.
 
-    `avg_cost /= ratio` is the only division in the fold and it lands on the
-    schema's eighteen-place scale, so it carries at most half a unit in the last
-    place -- 0.5e-18. Everything else is addition and multiplication of Decimals,
-    which is exact. That per-unit error is then multiplied by the **post-split**
-    quantity to make the cost basis, so the bound scales with `after.quantity`,
-    not with the quantity before.
+    This property has now found two errors in its own bound, which is the argument
+    for writing it as a property rather than as three examples.
 
-    Getting that multiplicand wrong is what this property caught on its first
-    run: a bound written against `before.quantity` is short by exactly the split
-    ratio, and it passes for a 2:1 and fails for a 3:1 on a large position.
+    **The division.** `avg_cost /= ratio` lands on the schema's eighteen-place
+    scale, so it carries at most half a unit in the last place. That per-unit error
+    is then multiplied by the **post**-split quantity to make the cost basis, so
+    the bound scales with `after.quantity`. A bound written against
+    `before.quantity` is short by exactly the split ratio: it passes a 2:1 and
+    fails a 3:1 on a large position, which is what the first run reported.
+
+    **The multiplication.** `cost_basis` is a quantity times an average cost, and
+    Decimal multiplication is exact only while the result fits the context's 28
+    significant digits. A position worth about ten million carried to eighteen
+    places lands exactly on that limit, so the product rounds as well -- by four
+    parts in 1e21 in the case this found, which was enough to exceed a bound
+    derived from the division alone. `ledger._divide` now says so; it used to claim
+    multiplication was exact.
 
     The consequence worth knowing, since the bound makes it visible: repeated
     splits accumulate. Block 03's flat "tolerance 1e-18" holds for one.
@@ -191,8 +198,14 @@ def test_a_split_conserves_quantity_times_average_cost(
     )[AAPL]
 
     assert after.quantity == before.quantity * ratio
-    half_an_ulp = Decimal("0.5E-18")
-    assert abs(after.cost_basis - before.cost_basis) <= half_an_ulp * after.quantity
+
+    from_division = Decimal("0.5E-18") * after.quantity
+    # A safe over-estimate of half an ulp at 28 significant digits: the true ulp is
+    # at most `x * 1E-27`, so half of it is at most `x * 5E-28`, and 1E-27 leaves a
+    # factor of two rather than depending on where the leading digit falls.
+    from_multiplication = abs(before.cost_basis) * Decimal("1E-27")
+
+    assert abs(after.cost_basis - before.cost_basis) <= from_division + from_multiplication
 
 
 @given(quantities, prices, prices)
