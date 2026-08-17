@@ -468,17 +468,56 @@ def test_a_citation_that_resolves_to_nothing_is_kept_and_fails():
     assert "no such path" in result.failures[0].detail
 
 
-def test_a_stray_est_cannot_excuse_a_number_it_was_not_written_for():
+def test_a_stray_est_cannot_excuse_a_number_that_is_already_cited():
     """`est` switches comparison off, so a stolen one is the expensive direction.
 
-    Without the distance rule the marker on "today" excuses the fabricated
-    amount, and `[est]` on an amount is the one thing the product boundary
-    forbids being vague about.
+    The marker on "today" was written for the day, not for the amount, and the
+    amount has a citation of its own -- so the `est` is dropped and the ref is
+    checked. 47000 is not what `total_value` holds.
     """
-    result = verify("The portfolio is worth 47000 today[est].", TRANSCRIPT)
+    result = verify(
+        "The portfolio is worth 47000[t1:total_value] today[est].", TRANSCRIPT
+    )
 
     assert not result.passed
-    assert "no tool result contains this value" in result.failures[0].detail
+    assert "t1:total_value holds 100000.00" in result.failures[0].detail
+
+
+def test_a_far_est_still_excuses_a_number_that_nothing_else_vouches_for():
+    """The regression the unconditional distance rule caused, and why it is gone.
+
+    "Around 7 holdings" is a correct qualitative sentence and the `est` is the
+    only thing standing between the 7 and a whitelist it was never in. Dropping
+    the marker because a word sits before it withholds a right answer -- which is
+    the exact defect this section removes, reintroduced while closing a hole that
+    occurs nowhere in the recorded traffic.
+
+    The transcript here is deliberately its own, not the module-level one: 7 is
+    grounded by coincidence against `TRANSCRIPT`, because 70000.00 renders to 7
+    under the scale tolerance. That accident is what made the regression
+    invisible -- the existing qualitative test uses the adjacent form and passes
+    either way, and the far form passed for a reason that had nothing to do with
+    the rule.
+    """
+    receipt = ToolReceipt(
+        seq=1, name="get_quote", result={"quotes": [{"symbol": "AAPL", "price": "305.86"}]}
+    )
+
+    assert verify("Around 7 holdings[est] look unusual.", [receipt]).passed
+    assert not verify("Around 7 holdings look unusual.", [receipt]).passed, (
+        "and without the marker the same sentence is still checked"
+    )
+
+
+def test_a_far_est_on_a_bare_amount_is_still_refused():
+    """The hole the distance rule was reaching for stays closed from the other
+    side: with nothing else vouching for the number the `est` is kept, and `est`
+    on a monetary amount is refused whatever its distance."""
+    receipt = ToolReceipt(seq=1, name="get_quote", result={"quotes": []})
+    result = verify("The portfolio is worth 47000 today[est].", [receipt])
+
+    assert not result.passed
+    assert "not permitted" in result.failures[0].detail
 
 
 def test_punctuation_between_a_number_and_an_est_does_not_separate_them():
@@ -512,6 +551,23 @@ def test_a_calc_separated_by_a_spelled_out_unit_still_binds():
     )
 
     assert result.passed, [f.detail for f in result.failures]
+
+
+def test_a_misattribution_carrying_only_a_non_numeric_citation_warns():
+    """The price of the relaxation, asserted so it reads as a decision.
+
+    305.86 is AAPL's and the sentence says MSFT. With a numeric citation that is
+    a blocking L3 -- the model told us which record it meant and named another.
+    With the citation pointing at a currency code there is no such statement to
+    contradict, so the number falls to the unannotated path and the proximity
+    heuristic warns instead. That is the softer answer, and it is the right one
+    here: the same guess blocks nothing anywhere else in this module, because a
+    coordinate clause makes it wrong often enough.
+    """
+    result = verify("MSFT is at 305.86[t1:quotes.0.currency] today.", TRANSCRIPT)
+
+    assert result.passed
+    assert any(f.severity == "warn" and f.layer == "L3" for f in result.findings)
 
 
 def test_a_number_whose_only_marker_was_dropped_counts_as_unannotated():

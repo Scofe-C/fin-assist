@@ -732,7 +732,7 @@ def verify(text: str, receipts: Sequence[ToolReceipt]) -> VerificationResult:
     annotated = 0
     for number in numbers:
         attached = by_number.get(number.start, ())
-        bound = tuple(a for a in attached if _claims(clean, number, a, receipts))
+        bound = _bind(clean, number, attached, receipts)
         findings.extend(_check_one(clean, number, bound, receipts, values, known_entities))
         if bound:
             annotated += 1
@@ -766,10 +766,13 @@ def _attach(
     return {start: tuple(items) for start, items in attached.items()}
 
 
-def _claims(
-    text: str, number: TextNumber, annotation: Annotation, receipts: Sequence[ToolReceipt]
-) -> bool:
-    """Does this marker make a claim about *this* number?
+def _bind(
+    text: str,
+    number: TextNumber,
+    attached: Sequence[Annotation],
+    receipts: Sequence[ToolReceipt],
+) -> tuple[Annotation, ...]:
+    """Which of the markers `_attach` bound to this number are about it?
 
     `_attach` binds a marker to the nearest preceding number with no bound on the
     distance, and that is deliberately loose -- measured against real traffic, a
@@ -795,15 +798,37 @@ def _claims(
     - a `ref` that does not resolve at all is kept and fails. That is a
       fabricated citation, which is the thing this layer exists to catch, and
       "it did not resolve" must never be a way to be excused.
-    - an `est` separated from its number by a word is dropped, because `est`
-      switches comparison off and a stray one would excuse a number it was not
-      written for. The asymmetry with `calc` is the point: dropping an `est` can
-      only tighten the check, while dropping a `calc` would leave a derived
-      value with no source and fail a correct answer. So the distance rule is
-      safe for one and not for the other.
+
+    `est` is the one kind where distance is consulted, and only as a tiebreak.
+    Because `est` switches comparison off, a stolen one excuses a number it was
+    not written for -- so a word-separated `est` is dropped **when the number
+    already carries a surviving citation**, which is the case where it is
+    demonstrably about something else.
+
+    The condition is not decoration. Dropping a word-separated `est`
+    unconditionally reintroduces exactly the defect this function exists to
+    remove: "Around 7 holdings[est] look unusual" is a correct qualitative
+    sentence, the marker is what excuses the 7 from comparison, and dropping it
+    sends a number that was never in any tool result to the whitelist and
+    withholds the answer. With the condition, that sentence keeps its `est` --
+    there is nothing else vouching for the 7 -- while `"worth 82586.03[t1:...]
+    today[est]"` loses the stray one and is checked against its ref.
+
+    Nor is `calc` given a distance rule at all, which is the sharper asymmetry:
+    dropping an `est` can only ever tighten the check, while dropping a `calc`
+    sends a derived value to a whitelist that cannot reach it and fails a correct
+    answer.
     """
-    if annotation.kind == "est":
-        return not _separated_by_a_word(text, number, annotation)
+    kept = [a for a in attached if a.kind != "est" and _cites_a_number(a, receipts)]
+    kept.extend(
+        a
+        for a in attached
+        if a.kind == "est" and not (kept and _separated_by_a_word(text, number, a))
+    )
+    return tuple(kept)
+
+
+def _cites_a_number(annotation: Annotation, receipts: Sequence[ToolReceipt]) -> bool:
     if annotation.kind != "ref":
         return True
     try:
@@ -830,7 +855,7 @@ def _check_one(
     values: Mapping[Decimal, list[str]],
     known_entities: Sequence[str],
 ) -> Iterator[Finding]:
-    """Check one number. `annotations` is what `_claims` let through, not
+    """Check one number. `annotations` is what `_bind` let through, not
     everything `_attach` bound -- so an empty tuple here means the number has no
     citation *about it*, whether or not a marker landed on it."""
     kinds = {a.kind for a in annotations}

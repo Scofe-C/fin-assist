@@ -561,15 +561,31 @@ Three consequences worth keeping.
   *at all* is deliberately kept and still fails: "points at a string" is the model
   being over-helpful and "points at a path that does not exist" is the invention
   this layer exists to catch, and the two must not be treated alike.
-- **`est` takes the distance rule and `calc` must not, and the asymmetry is the
-  design.** Dropping an `est` can only tighten the check, so a stray one that
-  would have excused a fabricated amount is discarded. Dropping a `calc` sends a
-  derived value to the whitelist, where a genuine derivation is not -- so the same
-  rule there would fail correct answers. Mutation testing is what proved the test
-  of this: the first version used a ratio written as a percentage, and
-  `renderings` already treats `-0.0324` and `3.24%` as one claim, so the rule
-  could have been applied to `calc` too and the test would still have passed. Only
-  a derived value the whitelist cannot reach discriminates.
+- **`est` consults distance and `calc` must not, and the asymmetry is the design.**
+  Dropping an `est` can only tighten the check, so a stray one that would have
+  excused a fabricated amount is discarded. Dropping a `calc` sends a derived
+  value to a whitelist that cannot reach it -- so the same rule there would fail
+  correct answers. Mutation testing is what proved the test of this: the first
+  version used a ratio written as a percentage, and `renderings` already treats
+  `-0.0324` and `3.24%` as one claim, so the rule could have been applied to
+  `calc` too and the test would still have passed. Only a derived value the
+  whitelist cannot reach discriminates.
+- **The first `est` rule reintroduced the defect the unit removes, one commit
+  after removing it.** Dropping a word-separated `est` unconditionally closed a
+  steal case with zero occurrences in the measured traffic, and in exchange
+  withheld "Around 7 holdings[est] look unusual" -- a correct qualitative sentence
+  whose marker is the only thing standing between the 7 and a whitelist it was
+  never in. A word-separated `est` is now dropped **only when the number already
+  carries a surviving citation**, which is precisely the case where the marker is
+  demonstrably about something else; the bare qualitative sentence keeps it, and
+  `[est]` on a bare monetary amount is still refused whatever its distance.
+
+  It went unseen for the same reason the original defect did: the existing
+  qualitative test used the adjacent form, and the far form happened to pass
+  against the shared transcript because `70000.00` renders to `7` under the scale
+  tolerance. A test passing for a reason unrelated to what it checks is worth more
+  attention than a failing one, and the fix is what that test now says out loud --
+  it carries its own receipt so the coincidence cannot cover for it again.
 - **A second false positive was hiding inside the first.** The ISO mask stopped at
   the seconds, and every `as_of` this project emits looks like
   `2026-08-17T17:02:25.128000+00:00`. So a model quoting the timestamp it had just
@@ -586,6 +602,13 @@ never repairs: the model rewrites its own sentence and the rewrite is verified
 from scratch. The hint exists only when the value is genuinely in the transcript,
 so it can never help a fabricated number find a home -- for an invented figure the
 finding says nothing extra, which is asserted.
+
+One thing the relaxation costs, recorded as a decision rather than left to be
+discovered. A number attributed to the wrong record whose *only* citation is
+non-numeric now **warns** where it used to fail: with the citation dropped there
+is no statement of intent left to contradict, so the unannotated proximity
+heuristic handles it, and that heuristic warns everywhere else in this module for
+good reason. Both directions are asserted.
 
 Settled rather than left open: a genuine single mis-citation stays `fail`. The
 model asserted a provenance that is false, the number's identity is unconfirmed,
@@ -1043,7 +1066,8 @@ in the Block 01 job list).
 | The model or its fallback chain | `budget.PRICING` must hold every entry, or a rate limit degrades into an unpriced model and the turn dies where it was supposed to recover. Enforced rather than remembered: `LLMClient.fallbacks` puts the rest of the chain on the seam and `Budget` prices all of it at construction, so a bad chain fails before the run opens. `model_params` records the chain, so a cost question later reads it from the run. And whatever the client carries *per round* has to survive the switch: thought signatures do, measured, because the provider rejects a `function_call` step that arrives without one -- a degrade that drops per-round state fails on the round after it, not on the round that degraded, which is why one turn in four failed and four in five looked fine |
 | System prompt or skill | Evaluations must re-run; bump `prompt_version` / `skillset_version` |
 | `numeric_verify` rules | Injected-hallucination cases; the provenance badge in the UI. And whether the change is blocking: a `fail` that fires on a correct sentence withholds a good answer, and the first fix anyone reaches for is switching the layer off. `_known_entities` and `entity_of` must keep reading one field list. Every failure recorded in real traffic so far has been a false positive, so a new rule's first question is which correct sentences it refuses |
-| Which number a marker is about | `_claims`, and it is decided by what the marker points at rather than by how far away it sits -- a fifth of well-formed markers in real traffic sit one space from their number, so an adjacency rule discards them. The kinds are deliberately unlike each other: dropping an `est` only tightens the check, dropping a `calc` fails correct answers, and a `ref` that fails to resolve must stay a failure or "unresolvable" becomes a way out. Anything added to `_NON_FINANCIAL` changes what counts as a number at all, which changes both `numbers_checked` and the coverage the badge shows |
+| What counts as a timestamp | Two definitions with different scope, and this codebase has been bitten by that shape three times already (`_known_entities` versus `entity_of`, the two staleness tables, `NO_SEQ` in Python and in Lua). `_NON_FINANCIAL[0]` reads prose and must match the whole of an ISO string including the fractional second and the offset; `_looks_like_timestamp` reads a JSON leaf and only needs the prefix. They do not disagree today because a leaf with a fractional tail fails `Decimal()` anyway -- so the coupling is real but currently harmless, which is exactly when it is cheapest to write down |
+| Which number a marker is about | `_bind`, and it is decided by what the marker points at rather than by how far away it sits -- a fifth of well-formed markers in real traffic sit one space from their number, so an adjacency rule discards them. The kinds are deliberately unlike each other: a `calc` never consults distance because dropping one fails correct answers, a `ref` that fails to resolve must stay a failure or "unresolvable" becomes a way out, and a word-separated `est` is dropped only when the number is already cited -- unconditionally is what reintroduced the defect the unit removes. Anything added to `_NON_FINANCIAL` changes what counts as a number at all, which changes both `numbers_checked` and the coverage the badge shows |
 | The SSE event vocabulary | `Progress.kind` is the loop's own; `api/v1/chat._progress_json` maps it and the BFF renders it. Adding a kind is additive, renaming one is a break for every client, and no kind may carry a tool result |
 | `agent_run.outcome` values | `services/chat._status`, which decides whether a run reads as answered, withheld, failed or still running. A new outcome that is not `completed` reads as `failed` by default, which is right for a stop and wrong for anything else |
 | `portfolio_metric` metrics | The `metric` value set; `metric_threshold` rules; the `risk` section of facts |
