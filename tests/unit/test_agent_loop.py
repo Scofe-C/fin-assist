@@ -23,7 +23,7 @@ import pytest
 from app.agent.budget import BudgetSpec, Usage, preset_for, scaled
 from app.agent.compaction import Compaction, compact_tool_results
 from app.agent.context import EnvironmentContext, ThreadContext
-from app.agent.core import TurnContext, run_turn
+from app.agent.core import Progress, TurnContext, run_turn
 from app.agent.llm.base import ModelError, ToolCall
 from app.agent.llm.replay import RecordedTurn, ReplayExhaustedError, ReplayLLMClient
 from app.agent.results import MemoryTurnStore
@@ -844,3 +844,122 @@ async def test_verification_reads_what_the_model_saw_not_what_was_stored():
 
 def _outcome(payload: Mapping[str, Any]) -> ToolOutcome:
     return ToolOutcome(payload=payload, is_error=False, stored=dict(payload), stored_bytes=0)
+
+
+# -- the progress hook ------------------------------------------------------
+
+
+def recorder() -> tuple[list[Progress], Any]:
+    seen: list[Progress] = []
+
+    async def emit(event: Progress) -> None:
+        seen.append(event)
+
+    return seen, emit
+
+
+async def test_the_loop_reports_each_step_before_or_after_the_work_it_names():
+    """The order is the contract a driver streams. `tool_call` has to precede the
+    call it announces -- an event emitted afterwards can only report history, and a
+    client waiting on a slow tool would see nothing until it finished."""
+    seen, emit = recorder()
+    turns = [
+        RecordedTurn(tool_calls=(ToolCall("t1", "get_quote", {"symbols": ["BTCUSDT"]}),)),
+        # No figure in the prose, so the verdict passes on its own and this test
+        # stays about the event order rather than about the verifier.
+        RecordedTurn(text="the quote is in the tool result above"),
+    ]
+    result = await run_turn(
+        context(turns, tools=[echo_tool()], verify=verify_answer, progress=emit)
+    )
+
+    assert result.outcome == "completed"
+    assert [e.kind for e in seen] == [
+        "run_started",
+        "tool_call",
+        "tool_result",
+        "verifying",
+    ]
+    started, called, returned, _verifying = seen
+    assert started.run_id is not None
+    # The ordinal a tool is announced under is the one it is recorded under, and
+    # the one `[t1:...]` refers to. Three numbers that have to be the same number.
+    assert (called.seq, called.tool) == (1, "get_quote")
+    assert (returned.seq, returned.ok) == (1, True)
+    assert started.seq is None and started.tool is None
+
+
+async def test_a_failing_tool_is_reported_as_a_result_that_did_not_work():
+    """`ok=False` and not a missing event. A step that vanishes from the stream
+    reads as one still running, and the client would wait for a tool that has
+    already answered."""
+    seen, emit = recorder()
+    turns = [
+        RecordedTurn(tool_calls=(ToolCall("t1", "get_quote", {}),)),
+        RecordedTurn(text="the feed is down"),
+    ]
+    await run_turn(context(turns, tools=[echo_tool(fail=True)], progress=emit))
+
+    (result_event,) = [e for e in seen if e.kind == "tool_result"]
+    assert result_event.ok is False
+
+
+async def test_compaction_announces_itself():
+    seen, emit = recorder()
+    turns = [
+        RecordedTurn(tool_calls=(ToolCall("t1", "get_quote", {"n": 1}),)),
+        RecordedTurn(text="done"),
+    ]
+    sizes = iter([10, 500_000, 10, 10, 10])
+    await run_turn(
+        context(
+            turns,
+            tools=[bulky_tool()],
+            count_tokens=lambda _p: next(sizes),
+            compact_threshold=100_000,
+            compact=compact_tool_results,
+            progress=emit,
+        )
+    )
+
+    assert "compacting" in [e.kind for e in seen]
+
+
+async def test_a_progress_hook_that_raises_does_not_change_the_outcome():
+    """The ordinary reason this hook fails is a browser that went away, which is
+    not a turn failure. Letting it become one would burn the run and then have
+    nothing to hand the client that reconnects -- the exact waste the run id
+    exists to prevent."""
+
+    async def broken(_event: Progress) -> None:
+        raise RuntimeError("the client is gone")
+
+    turns = [
+        RecordedTurn(tool_calls=(ToolCall("t1", "get_quote", {"symbols": ["BTC"]}),)),
+        RecordedTurn(text="It is at 61250.10"),
+    ]
+    store = RecordingStore()
+    result = await run_turn(
+        context(turns, tools=[echo_tool()], store=store, progress=broken)
+    )
+
+    assert result.completed
+    assert result.text == "It is at 61250.10"
+    # And the run was still recorded, which is what a reconnect reads.
+    assert store.finished is not None
+
+
+async def test_a_turn_with_no_hook_is_unchanged():
+    """The hook is optional and every existing driver passes none. This asserts the
+    default path is not merely untested but identical."""
+    turns = [
+        RecordedTurn(tool_calls=(ToolCall("t1", "get_quote", {"symbols": ["BTC"]}),)),
+        RecordedTurn(text="It is at 61250.10"),
+    ]
+    with_hook = await run_turn(
+        context(turns, tools=[echo_tool()], progress=recorder()[1])
+    )
+    without = await run_turn(context(turns, tools=[echo_tool()]))
+
+    assert (with_hook.outcome, with_hook.text) == (without.outcome, without.text)
+    assert len(with_hook.tool_calls) == len(without.tool_calls)

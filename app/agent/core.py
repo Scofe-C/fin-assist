@@ -56,7 +56,7 @@ from __future__ import annotations
 import json
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 from app.agent.budget import Budget, BudgetSpec
 from app.agent.context import AssembledPrompt, ThreadContext, build_context, for_provider
@@ -118,6 +118,32 @@ class TurnStore(Protocol):
 
 
 @dataclass(frozen=True, slots=True)
+class Progress:
+    """Something the loop is about to do, or has just done.
+
+    The loop's own vocabulary, not a transport's: `kind` names a step of the tool
+    loop, and it is a driver's job to translate that into whatever its client
+    speaks. That is why there is no `message` field -- a sentence here would be a
+    display decision taken in the wrong layer, and in one language.
+
+    What is deliberately absent is any tool result. A progress event carries the
+    tool's name and its ordinal so a caller can say which step is running and
+    match it to `agent_tool_call.seq` afterwards; the payload stays inside the
+    turn. Putting results on this channel would open a second egress path for
+    holdings-shaped data, beside the one the free-tier boundary already guards.
+    """
+
+    kind: Literal["run_started", "tool_call", "tool_result", "verifying", "compacting"]
+    run_id: int | None = None
+    seq: int | None = None
+    tool: str | None = None
+    # Whether the tool succeeded, on `tool_result` only. None everywhere else,
+    # which is not False: "this event says nothing about success" and "the tool
+    # failed" are different claims.
+    ok: bool | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class TurnContext:
     """One turn's assembled inputs.
 
@@ -162,6 +188,15 @@ class TurnContext:
         ]
         | None
     ) = None
+    # Where the loop reports what it is doing, for a driver that has a client
+    # watching. Injected like `verify` and `compact` rather than read off a
+    # `TurnStore` wrapper, for two reasons: `record_tool_call` fires only after a
+    # tool has returned, so a wrapper can never say "fetching quotes now", and
+    # verification has no store call at all to hang an event on.
+    #
+    # Never load-bearing. A turn with no hook behaves identically, and a hook that
+    # raises is logged and ignored -- see `_emit`.
+    progress: Callable[[Progress], Awaitable[None]] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -193,10 +228,32 @@ class TurnResult:
         return self.verification is not None and not self.verification.passed and not self.text
 
 
+async def _emit(ctx: TurnContext, event: Progress) -> None:
+    """Report progress, and never let reporting it change the outcome.
+
+    `run_turn` is total, and the most ordinary reason a progress hook fails is a
+    browser that closed its connection -- which is not a turn failure and must not
+    become one, because the whole point of recording the run is that a disconnected
+    client can read the answer back instead of paying for it twice.
+    """
+    if ctx.progress is None:
+        return
+    try:
+        await ctx.progress(event)
+    except Exception as exc:  # noqa: BLE001  deliberately total; see above
+        log.warning(
+            "progress hook raised; the turn continues",
+            extra={"kind": event.kind, "error": f"{type(exc).__name__}: {exc}"},
+        )
+
+
 async def run_turn(ctx: TurnContext) -> TurnResult:
     """Drive one agent turn to a terminal outcome. Never raises for a model fault."""
     budget = Budget(ctx.budget_spec, ctx.llm.model, fallbacks=ctx.llm.fallbacks)
     run_id = await ctx.store.begin_run(ctx.budget_spec)
+    # First, and before anything can fail: a client that has the run id can read
+    # the outcome back later, whatever happens to this connection.
+    await _emit(ctx, Progress(kind="run_started", run_id=run_id))
 
     thread = ctx.thread
     recent: list[tuple[str, str]] = []
@@ -238,6 +295,7 @@ async def run_turn(ctx: TurnContext) -> TurnResult:
                         ),
                         partial=True,
                     )
+                await _emit(ctx, Progress(kind="compacting", run_id=run_id))
                 pass_ = await ctx.compact(ctx, thread, transcript)
                 if not pass_.made_progress:
                     # Compacting again would produce the same nothing, and would
@@ -292,6 +350,7 @@ async def run_turn(ctx: TurnContext) -> TurnResult:
         if not response.wants_tools:
             verdict = None
             if ctx.verify is not None:
+                await _emit(ctx, Progress(kind="verifying", run_id=run_id))
                 verdict = await ctx.verify(ctx, last_text, transcript)
 
             if verdict is None or verdict.passed:
@@ -344,6 +403,12 @@ async def run_turn(ctx: TurnContext) -> TurnResult:
             # neither succeeded nor failed, invisible to every count built on that
             # column. So the infrastructure failure becomes a result too, and the
             # turn ends as `tool_error` if the same tool keeps failing.
+            # Numbered before the call, not after, so the event announcing a tool
+            # carries the same ordinal the row will be written under and the same
+            # one `[t3:...]` will refer to. An event that could only say "some
+            # tool is running" would not be matchable to anything afterwards.
+            seq += 1
+            await _emit(ctx, Progress(kind="tool_call", run_id=run_id, seq=seq, tool=call.name))
             try:
                 outcome = await ctx.tools.invoke(call.name, call.args)
             except Exception as exc:  # noqa: BLE001  deliberately total; see above
@@ -362,11 +427,20 @@ async def run_turn(ctx: TurnContext) -> TurnResult:
                     stored_bytes=0,
                 )
 
-            seq += 1
             await ctx.store.record_tool_call(run_id, seq, call, outcome)
             budget.add_tool_call()
             transcript.append((call, outcome))
             results.append((call.id, _serialize(outcome), outcome.is_error))
+            await _emit(
+                ctx,
+                Progress(
+                    kind="tool_result",
+                    run_id=run_id,
+                    seq=seq,
+                    tool=call.name,
+                    ok=not outcome.is_error,
+                ),
+            )
 
             if outcome.is_error:
                 failures[call.name] = failures.get(call.name, 0) + 1
