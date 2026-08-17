@@ -167,6 +167,10 @@ app/
     llm/base.py        the LLMClient seam: one protocol, narrow on purpose     built
     llm/replay.py      replay regime A -- recorded responses, no model         built
     llm/gemini.py      the provider client: Gemini over the Interactions API    built
+    llm/deepseek.py    the second provider, over chat-completions. Stateless
+                       between rounds, so nothing a degrade can drop            built
+    llm/factory.py     which provider answers, and the chain check that keeps
+                       a switched provider from meeting the old model list      built
     tools/registry.py  registration, sorted definitions, the 32KB cap          built
     tools/impl.py      the tools themselves; three so far                      partial
     verification.py    numeric_verify adapted to the loop's hook               built
@@ -233,7 +237,7 @@ One line of responsibility each.
 | `outbox` | Transactional outbox; exactly-once-observable notification | built |
 | `report` | Deterministic facts plus regenerable narrative | planned |
 | `agent_tools` | Validate, call, serialize. No calculation | partial (three tools over data that exists, plus `context_retrieve`; `get_period_pnl` and `get_risk_metrics` wait on daily bars) |
-| `agent_runtime` | Tool loop, budget, context assembly, compaction, replay | partial (loop, budget, context, replay regime A, verification, run persistence, compaction layer 1 and a Gemini client; compaction layers 2 and 3 are planned) |
+| `agent_runtime` | Tool loop, budget, context assembly, compaction, replay | partial (loop, budget, context, replay regime A, verification, run persistence, compaction layer 1, and two provider clients behind one unchanged seam; compaction layers 2 and 3 are planned) |
 | `numeric_verify` | Check every number in model output against the tool transcript | partial (L1-L3, the tolerance model, and both halves of the failure path -- one correction retry, then the prose is withheld; L4's async judge waits on Block 08) |
 | `evals` | Frozen, versioned evaluation across three regimes | planned |
 | `web_api` | Read-only REST plus chat SSE; runs no scheduled work | partial (chat SSE and the run-fetch endpoint are built; the read-only resources wait on Block 03, so `FIRING -> ACKED` still has no trigger) |
@@ -391,17 +395,36 @@ Transformer on price series. Model output must not contain directional
 instructions. No live trading API and no order placement. No third-party skills
 are installed.
 
-**No real portfolio goes to an unpaid model tier.** Google's terms for the free
-tier say content submitted to the Unpaid Services is used "to provide, improve,
-and develop Google products", that "human reviewers may read, annotate, and
-process your API input and output", and, as an instruction rather than a
-disclosure: "Do not submit sensitive, confidential, or personal information to
-the Unpaid Services." Holdings never enter a prompt directly -- that rule is
-about cache stability as much as privacy -- but tool *results* do, and a quote
-list plus an alert state is a portfolio described. So the free tier is a
-development and demo surface, running as migration 012's seeded user, and
-`scripts/try_agent_turn.py` hard-codes that user rather than accepting one.
-A paid key removes the constraint; nothing else does.
+**No real portfolio goes to a model tier that may train on it.** Holdings never
+enter a prompt directly -- that rule is about cache stability as much as privacy --
+but tool *results* do, and a quote list plus an alert state is a portfolio
+described. So every provider configured today is a development and demo surface,
+running as migration 012's seeded user, and `scripts/try_agent_turn.py` hard-codes
+that user rather than accepting one.
+
+**The axis is the provider's commitment, not the price.** This rule was originally
+written as "no real portfolio goes to an *unpaid* tier... a paid key removes the
+constraint; nothing else does", because the only provider was Gemini and there the
+two coincide: Google's terms for the free tier say content submitted to the Unpaid
+Services is used "to provide, improve, and develop Google products", that "human
+reviewers may read, annotate, and process your API input and output", and, as an
+instruction rather than a disclosure: "Do not submit sensitive, confidential, or
+personal information to the Unpaid Services."
+
+Unit 10 disproved the general form. DeepSeek has **no** free tier -- the key under
+test is topped up with real money and carries a zero granted balance -- and it is
+still not safe for real data. Its privacy policy says Personal Data is used "to
+improve and develop the Services and to train and improve our technology, such as
+our machine learning models and algorithms", it states that DeepSeek "directly
+collect, process and store your Personal Data in People's Republic of China", and
+the opt-out it grants is an account setting on the consumer product with no
+verified API-level equivalent. Paying bought capacity, not a commitment.
+
+So the question to ask of a new provider is whether it commits not to train on our
+inputs and not to have them read by humans, and "is the key paid" is at best a
+proxy for it. Adding a provider means answering that question in writing before
+its first turn, and the answer belongs in `.env.example` beside its key, because
+that is where somebody about to paste a credential will read it.
 
 ### Engineering boundaries
 
@@ -514,7 +537,95 @@ Unit 8    the ledger, current valuation, get_positions, and a
           simulated portfolio to compute it over                  done
 Unit 9    which number a marker is about, measured against the
           traffic that had been failing on it                     done
+Unit 10   a second provider, and the paid-is-not-safe correction   done
 ```
+
+**Unit 10: the seam held, and the invariant did not.** DeepSeek over its
+chat-completions API, selected by one environment variable. `LLMClient` needed no
+change -- `core`, `context`, `numeric_verify`, `budget` and the tool layer were all
+untouched -- which is the claim Unit 6a made about a narrow seam and could not
+demonstrate with one implementation behind it.
+
+**Five things about this provider are the exact reverse of the first one, and all
+five are measured.** That inversion is the unit's main finding, because every one
+of them is a place where sharing code would have shipped a defect:
+
+| | Gemini | DeepSeek |
+|---|---|---|
+| per-round state | thought signature, **must** be resent (omitting it is 400) | `reasoning_content`, must **not** be (omitting it is 200) |
+| `arguments` | a decoded object | a JSON **string** |
+| cached tokens | not included in the input count (still open, see below) | **included** in `prompt_tokens` |
+| reasoning tokens | beside `output_tokens` | **inside** `completion_tokens` |
+| a round's tool results | one message holding all of them | one `role: tool` message **each** |
+
+So `deepseek.py` shares no code with `gemini.py`, deliberately. Extracting a base
+class while adding an unproven second client would double the blast radius on the
+one file that took a day of measurement to get right, and the chain-walk is the
+only real duplication -- about thirty lines. A **third** provider is the trigger to
+extract it; at two it is still cheaper to read both.
+
+**The accounting bug this would have shipped.** `prompt_tokens` includes the cached
+tokens -- observed directly, 598 = 384 cached + 214 fresh -- so mapping
+`input_tokens = prompt_tokens` beside `cache_read_input_tokens = cached` bills the
+cached half twice, once at full price and again at the cache rate. It would have
+grown with every round after the first, because that is when the cache starts
+hitting, and nothing would have failed. What catches it is a test asserting that
+`Usage.billable_total` equals the provider's independently reported `total_tokens`
+across every recorded response; the input count is therefore derived by
+subtraction, which cannot double-count by construction.
+
+This also **settles for one provider the question 6e had to leave open**. Every
+Gemini recording reported zero cached tokens, so the arithmetic closed either way
+and a test would only have enshrined a guess. Here a cache hit was captured. It
+says nothing about Gemini -- that one still needs its own recording -- but it does
+say the question was worth leaving open rather than answering by analogy.
+
+**Pricing needed one new field and one refused temptation.** DeepSeek publishes an
+absolute cached-input price, and 0.014 against 0.44 is 7/220 -- a repeating
+decimal, so recording it as a multiplier would have put a number from no price list
+into the one table whose job is to be reviewable. `Pricing.cache_read_per_mtok`
+takes precedence when present and defaults to `None`, leaving all five existing
+entries on the multiplier path unchanged, with a test on each branch. The refused
+temptation is time-of-day pricing: this provider charges double during two windows
+of the day, and the **peak** numbers are recorded because this module already
+decided cost is an upper bound enforced against the upper bound. A clock inside
+`cost_of` would also make a replayed run cost a different amount than the run it
+replays.
+
+**Two decisions where the cheaper-looking option loses an answer.** A malformed
+`arguments` string -- text the model generated, so it can be invalid JSON -- calls
+the tool with no arguments rather than raising. That is not "missing treated as
+zero": nothing accepts the emptiness, every tool needing an argument raises
+`ToolError`, and `run_turn` feeds that back so the model retries. Raising
+`ModelError` reads more principled and ends a turn a person is waiting on over a
+formatting slip. Separately, an unknown model is a **400** here, not Gemini's 404,
+and it is treated as a configuration error rather than a reason to degrade: the
+message names the models that do exist, so a fallback would hide a fix.
+
+**The chain check exists for one specific mistake.** `LLM_PROVIDER` changed and
+`LLM_MODEL` not. Both model settings are now optional -- empty means the provider's
+own default chain, which is what makes switching one variable instead of three --
+and a configured chain is validated against the provider's `KNOWN_MODELS` before a
+credential is read. `KNOWN_MODELS` is curated rather than a `gemini-`/`deepseek-`
+prefix test because a prefix passes a typo, and the 2.5 family is the standing
+reminder that a name looking right is not a model that answers.
+
+That optionality broke a test into silence, which is the Unit 9 lesson arriving one
+unit later: `test_every_model_in_the_default_chain_is_priced` read
+`settings.model_chain`, which now answers `()` for a deployment configuring
+nothing, so it iterated an empty list and passed having checked nothing. It
+resolves through the factory now and asserts the chain is non-empty first.
+
+**And the product boundary was wrong, which is the finding worth keeping.** The
+rule said no real portfolio goes to an *unpaid* tier and that "a paid key removes
+the constraint; nothing else does". DeepSeek has no free tier at all -- the key
+under test is topped up with real money, granted balance zero -- and it is still
+not a place for real holdings: its privacy policy says Personal Data trains their
+models, storage is in the PRC, and the opt-out is a consumer-product setting with
+no verified API equivalent. Paying bought capacity, not a commitment. Section 6 now
+turns on whether the provider commits not to train on our inputs, and a new
+provider's terms have to be answered in writing beside its key in `.env.example`
+before its first turn.
 
 **Unit 9: every verification failure on record was one defect, and it was ours.**
 Three answers had ever been withheld. All three were **correct**, and all three
@@ -1064,6 +1175,8 @@ in the Block 01 job list).
 | Adding or removing a provider | The `instrument_alias.src`, `daily_bar.src` and `minute_bar.src` value sets; the fallback chain |
 | Aliasing one instrument to a second live feed | Two writers then share a `minute_bar` row, and `src`, `tick_count` and `volume` stop describing one feed. The seed keeps one feed per instrument for this reason |
 | The model or its fallback chain | `budget.PRICING` must hold every entry, or a rate limit degrades into an unpriced model and the turn dies where it was supposed to recover. Enforced rather than remembered: `LLMClient.fallbacks` puts the rest of the chain on the seam and `Budget` prices all of it at construction, so a bad chain fails before the run opens. `model_params` records the chain, so a cost question later reads it from the run. And whatever the client carries *per round* has to survive the switch: thought signatures do, measured, because the provider rejects a `function_call` step that arrives without one -- a degrade that drops per-round state fails on the round after it, not on the round that degraded, which is why one turn in four failed and four in five looked fine |
+| Adding an LLM provider | Four things, and only the first is code. `KNOWN_MODELS` and `DEFAULT_MODELS` on the client, checked against `budget.PRICING` and against the other providers' sets by `tests/unit/test_llm_factory.py` -- `PRICING` is keyed by model name and carries no provider, so those sets are the only thing saying who can answer with what. A `PROVIDERS` entry naming which settings field holds its credential, because two providers are two accounts and one `LLM_API_KEY` would have to be re-pasted to switch. Its data terms answered **in writing** in `.env.example` beside the key, per the product boundary above: paid is not the same as safe. And the per-round question -- what the client keeps between rounds and whether it must be resent -- answered by a **captured pair**, not by reading the documentation, because the two providers configured today give opposite answers and both were measured |
+| A provider's request or response shape | Capture before decoding, and capture the shape you are about to rely on rather than the one that is easy to get. Every Gemini fixture was a *first* round, so the request that carries a tool call back had no recording and a plausible review argument had nothing to contradict it. `capture_deepseek_fixture.py` records two parallel calls for the same reason: "one call worked so two will" is the same belief wearing different clothes |
 | System prompt or skill | Evaluations must re-run; bump `prompt_version` / `skillset_version` |
 | `numeric_verify` rules | Injected-hallucination cases; the provenance badge in the UI. And whether the change is blocking: a `fail` that fires on a correct sentence withholds a good answer, and the first fix anyone reaches for is switching the layer off. `_known_entities` and `entity_of` must keep reading one field list. Every failure recorded in real traffic so far has been a false positive, so a new rule's first question is which correct sentences it refuses |
 | What counts as a timestamp | Two definitions with different scope, and this codebase has been bitten by that shape three times already (`_known_entities` versus `entity_of`, the two staleness tables, `NO_SEQ` in Python and in Lua). `_NON_FINANCIAL[0]` reads prose and must match the whole of an ISO string including the fractional second and the offset; `_looks_like_timestamp` reads a JSON leaf and only needs the prefix. They do not disagree today because a leaf with a fractional tail fails `Decimal()` anyway -- so the coupling is real but currently harmless, which is exactly when it is cheapest to write down |

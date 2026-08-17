@@ -161,8 +161,10 @@ Everything below has been run, not just designed.
 - **The provenance markers never reach a reader.** The model writes
   `$61,251[t1:quotes.0.price]` because that is what makes the figure checkable;
   `message.content` keeps it, and one function strips it on the way out.
-- **The free tier is a demo surface, structurally.** The endpoint runs as the
-  seeded user and takes no user id, and a test asserts it cannot grow one.
+- **Every provider is a demo surface, structurally.** The endpoint runs as the
+  seeded user and takes no user id, and a test asserts it cannot grow one. Which
+  provider answers is one environment variable, and both configured today are
+  development surfaces -- for unrelated reasons, neither of them the price.
 
 ### The portfolio, and a simulated one to compute it over
 
@@ -502,17 +504,34 @@ image is 285MB.
 required and missing makes the process fail at startup and name the variable.
 
 Required: `DATABASE_URL` `REDIS_URL` `FINNHUB_API_KEY` `ALPACA_KEY_ID`
-`ALPACA_SECRET_KEY` `SMTP_*` `LLM_API_KEY` `SESSION_SECRET` `INTERNAL_API_TOKEN`.
-Optional: `MARKETAUX_API_KEY` `ALPHAVANTAGE_API_KEY` `LLM_MODEL`
-`LLM_FALLBACK_MODELS`.
+`ALPACA_SECRET_KEY` `SMTP_*` `SESSION_SECRET` `INTERNAL_API_TOKEN`, plus the key
+for whichever LLM provider is selected. Optional: `MARKETAUX_API_KEY`
+`ALPHAVANTAGE_API_KEY` `LLM_PROVIDER` `LLM_MODEL` `LLM_FALLBACK_MODELS`.
 
-`LLM_API_KEY` is a [Google AI Studio](https://aistudio.google.com/apikey) key.
-The name matters: settings are read with `extra="ignore"`, so a variable that
-does not match a field -- `GEMINI_API_KEY`, say -- is discarded in silence, and
-the failure looks like a key that is configured and does nothing.
-`LLM_FALLBACK_MODELS` is a comma-separated list tried in order when the model
-before it is rate limited or has been withdrawn; every entry needs a price in
+**Switching provider is one variable.** `LLM_PROVIDER` is `gemini` (the default)
+or `deepseek`, each with its own key -- `LLM_API_KEY` from
+[Google AI Studio](https://aistudio.google.com/apikey),
+`DEEPSEEK_LLM_API_KEY` from
+[DeepSeek](https://platform.deepseek.com/api_keys) -- because they are separate
+accounts and one shared variable would have to be re-pasted to switch. The name
+matters: settings are read with `extra="ignore"`, so a variable that does not
+match a field -- `GEMINI_API_KEY`, say -- is discarded in silence, and the failure
+looks like a key that is configured and does nothing.
+
+`LLM_MODEL` and `LLM_FALLBACK_MODELS` are both optional and empty means "this
+provider's default chain", which is what keeps the switch to one variable. Name a
+model and it is checked against the provider before anything opens a socket, so
+`LLM_PROVIDER=deepseek` left beside a Gemini `LLM_MODEL` fails naming both
+variables instead of dying on its first request. Every entry also needs a price in
 `agent/budget.py`, or degrading to it ends the turn it was meant to save.
+
+**Neither provider may be pointed at a real portfolio, and paying does not change
+that.** Gemini's free tier is excluded by Google's terms for the Unpaid Services;
+DeepSeek has no free tier at all and is excluded anyway, because its privacy policy
+says inputs train their models and the opt-out it offers is a consumer-product
+setting with no verified API equivalent. The rule is about the provider's
+commitment rather than the price -- see `ARCHITECTURE.md`, product boundaries --
+and a new provider's terms belong in `.env.example` beside its key.
 
 Development uses MailHog as the mail sink, so no real mail is ever sent.
 

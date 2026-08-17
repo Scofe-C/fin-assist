@@ -1,0 +1,111 @@
+{
+  "_fixture": "Captured from the live DeepSeek chat-completions API by scripts/capture_deepseek_fixture.py. Do not hand-edit: the point of the file is that a real endpoint produced it.",
+  "_note": "One `role: tool` message per `tool_call_id`, accepted with HTTP 200. The reverse of Anthropic's rule, which requires every result of a round inside a single user message -- see `ToolResultMessage`. This is what makes the difference a measurement rather than a style choice.",
+  "captured_at": "2026-08-17T21:38:37.199767+00:00",
+  "provider": "deepseek",
+  "endpoint": "https://api.deepseek.com/chat/completions",
+  "http_status": 200,
+  "request": {
+    "model": "deepseek-v4-flash",
+    "messages": [
+      {
+        "role": "system",
+        "content": "You are a personal finance assistant. Every number you write must come from a tool result in this conversation. Call get_quote once per symbol, in parallel."
+      },
+      {
+        "role": "user",
+        "content": "What are AAPL and BTCUSDT trading at? Fetch both."
+      },
+      {
+        "role": "assistant",
+        "content": "",
+        "reasoning_content": "The user wants quotes for AAPL and BTCUSDT. I should fetch both in parallel.",
+        "tool_calls": [
+          {
+            "index": 0,
+            "id": "call_00_Plm3EnFupUpnNHivJPwJ1766",
+            "type": "function",
+            "function": {
+              "name": "get_quote",
+              "arguments": "{\"symbol\": \"AAPL\"}"
+            }
+          },
+          {
+            "index": 1,
+            "id": "call_01_HKJ4bhAdJigO6kO1irpe9500",
+            "type": "function",
+            "function": {
+              "name": "get_quote",
+              "arguments": "{\"symbol\": \"BTCUSDT\"}"
+            }
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "tool_call_id": "call_00_Plm3EnFupUpnNHivJPwJ1766",
+        "content": "{\"as_of\": \"2026-08-17T12:00:00+00:00\", \"data_quality\": {\"coverage\": \"1/1\", \"stale\": []}, \"quotes\": [{\"symbol\": \"AAPL\", \"price\": \"1.00\", \"as_of\": \"2026-08-17T12:00:00+00:00\"}]}"
+      },
+      {
+        "role": "tool",
+        "tool_call_id": "call_01_HKJ4bhAdJigO6kO1irpe9500",
+        "content": "{\"as_of\": \"2026-08-17T12:00:00+00:00\", \"data_quality\": {\"coverage\": \"1/1\", \"stale\": []}, \"quotes\": [{\"symbol\": \"BTCUSDT\", \"price\": \"2.00\", \"as_of\": \"2026-08-17T12:00:00+00:00\"}]}"
+      }
+    ],
+    "tools": [
+      {
+        "type": "function",
+        "function": {
+          "name": "get_quote",
+          "description": "Get the latest known price for one instrument, by ticker symbol.",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "symbol": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "symbol"
+            ]
+          }
+        }
+      }
+    ],
+    "tool_choice": "auto",
+    "max_tokens": 512,
+    "stream": false
+  },
+  "response": {
+    "id": "6dc801b2-bfe2-4e8f-a017-20ba39245dba",
+    "object": "chat.completion",
+    "created": 1787002718,
+    "model": "deepseek-v4-flash",
+    "choices": [
+      {
+        "index": 0,
+        "message": {
+          "role": "assistant",
+          "content": "Here are the latest quotes:\n\n- **AAPL**: $1.00\n- **BTCUSDT**: $2.00\n\nBoth quotes are as of 2026-08-17T12:00:00+00:00.",
+          "reasoning_content": ""
+        },
+        "logprobs": null,
+        "finish_reason": "stop"
+      }
+    ],
+    "usage": {
+      "prompt_tokens": 694,
+      "completion_tokens": 51,
+      "total_tokens": 745,
+      "prompt_tokens_details": {
+        "cached_tokens": 384
+      },
+      "completion_tokens_details": {
+        "reasoning_tokens": 0
+      },
+      "prompt_cache_hit_tokens": 384,
+      "prompt_cache_miss_tokens": 310
+    },
+    "system_fingerprint": "a26a7955944dc5c60445bff77fac9c8e"
+  }
+}

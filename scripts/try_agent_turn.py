@@ -51,7 +51,7 @@ from app.agent.compaction import (  # noqa: E402
 )
 from app.agent.context import EnvironmentContext, ThreadContext  # noqa: E402
 from app.agent.core import TurnContext, run_turn  # noqa: E402
-from app.agent.llm.gemini import GeminiClient  # noqa: E402
+from app.agent.llm.factory import build_client  # noqa: E402
 from app.agent.prompts import CHAT_SYSTEM_PROMPT, PROMPT_VERSION  # noqa: E402
 from app.agent.tools.impl import TOOLSET_VERSION, default_registry  # noqa: E402
 from app.agent.verification import verify_answer  # noqa: E402
@@ -87,9 +87,7 @@ def _host_url(env_name: str, settings_value: str, fallback: str) -> str:
 
 async def one_turn(question: str, *, trigger: str) -> int:
     settings = get_settings()
-    client = GeminiClient(
-        settings.require_secret("llm_api_key"), models=settings.model_chain
-    )
+    client = build_client(settings)
 
     conn = await AsyncConnection.connect(
         _host_url("TEST_DATABASE_URL", settings.database_url,
@@ -114,7 +112,12 @@ async def one_turn(question: str, *, trigger: str) -> int:
             trace_id=new_traceparent(),
             prompt_version=PROMPT_VERSION,
             toolset_version=TOOLSET_VERSION,
-            model=settings.llm_model,
+            # The client's model, not the setting. `LLM_MODEL` is now optional --
+            # empty means the provider's default chain -- so reading the setting
+            # would write an empty string into the column that says who answered.
+            # `client.model` is also the truer answer: it is the model the turn
+            # opens with, and a degrade records the rest on `llm_trace`.
+            model=client.model,
             model_params=client.model_params,
         )
         # One object, twice: the loop records every call through it and

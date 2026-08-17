@@ -48,7 +48,12 @@ class Settings(BaseSettings):
     finnhub_api_key: str = ""
     alpaca_key_id: str = ""
     alpaca_secret_key: str = ""
+    # One key per provider, because they are separate credentials from separate
+    # accounts and a single LLM_API_KEY would have to be re-pasted to switch.
+    # `agent.llm.factory` decides which one is required, so an unset key still
+    # fails by name.
     llm_api_key: str = ""
+    deepseek_llm_api_key: str = ""
     session_secret: str = ""
     internal_api_token: str = ""
 
@@ -59,15 +64,24 @@ class Settings(BaseSettings):
     smtp_from: str = "fin-assist@localhost"
 
     # -- the model --
-    # Two settings and no more. `thinking_level` and `max_output_tokens` live as
-    # constants in `agent/llm/gemini.py` because nothing varies them per
-    # deployment, and both are recorded in `agent_run.model_params` either way.
-    llm_model: str = "gemini-3.7-flash"
+    # Which provider answers. Everything else about the model is either this
+    # provider's default or an explicit override below.
+    llm_provider: Literal["gemini", "deepseek"] = "gemini"
+    # Empty means "whatever this provider ships as its default chain", which is
+    # what makes switching provider one variable instead of three. A named model
+    # here is honoured and checked against the provider, so a chain left pointing
+    # at the previous provider's models fails at startup rather than on the first
+    # request.
+    #
+    # `thinking_level` and `max_output_tokens` are not settings: nothing varies
+    # them per deployment, they live as constants in the client, and both are
+    # recorded in `agent_run.model_params` either way.
+    llm_model: str = ""
     # Tried in order when the one before is rate limited. A comma-separated
     # string rather than a list because pydantic-settings wants JSON for a
     # complex type, and `LLM_FALLBACK_MODELS=["a","b"]` in a .env file is a
     # thing people get wrong once each.
-    llm_fallback_models: str = "gemini-3.5-flash,gemini-3.5-flash-lite"
+    llm_fallback_models: str = ""
 
     # -- optional --
     marketaux_api_key: str = ""
@@ -106,12 +120,22 @@ class Settings(BaseSettings):
 
     @property
     def model_chain(self) -> tuple[str, ...]:
-        """The primary model followed by its fallbacks, in the order tried.
+        """The configured chain, or empty when nothing was configured.
 
         One list rather than two settings to read, because every caller wants
         the whole chain: the client walks it on a rate limit, `Budget` has to
         find a price for every entry, and `model_params` records it.
+
+        Empty is a real answer and not a missing one -- it means "this deployment
+        named no model", and `agent.llm.factory` substitutes the chosen provider's
+        default. Resolving that here would need settings to know what models each
+        provider has, which is the client's business.
+
+        Fallbacks are ignored when no primary is named. A chain is a unit: half a
+        configured chain plus half a default one is a combination nobody chose.
         """
+        if not self.llm_model:
+            return ()
         rest = [m.strip() for m in self.llm_fallback_models.split(",") if m.strip()]
         return (self.llm_model, *rest)
 

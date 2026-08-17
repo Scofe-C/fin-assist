@@ -1,0 +1,91 @@
+{
+  "_fixture": "Captured from the live DeepSeek chat-completions API by scripts/capture_deepseek_fixture.py. Do not hand-edit: the point of the file is that a real endpoint produced it.",
+  "_note": "The round that asks for a tool. Three things this settles: `arguments` is a JSON string rather than an object, `finish_reason` is 'tool_calls', and `reasoning_tokens` sits inside `completion_tokens` (prompt + completion == total).",
+  "captured_at": "2026-08-17T21:38:33.965207+00:00",
+  "provider": "deepseek",
+  "endpoint": "https://api.deepseek.com/chat/completions",
+  "http_status": 200,
+  "request": {
+    "model": "deepseek-v4-flash",
+    "messages": [
+      {
+        "role": "system",
+        "content": "You are a personal finance assistant. Every number you write must come from a tool result in this conversation."
+      },
+      {
+        "role": "user",
+        "content": "What is BTCUSDT trading at?"
+      }
+    ],
+    "tools": [
+      {
+        "type": "function",
+        "function": {
+          "name": "get_quote",
+          "description": "Get the latest known price for one or more instruments, by ticker symbol. Call this whenever the answer depends on a current price.",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "symbols": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Ticker symbols, for example BTCUSDT or AAPL."
+              }
+            },
+            "required": [
+              "symbols"
+            ]
+          }
+        }
+      }
+    ],
+    "tool_choice": "auto",
+    "max_tokens": 512,
+    "stream": false
+  },
+  "response": {
+    "id": "8b277cbd-9de0-4640-a563-cbcec735a7a2",
+    "object": "chat.completion",
+    "created": 1787002715,
+    "model": "deepseek-v4-flash",
+    "choices": [
+      {
+        "index": 0,
+        "message": {
+          "role": "assistant",
+          "content": "",
+          "reasoning_content": "The user wants the current price of BTCUSDT. I'll call the get_quote tool.",
+          "tool_calls": [
+            {
+              "index": 0,
+              "id": "call_00_ZwAdA2VPejRYSJZvgJy68797",
+              "type": "function",
+              "function": {
+                "name": "get_quote",
+                "arguments": "{\"symbols\": [\"BTCUSDT\"]}"
+              }
+            }
+          ]
+        },
+        "logprobs": null,
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "prompt_tokens": 429,
+      "completion_tokens": 70,
+      "total_tokens": 499,
+      "prompt_tokens_details": {
+        "cached_tokens": 0
+      },
+      "completion_tokens_details": {
+        "reasoning_tokens": 20
+      },
+      "prompt_cache_hit_tokens": 0,
+      "prompt_cache_miss_tokens": 429
+    },
+    "system_fingerprint": "a26a7955944dc5c60445bff77fac9c8e"
+  }
+}

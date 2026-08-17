@@ -79,6 +79,20 @@ log = get_logger(__name__)
 
 INTERACTIONS_URL = "https://generativelanguage.googleapis.com/v1beta/interactions"
 
+# The models this client will accept in a chain, and the chain it uses when a
+# deployment names none. Curated rather than a `gemini-` prefix test, for the
+# reason `llm/factory.py` gives at length -- and the 2.5 family is the argument
+# for curating it: still listed by the models endpoint, still documented as
+# stable, and it answers 404 when you generate with it. A prefix test would have
+# admitted it.
+KNOWN_MODELS = frozenset({"gemini-3.7-flash", "gemini-3.5-flash", "gemini-3.5-flash-lite"})
+
+DEFAULT_MODELS: tuple[str, ...] = (
+    "gemini-3.7-flash",
+    "gemini-3.5-flash",
+    "gemini-3.5-flash-lite",
+)
+
 # Module constants rather than settings: nothing varies them per deployment yet,
 # and both are recorded in `agent_run.model_params` so a run is still readable
 # afterwards. They become settings the day something needs them to differ.

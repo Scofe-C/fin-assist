@@ -27,7 +27,7 @@ import secrets
 from fastapi import Header, HTTPException, status
 
 from app.agent.llm.base import LLMClient
-from app.agent.llm.gemini import GeminiClient
+from app.agent.llm.factory import build_client
 from app.settings import get_settings
 
 TOKEN_HEADER = "X-Internal-Token"
@@ -54,12 +54,12 @@ async def require_internal_token(
 
 
 def llm_client() -> LLMClient:
-    """The provider client for one turn.
+    """The provider client for one turn, whichever provider is configured.
 
-    `require_secret` raises naming the environment variable, which is the difference
-    between "LLM_API_KEY is missing" and a 400 from the provider three layers down.
+    Which one, and with which models, is `agent.llm.factory`'s decision -- and it
+    is there rather than here so that this endpoint and `scripts/try_agent_turn.py`
+    cannot disagree about it. Both used to construct the client themselves, which
+    was two copies of a one-line decision and would have become two copies of a
+    real one.
     """
-    settings = get_settings()
-    return GeminiClient(
-        settings.require_secret("llm_api_key"), models=settings.model_chain
-    )
+    return build_client()

@@ -64,6 +64,22 @@ class Pricing:
     output_per_mtok: Decimal
     cache_write_multiplier: Decimal = Decimal("1.25")
     cache_read_multiplier: Decimal = Decimal("0.1")
+    # Some providers publish an absolute cached-input price instead of a ratio of
+    # the input price, and DeepSeek's is not a round fraction: 0.014 against 0.44
+    # is 7/220, a repeating decimal. Writing that as a multiplier would put a
+    # number on no price list into the one table whose job is to be reviewable, so
+    # the published price goes in as itself and takes precedence.
+    #
+    # None means "derive it from the multiplier", which is what Anthropic and
+    # Gemini bill, and leaves every existing entry unchanged.
+    cache_read_per_mtok: Decimal | None = None
+
+    @property
+    def cache_read_price(self) -> Decimal:
+        """What one million cached input tokens cost."""
+        if self.cache_read_per_mtok is not None:
+            return self.cache_read_per_mtok
+        return self.input_per_mtok * self.cache_read_multiplier
 
 
 PRICING: dict[str, Pricing] = {
@@ -88,6 +104,33 @@ PRICING: dict[str, Pricing] = {
     "gemini-3.7-flash": Pricing(Decimal("0.75"), Decimal("3.75"), Decimal("1")),
     "gemini-3.5-flash": Pricing(Decimal("1.50"), Decimal("9.00"), Decimal("1")),
     "gemini-3.5-flash-lite": Pricing(Decimal("0.30"), Decimal("2.50"), Decimal("1")),
+    # DeepSeek charges double during two windows of the day (01:00-04:00 and
+    # 06:00-10:00 UTC). These are the **peak** numbers, which is this module's own
+    # rule applied rather than a preference: cost here is "an upper bound on the
+    # real spend, and the budget is enforced against the upper bound". Off-peak
+    # prices are exactly half of each of these.
+    #
+    # Do not make these time-dependent. It would put a wall clock inside
+    # `cost_of`, which is pure, and it would make a replayed run cost a different
+    # amount than the run it replays -- so two identical transcripts would
+    # disagree about what they cost, which is the one thing a cost column must not
+    # do.
+    #
+    # The cached-input price is published as an absolute figure rather than a
+    # fraction, so it is recorded as one. The cache is automatic and writing it is
+    # free, hence a write multiplier of 1, as with Gemini's implicit cache.
+    "deepseek-v4-flash": Pricing(
+        Decimal("0.44"),
+        Decimal("1.32"),
+        Decimal("1"),
+        cache_read_per_mtok=Decimal("0.014"),
+    ),
+    "deepseek-v4-pro": Pricing(
+        Decimal("1.32"),
+        Decimal("3.96"),
+        Decimal("1"),
+        cache_read_per_mtok=Decimal("0.044"),
+    ),
 }
 
 _PER_MTOK = Decimal(1_000_000)
@@ -157,11 +200,7 @@ def cost_of(usage: Usage, model: str) -> Decimal:
         * price.input_per_mtok
         * price.cache_write_multiplier
     )
-    read = (
-        Decimal(usage.cache_read_input_tokens)
-        * price.input_per_mtok
-        * price.cache_read_multiplier
-    )
+    read = Decimal(usage.cache_read_input_tokens) * price.cache_read_price
     out = Decimal(usage.output_tokens) * price.output_per_mtok
     return ((uncached_in + written + read + out) / _PER_MTOK).quantize(_COST_PLACES)
 

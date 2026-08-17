@@ -1,0 +1,27 @@
+{
+  "_fixture": "Captured from the live DeepSeek chat-completions API by scripts/capture_deepseek_fixture.py. Do not hand-edit: the point of the file is that a real endpoint produced it.",
+  "_note": "A rejected credential is HTTP 401 with `type: authentication_error` -- and `code: invalid_request_error`, which is also what an unknown model's `type` is. That collision is why the client classifies on `type` and never on `code`. Gemini answers 400 for the same condition, so neither client can classify on the status line alone.",
+  "captured_at": "2026-08-17T21:38:38.030827+00:00",
+  "provider": "deepseek",
+  "endpoint": "https://api.deepseek.com/chat/completions",
+  "http_status": 401,
+  "request": {
+    "model": "deepseek-v4-flash",
+    "messages": [
+      {
+        "role": "user",
+        "content": "hello"
+      }
+    ],
+    "max_tokens": 8,
+    "stream": false
+  },
+  "response": {
+    "error": {
+      "message": "Authentication Fails, Your api key: ****ture is invalid",
+      "type": "authentication_error",
+      "param": null,
+      "code": "invalid_request_error"
+    }
+  }
+}

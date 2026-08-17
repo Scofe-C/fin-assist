@@ -1,0 +1,100 @@
+{
+  "_fixture": "Captured from the live DeepSeek chat-completions API by scripts/capture_deepseek_fixture.py. Do not hand-edit: the point of the file is that a real endpoint produced it.",
+  "_note": "Round two, carrying the assistant message back WITHOUT its `reasoning_content`, accepted with HTTP 200. This is the measured contrast with Gemini, where omitting the equivalent per-round field is 400 INVALID_ARGUMENT. Two providers, opposite contracts, both measured. Also the first recording with a cache hit, which is what settles that `prompt_tokens` already includes the cached tokens.",
+  "captured_at": "2026-08-17T21:38:34.748204+00:00",
+  "provider": "deepseek",
+  "endpoint": "https://api.deepseek.com/chat/completions",
+  "http_status": 200,
+  "request": {
+    "model": "deepseek-v4-flash",
+    "messages": [
+      {
+        "role": "system",
+        "content": "You are a personal finance assistant. Every number you write must come from a tool result in this conversation."
+      },
+      {
+        "role": "user",
+        "content": "What is BTCUSDT trading at?"
+      },
+      {
+        "role": "assistant",
+        "content": "",
+        "tool_calls": [
+          {
+            "index": 0,
+            "id": "call_00_ZwAdA2VPejRYSJZvgJy68797",
+            "type": "function",
+            "function": {
+              "name": "get_quote",
+              "arguments": "{\"symbols\": [\"BTCUSDT\"]}"
+            }
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "tool_call_id": "call_00_ZwAdA2VPejRYSJZvgJy68797",
+        "content": "{\"as_of\": \"2026-08-17T12:00:00+00:00\", \"data_quality\": {\"coverage\": \"1/1\", \"stale\": []}, \"quotes\": [{\"symbol\": \"BTCUSDT\", \"price\": \"61251.30\", \"as_of\": \"2026-08-17T12:00:00+00:00\"}]}"
+      }
+    ],
+    "tools": [
+      {
+        "type": "function",
+        "function": {
+          "name": "get_quote",
+          "description": "Get the latest known price for one or more instruments, by ticker symbol. Call this whenever the answer depends on a current price.",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "symbols": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Ticker symbols, for example BTCUSDT or AAPL."
+              }
+            },
+            "required": [
+              "symbols"
+            ]
+          }
+        }
+      }
+    ],
+    "tool_choice": "auto",
+    "max_tokens": 512,
+    "stream": false
+  },
+  "response": {
+    "id": "061a5003-f5a0-4a31-a6e1-229a2abd6ce8",
+    "object": "chat.completion",
+    "created": 1787002716,
+    "model": "deepseek-v4-flash",
+    "choices": [
+      {
+        "index": 0,
+        "message": {
+          "role": "assistant",
+          "content": "BTCUSDT is trading at **$61,251.30** (as of 2026-08-17 12:00 UTC).",
+          "reasoning_content": ""
+        },
+        "logprobs": null,
+        "finish_reason": "stop"
+      }
+    ],
+    "usage": {
+      "prompt_tokens": 598,
+      "completion_tokens": 31,
+      "total_tokens": 629,
+      "prompt_tokens_details": {
+        "cached_tokens": 384
+      },
+      "completion_tokens_details": {
+        "reasoning_tokens": 0
+      },
+      "prompt_cache_hit_tokens": 384,
+      "prompt_cache_miss_tokens": 214
+    },
+    "system_fingerprint": "a26a7955944dc5c60445bff77fac9c8e"
+  }
+}

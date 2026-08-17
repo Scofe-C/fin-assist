@@ -234,15 +234,27 @@ def test_every_model_in_the_default_chain_is_priced(monkeypatch):
     The environment is cleared first. Without it, pydantic-settings reads the
     developer's `.env` locally and the source defaults in CI, so the same test
     asserted different things on different machines and the one it asserted here
-    was the one nobody was deploying."""
+    was the one nobody was deploying.
+
+    Resolved through the factory rather than read off `settings.model_chain`. Since
+    `LLM_MODEL` became optional, that property answers `()` for a deployment that
+    configures nothing -- which is correct, and it made this test iterate an empty
+    list and pass having checked nothing. The non-emptiness assertion is there so
+    it cannot go quietly vacuous a second time; `test_llm_factory` covers the same
+    ground for every provider.
+    """
+    from app.agent.llm.factory import models_for
     from app.settings import Settings
 
+    monkeypatch.delenv("LLM_PROVIDER", raising=False)
     monkeypatch.delenv("LLM_MODEL", raising=False)
     monkeypatch.delenv("LLM_FALLBACK_MODELS", raising=False)
-    chain = Settings(
+    settings = Settings(
         database_url="postgresql:///x", redis_url="redis:///0", _env_file=None
-    ).model_chain
+    )
+    chain = models_for(settings.llm_provider, settings.model_chain)
 
+    assert chain, "a resolved chain is never empty, and an empty one checks nothing"
     unpriced = [model for model in chain if model not in PRICING]
     assert not unpriced, f"no price for {unpriced}"
 
