@@ -26,6 +26,12 @@ Four things it discovered that the published documentation did not tell us:
    splices them back in. Keyed rather than counted, for the reason `_steps`
    gives at length: a verification repair makes a round that has thoughts and no
    assistant message, so any ordinal runs off by one from there on.
+
+   The documentation's "MUST" turns out to be literal, which a later probe had to
+   establish because reading it as advice is what broke three runs: a request
+   whose `function_call` step travels without its thought step is **400
+   INVALID_ARGUMENT**, not a request that works less well. `_answer` records the
+   measurement and both directions of it.
 2. **A bad key is HTTP 400, not 401.** `INVALID_ARGUMENT` with
    `reason: API_KEY_INVALID`. Keying auth failure off the status code would file
    a dead credential under "this code built a bad request", which is a different
@@ -225,12 +231,23 @@ def _steps(
     off-by-one arrives a second way once a thread has prior turns in `history`:
     those assistant messages predate anything in this client's memory.
 
-    Keying it makes both cases fall out correctly rather than needing a branch: a
-    withheld message is simply never looked up, and a prior turn's message misses
-    and yields nothing, which is right because we do not have its signatures.
+    Keying it makes the withheld case fall out with no branch: that message is
+    simply never looked up, which is right because its signature is not needed
+    again.
+
+    **A prior turn's message is the other case and it is not benign.** It misses
+    and yields nothing, and a miss is measured to be HTTP 400 rather than a
+    degraded-but-valid request -- see the note in `_answer`, where dropping a
+    signature on purpose cost three runs their answer. Nothing reaches it today
+    because 7a is single-turn and loads no history, but the moment `build_context`
+    replays a `message` table containing an earlier turn's `tool_use` blocks, the
+    first request of turn two carries a `function_call` step this client has no
+    signature for. Whoever builds that has to decide what to send -- most likely
+    to re-shape the prior turn rather than replay it as function steps -- and the
+    thing not to do is read this miss as harmless.
 
     Only an assistant message carrying a `tool_use` block can be looked up, and
-    nothing is lost by that. Within a turn, `_append_round` is the only thing that
+    nothing is lost by that within a turn. `_append_round` is the only thing that
     appends an assistant message and it runs only when the model asked for tools;
     a prose completion either ends the turn or is withheld for repair, so its
     thoughts are never needed again.
@@ -523,19 +540,55 @@ class GeminiClient:
                     },
                 )
                 self._index += 1
-                # A thought signature is opaque and belongs to the model that
-                # produced it, so nothing carries across the switch. Resending
-                # 3.7's blobs to 3.5 is at best ignored and at worst a rejected
-                # request, and either way it is not what the contract asks for --
-                # that contract is per model. The rounds already run keep their
-                # content in `messages`; only the signatures are lost, which is
-                # the correct thing to lose.
-                self._thoughts.clear()
+                # The signatures deliberately survive the switch, and an earlier
+                # version of this line cleared them. The reasoning for clearing
+                # read well -- a signature is opaque, it belongs to the model that
+                # produced it, and the contract demanding it be resent is a
+                # per-model contract -- and it was wrong in the direction that
+                # costs an answer. Measured against the live endpoint, two
+                # requests differing in nothing else:
+                #
+                #   function_call step with its thought step   -> 200
+                #   the same step with the thought omitted     -> 400 INVALID_ARGUMENT
+                #
+                # and a 3.5-flash signature sent to 3.5-flash-lite -> 200. So the
+                # provider accepts a foreign signature and rejects its absence.
+                # That has to be so: `store: false` makes it stateless, so it sees
+                # only the steps we send and cannot tell a dropped signature from
+                # one never issued.
+                #
+                # This is why a degrade on round one recovered and a degrade on
+                # round two died -- round two is the first request that carries a
+                # `function_call` step at all.
+                #
+                # [Assumption: 3.5 -> lite is the edge that was measured; 3.7 -> 3.5
+                # was not, because 3.7's daily quota was spent. Clearing is measured
+                # to fail on both edges tried, so keeping dominates either way.]
                 continue
 
             completion, thoughts = from_response(raw)
             key = tool_call_key(call.id for call in completion.tool_calls)
-            if key is not None and thoughts:
+            if key is not None:
+                if not thoughts:
+                    # There is nothing to send next round, and the request without
+                    # it is invalid rather than merely worse: the measurement in
+                    # the degrade branch above is that a `function_call` step with
+                    # no thought step beside it is a 400, and being stateless the
+                    # provider cannot distinguish a signature we dropped from one
+                    # it never issued. So this round is already unanswerable and
+                    # the only choice is which error a reader gets -- this one,
+                    # which names the cause, or "Request contains an invalid
+                    # argument" one round later, which does not.
+                    #
+                    # Every response observed at `thinking_level: "low"` has
+                    # carried a thought step ahead of its calls, so this is not a
+                    # path anything has reached; it is the guard for the day a
+                    # model or a thinking setting stops doing that.
+                    raise ModelError(
+                        f"{self.model} asked for a tool but sent no thought step, "
+                        "so the next request would carry an unsigned function_call "
+                        "and be rejected"
+                    )
                 self._thoughts[key] = thoughts
             self._trace.append(
                 {

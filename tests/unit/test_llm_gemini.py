@@ -5,12 +5,22 @@ Every response asserted here came off the live endpoint through
 point: a hand-authored fixture proves only that the decoder matches the format we
 believed in, and Unit 4 already paid for believing wrong.
 
-Four of these tests exist because the recording contradicted a document:
+Five of these tests exist because the recording contradicted a document:
 
   * a thought signature comes back and has to be sent again
   * a bad key answers 400, not 401
-  * an error body is a JSON array
+  * an error body is a JSON array -- and, from a later recording, sometimes a bare
+    object with a `code` and no `status` and no details at all
   * `requires_action` is what wanting a tool looks like
+  * the "MUST resend" is literal: a `function_call` step with no thought step
+    beside it is rejected outright, not merely answered worse
+
+The fifth arrived late and cost three runs their answer, because the shape it
+governs -- a request carrying a `function_call` back -- was the one shape with no
+recording. Every fixture was a first round, so a review had nothing to check a
+plausible argument against. `interaction_tool_result.json` and
+`function_call_without_signature.json` are that pair now: one live first round,
+two second rounds differing by one step, 200 and 400.
 
 The transport is exercised with a stub `httpx` transport rather than a mock
 client, so the status-code and body handling under test is the real thing.
@@ -158,6 +168,97 @@ async def test_the_request_matches_the_shape_the_endpoint_accepted():
     assert set(built["tools"][0]) == set(accepted["tools"][0])
 
 
+async def test_the_second_round_request_matches_the_shape_the_endpoint_accepted():
+    """The shape that had no recording, which is why a defect survived a review.
+
+    Every earlier fixture here was a first round, so "a request carrying a
+    `function_call` back looks like this and is accepted" was belief rather than
+    evidence -- and a plausible argument for dropping the thought step went
+    unchallenged. This pins the accepted shape against the response it produced.
+    """
+    _header, accepted, raw = recording("interaction_tool_result.json")
+
+    call = next(s for s in accepted["input"] if s["type"] == "function_call")
+    thought = next(s for s in accepted["input"] if s["type"] == "thought")
+    built = to_request(
+        system_blocks(),
+        [
+            {"role": "user", "content": "What is BTCUSDT trading at right now?"},
+            {
+                "role": "assistant",
+                "content": [
+                    {
+                        "type": "tool_use",
+                        "id": call["id"],
+                        "name": call["name"],
+                        "input": call["arguments"],
+                    }
+                ],
+            },
+            {
+                "role": "user",
+                "content": [{"type": "tool_result", "tool_use_id": call["id"], "content": "{}"}],
+            },
+        ],
+        [tool_definition()],
+        # From the recording, not hard-coded. Which model answered is incidental to
+        # the shape being pinned, and a re-capture on another model must not turn
+        # this into a failure that says nothing about the request.
+        model=accepted["model"],
+        thoughts={tool_call_key([call["id"]]): [thought]},
+    )
+
+    assert [s["type"] for s in built["input"]] == [s["type"] for s in accepted["input"]]
+    assert not unsigned_calls(built)
+    assert not unsigned_calls(accepted), "the recorded request is the accepted one"
+    assert raw["status"] == "completed"
+
+
+async def test_the_recorded_rejection_differs_by_exactly_the_signature():
+    """The pair is the evidence, and the pair is the point.
+
+    Two recordings whose requests differ in one step: the accepted one carries the
+    thought step, the rejected one does not, and nothing else changed between them
+    -- same model, same call id, same tool, same result. So the 400 is attributable
+    to the omission rather than merely coincident with it.
+
+    This is what makes `_answer` keeping signatures across a model switch a
+    measurement instead of a preference, and it is here so the argument for
+    dropping them cannot be re-derived without meeting the counter-evidence.
+    """
+    _ok_header, accepted, _ok = recording("interaction_tool_result.json")
+    header, rejected, body = recording("function_call_without_signature.json")
+
+    assert header["http_status"] == 400
+    without = [s for s in accepted["input"] if s["type"] != "thought"]
+    assert rejected["input"] == without, "the pair must differ by the thought step alone"
+    assert rejected["model"] == accepted["model"], "a second variable would explain nothing"
+    assert unsigned_calls(rejected), "this is the shape the invariant forbids"
+
+    assert body["error"]["message"] == "Request contains an invalid argument."
+
+
+async def test_the_rejection_is_reported_as_a_bad_request_and_nothing_more():
+    """A second error-body shape, decoded from the recording rather than guessed.
+
+    `api_key_invalid.json` is a JSON array whose error carries `status` and a
+    `details.reason`; this one is a bare object with `code`, no `status` and no
+    details. So the classifier has nothing to key on and falls through to a plain
+    `ModelError` -- correctly, because that is what it is, and *not* a rate limit,
+    an auth failure or something retried. The opacity is real and is exactly why
+    the fix had to be found by probing rather than by reading the error.
+    """
+    _header, _rejected, body = recording("function_call_without_signature.json")
+    client = GeminiClient("k", models=["a", "b"], client=stub(httpx.Response(400, json=body)))
+
+    with pytest.raises(ModelError) as caught:
+        await client.complete(system=[], messages=[], tools=[])
+
+    assert not isinstance(caught.value, RateLimited | LLMAuthError)
+    assert "Request contains an invalid argument." in str(caught.value)
+    assert client.model == "a", "a bad request is ours to fix, so it must not degrade"
+
+
 async def test_the_cache_breakpoint_does_not_go_on_the_wire():
     """It marks an Anthropic breakpoint. Gemini's implicit caching has no inline
     marker, so it is dropped -- and the stable-content-first layout that earned it
@@ -172,7 +273,15 @@ async def test_the_cache_breakpoint_does_not_go_on_the_wire():
 async def test_a_tool_round_becomes_a_call_and_a_result_that_name_each_other():
     """A `tool_result` block carries `tool_use_id` and no tool name, while a
     `function_result` step wants the name. It is recovered from the `tool_use`
-    block that always precedes it."""
+    block that always precedes it.
+
+    The thought step is passed in rather than left out, though nothing here asserts
+    it. An earlier version of this test built the round with no signature and
+    asserted the resulting three steps as the correct shape -- which the endpoint
+    rejects with a 400, so the test read as a licence for the request that broke
+    three runs. A test is a claim about what is right, and this one is not entitled
+    to model an invalid request just because it is asking about something else.
+    """
     messages = [
         {"role": "user", "content": "how is BTC"},
         {
@@ -184,14 +293,15 @@ async def test_a_tool_round_becomes_a_call_and_a_result_that_name_each_other():
             "content": [{"type": "tool_result", "tool_use_id": "c1", "content": '{"price":"1"}'}],
         },
     ]
+    thoughts = {"c1": [{"type": "thought", "signature": "sig"}]}
 
-    steps = to_request(system_blocks(), messages, [], model="m")["input"]
+    steps = to_request(system_blocks(), messages, [], model="m", thoughts=thoughts)["input"]
 
     kinds = [s["type"] for s in steps]
-    assert kinds == ["user_input", "function_call", "function_result"]
-    assert steps[1]["id"] == "c1"
-    assert steps[2]["call_id"] == "c1"
-    assert steps[2]["name"] == "get_quote", "an unnamed result is a result for nothing"
+    assert kinds == ["user_input", "thought", "function_call", "function_result"]
+    assert steps[2]["id"] == "c1"
+    assert steps[3]["call_id"] == "c1"
+    assert steps[3]["name"] == "get_quote", "an unnamed result is a result for nothing"
 
 
 async def test_thought_blocks_are_resent_ahead_of_the_round_they_came_from():
@@ -473,10 +583,42 @@ async def test_a_withheld_answer_does_not_shift_the_next_rounds_signatures():
     assert signatures == ["real"], "the signature must belong to the message it precedes"
 
 
-async def test_switching_models_drops_the_previous_models_signatures():
-    """A signature is opaque and belongs to the model that produced it. Carrying
-    3.7's blobs into a 3.5 request is at best ignored and at worst a rejected
-    request, and the contract that demands they be resent is a per-model one."""
+def unsigned_calls(body: dict[str, Any]) -> list[str]:
+    """Every `function_call` step in a request that no thought step precedes.
+
+    The invariant the endpoint actually enforces, asserted over the request rather
+    than over any one code path that can break it. `_steps` emits a round as its
+    thoughts and then its calls, so walking back over consecutive calls to look
+    for a thought is exactly the grouping the provider sees.
+
+    Written as a list of offenders rather than a bool so a failure names the call.
+    """
+    offenders: list[str] = []
+    steps = body.get("input") or []
+    for index, step in enumerate(steps):
+        if step.get("type") != "function_call":
+            continue
+        back = index - 1
+        while back >= 0 and steps[back].get("type") == "function_call":
+            back -= 1
+        if back < 0 or steps[back].get("type") != "thought":
+            offenders.append(str(step.get("id")))
+    return offenders
+
+
+async def test_switching_models_keeps_the_signatures_the_next_request_needs():
+    """The bug this replaces was the reverse assertion, and it read well: a
+    signature is opaque, it belongs to the model that produced it, and the
+    contract demanding it be resent is per-model -- so a switch cleared them.
+
+    Measured against the live endpoint, that is a rejected request. A
+    `function_call` step whose thought step was omitted is 400 INVALID_ARGUMENT,
+    while a 3.5-flash signature sent to 3.5-flash-lite is 200; the provider is
+    stateless under `store: false` and cannot tell a dropped signature from one it
+    never issued. Three real runs died on it, all of them degrading on round two
+    -- the first request that carries a `function_call` at all -- while every
+    degrade on round one recovered.
+    """
     transport, sent = spy(
         thinking("from-a", call_id="c1"),
         rate_limited(),
@@ -489,7 +631,66 @@ async def test_switching_models_drops_the_previous_models_signatures():
     await client.complete(system=[], messages=[*question, *answered("c1")], tools=[])
 
     assert client.model == "b"
-    assert not [s for s in sent[2]["input"] if s.get("type") == "thought"]
+    signatures = [s["signature"] for s in sent[2]["input"] if s.get("type") == "thought"]
+    assert signatures == ["from-a"], "the switch must not strip what the request needs"
+
+
+async def test_no_request_carries_a_function_call_the_provider_would_reject():
+    """The invariant, over the shape that goes out.
+
+    Three separate causes produce the same 400 -- clearing on a degrade, a
+    completion that sends calls without a thought, and a prior turn whose
+    signatures this client never saw -- so the guard belongs on the request, not on
+    any one of them. The degrade sequence is asserted above because it is what
+    reproduces the real ordering; this is what catches the next cause.
+    """
+    transport, sent = spy(
+        thinking("one", call_id="c1"),
+        rate_limited(),
+        thinking("two", call_id="c2"),
+        ok(model="b"),
+    )
+    client = GeminiClient("k", models=["a", "b"], client=transport)
+    history: list[dict[str, Any]] = [{"role": "user", "content": "how is BTC"}]
+
+    await client.complete(system=[], messages=history, tools=[])
+    history += answered("c1")
+    await client.complete(system=[], messages=history, tools=[])
+    history += answered("c2")
+    await client.complete(system=[], messages=history, tools=[])
+
+    for index, body in enumerate(sent):
+        assert not unsigned_calls(body), f"request {index} sends an unsigned function_call"
+
+
+async def test_a_tool_request_with_no_thought_fails_naming_the_reason():
+    """A completion asking for a tool with no thought step to resend.
+
+    Nothing has reached this -- every response observed at `thinking_level: "low"`
+    thinks before it calls -- but the round is already unanswerable when it
+    happens, because the next request would carry an unsigned `function_call`. The
+    only choice is whether a reader gets a sentence naming the cause or the
+    provider's "Request contains an invalid argument" one round later, which is the
+    message that cost a day.
+    """
+    unthinking = httpx.Response(
+        200,
+        json={
+            "status": "requires_action",
+            "model": "gemini-3.7-flash",
+            "steps": [
+                {"type": "function_call", "id": "c1", "name": "get_quote", "arguments": {}}
+            ],
+            "usage": {"total_input_tokens": 1, "total_output_tokens": 2},
+        },
+    )
+    transport, _ = spy(unthinking)
+    client = GeminiClient("k", models=["a"], client=transport)
+
+    with pytest.raises(ModelError, match="no thought step"):
+        await client.complete(
+            system=[], messages=[{"role": "user", "content": "how is BTC"}], tools=[]
+        )
 
 
 async def test_exhausting_the_chain_names_every_model_tried():

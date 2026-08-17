@@ -605,8 +605,9 @@ keyed by an ordinal rather than by the round.
   withheld -- so from the first repair onward every request carried one round's
   opaque signatures attached to another round's content. They are now keyed by
   the round's own tool-call ids, which also makes a thread's prior turns miss
-  instead of colliding, and a model switch drops them because a signature belongs
-  to the model that made it.
+  instead of colliding. The same review also had a model switch drop them, on the
+  grounds that a signature belongs to the model that made it -- **and that half was
+  wrong**, which Unit 7a's first real traffic proved. See below.
 - Eager pricing had closed the unpriced-model hole for the primary and left it
   open for the fallbacks, which is where a rate limit actually goes. `LLMClient`
   now publishes `fallbacks` and `Budget` prices the whole chain before the run
@@ -633,6 +634,53 @@ arithmetic closes either way, and a test written now would only enshrine a guess
 It needs one recording with a cache hit, which needs a prefix over the
 4,096-token implicit-cache floor. Being wrong undercounts input, so cost reads
 low rather than high.
+
+**The half of that review that was wrong, and why no review could have caught
+it.** Dropping the signatures on a model switch was reasoned, not careless: a
+signature is opaque, it belongs to the model that produced it, and the contract
+demanding it be resent is a per-model contract. It also broke roughly one turn in
+four once the primary model's daily quota was spent -- `gemini HTTP 400: Request
+contains an invalid argument.`, a message that names nothing.
+
+What identified it was `llm_trace`, which the same review had just taught to
+record failures. One query over five runs split them cleanly: **a degrade on round
+one recovered, a degrade on round two died.** Round two is the first request that
+carries a `function_call` step at all. Three hand-built probes then isolated the
+one variable -- same model, same call id, same tool, same result, thought step
+present or absent:
+
+| request | result |
+|---|---|
+| `function_call` with its thought step | 200 |
+| the same, thought step omitted | **400 INVALID_ARGUMENT** |
+| a 3.5-flash signature sent to 3.5-flash-lite | 200 |
+
+So the provider **accepts a foreign signature and rejects its absence**, and it
+has to: `store: false` makes it stateless, so it sees only the steps we send and
+cannot distinguish a signature we dropped from one it never issued. The
+documentation's "MUST" was literal and was read as advice. Keeping the signatures
+across a switch is now measured rather than argued, and the 3.7 -> 3.5 edge is
+still unmeasured only because that quota was spent -- clearing is measured to fail
+on both edges tried, so keeping dominates either way.
+
+Two consequences beyond the deletion.
+
+- **The shape had no recording, and that is why a review could not catch it.**
+  Every fixture in `fixtures/providers/gemini/` was a *first* round, so "a request
+  carrying a `function_call` back is accepted in this shape" was belief. The
+  capture script now has a two-step scenario that writes **two** files from one
+  live first round -- the accepted request and the same request minus its thought
+  step -- because a pair captured in two runs needs two first rounds and so differs
+  by its call id too, and a pair differing in two things demonstrates nothing. The
+  guard is on the request rather than on the path that was fixed: three distinct
+  causes produce this 400, and the third has no code yet.
+- **The third cause is 7c's, and `_steps` used to call it benign.** A prior turn's
+  assistant message misses the signature store, which that docstring described as
+  right because we do not have its signatures. The measurement says a miss is a
+  400. Nothing reaches it while 7a is single-turn, but the first request of turn
+  two replays a `message` table containing turn one's `tool_use` blocks -- so
+  whoever loads history has to re-shape those rounds rather than replay them as
+  function steps. The docstring now says so instead of the opposite.
 
 **Unit 6d, and the seam that keeps reappearing.** Layer 1 clears old tool results
 out of the prompt and leaves a stub carrying a ref; `context_retrieve` reads the
@@ -781,7 +829,7 @@ in the Block 01 job list).
 | Evaluation rhythm | **Nothing.** The state machine uses timestamps, not counters. If behaviour changes, that is a bug |
 | Adding or removing a provider | The `instrument_alias.src`, `daily_bar.src` and `minute_bar.src` value sets; the fallback chain |
 | Aliasing one instrument to a second live feed | Two writers then share a `minute_bar` row, and `src`, `tick_count` and `volume` stop describing one feed. The seed keeps one feed per instrument for this reason |
-| The model or its fallback chain | `budget.PRICING` must hold every entry, or a rate limit degrades into an unpriced model and the turn dies where it was supposed to recover. Enforced rather than remembered: `LLMClient.fallbacks` puts the rest of the chain on the seam and `Budget` prices all of it at construction, so a bad chain fails before the run opens. `model_params` records the chain, so a cost question later reads it from the run |
+| The model or its fallback chain | `budget.PRICING` must hold every entry, or a rate limit degrades into an unpriced model and the turn dies where it was supposed to recover. Enforced rather than remembered: `LLMClient.fallbacks` puts the rest of the chain on the seam and `Budget` prices all of it at construction, so a bad chain fails before the run opens. `model_params` records the chain, so a cost question later reads it from the run. And whatever the client carries *per round* has to survive the switch: thought signatures do, measured, because the provider rejects a `function_call` step that arrives without one -- a degrade that drops per-round state fails on the round after it, not on the round that degraded, which is why one turn in four failed and four in five looked fine |
 | System prompt or skill | Evaluations must re-run; bump `prompt_version` / `skillset_version` |
 | `numeric_verify` rules | Injected-hallucination cases; the provenance badge in the UI. And whether the change is blocking: a `fail` that fires on a correct sentence withholds a good answer, and the first fix anyone reaches for is switching the layer off. `_known_entities` and `entity_of` must keep reading one field list |
 | The SSE event vocabulary | `Progress.kind` is the loop's own; `api/v1/chat._progress_json` maps it and the BFF renders it. Adding a kind is additive, renaming one is a break for every client, and no kind may carry a tool result |
