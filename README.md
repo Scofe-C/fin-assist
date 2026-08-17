@@ -257,6 +257,13 @@ docker compose -f compose.dev.yml down -v
 | API | http://localhost:8000/healthz `/readyz` `/metrics` `/v1/chat` |
 | UI | http://localhost:3000 |
 | MailHog | http://localhost:8025 |
+| pgweb | http://localhost:8081 -- browse the tables, dev only |
+
+`pgweb` is a development table browser, in the same category as MailHog: it never
+ships, and it exists because there is no read API yet, so `psql` was the only way to
+look at what the rest of the stack produces. It is the one service bound to
+`127.0.0.1` rather than `0.0.0.0` -- an unauthenticated database console reachable
+from the network is a different class of exposure from a health endpoint.
 
 Asking it something, which needs `LLM_API_KEY` and `INTERNAL_API_TOKEN` set:
 

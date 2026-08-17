@@ -61,6 +61,31 @@ services:
       - "1025:1025"   # SMTP
       - "8025:8025"   # Web UI
 
+  pgweb:
+    # Development table browser: http://localhost:8081
+    #
+    # There is no read API yet, so psql was the only way to look at the data the
+    # rest of this stack produces. Same category as mailhog -- a development-only
+    # tool that never ships, and the reason it is in compose.dev.yml rather than
+    # compose.yml (Block 08).
+    #
+    # Bound to 127.0.0.1 rather than 0.0.0.0, unlike everything else in this
+    # file: an unauthenticated database console reachable from the LAN is a
+    # different class of exposure from a health endpoint.
+    image: sosedoff/pgweb:0.16.2@sha256:8f1ed22e10c9da0912169b98b62ddc54930dc39a5ae07b0f1354d2a93d44c6ed
+    # DATABASE_URL from .env names the `postgres` service, which resolves here
+    # and nowhere else -- so no new configuration.
+    env_file: [.env]
+    # --ssl=disable because postgres here serves no TLS and pgweb's default is
+    # `require`; --bind inside the container is 0.0.0.0 so the loopback-only host
+    # mapping above is what actually limits reachability.
+    command:
+      ["pgweb", "--bind=0.0.0.0", "--listen=8081", "--ssl=disable", "--url", "$DATABASE_URL"]
+    ports:
+      - "127.0.0.1:8081:8081"
+    depends_on:
+      postgres: { condition: service_healthy }
+
   # -- one-shot ---------------------------------------------------------------
   # A separate service rather than an entrypoint step: multiple replicas
   # starting at once would fight over the migration. There is only one replica
