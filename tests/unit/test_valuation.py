@@ -131,6 +131,12 @@ def test_a_price_past_an_hour_is_not_presented_as_current():
     assert row.price_source == "last_bar"
     assert row.market_value is None, "but it is not what the position is worth now"
     assert result.total_value is None
+    # And the envelope warns, which it did not until the board was built. A price
+    # this old reports `stale: []` if the list counts only the STALE state -- a
+    # warning field saying nothing is wrong -- while `services/market.Quote.stale`
+    # calls the same freshness stale and `get_quotes` lists it. One word, one
+    # meaning, across both producers of the field.
+    assert result.stale == ("BTCUSDT",)
 
 
 def test_stale_is_flagged_and_kept_for_display_and_dropped_for_alerting():

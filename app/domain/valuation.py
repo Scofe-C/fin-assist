@@ -259,7 +259,15 @@ def value_positions(
         elif position.quantity != 0:
             excluded.append(instrument_id)
 
-        if priced.freshness == staleness.STALE and instrument is not None:
+        # `UNAVAILABLE` counts as stale here, and the reason is that this codebase
+        # already has one definition of that word: `services/market.Quote.stale` is
+        # `freshness in (STALE, UNAVAILABLE)`, and `get_quotes` fills the same
+        # envelope field for every non-fresh price. Listing only `STALE` made a
+        # portfolio holding a two-hour-old price report `stale: []` -- a field whose
+        # whole job is to warn, saying nothing is wrong -- while a quote for the same
+        # instrument listed it. Two producers of one field disagreeing about what it
+        # means is the shape this project has been bitten by three times already.
+        if priced.freshness in (staleness.STALE, staleness.UNAVAILABLE) and instrument:
             stale_symbols.append(instrument.symbol)
         if priced.price_as_of is not None and priced.market_value is not None:
             contributing.append(priced.price_as_of)
