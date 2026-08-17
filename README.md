@@ -166,7 +166,7 @@ Everything below has been run, not just designed.
 
 ### Engineering gates
 
-`uv run python scripts/check_all.py` runs ten checks in about 20 seconds and
+`uv run python scripts/check_all.py` runs eleven checks in about 40 seconds and
 reports `PASS` / `FAIL` / `SKIP` as three distinct outcomes:
 
 | Gate | Enforces |
@@ -176,6 +176,7 @@ reports `PASS` / `FAIL` / `SKIP` as three distinct outcomes:
 | `check_ascii_source.py` | source stays ASCII / English-only |
 | `lint-imports` | `domain/` imports no `store`, `providers` or driver |
 | `check_openapi_drift.py` | committed `openapi.json` matches the code |
+| `check_api_types_drift.py` | committed `frontend/lib/api-types.ts` matches `openapi.json` |
 | `check_skills.py` | skill frontmatter, token ceilings, tool names exist |
 | `pytest tests/unit` | the domain and decoder tests; zero services required |
 | `pytest tests/contract` | contract + fixture replay (needs live Postgres) |

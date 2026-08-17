@@ -1,6 +1,130 @@
 {
   "components": {
     "schemas": {
+      "ChatAnswerOut": {
+        "properties": {
+          "cost_usd": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cost Usd"
+          },
+          "fallback": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fallback"
+          },
+          "findings": {
+            "items": {
+              "$ref": "#/components/schemas/FindingOut"
+            },
+            "title": "Findings",
+            "type": "array"
+          },
+          "outcome": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Outcome"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Id"
+          },
+          "status": {
+            "enum": [
+              "running",
+              "answered",
+              "withheld",
+              "failed"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Text"
+          },
+          "tool_calls": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ToolCallOut"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tool Calls"
+          },
+          "verification": {
+            "enum": [
+              "passed",
+              "failed",
+              "not_checked"
+            ],
+            "title": "Verification",
+            "type": "string"
+          }
+        },
+        "required": [
+          "run_id",
+          "status",
+          "outcome",
+          "text",
+          "verification",
+          "fallback",
+          "findings",
+          "cost_usd",
+          "tool_calls",
+          "reason"
+        ],
+        "title": "ChatAnswerOut",
+        "type": "object"
+      },
       "ChatRequest": {
         "description": "One question. No conversation id, because a turn is single-turn today.\n\nMulti-turn needs history loading and a frozen preference snapshot, which are\nthread concerns and land together; accepting an id now would promise\ncontinuity that nothing provides.",
         "properties": {
@@ -17,6 +141,34 @@
         "title": "ChatRequest",
         "type": "object"
       },
+      "FindingOut": {
+        "properties": {
+          "claim": {
+            "title": "Claim",
+            "type": "string"
+          },
+          "detail": {
+            "title": "Detail",
+            "type": "string"
+          },
+          "layer": {
+            "title": "Layer",
+            "type": "string"
+          },
+          "severity": {
+            "title": "Severity",
+            "type": "string"
+          }
+        },
+        "required": [
+          "layer",
+          "severity",
+          "claim",
+          "detail"
+        ],
+        "title": "FindingOut",
+        "type": "object"
+      },
       "HTTPValidationError": {
         "properties": {
           "detail": {
@@ -28,6 +180,24 @@
           }
         },
         "title": "HTTPValidationError",
+        "type": "object"
+      },
+      "ToolCallOut": {
+        "properties": {
+          "seq": {
+            "title": "Seq",
+            "type": "integer"
+          },
+          "tool": {
+            "title": "Tool",
+            "type": "string"
+          }
+        },
+        "required": [
+          "seq",
+          "tool"
+        ],
+        "title": "ToolCallOut",
         "type": "object"
       },
       "ValidationError": {
@@ -175,7 +345,7 @@
                 }
               }
             },
-            "description": "An SSE stream: zero or more `progress` events, then exactly one `answer` or one `error`."
+            "description": "An SSE stream: zero or more `progress` events, then exactly one `answer` or one `error`. The `data` of both terminal events is a `ChatAnswerOut`, the same object `GET /v1/chat/runs/{run_id}` returns -- an event inside a text/event-stream cannot carry a schema of its own, so a client types it by that name."
           },
           "422": {
             "content": {
@@ -233,9 +403,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Get Run V1 Chat Runs  Run Id  Get",
-                  "type": "object"
+                  "$ref": "#/components/schemas/ChatAnswerOut"
                 }
               }
             },

@@ -35,7 +35,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from decimal import Decimal
-from typing import Any, Literal
+from typing import Any, Literal, TypedDict
 
 from app.agent.core import TurnResult
 from app.domain.money import serialize
@@ -43,6 +43,53 @@ from app.domain.numeric_verify import split_annotations
 
 Status = Literal["running", "answered", "withheld", "failed"]
 Verification = Literal["passed", "failed", "not_checked"]
+
+
+# -- the wire shape -------------------------------------------------------------
+#
+# `as_json()` is not the dataclass with different capitalisation: it renames
+# (`display_symbol` -> `symbol` elsewhere in this layer), computes (`fallback`),
+# and flattens tuples into lists. The dataclass is the internal shape and the
+# output of `as_json()` is the *wire* shape, and until now the wire shape was
+# written down nowhere -- so `openapi.json` described the run-fetch endpoint as an
+# untyped object and `openapi-typescript` could only hand the frontend `unknown`.
+#
+# Declaring it here rather than as a Pydantic model keeps every DTO in this layer
+# a frozen dataclass with an `as_json()`, and puts the declaration in the same file
+# as the serializer it describes. The two can still drift, which is why a test
+# asserts key-set equality rather than mere validity: FastAPI validates a response
+# against the declared type and silently *drops* keys it does not know, and a
+# boundary that quietly edits its own output is the one thing this project's LLM
+# rules forbid outright.
+#
+# The `answer` SSE event carries this same object. An event inside a
+# `text/event-stream` can never have a schema of its own, so a client types it by
+# name -- and the name exists only because the endpoint below declares it.
+
+
+class FindingOut(TypedDict):
+    layer: str
+    severity: str
+    claim: str
+    detail: str
+
+
+class ToolCallOut(TypedDict):
+    seq: int
+    tool: str
+
+
+class ChatAnswerOut(TypedDict):
+    run_id: int | None
+    status: Status
+    outcome: str | None
+    text: str | None
+    verification: Verification
+    fallback: str | None
+    findings: list[FindingOut]
+    cost_usd: str | None
+    tool_calls: list[ToolCallOut] | None
+    reason: str | None
 
 # The outcome that means the model produced a reply. Every other value of
 # `agent_run.outcome` is a turn that stopped, and a turn that stopped is not a
@@ -76,7 +123,7 @@ class Finding:
     claim: str
     detail: str
 
-    def as_json(self) -> dict[str, object]:
+    def as_json(self) -> FindingOut:
         return {
             "layer": self.layer,
             "severity": self.severity,
@@ -117,7 +164,7 @@ class ChatAnswer:
         """
         return "facts_table" if self.status == "withheld" else None
 
-    def as_json(self) -> dict[str, object]:
+    def as_json(self) -> ChatAnswerOut:
         return {
             "run_id": self.run_id,
             "status": self.status,

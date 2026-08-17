@@ -155,13 +155,30 @@ def main() -> int:
         results.append(run("pytest e2e", [uv, "run", "pytest", "tests/e2e", "-q"]))
 
     # -- frontend --------------------------------------------------------------
-    eslint = FRONTEND / "node_modules" / ".bin" / ("eslint.cmd" if os.name == "nt" else "eslint")
+    bin_dir = FRONTEND / "node_modules" / ".bin"
+    suffix = ".cmd" if os.name == "nt" else ""
+    eslint = bin_dir / f"eslint{suffix}"
     if args.fast:
         results.append(skipped("eslint", "--fast"))
     elif not eslint.exists():
         results.append(skipped("eslint", "frontend/node_modules missing (pnpm install)"))
     else:
         results.append(run("eslint", [str(eslint), "."], cwd=FRONTEND))
+
+    # api-types.ts is generated from openapi.json and committed, because the
+    # frontend image is built with ./frontend as its context and cannot reach the
+    # spec. A committed generated file is one that can go stale, and a stale one
+    # still type-checks.
+    if args.fast:
+        results.append(skipped("api types drift", "--fast"))
+    elif not (bin_dir / f"openapi-typescript{suffix}").exists():
+        results.append(
+            skipped("api types drift", "frontend/node_modules missing (pnpm install)")
+        )
+    else:
+        results.append(
+            run("api types drift", [uv, "run", "python", "scripts/check_api_types_drift.py"])
+        )
 
     # -- summary ---------------------------------------------------------------
     width = max(len(r.name) for r in results)

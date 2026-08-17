@@ -79,7 +79,7 @@ from app.api.sse import (
 )
 from app.logging_setup import get_logger
 from app.services.agent_runs import PostgresTurnStore
-from app.services.chat import answer_of, answer_of_row, failed_answer
+from app.services.chat import ChatAnswerOut, answer_of, answer_of_row, failed_answer
 from app.store import agent_runs as run_store
 from app.store import conversations, users
 from app.store.db import get_pool
@@ -341,7 +341,10 @@ def _progress_json(event: Progress) -> dict[str, object]:
         200: {
             "description": (
                 "An SSE stream: zero or more `progress` events, then exactly one "
-                "`answer` or one `error`."
+                "`answer` or one `error`. The `data` of both terminal events is a "
+                "`ChatAnswerOut`, the same object `GET /v1/chat/runs/{run_id}` "
+                "returns -- an event inside a text/event-stream cannot carry a "
+                "schema of its own, so a client types it by that name."
             ),
             "content": {CONTENT_TYPE: {"schema": {"type": "string"}}},
         },
@@ -419,7 +422,7 @@ async def _frames(queue: asyncio.Queue[str | None]) -> AsyncIterator[str]:
     "/runs/{run_id}",
     summary="Read a finished turn back. Does not re-run anything",
 )
-async def get_run(run_id: int) -> dict[str, object]:
+async def get_run(run_id: int) -> ChatAnswerOut:
     """What a client asks after losing the stream.
 
     Deliberately not a re-run: the turn already cost a model call, and a reconnect
