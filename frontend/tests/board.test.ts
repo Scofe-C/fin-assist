@@ -1,12 +1,14 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  type Portfolio,
   type PositionRow,
   hasLastKnownPrice,
   rowTier,
   timeOfDayUtc,
   totalIsAvailable,
   unvaluedSymbols,
+  weightsWithheld,
 } from "../lib/board";
 import { MISSING, barWidth } from "../lib/money";
 
@@ -80,6 +82,61 @@ describe("hasLastKnownPrice", () => {
     expect(hasLastKnownPrice(row({ price: null, price_as_of: null, market_value: null }))).toBe(
       false,
     );
+  });
+});
+
+function portfolioOf(rows: PositionRow[], overrides: Partial<Portfolio> = {}): Portfolio {
+  return {
+    as_of: null,
+    data_quality: { coverage: `${rows.length}/${rows.length}`, stale: [], unresolved: [] },
+    base_currency: "USD",
+    coverage_by_cost: "1",
+    total_value: "1000",
+    total_cost: "1000",
+    total_unrealized: "0",
+    total_realized: "0",
+    total_fees: "0",
+    positions: rows,
+    ...overrides,
+  };
+}
+
+describe("weightsWithheld", () => {
+  it("is true when a partly priced portfolio withholds every weight", () => {
+    const portfolio = portfolioOf(
+      [row({ weight: null }), row({ symbol: "BTCUSDT", market_value: null, weight: null })],
+      { total_value: null },
+    );
+    expect(weightsWithheld(portfolio)).toBe(true);
+  });
+
+  it("is true for a closed ledger, where the total exists and is zero", () => {
+    // The second cause, and the one `total_value === null` misses. Every position sold
+    // to zero is fully valued -- nothing excluded, total "0", no banner -- and
+    // `_with_weights` still returns every weight untouched, because there is no value
+    // to take a share of. Without this branch the weight column is all em dashes with
+    // nothing saying why, which is the exact defect the partial case had.
+    const closed = row({ quantity: "0", market_value: "0", unrealized: "0", weight: null });
+    const portfolio = portfolioOf([closed], { total_value: "0" });
+
+    expect(totalIsAvailable(portfolio)).toBe(true);
+    expect(unvaluedSymbols(portfolio)).toEqual([]);
+    expect(weightsWithheld(portfolio)).toBe(true);
+  });
+
+  it("is false when a weight column has real weights in it", () => {
+    // `some` rather than `every` would fire here: a closed position that is also
+    // unpriced keeps a null weight beside neighbours that have real ones, and a
+    // portfolio with a weight column is not one whose weights were withheld.
+    const portfolio = portfolioOf([
+      row({ weight: "0.7" }),
+      row({ symbol: "CLOSED", quantity: "0", market_value: null, weight: null }),
+    ]);
+    expect(weightsWithheld(portfolio)).toBe(false);
+  });
+
+  it("is false for an empty ledger, which has its own rendering", () => {
+    expect(weightsWithheld(portfolioOf([]))).toBe(false);
   });
 });
 

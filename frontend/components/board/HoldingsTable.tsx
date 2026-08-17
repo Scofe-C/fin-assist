@@ -51,7 +51,16 @@ export function HoldingsTable({ portfolio, t }: { portfolio: Portfolio; t: Trans
       </thead>
       <tbody>
         {portfolio.positions.map((row) => (
-          <Row key={row.symbol} row={row} base={portfolio.base_currency} t={t} />
+          // `instrument` is UNIQUE (exchange, display_symbol), so a dual-listed
+          // symbol is two rows and the symbol alone is not an identity. The
+          // wire row carries no `instrument_id` on purpose -- it would be a
+          // field with no reader until a page links to one.
+          <Row
+            key={`${row.exchange}:${row.symbol}`}
+            row={row}
+            base={portfolio.base_currency}
+            t={t}
+          />
         ))}
       </tbody>
     </table>

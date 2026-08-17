@@ -80,6 +80,25 @@ export function totalIsAvailable(portfolio: Portfolio): boolean {
 }
 
 /**
+ * Whether no row has a share of the total.
+ *
+ * A **second** cause, and asking `total_value === null` misses it. `_with_weights`
+ * also returns every weight untouched when the total is *zero* -- a ledger where
+ * every position has been sold to zero is fully valued, nothing is excluded, the
+ * total is `"0"`, no banner fires, and every weight is an em dash with nothing saying
+ * why. That is the same defect the partial case had, in the other branch of one
+ * function, so the sentence is chosen by asking about weights rather than about the
+ * total.
+ *
+ * Not `some`: a closed position that is *also* unpriced keeps a null weight while its
+ * priced neighbours have real ones, and a portfolio with a real weight column is not
+ * one whose weights were withheld.
+ */
+export function weightsWithheld(portfolio: Portfolio): boolean {
+  return portfolio.positions.length > 0 && portfolio.positions.every((row) => row.weight === null);
+}
+
+/**
  * An `as_of` reduced to a readable time, without parsing it.
  *
  * No `Date`, and no locale formatter. Both would put a second interpretation of a

@@ -1,5 +1,5 @@
 import { MISSING, fmtMoney, fmtSignedMoney } from "../../lib/money";
-import { type Portfolio, unvaluedSymbols } from "../../lib/board";
+import { type Portfolio, unvaluedSymbols, weightsWithheld } from "../../lib/board";
 import type { Translate } from "../../lib/i18n";
 
 /**
@@ -52,6 +52,12 @@ export function Kpis({ portfolio, t }: { portfolio: Portfolio; t: Translate }) {
             total: portfolio.positions.length,
           })}
         </p>
+      ) : weightsWithheld(portfolio) ? (
+        // The other reason a weight column is all em dashes, and it is not a
+        // withholding: a ledger sold down to zero really has no value for a position
+        // to be a share of. Saying so beats reusing the sentence above, which would
+        // claim a total was withheld when the total is right there and is zero.
+        <p className="text-secondary mt-3 text-sm">{t("board.kpi.no_weights")}</p>
       ) : null}
     </div>
   );
