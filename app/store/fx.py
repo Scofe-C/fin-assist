@@ -99,6 +99,36 @@ async def latest(conn: AsyncConnection) -> FxTable:
     )
 
 
+async def rates_between(
+    conn: AsyncConnection, start: date, end: date
+) -> dict[tuple[str, str], dict[date, Decimal]]:
+    """Every published rate in [start, end], as pair -> day -> rate.
+
+    One query for a window rather than `on_date` per day: a year-long series would
+    otherwise be 365 round trips for data that fits in one result set. The caller carries
+    a rate forward across weekends itself -- `domain/series._as_of` -- because that bound
+    is a domain decision and this is a read.
+
+    A pair with no row in the window is **absent**, not empty: "no rate was published" and
+    "the rate was zero" are different facts, and the caller's day is withheld for the
+    first. Note the window a caller asks for should start earlier than the series does, or
+    the first days have nothing to carry forward from.
+    """
+    cur = await conn.execute(
+        """
+        SELECT base, quote, rate, rate_date
+        FROM fx_rate
+        WHERE rate_date BETWEEN %s AND %s
+        ORDER BY base, quote, rate_date
+        """,
+        (start, end),
+    )
+    out: dict[tuple[str, str], dict[date, Decimal]] = {}
+    for row in await cur.fetchall():
+        out.setdefault((row["base"], row["quote"]), {})[row["rate_date"]] = row["rate"]
+    return out
+
+
 async def on_date(conn: AsyncConnection, rate_date: date) -> FxTable:
     """Each pair's rate as at `rate_date`, or the most recent one before it.
 

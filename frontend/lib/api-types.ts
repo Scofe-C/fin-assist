@@ -132,6 +132,41 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/pnl": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Unrealised P&L per day over a window, and each holding's contribution
+         * @description One calculation, two renderings: the baseline series and the contribution bars.
+         *
+         *     **An unavailable range is a 200, not a 4xx.** `1H` is a legitimate thing to ask for and
+         *     the answer is that this deployment cannot compute it yet; `available: false` plus a
+         *     reason lets the control that was pressed report why, which is what
+         *     `SegmentedControl`'s dashed segment is for. A 400 would make a client guess whether it
+         *     had sent a bad request or met a limitation, and an unknown range name answers the same
+         *     way for the same reason -- with a message naming the ranges that do exist.
+         *
+         *     A day inside the window that could not be stated produces **no point** and is counted
+         *     in `withheld_days`, with the symbols responsible in `incomplete`. Plotting the rest
+         *     would draw a line that dips wherever a history begins, which reads as a loss.
+         *
+         *     The window ends at the last settled session rather than at now, because every point is
+         *     a close and today's live price is a different kind of figure. The KPI row is where that
+         *     one belongs.
+         */
+        get: operations["pnl_v1_pnl_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/positions": {
         parameters: {
             query?: never;
@@ -232,6 +267,24 @@ export interface components {
             question: string;
         };
         /**
+         * ContributionOut
+         * @description One holding's share of the window's change in unrealised P&L.
+         *
+         *     `held_at_start` is on the wire because a bar for a position opened inside the window is
+         *     its whole unrealised figure rather than a move, and a reader comparing two bars cannot
+         *     tell those apart from the amount alone.
+         */
+        ContributionOut: {
+            /** Amount */
+            amount: string;
+            /** Exchange */
+            exchange: string;
+            /** Held At Start */
+            held_at_start: boolean;
+            /** Symbol */
+            symbol: string;
+        };
+        /**
          * DataQualityOut
          * @description The wire shape of `DataQuality`, declared beside the serializer.
          *
@@ -275,6 +328,57 @@ export interface components {
         HTTPValidationError: {
             /** Detail */
             detail?: components["schemas"]["ValidationError"][];
+        };
+        /**
+         * PnlOut
+         * @description The P&L series and its contributions, or a stated refusal.
+         *
+         *     `available` false always carries `unavailable_reason`, and the two are separate fields
+         *     because the reason is prose: a client must not parse it, and a client that had only the
+         *     prose would have to. The reason a range can be unavailable is not an error -- `1H` needs
+         *     minute bars, which cover only the instruments the streamer touches, and
+         *     `page-portfolio.md` says a range covering part of the portfolio is a partial sum and is
+         *     withheld rather than plotted.
+         *
+         *     `withheld_days` counts the days inside the window that could not be stated at all. One
+         *     at the start of a year is a history that begins late; two hundred is a feed that is not
+         *     there, and the same field says both because the difference is the number.
+         */
+        PnlOut: {
+            /** Available */
+            available: boolean;
+            /** Base Currency */
+            base_currency: string;
+            /** Contributions */
+            contributions: components["schemas"]["ContributionOut"][];
+            /** End */
+            end: string | null;
+            /** Incomplete */
+            incomplete: string[];
+            /** Points */
+            points: components["schemas"]["PnlPointOut"][];
+            /** Range */
+            range: string;
+            /** Start */
+            start: string | null;
+            /** Unavailable Reason */
+            unavailable_reason: string | null;
+            /** Withheld Days */
+            withheld_days: number;
+        };
+        /**
+         * PnlPointOut
+         * @description One day of the series. Money is a string here like everywhere else.
+         */
+        PnlPointOut: {
+            /** Cost Basis */
+            cost_basis: string;
+            /** Day */
+            day: string;
+            /** Market Value */
+            market_value: string;
+            /** Unrealized */
+            unrealized: string;
         };
         /**
          * PortfolioOut
@@ -568,6 +672,40 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
+            };
+        };
+    };
+    pnl_v1_pnl_get: {
+        parameters: {
+            query?: {
+                /** @description The window. `1W`, `1M`, `1Y` and `since` are computed from daily closes; `1H` and `1D` answer `available: false` with a reason, because they need minute bars and those cover only the instruments the streamer is pointed at -- a range covering part of the portfolio is a partial sum. */
+                range?: string;
+                /** @description Scope to one account. Omitted folds each and sums. */
+                account?: number | null;
+            };
+            header?: {
+                "X-Internal-Token"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PnlOut"];
+                };
+            };
+            /** @description The ledger holds a transaction kind with no folding rule, so the series cannot be computed without misstating it */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };

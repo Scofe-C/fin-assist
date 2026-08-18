@@ -31,7 +31,7 @@ document.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import TypedDict
 
@@ -39,10 +39,12 @@ from psycopg import AsyncConnection
 from redis.asyncio import Redis
 
 from app.domain import ledger, valuation
+from app.domain import series as series_domain
 from app.domain.money import serialize
-from app.domain.types import InstrumentRef
-from app.services import market
+from app.domain.types import RAW, InstrumentRef
+from app.services import ingest_poll, market
 from app.services.market import DataQuality, DataQualityOut
+from app.store import bars as bar_store
 from app.store import fx as fx_store
 from app.store import instruments as instrument_store
 from app.store import ledger as ledger_store
@@ -114,6 +116,56 @@ class PositionRowOut(TypedDict):
     # published reference rate has.
     fx_rate: str | None
     fx_rate_date: str | None
+
+
+class PnlPointOut(TypedDict):
+    """One day of the series. Money is a string here like everywhere else."""
+
+    day: str
+    market_value: str
+    cost_basis: str
+    unrealized: str
+
+
+class ContributionOut(TypedDict):
+    """One holding's share of the window's change in unrealised P&L.
+
+    `held_at_start` is on the wire because a bar for a position opened inside the window is
+    its whole unrealised figure rather than a move, and a reader comparing two bars cannot
+    tell those apart from the amount alone.
+    """
+
+    symbol: str
+    exchange: str
+    amount: str
+    held_at_start: bool
+
+
+class PnlOut(TypedDict):
+    """The P&L series and its contributions, or a stated refusal.
+
+    `available` false always carries `unavailable_reason`, and the two are separate fields
+    because the reason is prose: a client must not parse it, and a client that had only the
+    prose would have to. The reason a range can be unavailable is not an error -- `1H` needs
+    minute bars, which cover only the instruments the streamer touches, and
+    `page-portfolio.md` says a range covering part of the portfolio is a partial sum and is
+    withheld rather than plotted.
+
+    `withheld_days` counts the days inside the window that could not be stated at all. One
+    at the start of a year is a history that begins late; two hundred is a feed that is not
+    there, and the same field says both because the difference is the number.
+    """
+
+    range: str
+    available: bool
+    unavailable_reason: str | None
+    base_currency: str
+    start: str | None
+    end: str | None
+    withheld_days: int
+    incomplete: list[str]
+    points: list[PnlPointOut]
+    contributions: list[ContributionOut]
 
 
 class PortfolioOut(TypedDict):
@@ -419,3 +471,228 @@ async def get_accounts(conn: AsyncConnection, *, user_id: int) -> list[AccountOu
         }
         for account in await ledger_store.accounts_for(conn, user_id=user_id)
     ]
+
+
+# -- the P&L series -------------------------------------------------------------
+#
+# `page-portfolio.md`'s two v2 chart blocks read one endpoint, because they are two
+# renderings of one calculation: the baseline series is the window's shape and the
+# contribution bars are its per-instrument decomposition. Two endpoints would be two
+# folds of the same ledger over the same days, and the first thing a reader would ask is
+# why the bars do not add up to the line.
+
+# Which windows this can answer, and what each one means. A range is a product decision
+# rather than arithmetic, which is why it lives here and not in `domain/series.py`.
+#
+# `1H` and `1D` are deliberately absent: they need `minute_bar`, which covers only the
+# instruments the streamer is pointed at -- four of ten today. A range that covers part of
+# the portfolio is a partial sum, and section 6 says a partial sum is withheld rather than
+# plotted. `SegmentedControl` renders an unavailable segment as a live control that answers
+# with the reason, which is what that primitive exists for.
+INTRADAY_RANGES = ("1H", "1D")
+DAILY_RANGE_DAYS = {"1W": 7, "1M": 30, "1Y": 365}
+SINCE_HOLD = "since"
+RANGES = (*INTRADAY_RANGES, *DAILY_RANGE_DAYS, SINCE_HOLD)
+DEFAULT_RANGE = "1M"
+
+
+@dataclass(frozen=True, slots=True)
+class PnlPoint:
+    day: date
+    market_value: str
+    cost_basis: str
+    unrealized: str
+
+    def as_json(self) -> PnlPointOut:
+        return {
+            "day": self.day.isoformat(),
+            "market_value": self.market_value,
+            "cost_basis": self.cost_basis,
+            "unrealized": self.unrealized,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class Contribution:
+    symbol: str
+    exchange: str
+    amount: str
+    held_at_start: bool
+
+    def as_json(self) -> ContributionOut:
+        return {
+            "symbol": self.symbol,
+            "exchange": self.exchange,
+            "amount": self.amount,
+            "held_at_start": self.held_at_start,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class PnlResult:
+    range: str
+    available: bool
+    unavailable_reason: str | None
+    base_currency: str
+    start: date | None
+    end: date | None
+    withheld_days: int
+    incomplete: tuple[str, ...]
+    points: tuple[PnlPoint, ...]
+    contributions: tuple[Contribution, ...]
+
+    def as_json(self) -> PnlOut:
+        return {
+            "range": self.range,
+            "available": self.available,
+            "unavailable_reason": self.unavailable_reason,
+            "base_currency": self.base_currency,
+            "start": self.start.isoformat() if self.start else None,
+            "end": self.end.isoformat() if self.end else None,
+            "withheld_days": self.withheld_days,
+            "incomplete": list(self.incomplete),
+            "points": [p.as_json() for p in self.points],
+            "contributions": [c.as_json() for c in self.contributions],
+        }
+
+
+def _unavailable(range_name: str, base_currency: str, reason: str) -> PnlResult:
+    """A refusal that still names its range, so a client can render the control it pressed."""
+    return PnlResult(
+        range=range_name,
+        available=False,
+        unavailable_reason=reason,
+        base_currency=base_currency,
+        start=None,
+        end=None,
+        withheld_days=0,
+        incomplete=(),
+        points=(),
+        contributions=(),
+    )
+
+
+async def get_period_pnl(
+    conn: AsyncConnection,
+    *,
+    user_id: int,
+    account_id: int | None = None,
+    range_name: str = DEFAULT_RANGE,
+    through: date | None = None,
+) -> PnlResult:
+    """Unrealised P&L per day over `range_name`, and each holding's contribution.
+
+    **The window ends at the last settled session, not at now.** Every point is a close, so
+    appending today's live price would put a different kind of figure at the end of the
+    series -- and the two are not comparable: one is a settled consolidated close and the
+    other is the last tick of a market still trading. The KPI row above the chart is where
+    today's number belongs.
+
+    `raw` closes, stated as a keyword because `adjust_kind` is in `daily_bar`'s primary key
+    and because it has to match the ledger: the transactions record quantities and prices as
+    traded, pre-split, with a split row doing the adjusting. A back-adjusted series against a
+    raw-quantity fold applies the corporate action twice in opposite directions.
+
+    The FX window reaches back beyond the series' start, because a rate published on the
+    Friday before is what a Monday carries forward from -- and Frankfurter publishes
+    business days only.
+    """
+    if range_name not in RANGES:
+        return _unavailable(
+            range_name,
+            DEFAULT_BASE_CURRENCY,
+            f"unknown range {range_name!r}; this endpoint answers {', '.join(RANGES)}",
+        )
+
+    user = await user_store.fetch(conn, user_id=user_id)
+    base_currency = user["base_currency"] if user else DEFAULT_BASE_CURRENCY
+
+    if range_name in INTRADAY_RANGES:
+        return _unavailable(
+            range_name,
+            base_currency,
+            f"{range_name} needs minute bars, which exist only for the instruments the "
+            "streamer is pointed at. A range that covers part of the portfolio is a "
+            "partial sum, so it is withheld rather than plotted",
+        )
+
+    end = through or ingest_poll.yesterday()
+    by_account = await ledger_store.txns_by_account(
+        conn, user_id=user_id, as_of=end, account_id=account_id
+    )
+    first_trade = min(
+        (txn.trade_date for txns in by_account.values() for txn in txns), default=None
+    )
+    if first_trade is None:
+        return _unavailable(
+            range_name,
+            base_currency,
+            "there are no transactions in this scope, so there is no period to compute over",
+        )
+
+    start = first_trade if range_name == SINCE_HOLD else end - timedelta(
+        days=DAILY_RANGE_DAYS[range_name]
+    )
+    # A window whose start precedes the first trade has nothing to say before it, and a
+    # series of zeros ahead of the first purchase reads as a portfolio that was flat rather
+    # than absent. Clamping is not a silent narrowing: `start` is on the wire.
+    start = max(start, first_trade)
+    if start > end:
+        return _unavailable(
+            range_name,
+            base_currency,
+            f"the first transaction in this scope is {first_trade}, which is after the last "
+            f"settled session ({end}); there is no window between them",
+        )
+
+    days = series_domain.calendar_days(start, end)
+    held = sorted({txn.instrument_id for txns in by_account.values() for txn in txns})
+    instruments = await instrument_store.by_ids(conn, held)
+    refs = {i: _ref(row) for i, row in instruments.items()}
+
+    # Reach back by the carry-forward window so the first day has something to carry from.
+    lookback = start - timedelta(days=series_domain.CARRY_FORWARD_DAYS)
+    closes = await bar_store.daily_closes(conn, held, lookback, end, adjust_kind=RAW)
+    rates = await fx_store.rates_between(conn, lookback, end)
+
+    result = series_domain.unrealized_series(
+        by_account,
+        refs,
+        {i: dict(points) for i, points in closes.items()},
+        {
+            currency: by_day
+            for (currency, quote), by_day in rates.items()
+            if quote == base_currency
+        },
+        base_currency,
+        days,
+    )
+
+    return PnlResult(
+        range=range_name,
+        available=True,
+        unavailable_reason=None,
+        base_currency=base_currency,
+        start=start,
+        end=end,
+        withheld_days=len(result.withheld_days),
+        incomplete=result.incomplete,
+        points=tuple(
+            PnlPoint(
+                day=point.day,
+                market_value=serialize(point.market_value),
+                cost_basis=serialize(point.cost_basis),
+                unrealized=serialize(point.unrealized),
+            )
+            for point in result.points
+        ),
+        contributions=tuple(
+            Contribution(
+                symbol=item.symbol,
+                exchange=refs[item.instrument_id].exchange,
+                amount=serialize(item.amount),
+                held_at_start=item.held_at_start,
+            )
+            for item in result.contributions
+        ),
+    )

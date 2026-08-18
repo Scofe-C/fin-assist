@@ -132,6 +132,9 @@ app/
                        refusal branch reads the freshness verdict rather than
                        recomputing from seconds                              partial
                        (current valuation; period P&L waits on daily bars)
+    series.py          unrealised P&L per day, and each holding's contribution
+                       to its change. Re-folds per account per day, and
+                       withholds a day it cannot state                          built
     risk_model.py      volatility, drawdown, anomaly. The only float zone       planned
     alert_engine.py    the alert state machine                                 built
     market_clock.py    trading days and sessions, multi-session aware          planned
@@ -164,8 +167,8 @@ app/
     ingest_poll.py     daily bars + FX, scoped by instrument_alias. `through`
                        is always yesterday                                partial
                        (no Alpaca, so no equity history)
-    portfolio.py       get_portfolio. get_period_pnl and get_risk_metrics
-                       wait on daily bars, not on domain code             partial
+    portfolio.py       get_portfolio and get_period_pnl. get_risk_metrics
+                       waits on domain/risk_model, not on data            partial
     report.py          deterministic facts + LLM narrative                     planned
   providers/           the one abstraction point, because there are >=2 real
                        implementations: Finnhub, Binance, Alpaca, AkShare,
@@ -269,7 +272,8 @@ frontend/
                        none                                                     built
   components/primitives/  Button, Chip, SegmentedControl, StatusToken, Card --
                        the closed token set is a union type here               built
-  components/board/    the two display rules: AllocationBar, CoverageBanner,
+  components/board/    the two display rules: AllocationBar, PnlChart,
+                       ContributionBars, CoverageBanner,
                        SimulatedBanner,
                        Kpis, HoldingsTable, WeightBar, FoldFailure, and
                        HoldingCards -- the same five renderings below 768,
@@ -293,6 +297,8 @@ frontend/
                        forbidden decision living in three lines of JSX     built
   lib/holdings-view.ts the sort and the freshness filter as a value read from
                        the URL, so the ordering rule is testable at all        built
+  lib/pnl-view.ts      which window the P&L block shows, also from the URL,
+                       including the two ranges the backend refuses            built
   lib/server/portfolio.ts  the two reads `/` and `/holdings` share, and the
                        three rules they are made under                         built
   lib/table-widths.ts  the holdings column budget: measured `ch` allowances,
@@ -312,7 +318,7 @@ One line of responsibility each.
 | `ingest_stream` | WebSocket ticks to last price and minute bars | built |
 | `ingest_poll` | REST polling with an explicit fallback chain | partial (crypto dailies, US equity dailies in both adjustments, and FX; still not a fallback *chain* -- three sources that each own their instruments is not two sources that can answer for the same one) |
 | `ledger` | Fold transactions into positions; average-cost method | partial (four of seven `txn` kinds; the other three and a reversal raise rather than skip) |
-| `valuation` | Value positions, period P&L, FX conversion at historical rates | partial (current valuation, with an explicit refusal where no rate exists; period P&L waits on daily bars) |
+| `valuation` | Value positions, period P&L, FX conversion at historical rates | partial (current valuation with an explicit refusal where no rate exists, and period P&L in `domain/series.py` -- each day converted at **that day's** rate. What remains is realized P&L at each transaction's own rate) |
 | `risk_model` | Volatility, drawdown, anomaly scoring. Three components, zero prediction | planned |
 | `alert_engine` | The alert state machine and its rule evaluation | partial (the machine is complete; one of four rule types is evaluated, on two of its four references) |
 | `outbox` | Transactional outbox; exactly-once-observable notification | built |
@@ -634,7 +640,65 @@ Unit 16   the allocation bar, and the one field a chart may
           not derive for itself                                 done
 Unit 19   Alpaca, both adjustment series, and the demo prices
           a real tape refused                                   done
+Unit 20   the P&L series, the two charts it draws, and the
+          fold that has to run once per day                     done
 ```
+
+**Unit 20: the two remaining charts, and a series where every term moves.** `domain/series.py`
+computes unrealised P&L per day and each holding's contribution to its change;
+`services/portfolio.get_period_pnl` loads for it, `GET /v1/pnl` serves it, and `/` renders it
+as `page-portfolio.md`'s baseline chart and diverging contribution bars. Both were blocked on
+`daily_bar` holding one seeded row, which Unit 19 fixed.
+
+**Unrealised P&L on day D is `quantity_D * close_D - cost_basis_D`, and all three terms
+move.** So the ledger is re-folded as of every day -- `fold_positions` already took an
+`as_of` -- and the cost basis comes out of that same fold rather than being carried back from
+today. That is O(days * transactions), which for a three-year window over 34 transactions is
+1,001 points in well under a second; a running fold walking forward would be faster and would
+have to reimplement every rule in `ledger.py`, including the refusals.
+
+**Per account then summed, at every point.** Unit 13's finding is not a property of the final
+fold: the demo ledger's real NVDA 10:1 sits in two accounts inside the window, so a flat fold
+applies the ratio once per row to one running position. The test asserts both answers and the
+wrong one is instructive -- 220,000 rather than the 400,000 a reader would predict, because
+`fold_positions` is stable within a trade date and concatenating two accounts gives
+buy-split-buy-split. **An answer that depends on the order two accounts' rows arrive in is
+not an answer**, which is a stronger argument for the per-account fold than any single wrong
+figure.
+
+**A day that cannot be stated produces no point.** Before an instrument's first bar, or after
+a gap longer than `CARRY_FORWARD_DAYS`, the day is withheld and counted, with the symbols
+responsible named. Plotting the rest would draw a line that dips wherever a history begins,
+which reads as a loss; plotting zero would read as a crash. A weekend is **not** a gap -- a
+close is carried forward, because a portfolio holding both AAPL and BTCEUR meets a closed
+exchange and an open one on the same date, so "trading day" is not a property the portfolio
+has. And a closed position cannot withhold a day: zero quantity needs no price, and the naive
+implementation asks for one anyway and deletes every point after a sale.
+
+**The window ends at the last settled session, not at now.** Every point is a close, so
+appending today's live tick would put a different kind of figure at the end of the series --
+one settled and consolidated, one from a market still trading. The KPI row above the chart is
+where today's number belongs.
+
+**`1H` and `1D` are a 200 with `available: false` and a reason.** They need `minute_bar`,
+which covers four of ten instruments, and a range covering part of the portfolio is a partial
+sum. A 4xx would make a client guess whether it had sent a bad request or met a limitation;
+an unknown range name answers the same way and names the ranges that exist.
+`SegmentedControl` finally renders the dashed-but-pressable state it was written for, and its
+first consumer at all was Unit 15's freshness filter.
+
+**Hand-written SVG rather than `lightweight-charts`, and the reason is the number rule.** A
+charting library takes a `number[]`, which would put every figure on the page outside
+`lib/money.ts`; the geometry is `money.baseline` and `money.divergingWidth` instead, and what
+reaches a component is path text and a percentage string. `/` therefore still ships no client
+JavaScript. `baseValue: 0` is honoured literally -- zero is forced into the domain, so a month
+of gains is a band above the axis rather than a line that happens to be high, at the cost of
+compressing a window whose variation is small next to its level.
+
+Verified against the running stack: `1M` gives 31 points with no withheld days, `since` gives
+1,001 from the first trade in 2023, `1H` refuses with its reason, and an unknown range names
+the six that exist. The contribution bars rank AAPL at -6,305.60 against MSFT at +3,461.20
+over the month, and NVDA at +17,242.02 since inception.
 
 **Unit 19: the equity history, and the fixture it exposed.** `providers/alpaca.py` is the
 US equity bar source Block 01 designed and every unit since deferred for want of a
@@ -1898,6 +1962,8 @@ in the Block 01 job list).
 | **A market-data provider's feed or tier** | Measure the boundary, do not read it. Alpaca's first `sip` probe was a 403 and the obvious conclusion -- "this key is IEX only" -- was wrong: the body says *recent*, and the same feed answers 200 for any window ending before today. Getting that wrong would have written 2.5% of the volume and a close a few cents off the tape into three years of history. A refusal on the better feed must stay **loud**: falling back would put two tapes under one `src` with nothing in the row saying which, which is the same class as a fixture price reaching the wire as `price_source: live`. Both the 200 and the 403 belong in `fixtures/providers/` |
 | **A provider that needs a credential** | `rest_client(headers=...)` -- on the client, because authentication belongs to a batch and not to a call, which keeps `get_json` the one HTTP entry point with one shape. `poll_daily_bars` builds one client per source for that reason. And `ingest_poll.source_headers` returns `None` rather than `{}` when the key is absent: `{}` would send an unauthenticated request, get a 403, and report a provider *failure*, which sends whoever reads the log to check the key's validity instead of its presence. `None` is a named skip, the same distinction `check_all.py` makes between SKIP and PASS |
 | **A price in the demo ledger** | `tests/contract/test_demo_fixture.py`, and it has now caught invented prices **twice** -- eight crypto prices in Unit 11 and all nineteen equity prices in Unit 19, the second batch self-consistent with an invented AAPL split that the same rewrite removed. Every dated amount must be a value that instrument actually traded at that session, read off `daily_bar`; the unverifiable set is empty and pinned, so widening it is a decision somebody writes down rather than a quiet skip. Two things the guard itself got wrong: a `dividend` row's `price` is a per-share cash amount and range-checking it reports every dividend as impossible, and a synthetic split contradicts the `raw` series the moment one exists -- if a fixture needs a split, use a real one (NVDA's 10:1 on 2024-06-10 is in a three-year window; AAPL's 4:1 is not) |
+| **A series over time** | `domain/series.py`, and three rules that are each a defect somebody would otherwise ship. The ledger is re-folded **per account, as of every day** -- Unit 13's split defect is not a property of the final fold, and a flat fold's answer depends on the order two accounts' rows arrive in. The closes must be **`raw`**, because the ledger records quantities as traded and a back-adjusted series against a raw-quantity fold applies the corporate action twice. And a day that cannot be stated produces **no point** and is counted: plotted flat it reads as a quiet market, plotted zero as a crash. A weekend is not a gap and a closed position cannot withhold a day |
+| **A chart of any kind** | The geometry belongs in `frontend/lib/money.ts` -- `barWidth`, `baseline`, `divergingWidth`, `largestMagnitude` -- because a coordinate out of a decimal string is a number and that file is the only place allowed one. What leaves is text: path data, a percentage, a `y` attribute. This is also why no chart library is used: `lightweight-charts` and `recharts` are installed and unused, and both take a `number[]`, which would put every figure on the page outside the one module that can be reasoned about. Hue is allowed **only** where the value is a direction of money -- the P&L band above and below zero, and a contribution bar -- and nowhere else, per section 2 |
 | Evaluation rhythm | **Nothing.** The state machine uses timestamps, not counters. If behaviour changes, that is a bug |
 | Adding or removing a provider | The `instrument_alias.src`, `daily_bar.src` and `minute_bar.src` value sets; the fallback chain; and **`domain/types.MARKET_SOURCES`**, or the new feed's prices are reported as simulated. That set is an allowlist on purpose -- a denylist of the fake writers fails toward calling an unrecognised name real, and a new test writer, a fixture or a typo in a provider's name would all be absent from it. Over-warning is the safe half |
 | Aliasing one instrument to a second live feed | Two writers then share a `minute_bar` row, and `src`, `tick_count` and `volume` stop describing one feed. The seed keeps one feed per instrument for this reason |

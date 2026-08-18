@@ -89,6 +89,137 @@ export function barWidth(s: string | null | undefined): string | null {
   return `${(pct.greaterThan(100) ? new Decimal(100) : pct).toFixed(1)}%`;
 }
 
+/**
+ * The geometry of a baseline series, as SVG path text.
+ *
+ * Here for the reason `barWidth` is here: turning a decimal string into a coordinate is a
+ * number, and this file is the only place allowed one. Everything that leaves is **text** --
+ * path data, a `y` attribute, formatted extremes -- so a component never holds a figure it
+ * could accidentally do arithmetic on.
+ *
+ * ## Why a hand-written path rather than a chart library
+ *
+ * `lightweight-charts` and `recharts` are both installed and both unused, and this reverses
+ * nothing that was decided: `WeightBar` records the rule as "a proportional bar is one div
+ * and it reads as the same thing". The same argument reaches a line: a polyline is a `path`
+ * string, it renders on the server with no client JavaScript, and the alternative would hand
+ * a third-party library a `number[]` -- which is the one thing this codebase's number rule
+ * exists to prevent, since those numbers then live outside any module that can be reasoned
+ * about. `FRONTEND_BRIEF.md` names `series.baseline` as the template; the template is the
+ * shape, and this produces that shape.
+ *
+ * ## The zero line is the point of a baseline chart
+ *
+ * The domain is padded to **include zero** even when every value is on one side of it, so
+ * a month of gains is drawn as a band above the axis rather than as a line that happens to
+ * be high. Two areas come back rather than one, because above and below zero are the one
+ * place hue is allowed to mean something: gain and loss.
+ *
+ * `null` when there is nothing to draw: fewer than two points. A single point is not a
+ * series, and a straight line through one value would look like a flat month rather than
+ * one observation.
+ *
+ * A malformed value **throws**, like every other function here -- `parse` constructs a
+ * `Decimal` and decimal.js raises on input it cannot read. That is the right half of the
+ * missing-versus-invalid distinction: absence is a rendering (`MISSING`, or `null`), while a
+ * figure our own backend serialized wrongly is a defect and must not be drawn as a shape.
+ */
+export type Baseline = {
+  /** The line itself, as `d`. */
+  path: string;
+  /** The line closed down to the zero axis, for the gain fill. */
+  areaAbove: string;
+  /** The same, for the loss fill. */
+  areaBelow: string;
+  /** Where zero sits, as a `y` attribute. */
+  zeroY: string;
+  /** The extremes, already formatted, so a caller labels the axis without parsing. */
+  high: string;
+  low: string;
+};
+
+export function baseline(
+  values: readonly string[],
+  width: number,
+  height: number
+): Baseline | null {
+  const parsed: Decimal[] = [];
+  for (const value of values) {
+    const d = parse(value);
+    if (d === null) return null;
+    parsed.push(d);
+  }
+  if (parsed.length < 2) return null;
+
+  let min = parsed[0];
+  let max = parsed[0];
+  for (const d of parsed) {
+    if (d.lessThan(min)) min = d;
+    if (d.greaterThan(max)) max = d;
+  }
+  // Zero is always inside the domain: a baseline chart whose baseline is off screen is a
+  // line chart with a misleading axis.
+  const zero = new Decimal(0);
+  if (min.greaterThan(zero)) min = zero;
+  if (max.lessThan(zero)) max = zero;
+  const span = max.minus(min);
+  // A flat series -- every value identical, including all zeros -- has no span to scale
+  // by. Drawing it down the middle is the honest reading: nothing moved.
+  const scale = span.isZero() ? null : span;
+
+  const y = (d: Decimal): Decimal =>
+    scale === null
+      ? new Decimal(height).dividedBy(2)
+      : new Decimal(height).minus(d.minus(min).dividedBy(scale).times(height));
+  const x = (index: number): Decimal =>
+    new Decimal(index).dividedBy(parsed.length - 1).times(width);
+
+  const points = parsed.map((d, index) => `${x(index).toFixed(2)},${y(d).toFixed(2)}`);
+  const zeroLine = y(zero);
+  const first = x(0).toFixed(2);
+  const last = x(parsed.length - 1).toFixed(2);
+  const axis = zeroLine.toFixed(2);
+
+  return {
+    path: `M${points.join("L")}`,
+    // Both fills are the same closed shape; the SVG clips each to its own half. Computing
+    // two separate polygons here would mean deciding where the line crosses zero, which is
+    // interpolation -- a value nobody measured, drawn as if measured.
+    areaAbove: `M${first},${axis}L${points.join("L")}L${last},${axis}Z`,
+    areaBelow: `M${first},${axis}L${points.join("L")}L${last},${axis}Z`,
+    zeroY: axis,
+    high: max.toFixed(2),
+    low: min.toFixed(2),
+  };
+}
+
+/**
+ * A diverging bar's width, as a share of the widest magnitude in the set.
+ *
+ * The comparison is against the largest **absolute** amount, so a loss and a gain of the
+ * same size are the same length in opposite directions. `null` when there is no magnitude to
+ * measure against, rather than a zero-width bar that would read as a contribution of
+ * nothing; a malformed amount throws, as everywhere else in this module.
+ */
+export function divergingWidth(amount: string, largest: string): string | null {
+  const value = parse(amount);
+  const max = parse(largest);
+  if (value === null || max === null || max.isZero()) return null;
+  const share = value.abs().dividedBy(max.abs()).times(100);
+  return `${(share.greaterThan(100) ? new Decimal(100) : share).toFixed(1)}%`;
+}
+
+/** The largest absolute amount in a set, as text, for `divergingWidth`'s denominator. */
+export function largestMagnitude(amounts: readonly string[]): string | null {
+  let max: Decimal | null = null;
+  for (const amount of amounts) {
+    const d = parse(amount);
+    if (d === null) continue;
+    if (max === null || d.abs().greaterThan(max)) max = d.abs();
+  }
+  return max === null ? null : max.toFixed();
+}
+
 /** A signed amount, for profit and loss. */
 export function fmtSignedMoney(s: string | null | undefined, currency: string): string {
   const d = parse(s);

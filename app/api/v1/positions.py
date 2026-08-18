@@ -45,7 +45,15 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 
 from app.api.deps import require_internal_token
 from app.domain.ledger import UnfoldableTxnError
-from app.services.portfolio import AccountOut, PortfolioOut, get_accounts, get_portfolio
+from app.services.portfolio import (
+    RANGES,
+    AccountOut,
+    PnlOut,
+    PortfolioOut,
+    get_accounts,
+    get_period_pnl,
+    get_portfolio,
+)
 from app.store.db import get_pool
 from app.store.redis import get_client
 
@@ -120,3 +128,67 @@ async def accounts() -> list[AccountOut]:
     """
     async with get_pool().connection() as conn:
         return await get_accounts(conn, user_id=DEMO_USER)
+
+
+@router.get(
+    "/pnl",
+    summary="Unrealised P&L per day over a window, and each holding's contribution",
+    responses={
+        422: {
+            "description": (
+                "The ledger holds a transaction kind with no folding rule, so the series "
+                "cannot be computed without misstating it"
+            )
+        }
+    },
+)
+async def pnl(
+    range: Annotated[  # noqa: A002  the query parameter's name is the product's word
+        str,
+        Query(
+            description=(
+                "The window. `1W`, `1M`, `1Y` and `since` are computed from daily closes; "
+                "`1H` and `1D` answer `available: false` with a reason, because they need "
+                "minute bars and those cover only the instruments the streamer is pointed "
+                "at -- a range covering part of the portfolio is a partial sum."
+            ),
+        ),
+    ] = "1M",
+    account: Annotated[
+        int | None,
+        Query(ge=1, description="Scope to one account. Omitted folds each and sums."),
+    ] = None,
+) -> PnlOut:
+    """One calculation, two renderings: the baseline series and the contribution bars.
+
+    **An unavailable range is a 200, not a 4xx.** `1H` is a legitimate thing to ask for and
+    the answer is that this deployment cannot compute it yet; `available: false` plus a
+    reason lets the control that was pressed report why, which is what
+    `SegmentedControl`'s dashed segment is for. A 400 would make a client guess whether it
+    had sent a bad request or met a limitation, and an unknown range name answers the same
+    way for the same reason -- with a message naming the ranges that do exist.
+
+    A day inside the window that could not be stated produces **no point** and is counted
+    in `withheld_days`, with the symbols responsible in `incomplete`. Plotting the rest
+    would draw a line that dips wherever a history begins, which reads as a loss.
+
+    The window ends at the last settled session rather than at now, because every point is
+    a close and today's live price is a different kind of figure. The KPI row is where that
+    one belongs.
+    """
+    async with get_pool().connection() as conn:
+        try:
+            result = await get_period_pnl(
+                conn, user_id=DEMO_USER, account_id=account, range_name=range
+            )
+        except UnfoldableTxnError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
+            ) from exc
+    return result.as_json()
+
+
+# Re-exported so a test can assert the endpoint offers exactly the ranges the service
+# knows. Two lists would drift, and the drift is silent: a control rendered for a range
+# the service refuses looks like a broken chart rather than a missing feature.
+KNOWN_RANGES = RANGES

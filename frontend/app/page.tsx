@@ -1,4 +1,6 @@
 import { AllocationBar } from "../components/board/AllocationBar";
+import { ContributionBars } from "../components/board/ContributionBars";
+import { PnlChart, type Pnl } from "../components/board/PnlChart";
 import { CoverageBanner } from "../components/board/CoverageBanner";
 import { FoldFailure } from "../components/board/FoldFailure";
 import { Kpis } from "../components/board/Kpis";
@@ -11,6 +13,8 @@ import { scopeName, timestampUtc } from "../lib/board";
 import { translator } from "../lib/i18n";
 import { currentLocale } from "../lib/locale";
 import { collapsedPanels } from "../lib/panels-server";
+import { parseRange, rangeHref } from "../lib/pnl-view";
+import { fetchJson } from "../lib/server/api";
 import { readPortfolio } from "../lib/server/portfolio";
 
 /**
@@ -27,6 +31,11 @@ import { readPortfolio } from "../lib/server/portfolio";
  * `page-portfolio.md`'s layout is fixed -- KPI row, coverage banner, then charts -- and
  * contains no holdings table. The table was here because this was the only page; it is
  * `/holdings` now, which is also what lets the nav rail carry links at all.
+ *
+ * The three chart blocks are here now. Allocation is v1 because it needs no market at
+ * all; the P&L baseline and the contribution bars are v2 and were blocked on `daily_bar`
+ * holding a single seeded row until Unit 19 backfilled three years. All three read a
+ * decimal string and none of them holds a number: the geometry is `lib/money.ts`.
  *
  * What it does have is the allocation block, which is the one chart in this page's v1:
  * `page-portfolio.md` puts it there because allocation by **cost basis** needs no market at
@@ -53,7 +62,9 @@ export default async function Board({
   const collapsed = await collapsedPanels();
   // Two reads, in a fixed order and under three rules, shared with `/holdings`:
   // `lib/server/portfolio.ts` owns them.
-  const { accounts, scope, result } = await readPortfolio((await searchParams).account);
+  const params = await searchParams;
+  const { accounts, scope, result } = await readPortfolio(params.account);
+  const range = parseRange(params);
 
   // Block 06's failure table: a failed read shows that it failed and **no** cached
   // figures. `fetchJson` returns a value rather than throwing for exactly this reason
@@ -124,6 +135,13 @@ export default async function Board({
     );
   }
 
+  // Read after the portfolio's own refusals, so a 422 over an unfoldable transaction
+  // replaces the page before this endpoint is asked the same question and refuses too.
+  const pnlResult = await fetchJson<Pnl>(
+    `/v1/pnl?range=${range}` + (scope === null ? "" : `&account=${scope}`)
+  );
+  const pnl: Pnl | null = pnlResult.ok ? pnlResult.data : null;
+
   return shell(
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -153,6 +171,37 @@ export default async function Board({
       <Panel title={t("board.allocation")} meta={t("board.allocation.basis")}>
         <AllocationBar portfolio={portfolio} t={t} />
       </Panel>
+
+      {/* The two blocks that needed daily history, which arrived with Alpaca in Unit 19.
+          One read serves both: the line is the window's shape and the bars are its
+          per-instrument decomposition, so two endpoints would be two folds of one ledger
+          over the same days and the first question a reader would ask is why the bars do
+          not add up to the line.
+
+          A failed P&L read is **not** a failed page. The KPI row and the allocation block
+          above it are computed from a different endpoint, and hiding them because a chart
+          could not be drawn would take away the figures that were available. */}
+      {pnl === null ? (
+        <Panel title={t("board.pnl")}>
+          <p className="text-sm text-fg-muted">{t("board.pnl.unreachable")}</p>
+        </Panel>
+      ) : (
+        <>
+          <Panel title={t("board.pnl")} meta={t("board.pnl.basis")}>
+            <PnlChart
+              pnl={pnl}
+              range={range}
+              hrefFor={(value) => rangeHref("/", scope, value)}
+              t={t}
+            />
+          </Panel>
+          {pnl.available && pnl.contributions.length > 0 ? (
+            <Panel title={t("board.contribution")} meta={t("board.contribution.basis")}>
+              <ContributionBars pnl={pnl} t={t} />
+            </Panel>
+          ) : null}
+        </>
+      )}
 
     </div>
   );
