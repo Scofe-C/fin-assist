@@ -1,7 +1,8 @@
-"""minute_bar writes. Statements only, no aggregation logic.
+"""minute_bar and daily_bar access. Statements only, no aggregation logic.
 
 The aggregation lives in domain.ticks; this file is the merge rule, and the
-merge rule is the interesting part.
+minute_bar merge rule is the interesting part. `daily_bar`'s is at the bottom
+and is deliberately different.
 
 A given (instrument, minute) can be written twice. Not by a duplicate flush --
 the accumulator emits each bucket once per process lifetime -- but across a
@@ -50,6 +51,7 @@ is the same clause store.lastprice already relies on.
 from __future__ import annotations
 
 from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
 
@@ -242,3 +244,145 @@ async def day_open(
     )
     row = await cur.fetchone()
     return (row["bucket"], row["open"]) if row else None
+
+
+# -- daily_bar ------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class DailyBar:
+    """One settled daily bar, ready to store.
+
+    An instrument_id rather than a provider symbol: resolving an alias is the
+    poller's job, which is what keeps `providers/` free of the database and this
+    module free of `providers/`.
+    """
+
+    instrument_id: int
+    bar_date: date
+    adjust_kind: str
+    open: Decimal | None
+    high: Decimal | None
+    low: Decimal | None
+    close: Decimal
+    volume: Decimal | None
+    src: str
+    as_of: datetime
+
+
+_UPSERT_DAILY = """
+INSERT INTO daily_bar
+    (instrument_id, bar_date, adjust_kind, open, high, low, close, volume, src, as_of)
+VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+ON CONFLICT (instrument_id, bar_date, adjust_kind) DO UPDATE SET
+    open   = EXCLUDED.open,
+    high   = EXCLUDED.high,
+    low    = EXCLUDED.low,
+    close  = EXCLUDED.close,
+    volume = EXCLUDED.volume,
+    src    = EXCLUDED.src,
+    as_of  = EXCLUDED.as_of
+"""
+
+
+async def upsert_daily_bars(conn: AsyncConnection, bars: Sequence[DailyBar]) -> int:
+    """Write daily bars, replacing any row already stored for the same key.
+
+    A plain overwrite, where `minute_bar` above merges column by column, and the
+    difference is not an inconsistency. A minute bar can arrive in two disjoint
+    halves because a streamer restarted inside the minute; a daily bar for a
+    settled date arrives whole from one call, so a second write is either the
+    same observation again or a correction, and in both cases the newer row wins.
+
+    Two consequences worth knowing about, both intended:
+
+      - migration 016's hand-seeded BTCUSDT reference is replaced the first time
+        the poller covers its date, and `src` flips from 'seed' to the provider.
+        That row exists to be replaced, but 016's downgrade deletes
+        `WHERE src = 'seed'` and stops matching once it has been.
+      - re-running a backfill is free.
+    """
+    if not bars:
+        return 0
+    await conn.cursor().executemany(
+        _UPSERT_DAILY,
+        [
+            (
+                bar.instrument_id,
+                bar.bar_date,
+                bar.adjust_kind,
+                bar.open,
+                bar.high,
+                bar.low,
+                bar.close,
+                bar.volume,
+                bar.src,
+                bar.as_of,
+            )
+            for bar in bars
+        ],
+    )
+    return len(bars)
+
+
+async def daily_closes(
+    conn: AsyncConnection,
+    instrument_ids: Sequence[int],
+    start: date,
+    end: date,
+    *,
+    adjust_kind: str,
+) -> dict[int, list[tuple[date, Decimal]]]:
+    """Closes per instrument over [start, end], oldest first.
+
+    One query for the whole portfolio: the value series folds every holding on
+    every day, so a per-instrument round trip would be one query per holding per
+    read. Instruments with no bars in the range are absent from the result rather
+    than present with an empty list -- "we hold this and have no history" is a
+    fact the caller has to handle, and an empty list invites a mean over nothing.
+    """
+    if not instrument_ids:
+        return {}
+    cur = await conn.execute(
+        """
+        SELECT instrument_id, bar_date, close
+        FROM daily_bar
+        WHERE instrument_id = ANY(%s) AND adjust_kind = %s AND bar_date BETWEEN %s AND %s
+        ORDER BY instrument_id, bar_date
+        """,
+        (list(instrument_ids), adjust_kind, start, end),
+    )
+    out: dict[int, list[tuple[date, Decimal]]] = {}
+    for row in await cur.fetchall():
+        out.setdefault(row["instrument_id"], []).append((row["bar_date"], row["close"]))
+    return out
+
+
+async def latest_daily(
+    conn: AsyncConnection,
+    instrument_ids: Sequence[int],
+    *,
+    adjust_kind: str,
+) -> dict[int, tuple[date, Decimal]]:
+    """The most recent daily close for each instrument, with its date.
+
+    The fourth pricing tier, after Redis and `minute_bar`. The date travels with
+    the price for the same reason it does in `close_before`: how old a close may
+    be before it stops being a usable mark is a display decision, and a number
+    on its own cannot be judged.
+
+    No age bound here either. A bar from March comes back, and
+    `domain/staleness` is what refuses it.
+    """
+    if not instrument_ids:
+        return {}
+    cur = await conn.execute(
+        """
+        SELECT DISTINCT ON (instrument_id) instrument_id, bar_date, close
+        FROM daily_bar
+        WHERE instrument_id = ANY(%s) AND adjust_kind = %s
+        ORDER BY instrument_id, bar_date DESC
+        """,
+        (list(instrument_ids), adjust_kind),
+    )
+    return {row["instrument_id"]: (row["bar_date"], row["close"]) for row in await cur.fetchall()}

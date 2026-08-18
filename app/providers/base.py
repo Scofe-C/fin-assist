@@ -223,6 +223,10 @@ class ProviderBar:
     low: Decimal
     close: Decimal
     volume: Decimal | None
+    # The instant the bar closed, as the provider reported it. daily_bar.as_of
+    # is NOT NULL and the invariant is that it is the provider's timestamp, not
+    # ours -- so a decoder that cannot find one has not finished decoding.
+    as_of: datetime
     adjust_kind: str = RAW
 
 

@@ -142,6 +142,9 @@ app/
       runner.py        dequeue, revalidate, split failures, back off           built
       scheduler.py     stateless bucket functions                              built
       handlers/        ensure_partitions, evaluate_alerts, send_outbox          partial
+    partitions.py      the I/O half: create the months a write needs, report
+                       DEFAULT. One owner, because three callers were growing
+                       their own copy                                          built
     alerts.py          load, evaluate, persist, queue the mail                 built
     outbox.py          transactional outbox sender, the only SMTP caller       built
     market.py          quote + alert-status DTOs with the as_of envelope, and
@@ -194,15 +197,16 @@ app/
     redis.py           Redis client lifecycle                                  built
     jobs.py            enqueue / dequeue / mark / reap / depth                 built
     lastprice.py       Lua compare-and-set, put / get                          built
-    bars.py            minute-bar upsert, reference-price reads, last_close    built
+    bars.py            minute-bar upsert, reference-price reads, last_close,
+                       and daily_bar: upsert, daily_closes, latest_daily      built
     instruments.py     id -> exchange, provider symbol -> id, and by_ids --
                        the one read that does not filter is_active           built
     ledger.py          txns_for: the first reader txn has ever had           built
-    fx.py              latest / on_date. Reads a table with zero rows, so
-                       valuation refuses instead of converting at 1.0        built
+    fx.py              upsert_rates, latest, on_date. Had two readers and no
+                       rows until Unit 11 gave it a writer                    built
     alerts.py          rule fan-out, state upsert, event append                built
     outbox.py          enqueue / claim / mark, and the dedup key               built
-    partitions.py      partition management, shared with migration 003         built
+    partitions.py      pure DDL builders, shared with migration 003            built
     agent_runs.py      open a run, append tool calls, settle it                built
     conversations.py   conversation + message, and reading one run back        built
     users.py           the first reader base_currency and timezone have had    built
@@ -1332,7 +1336,7 @@ in the Block 01 job list).
 | `alert_rule` schema | The `evaluate_alerts` job; the alerts page; `services/alerts._rule_from_spec`, which maps each type's threshold and hysteresis field names onto the engine's one pair |
 | `outbox.payload` fields | `services/outbox.build_message`; `enrich_alert_narrative`, which writes `narrative` and `narrative_status` into a row that is already complete without them |
 | Adding an `outbox` channel beyond email | That channel's own length cap and markup flavour. `services/outbox.build_message` renders one `EmailMessage` and assumes no practical size limit; the 32KB tool-result cap exists because a silently clipped document is the worst failure class here, and an outbound channel can clip too -- real limits range from about 1KB to about 39KB depending on the service |
-| `daily_bar` / `adjust_kind` | `risk_model` inputs; the `drawdown-diagnosis` skill |
+| `daily_bar` / `adjust_kind` | `risk_model` inputs; the `drawdown-diagnosis` skill. Every reader takes `adjust_kind` as a **required keyword** -- it is in the primary key, and an aggregate that forgets it doubles every figure. And a bulk write needs its months to exist first: a non-empty DEFAULT partition does not merely raise `fin_default_partition_rows`, it makes that month's real partition **uncreatable**, because attaching one revalidates DEFAULT's constraint. `services/partitions.ensure_months` runs in its own committed transaction and `uncovered_months` is what a writer asks before inserting |
 | Evaluation rhythm | **Nothing.** The state machine uses timestamps, not counters. If behaviour changes, that is a bug |
 | Adding or removing a provider | The `instrument_alias.src`, `daily_bar.src` and `minute_bar.src` value sets; the fallback chain |
 | Aliasing one instrument to a second live feed | Two writers then share a `minute_bar` row, and `src`, `tick_count` and `volume` stop describing one feed. The seed keeps one feed per instrument for this reason |

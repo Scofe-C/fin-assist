@@ -41,6 +41,10 @@ def test_every_captured_kline_decodes_in_order():
         assert bar.provider_symbol == "BTCUSDT"
         assert bar.low <= bar.open <= bar.high
         assert bar.low <= bar.close <= bar.high
+        # The provider's own close time, which is the instant the bar covers up
+        # to -- not when we fetched it.
+        assert bar.as_of.date() == bar.bar_date
+        assert bar.as_of.hour == 23
 
 
 def test_no_price_is_ever_a_float():
@@ -85,8 +89,9 @@ def test_an_unknown_symbol_is_an_error_and_not_an_empty_list():
         {"klines": []},
         [{"openTime": 1}],
         [[1755043200000, "1", "2"]],
-        [[None, "1", "2", "3", "4", "5"]],
-        [[1755043200000, "1", "2", "3", "not a number", "5"]],
+        [[None, "1", "2", "3", "4", "5", 1755129599999]],
+        [[1755043200000, "1", "2", "3", "not a number", "5", 1755129599999]],
+        [[1755043200000, "1", "2", "3", "4", "5", "not a timestamp"]],
     ],
 )
 def test_a_malformed_payload_raises_rather_than_returning_less(payload):

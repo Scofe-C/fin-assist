@@ -20,15 +20,8 @@ from psycopg import AsyncConnection
 
 from app.logging_setup import get_logger
 from app.services.jobs.registry import EmptyPayload, JobMeta, register
-from app.store.partitions import (
-    PARTITIONED_TABLES,
-    add_months,
-    create_partition_sql,
-    default_partition_name,
-    month_start,
-    months_between,
-    partition_name,
-)
+from app.services.partitions import default_partition_rows, ensure_months
+from app.store.partitions import PARTITIONED_TABLES, add_months
 
 log = get_logger(__name__)
 
@@ -41,22 +34,14 @@ FORWARD_MONTHS = 3
 @register("ensure_partitions", EmptyPayload)
 async def handle(conn: AsyncConnection, payload: EmptyPayload, meta: JobMeta) -> None:
     today = datetime.now(UTC).date()
-    horizon = add_months(today, FORWARD_MONTHS + 1)
+    horizon = add_months(today, FORWARD_MONTHS)
     created: list[str] = []
 
     for table in sorted(PARTITIONED_TABLES):
-        for month in months_between(month_start(today), horizon):
-            name = partition_name(table, month)
-            # CREATE TABLE IF NOT EXISTS, so re-running is free; the interesting
-            # signal is which ones did not exist yet.
-            existed = await _partition_exists(conn, name)
-            await conn.execute(create_partition_sql(table, month))
-            if not existed:
-                created.append(name)
+        created.extend(await ensure_months(conn, table, today, horizon))
 
     stranded = {
-        table: await _row_count(conn, default_partition_name(table))
-        for table in sorted(PARTITIONED_TABLES)
+        table: await default_partition_rows(conn, table) for table in sorted(PARTITIONED_TABLES)
     }
 
     # Not "created": that is a LogRecord attribute, and the adapter would have
@@ -80,14 +65,3 @@ async def handle(conn: AsyncConnection, payload: EmptyPayload, meta: JobMeta) ->
                 extra={"table": table, "rows": rows},
             )
 
-
-async def _partition_exists(conn: AsyncConnection, name: str) -> bool:
-    cur = await conn.execute("SELECT to_regclass(%s) AS oid", (name,))
-    row = await cur.fetchone()
-    return bool(row and row["oid"] is not None)
-
-
-async def _row_count(conn: AsyncConnection, table: str) -> int:
-    cur = await conn.execute(f"SELECT count(*) AS n FROM {table}")  # noqa: S608  fixed names
-    row = await cur.fetchone()
-    return row["n"] if row else 0

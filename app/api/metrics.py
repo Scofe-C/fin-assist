@@ -36,10 +36,11 @@ from datetime import UTC, datetime
 
 from app.health.heartbeat import ROLES, age
 from app.health.stream_status import read as read_stream_status
+from app.services.partitions import default_partition_rows
 from app.store import jobs as job_store
 from app.store import outbox as outbox_store
 from app.store.db import connection
-from app.store.partitions import PARTITIONED_TABLES, default_partition_name
+from app.store.partitions import PARTITIONED_TABLES
 
 CONTENT_TYPE = "text/plain; version=0.0.4; charset=utf-8"
 
@@ -64,16 +65,13 @@ def _render(name: str, help_text: str, samples: list[tuple[dict[str, str], int]]
 
 
 async def _default_partition_rows(conn) -> list[tuple[dict[str, str], int]]:
+    """A partition that does not exist is omitted, not exported as zero."""
     out: list[tuple[dict[str, str], int]] = []
     for table in sorted(PARTITIONED_TABLES):
-        partition = default_partition_name(table)
-        cur = await conn.execute("SELECT to_regclass(%s) AS oid", (partition,))
-        row = await cur.fetchone()
-        if not row or row["oid"] is None:
+        rows = await default_partition_rows(conn, table)
+        if rows is _MISSING:
             continue
-        cur = await conn.execute(f"SELECT count(*) AS n FROM {partition}")  # noqa: S608
-        count = await cur.fetchone()
-        out.append(({"table": table}, count["n"] if count else 0))
+        out.append(({"table": table}, rows))
     return out
 
 

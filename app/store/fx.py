@@ -1,15 +1,12 @@
-"""Read `fx_rate`. Currently returns nothing, and that is the honest answer.
+"""`fx_rate` access. The reads existed first and answered nothing; Unit 11 adds
+the writer.
 
-`fx_rate` has zero rows and no writer: Frankfurter is the designed source and
-`ingest_poll` does not exist. So every call here comes back empty today.
-
-The module exists anyway rather than being deferred, because the alternative is
-worse than an empty read. Without it `services/portfolio` would have no rate table
-to consult and the natural shortcut is to assume the base currency -- which values
-an HKD position as though it were dollars, wrong by roughly a factor of eight, in
-a number with nothing downstream to question it. An empty table makes
-`value_positions` refuse the row and say why, which is the behaviour we want the
-day a foreign holding appears, not the day after.
+The module was written before its data on purpose. Without it `services/portfolio`
+would have had no rate table to consult and the natural shortcut is to assume the
+base currency -- which values an HKD position as though it were dollars, wrong by
+roughly a factor of eight, in a number with nothing downstream to question it. An
+empty table makes `value_positions` refuse the row and say why, which is the
+behaviour we want the day a foreign holding appears, not the day after.
 
 `rate_date` is what makes this table worth having: a period P&L must convert with
 the rate *of the period*, not today's rate. `latest` below is deliberately only
@@ -20,11 +17,59 @@ portfolio.
 
 from __future__ import annotations
 
-from datetime import date
+from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import date, datetime
+from decimal import Decimal
 
 from psycopg import AsyncConnection
 
 from app.domain.valuation import FxTable
+
+
+@dataclass(frozen=True, slots=True)
+class FxRate:
+    """`rate` units of `quote` per one unit of `base`, on `rate_date`.
+
+    The direction is the whole content of this docstring. Both readers below key
+    on (base, quote) and valuation asks for
+    (instrument currency, portfolio currency), so a EUR holding in a USD
+    portfolio needs base='EUR'. Storing the reciprocal does not fail -- the
+    lookup simply misses, the row is refused for "no EUR/USD rate", and that is
+    indistinguishable from an empty table.
+    """
+
+    base: str
+    quote: str
+    rate_date: date
+    rate: Decimal
+    src: str
+    as_of: datetime
+
+
+_UPSERT = """
+INSERT INTO fx_rate (base, quote, rate_date, rate, src, as_of)
+VALUES (%s, %s, %s, %s, %s, %s)
+ON CONFLICT (base, quote, rate_date) DO UPDATE SET
+    rate  = EXCLUDED.rate,
+    src   = EXCLUDED.src,
+    as_of = EXCLUDED.as_of
+"""
+
+
+async def upsert_rates(conn: AsyncConnection, rates: Sequence[FxRate]) -> int:
+    """Write rates, replacing anything stored for the same pair and date.
+
+    A published daily rate for a past date does not change, so re-polling a
+    window is free and the overwrite is what makes the poller idempotent.
+    """
+    if not rates:
+        return 0
+    await conn.cursor().executemany(
+        _UPSERT,
+        [(r.base, r.quote, r.rate_date, r.rate, r.src, r.as_of) for r in rates],
+    )
+    return len(rates)
 
 
 async def latest(conn: AsyncConnection) -> FxTable:

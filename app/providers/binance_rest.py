@@ -34,15 +34,16 @@ MAX_PAGES = 8
 
 DAY_MS = 86_400_000
 
-# A kline is a positional array. Only the first six fields are prices we want;
-# the rest are close time, quote volume and taker breakdowns.
+# A kline is a positional array. The fields after close time are quote volume
+# and taker breakdowns, which nothing here stores.
 _OPEN_TIME = 0
 _OPEN = 1
 _HIGH = 2
 _LOW = 3
 _CLOSE = 4
 _VOLUME = 5
-_MIN_FIELDS = 6
+_CLOSE_TIME = 6
+_MIN_FIELDS = 7
 
 
 def kline_params(symbol: str, start_ms: int, end_ms: int) -> dict[str, Any]:
@@ -83,6 +84,7 @@ def decode_klines(symbol: str, payload: Any) -> list[ProviderBar]:
                 low=decimal_field(NAME, "low", bars_field(NAME, row, _LOW)),
                 close=decimal_field(NAME, "close", bars_field(NAME, row, _CLOSE)),
                 volume=decimal_field(NAME, "volume", bars_field(NAME, row, _VOLUME)),
+                as_of=epoch_millis(NAME, "closeTime", bars_field(NAME, row, _CLOSE_TIME)),
                 adjust_kind=RAW,
             )
         )
