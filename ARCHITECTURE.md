@@ -226,7 +226,7 @@ app/
 migrations/versions/   001-019: 26 tables, 5 DOMAIN types, partitions, seed,
                        and eleven instruments the demo ledger holds ten of    built
 schemas/               alert_rule.v1.json (one of four types consumed)         partial
-scripts/               seven gates + check_all.py, and five developer tools
+scripts/               seven gates + check_all.py, and six developer tools
                        that are deliberately not gates                         built
   check_message_catalogues.py  the two UI catalogues must agree on keys and on
                        placeholders. The one gate over `frontend/messages/`,

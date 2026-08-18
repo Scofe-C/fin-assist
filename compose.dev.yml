@@ -30,12 +30,37 @@ x-backend-env: &backend-env
     # somebody would reasonably put it permanently.
     LLM_PROVIDER: ${LLM_PROVIDER:-gemini}
 
+# Bounded logs, applied to every service including the infrastructure ones.
+#
+# Docker's default is the `json-file` driver with **no options at all**, which
+# means no rotation: `docker inspect` reports `LogConfig.Config` as an empty map
+# and the file grows until the disk does. Measured on this stack rather than
+# assumed -- the worker wrote 1.19MB in 14 hours and postgres 1.58MB in 24, so
+# roughly 3-4MB a day with nothing ever reclaiming it.
+#
+# 10MB x 5 files is about 25 days of the worker's history per service, which is
+# the window in which somebody asks "it broke sometime last week". Rotation
+# discards the *oldest* segment, so a long-running incident stays intact at the
+# recent end where a reader starts.
+#
+# This is a per-service key rather than a daemon-wide default on purpose: a
+# daemon setting lives outside the repository, so a fresh clone would inherit
+# whatever the host happens to have configured and the bound would silently not
+# apply. `scripts/logs.py` is what reads these back.
+x-logging: &logging
+  logging:
+    driver: json-file
+    options:
+      max-size: "10m"
+      max-file: "5"
+
 services:
   # -- infrastructure ---------------------------------------------------------
   postgres:
     # PG 17: alert_state's UNIQUE NULLS NOT DISTINCT needs 15+.
     # Digest-pinned; verified with docker buildx imagetools inspect.
     image: postgres:17-alpine@sha256:742f40ea20b9ff2ff31db5458d127452988a2164df9e17441e191f3b72252193
+    <<: *logging
     environment:
       POSTGRES_USER: fin
       POSTGRES_PASSWORD: fin
@@ -56,6 +81,7 @@ services:
     # --save "" : no persistence. A cold start means INSUFFICIENT_DATA, not 0
     # (Block 01 section 4, clause 3).
     image: redis:7-alpine@sha256:e7723ff73d963f5cc6d9c4643ea3d989527a402a319239054e9472a7fb9219a2
+    <<: *logging
     command: ["redis-server", "--save", "", "--appendonly", "no"]
     ports: ["6379:6379"]
     healthcheck:
@@ -70,6 +96,7 @@ services:
     # drop-in on the same ports (1025/8025) if this ever becomes a problem.
     # Dev-only tool, so not worth switching yet.
     image: mailhog/mailhog:v1.0.1@sha256:8d76a3d4ffa32a3661311944007a415332c4bb855657f4f6c57996405c009bea
+    <<: *logging
     ports:
       - "1025:1025"   # SMTP
       - "8025:8025"   # Web UI
@@ -86,6 +113,7 @@ services:
     # file: an unauthenticated database console reachable from the LAN is a
     # different class of exposure from a health endpoint.
     image: sosedoff/pgweb:0.16.2@sha256:8f1ed22e10c9da0912169b98b62ddc54930dc39a5ae07b0f1354d2a93d44c6ed
+    <<: *logging
     # DATABASE_URL from .env names the `postgres` service, which resolves here
     # and nowhere else -- so no new configuration.
     env_file: [.env]
@@ -107,7 +135,7 @@ services:
   migrate:
     build: { context: ., dockerfile: Dockerfile }
     image: fin-backend:dev
-    <<: *backend-env
+    <<: [*backend-env, *logging]
     command: ["alembic", "upgrade", "head"]
     restart: "no"
     volumes:
@@ -125,7 +153,7 @@ services:
   web-api:
     build: { context: ., dockerfile: Dockerfile }
     image: fin-backend:dev
-    <<: *backend-env
+    <<: [*backend-env, *logging]
     restart: unless-stopped
     # --reload for development, paired with the source mounts below
     command:
@@ -157,7 +185,7 @@ services:
   streamer:
     build: { context: ., dockerfile: Dockerfile }
     image: fin-backend:dev
-    <<: *backend-env
+    <<: [*backend-env, *logging]
     restart: unless-stopped
     # Declared rather than inherited. A short grace period turns SIGTERM into
     # SIGKILL for anything that takes a moment to wind down, and the streamer
@@ -212,7 +240,7 @@ services:
   worker:
     build: { context: ., dockerfile: Dockerfile }
     image: fin-backend:dev
-    <<: *backend-env
+    <<: [*backend-env, *logging]
     restart: unless-stopped
     stop_grace_period: 10s
     command: ["python", "-m", "app.services.worker"]
@@ -232,6 +260,7 @@ services:
   web-ui:
     build: { context: ./frontend, dockerfile: Dockerfile }
     image: fin-frontend:dev
+    <<: *logging
     restart: unless-stopped
     environment:
       # Internal address for server-side fetches. INTERNAL_API_TOKEN never

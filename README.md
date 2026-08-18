@@ -262,6 +262,36 @@ Then ask a question that needs them:
 uv run python scripts/try_agent_turn.py "what do I hold and what is my unrealized P&L?"
 ```
 
+### Reading the logs
+
+Every service logs one JSON object per line with `trace_id` as a top-level field.
+`scripts/logs.py` reads them all back as a single timeline, ordered by each
+record's own timestamp rather than by the order Docker happened to receive it:
+
+```bash
+uv run python scripts/logs.py                       # last 15m, every service
+uv run python scripts/logs.py --errors              # WARNING and above
+uv run python scripts/logs.py --trace d82b0a1b0638  # one chain, every process
+uv run python scripts/logs.py --service worker --since 2h
+uv run python scripts/logs.py --grep outbox --since 24h
+```
+
+`--trace` is the one that matters, and it is the skeleton-acceptance criterion
+made cheap. One id follows an alert from the scheduler enqueueing the evaluation,
+through the state transition, to the mail leaving thirty seconds later in a
+*different job* -- which is how you can see that the send is logged under the
+evaluation's traceparent and not its own. That was a real defect, found by hand,
+and this is what checks it stayed fixed.
+
+Two things it deliberately does rather than the tidier alternative. Logs are
+bounded in `compose.dev.yml` (10MB x 5 per service) because Docker's `json-file`
+default carries no rotation options at all and the file grows until the disk
+does -- measured at 3-4MB a day across this stack. And a line that is not our JSON
+is **shown**, not dropped: four of the nine services are third-party images that
+log plain text, and a tool that kept only what it could parse would hide
+postgres reporting its own errors. Lines stating no level at all are excluded from
+`--errors` and counted in the footer, so their absence is visible.
+
 ### Engineering gates
 
 `uv run python scripts/check_all.py` runs thirteen checks in about 35 seconds and
@@ -627,8 +657,9 @@ app/
   store/       Postgres and Redis access
 migrations/    17 Alembic migrations
 schemas/       JSON Schema for alert rules
-scripts/       CI gates, the local check runner, and three developer tools that
-               are deliberately not gates: two fixture captures and the portfolio seeder
+scripts/       CI gates, the local check runner, and the developer tools that are
+               deliberately not gates: the fixture captures, the portfolio seeder,
+               and logs.py, which reads the whole stack as one timeline
 tests/         unit (no I/O, property-based over the ledger), contract (needs
                Postgres) and e2e (needs the whole stack, opt-in)
 frontend/      Next.js App Router -- the board, the chat page, and one BFF route
