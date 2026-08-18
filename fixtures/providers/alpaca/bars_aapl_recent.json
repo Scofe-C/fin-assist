@@ -1,0 +1,62 @@
+{
+  "_fixture": "Captured from the live endpoint by scripts/capture_bar_fixture.py. Do not hand-edit: the point of the file is that a real provider produced it.",
+  "_note": "Six calendar days of AAPL daily bars, ending today, on the IEX feed because the consolidated one refuses a window reaching into today. So includes weekend days the provider simply omits and -- during a session -- a bar for a day that has not closed. Prices are JSON numbers, not strings, and the timestamp is the session's START (04:00Z in summer, midnight in New York): there is no close time in the payload at all.",
+  "captured_at": "2026-08-18T23:03:10.409721+00:00",
+  "provider": "alpaca",
+  "url": "https://data.alpaca.markets/v2/stocks/AAPL/bars",
+  "params": {
+    "timeframe": "1Day",
+    "start": "2026-08-13",
+    "end": "2026-08-18T23:59:59.999999Z",
+    "limit": 10000,
+    "feed": "iex",
+    "adjustment": "raw"
+  },
+  "http_status": 200,
+  "response": {
+    "bars": [
+      {
+        "c": 305.305,
+        "h": 306,
+        "l": 302.06,
+        "n": 27897,
+        "o": 304.205,
+        "t": "2026-08-13T04:00:00Z",
+        "v": 1348081,
+        "vw": 304.078448
+      },
+      {
+        "c": 305.94,
+        "h": 307.47,
+        "l": 304.33,
+        "n": 17642,
+        "o": 305.94,
+        "t": "2026-08-14T04:00:00Z",
+        "v": 813147,
+        "vw": 305.716355
+      },
+      {
+        "c": 305.655,
+        "h": 307.545,
+        "l": 302.94,
+        "n": 22165,
+        "o": 306.21,
+        "t": "2026-08-17T04:00:00Z",
+        "v": 1160745,
+        "vw": 304.816349
+      },
+      {
+        "c": 310.16,
+        "h": 311.48,
+        "l": 305.74,
+        "n": 34029,
+        "o": 307.85,
+        "t": "2026-08-18T04:00:00Z",
+        "v": 1535987,
+        "vw": 309.656972
+      }
+    ],
+    "next_page_token": null,
+    "symbol": "AAPL"
+  }
+}

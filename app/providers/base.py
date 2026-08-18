@@ -228,11 +228,19 @@ class ProviderBar:
     adjust_kind: str = RAW
 
 
-def rest_client(timeout: int = REST_TIMEOUT_SECONDS) -> Any:
-    """One httpx.AsyncClient for a batch of calls, so the connection is reused."""
+def rest_client(
+    timeout: int = REST_TIMEOUT_SECONDS, headers: Mapping[str, str] | None = None
+) -> Any:
+    """One httpx.AsyncClient for a batch of calls, so the connection is reused.
+
+    `headers` is on the client rather than on `get_json` because authentication belongs to
+    the whole batch: a credential is per provider, a call is not. Keeping it out of
+    `get_json` also keeps that function the one HTTP entry point with one shape, which is
+    what the no-`.json()` rule depends on.
+    """
     import httpx
 
-    return httpx.AsyncClient(timeout=timeout)
+    return httpx.AsyncClient(timeout=timeout, headers=dict(headers or {}))
 
 
 async def get_json(

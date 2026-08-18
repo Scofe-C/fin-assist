@@ -176,6 +176,9 @@ app/
     binance.py         combined-stream trade decoder, carries a trade id       built
     finnhub.py         trade decoder, no sequence number, 50-symbol cap        built
     binance_rest.py    daily klines, keyless, paged with two guards            built
+    alpaca.py          US equity dailies on the consolidated tape, both
+                       adjustment series from one call, and the session-start
+                       timestamp the provider actually gives                   built
     frankfurter.py     daily FX rates, queried with the foreign currency as
                        base so nothing is ever inverted                        built
                        Alpaca (REST side); still no BarProvider protocol       planned
@@ -223,8 +226,9 @@ app/
   tracing.py           W3C traceparent, propagated into job payloads           built
   settings.py          fail loud at startup and name the missing variable      built
 
-migrations/versions/   001-019: 26 tables, 5 DOMAIN types, partitions, seed,
-                       and eleven instruments the demo ledger holds ten of    built
+migrations/versions/   001-021: 26 tables, 5 DOMAIN types, partitions, seed,
+                       eleven instruments the demo ledger holds ten of, the
+                       account dimension, and the alpaca bar aliases          built
 schemas/               alert_rule.v1.json (one of four types consumed)         partial
 scripts/               seven gates + check_all.py, and seven developer tools
                        that are deliberately not gates                         built
@@ -306,7 +310,7 @@ One line of responsibility each.
 | `market_clock` | Sole owner of trading-day and session logic; supports multiple sessions per day (A-share and HK lunch breaks) | planned |
 | `providers/*` | Adapt each external feed to one internal shape; the only abstraction point in the codebase | partial (two websocket feeds; no REST provider yet) |
 | `ingest_stream` | WebSocket ticks to last price and minute bars | built |
-| `ingest_poll` | REST polling with an explicit fallback chain | partial (crypto dailies and FX, both keyless; the equity source waits on a credential, and one chain of two is not a fallback chain) |
+| `ingest_poll` | REST polling with an explicit fallback chain | partial (crypto dailies, US equity dailies in both adjustments, and FX; still not a fallback *chain* -- three sources that each own their instruments is not two sources that can answer for the same one) |
 | `ledger` | Fold transactions into positions; average-cost method | partial (four of seven `txn` kinds; the other three and a reversal raise rather than skip) |
 | `valuation` | Value positions, period P&L, FX conversion at historical rates | partial (current valuation, with an explicit refusal where no rate exists; period P&L waits on daily bars) |
 | `risk_model` | Volatility, drawdown, anomaly scoring. Three components, zero prediction | planned |
@@ -628,7 +632,81 @@ Unit 15   /holdings, the view state that had to leave a
           component, and two false positives in the instrument  done
 Unit 16   the allocation bar, and the one field a chart may
           not derive for itself                                 done
+Unit 19   Alpaca, both adjustment series, and the demo prices
+          a real tape refused                                   done
 ```
+
+**Unit 19: the equity history, and the fixture it exposed.** `providers/alpaca.py` is the
+US equity bar source Block 01 designed and every unit since deferred for want of a
+credential. Migration 021 seeds the six aliases migration 018 said would "land with the
+client", `BAR_FETCHERS` gains its second entry, and `scripts/backfill_daily_bars.py` walks
+the registry instead of one hard-coded provider. 13,412 bars for ten instruments, three
+years, plus 767 FX rates.
+
+**Two adjustments, because one would have shipped a fake crash.** `adjustment=raw` is the
+observed OHLC and `adjustment=all` is the series re-adjusted for splits and dividends; a
+`raw`-only history hands anything computing returns AAPL's 4:1 as a **-74% day**. So
+`fetch_daily_bars` makes two requests and returns both series from one call, tagged `raw`
+and `back` -- `adjust_kind` is in the primary key, so they coexist, and the two are fetched
+together because `ingest_poll` resumes from the newest stored `raw` bar and would otherwise
+leave the adjusted series permanently short by the days it had already marked done.
+
+The caveat is recorded rather than smoothed over: `all` adjusts for dividends too, so this
+`back` series is a **total-return** series and not a split-only one. That is the right input
+for returns, volatility and drawdown, and it is not the same thing. Crypto stays `raw`-only,
+because there are no corporate actions and a `back` row there would claim a re-adjustment
+nobody performed -- so a `back` reader sees equities only, and whoever writes the first one
+decides between duplicating crypto rows and falling back to `raw`.
+
+**The first probe of the consolidated tape was a 403, and the easy conclusion was wrong.**
+"subscription does not permit querying **recent** SIP data" -- and measured across three
+windows, `feed=sip` answers 200 for 2020, for a fortnight ending a month ago, and for one
+ending yesterday, refusing only a window that reaches into today. The bar poller's window is
+always `yesterday()`, so the history is the real tape rather than IEX's 2.5% of it: AAPL on
+2026-08-17 closed at 305.59 on 38.4M shares consolidated against 305.655 on IEX alone. The
+refusal is left **loud**: a window into today raises `ProviderAuthError` rather than falling
+back, because a silent switch would write two tapes under one `src` with nothing in the row
+saying which -- the provenance defect this project already paid for once. Both halves are
+captured, so the distinction is evidence rather than a reading of documentation.
+
+**A daily bar carries the session's start, and no close time is invented.** Alpaca stamps a
+bar `04:00:00Z` in summer and `05:00:00Z` in winter -- midnight in New York -- and sends no
+close time at all. `as_of` is that instant, because the rule is that a price record carries
+the `as_of` the provider gave and a fabricated 20:00Z would be our timestamp wearing the
+provider's clothes. Nothing reads it as a tick age: a `daily_close` is judged by
+`staleness.close_within_window`, a day rule. The UTC date of that instant is the session
+date, which is the only place this decoder would otherwise need a trading calendar.
+
+**And then the demo ledger's own guard fired, exactly as its docstring predicted.**
+`tests/contract/test_demo_fixture.py` pinned six equities as "unverifiable without a daily
+source" and said the failure that would cause when Alpaca landed was the point. All
+**nineteen** equity prices were outside their own session's range -- AAPL recorded at 729.80
+on a day it traded 235.03..238.19, JPM at 188 against 289.53..292.48. Self-consistent
+fiction for the second time: the fixture also carried an **invented 4:1 AAPL split in 2026**,
+with pre-split prices chosen to match it.
+
+The fixture reads every price off the tape now, and its split is NVDA's **real 10:1 of
+2024-06-10** -- verified in `daily_bar` as raw closes of 1208.88 then 121.79 with a
+continuous back-adjusted series. That keeps Unit 13's per-account split lesson (one running
+position folded across two accounts applied the ratio twice: 1584 shares against a true 396)
+on a corporate action that actually happened, and AAPL keeps the two-accounts-with-a-sale
+shape that makes `merge_positions` differ. AAPL's real 4:1 was 2020-08-31, outside a
+three-year window, so it carries no split at all.
+
+**The guard had its own defect, and only real data could show it.** A `dividend` row's
+`price` is the per-share cash amount, not a price the share traded at, so range-checking it
+against the session's high and low reported every dividend as impossible. That branch had
+never run: the crypto rows pay no dividends and the equities were skipped entirely. It now
+checks the invariant a dividend actually has -- positive, and less than the share price,
+which catches a misplaced decimal point -- and the pinned unverifiable set is **empty**,
+asserted so that widening it is a decision somebody writes down.
+
+Two smaller things. `rest_client` takes headers, because authentication belongs to a batch
+rather than to a call, and `poll_daily_bars` builds one client per source instead of one per
+run -- two sources now need different ones. A source whose credential is missing is
+**skipped and named** rather than fatal, and `None` from `source_headers` is deliberately
+not `{}`: an empty header set would send an unauthenticated request and get a 403, sending
+whoever reads the log to check the key's validity rather than its presence.
 
 **Unit 16: the one chart this page can have, and the field it could not compute itself.**
 `page-portfolio.md` puts allocation in v1 and the two other charts in v2, and the reason is
@@ -1770,9 +1848,9 @@ Deliberately deferred, with reasons:
 - **A forced reconnect against a real endpoint.** The unit tests cover "the
   socket ended, redial", but no real drop has been provoked. Waiting for one is
   cheap; simulating one well is not.
-- **Alpaca** waits on a free paper-trading credential; AkShare is unscheduled.
-  Frankfurter and Binance's REST klines landed with `ingest_poll` in Unit 11,
-  both keyless.
+- **Alpaca landed in Unit 19** on a paper-trading credential, with three years of both
+  adjustment series for the six equities. AkShare is still unscheduled. Frankfurter and
+  Binance's REST klines landed with `ingest_poll` in Unit 11, both keyless.
 - **The trading day is the UTC date**, as a named stand-in until `market_clock`
   exists. It is wrong for a US session after 20:00 ET, and the only thing that
   depends on it today is the daily notification cap, so the error is a cap that
@@ -1816,6 +1894,10 @@ in the Block 01 job list).
 | `outbox.payload` fields | `services/outbox.build_message`; `enrich_alert_narrative`, which writes `narrative` and `narrative_status` into a row that is already complete without them |
 | Adding an `outbox` channel beyond email | That channel's own length cap and markup flavour. `services/outbox.build_message` renders one `EmailMessage` and assumes no practical size limit; the 32KB tool-result cap exists because a silently clipped document is the worst failure class here, and an outbound channel can clip too -- real limits range from about 1KB to about 39KB depending on the service |
 | `daily_bar` / `adjust_kind` | `risk_model` inputs; the `drawdown-diagnosis` skill. Every reader takes `adjust_kind` as a **required keyword** -- it is in the primary key, and an aggregate that forgets it doubles every figure. And a bulk write needs its months to exist first: a non-empty DEFAULT partition does not merely raise `fin_default_partition_rows`, it makes that month's real partition **uncreatable**, because attaching one revalidates DEFAULT's constraint. `services/partitions.ensure_months` runs in its own committed transaction and `uncovered_months` is what a writer asks before inserting |
+| **A second adjustment series for an instrument** | `domain/types.ADJUST_KINDS` is the closed set and `adjust_kind` is in `daily_bar`'s primary key, so a provider serving both writes two rows per session and neither overwrites the other. Two rules that are easy to get wrong: they must be **fetched together**, because `ingest_poll` resumes from the newest stored `raw` bar and a run that wrote one series would mark those days done for the other; and `back` from Alpaca is split **and dividend** adjusted, so it is a total-return series rather than the same prices with splits undone. Crypto has no `back` at all -- there are no corporate actions, and a row claiming one would assert a re-adjustment nobody performed -- so the first `back` consumer has to choose between duplicating crypto rows and falling back to `raw` |
+| **A market-data provider's feed or tier** | Measure the boundary, do not read it. Alpaca's first `sip` probe was a 403 and the obvious conclusion -- "this key is IEX only" -- was wrong: the body says *recent*, and the same feed answers 200 for any window ending before today. Getting that wrong would have written 2.5% of the volume and a close a few cents off the tape into three years of history. A refusal on the better feed must stay **loud**: falling back would put two tapes under one `src` with nothing in the row saying which, which is the same class as a fixture price reaching the wire as `price_source: live`. Both the 200 and the 403 belong in `fixtures/providers/` |
+| **A provider that needs a credential** | `rest_client(headers=...)` -- on the client, because authentication belongs to a batch and not to a call, which keeps `get_json` the one HTTP entry point with one shape. `poll_daily_bars` builds one client per source for that reason. And `ingest_poll.source_headers` returns `None` rather than `{}` when the key is absent: `{}` would send an unauthenticated request, get a 403, and report a provider *failure*, which sends whoever reads the log to check the key's validity instead of its presence. `None` is a named skip, the same distinction `check_all.py` makes between SKIP and PASS |
+| **A price in the demo ledger** | `tests/contract/test_demo_fixture.py`, and it has now caught invented prices **twice** -- eight crypto prices in Unit 11 and all nineteen equity prices in Unit 19, the second batch self-consistent with an invented AAPL split that the same rewrite removed. Every dated amount must be a value that instrument actually traded at that session, read off `daily_bar`; the unverifiable set is empty and pinned, so widening it is a decision somebody writes down rather than a quiet skip. Two things the guard itself got wrong: a `dividend` row's `price` is a per-share cash amount and range-checking it reports every dividend as impossible, and a synthetic split contradicts the `raw` series the moment one exists -- if a fixture needs a split, use a real one (NVDA's 10:1 on 2024-06-10 is in a three-year window; AAPL's 4:1 is not) |
 | Evaluation rhythm | **Nothing.** The state machine uses timestamps, not counters. If behaviour changes, that is a bug |
 | Adding or removing a provider | The `instrument_alias.src`, `daily_bar.src` and `minute_bar.src` value sets; the fallback chain; and **`domain/types.MARKET_SOURCES`**, or the new feed's prices are reported as simulated. That set is an allowlist on purpose -- a denylist of the fake writers fails toward calling an unrecognised name real, and a new test writer, a fixture or a typo in a provider's name would all be absent from it. Over-warning is the safe half |
 | Aliasing one instrument to a second live feed | Two writers then share a `minute_bar` row, and `src`, `tick_count` and `volume` stop describing one feed. The seed keeps one feed per instrument for this reason |

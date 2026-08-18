@@ -1,11 +1,17 @@
-"""Backfill years of daily bars and FX rates.
+"""Backfill years of daily bars and FX rates, for every registered bar source.
 
     uv run python scripts/backfill_daily_bars.py --years 3 --extend-partitions
     uv run python scripts/backfill_daily_bars.py --symbols BTCUSDT --years 1
+    uv run python scripts/backfill_daily_bars.py --symbols AAPL --years 3 --dry-run
     uv run python scripts/backfill_daily_bars.py --dry-run
 
 THIS IS NOT A GATE. It makes network calls and writes to the database, so it is
 never in check_all.py.
+
+A source whose credential is missing is **skipped and named**, not fatal: the keyless
+providers still have to run. Alpaca returns two series per symbol -- the observed OHLC and
+the split-and-dividend-adjusted one -- so its bar count is about twice its session count,
+which is the arithmetic to expect rather than a bug.
 
 The nightly `daily_bars` job reaches back a week at most, deliberately -- a job
 that silently backfills three years is a job whose cost nobody predicted. This is
@@ -88,29 +94,63 @@ async def backfill(*, years: int, symbols: list[str] | None, extend: bool, dry_r
             print("re-run with --extend-partitions")
             return 1
 
+        # Every registered bar source, not one. This walked `binance_rest` alone while it
+        # was the only fetcher, and the whole point of the registry is that the nightly
+        # job and the backfill reach the same set -- a backfill that silently covered one
+        # provider would leave a history the poller then believes it has caught up on.
         total = 0
-        async with rest_client() as client:
-            aliases = await instrument_store.aliases_for(conn, binance_rest.NAME)
+        touched: set[int] = set()
+        for src in sorted(ingest_poll.BAR_FETCHERS):
+            fetch = ingest_poll.BAR_FETCHERS[src]
+            aliases = await instrument_store.aliases_for(conn, src)
             wanted = {
                 symbol: iid
                 for symbol, iid in aliases.items()
                 if symbols is None or symbol in symbols
             }
             if not wanted:
-                print(f"no {binance_rest.NAME} aliases match {symbols or 'anything'}")
-                return 1
+                print(f"  {src:13} no aliases match {symbols or 'anything'}")
+                continue
+            headers = ingest_poll.source_headers(src)
+            if headers is None:
+                # A skip and not a failure, for the reason `source_headers` documents: a
+                # build with no key for one provider must still backfill the keyless ones,
+                # and it must say which one did not run.
+                print(f"  {src:13} SKIP no credential configured")
+                continue
 
-            for symbol, instrument_id in sorted(wanted.items()):
-                bars = await binance_rest.fetch_daily_bars(client, symbol, start, through)
-                if dry_run:
-                    span = f"{bars[0].bar_date} .. {bars[-1].bar_date}" if bars else "nothing"
-                    print(f"  {symbol:10} {len(bars):5} bars  {span}  (dry run)")
-                    continue
-                written = await ingest_poll.write_bars(
-                    conn, ingest_poll.bars_to_rows(bars, instrument_id, binance_rest.NAME)
-                )
-                total += written
-                print(f"  {symbol:10} {written:5} bars  {bars[0].bar_date} .. {bars[-1].bar_date}")
+            async with rest_client(headers=headers) as client:
+                for symbol, instrument_id in sorted(wanted.items()):
+                    bars = await fetch(client, symbol, start, through)
+                    touched.add(instrument_id)
+                    if dry_run:
+                        span = (
+                            f"{min(b.bar_date for b in bars)} .. "
+                            f"{max(b.bar_date for b in bars)}"
+                            if bars
+                            else "nothing"
+                        )
+                        kinds = ",".join(sorted({b.adjust_kind for b in bars})) or "-"
+                        print(
+                            f"  {src:13} {symbol:10} {len(bars):6} bars "
+                            f"{kinds:9} {span}  (dry run)"
+                        )
+                        continue
+                    written = await ingest_poll.write_bars(
+                        conn, ingest_poll.bars_to_rows(bars, instrument_id, src)
+                    )
+                    total += written
+                    span = (
+                        f"{min(b.bar_date for b in bars)} .. {max(b.bar_date for b in bars)}"
+                        if bars
+                        else "nothing"
+                    )
+                    kinds = ",".join(sorted({b.adjust_kind for b in bars})) or "-"
+                    print(f"  {src:13} {symbol:10} {written:6} bars {kinds:9} {span}")
+
+        if not touched:
+            print(f"no alias of any registered source matches {symbols or 'anything'}")
+            return 1
 
         fx = await ingest_poll.poll_daily_fx(conn, through=through, lookback_days=years * 366)
         print(f"  fx        {fx.written:5} rates  skipped={fx.skipped} failures={fx.failures}")
@@ -127,7 +167,7 @@ async def backfill(*, years: int, symbols: list[str] | None, extend: bool, dry_r
             print("WARNING: rows in DEFAULT make those months' partitions uncreatable")
             return 1
 
-        await _summary(conn, sorted(wanted.values()))
+        await _summary(conn, sorted(touched))
         return 0
     finally:
         await conn.close()

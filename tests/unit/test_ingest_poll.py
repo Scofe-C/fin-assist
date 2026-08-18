@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import UTC, date, datetime
 from decimal import Decimal
 
+from app.providers import alpaca, binance_rest
 from app.providers.base import RAW, ProviderBar
 from app.services import ingest_poll
 from app.store.bars import LatestClose
@@ -113,3 +114,41 @@ def test_todays_rate_is_never_stamped_in_the_future():
     assert stamped <= now, "an as_of in the future is a claim about an unobserved rate"
     # And the boring half: the clamp must not drag a settled date forward to now.
     assert ingest_poll.rate_observed_at(date(2026, 8, 17), now) < now
+
+def test_every_registered_bar_source_can_be_asked_for_its_headers():
+    """A fetcher without a header rule would raise on the first poll of its source."""
+    for src in ingest_poll.BAR_FETCHERS:
+        assert ingest_poll.source_headers(src) is not None or src == alpaca.NAME
+
+
+def test_a_keyless_source_asks_for_no_headers():
+    assert ingest_poll.source_headers(binance_rest.NAME) == {}
+
+
+def test_alpaca_without_a_credential_is_a_skip_and_not_an_empty_header_set(monkeypatch):
+    """`None` and `{}` are two different answers, which is this project's oldest rule.
+
+    An empty header set would send an unauthenticated request and get a 403 -- reported as
+    a provider failure, which sends whoever reads the log to check the key's *validity*
+    rather than its presence. `None` means "not configured", and the poller turns that into
+    a named skip.
+    """
+    settings = ingest_poll.get_settings()
+    monkeypatch.setattr(settings, "alpaca_key_id", "", raising=False)
+    monkeypatch.setattr(settings, "alpaca_secret_key", "", raising=False)
+    assert ingest_poll.source_headers(alpaca.NAME) is None
+
+    monkeypatch.setattr(settings, "alpaca_key_id", "id", raising=False)
+    monkeypatch.setattr(settings, "alpaca_secret_key", "secret", raising=False)
+    assert ingest_poll.source_headers(alpaca.NAME) == {
+        "APCA-API-KEY-ID": "id",
+        "APCA-API-SECRET-KEY": "secret",
+    }
+
+
+def test_a_half_configured_credential_is_also_a_skip(monkeypatch):
+    """One of the two set is a typo, not a configuration."""
+    settings = ingest_poll.get_settings()
+    monkeypatch.setattr(settings, "alpaca_key_id", "id", raising=False)
+    monkeypatch.setattr(settings, "alpaca_secret_key", "", raising=False)
+    assert ingest_poll.source_headers(alpaca.NAME) is None

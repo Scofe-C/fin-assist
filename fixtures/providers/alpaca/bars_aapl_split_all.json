@@ -1,0 +1,82 @@
+{
+  "_fixture": "Captured from the live endpoint by scripts/capture_bar_fixture.py. Do not hand-edit: the point of the file is that a real provider produced it.",
+  "_note": "AAPL across its 4:1 split on 2020-08-31, adjustment=all. The pair of files differs in exactly one request parameter, which is what makes them evidence: raw shows 499.345 falling to 129.11 overnight and all shows 120.98 rising to 125.13. The volumes are identical on the post-split days and differ before it. Note that `all` adjusts for dividends too, so it is a total-return series rather than a split-only one.",
+  "captured_at": "2026-08-18T23:03:10.503475+00:00",
+  "provider": "alpaca",
+  "url": "https://data.alpaca.markets/v2/stocks/AAPL/bars",
+  "params": {
+    "timeframe": "1Day",
+    "start": "2020-08-26",
+    "end": "2020-09-02T23:59:59.999999Z",
+    "limit": 10000,
+    "feed": "sip",
+    "adjustment": "all"
+  },
+  "http_status": 200,
+  "response": {
+    "bars": [
+      {
+        "c": 122.62,
+        "h": 123.07,
+        "l": 121.22,
+        "n": 627489,
+        "o": 122.28,
+        "t": "2020-08-26T04:00:00Z",
+        "v": 170741160,
+        "vw": 122.21
+      },
+      {
+        "c": 121.15,
+        "h": 123.55,
+        "l": 120.01,
+        "n": 679931,
+        "o": 123.22,
+        "t": "2020-08-27T04:00:00Z",
+        "v": 161703332,
+        "vw": 121.78
+      },
+      {
+        "c": 120.96,
+        "h": 122.54,
+        "l": 120.73,
+        "n": 686606,
+        "o": 122.12,
+        "t": "2020-08-28T04:00:00Z",
+        "v": 212551828,
+        "vw": 121.39
+      },
+      {
+        "c": 125.06,
+        "h": 126.96,
+        "l": 122.11,
+        "n": 2753926,
+        "o": 123.46,
+        "t": "2020-08-31T04:00:00Z",
+        "v": 243737082,
+        "vw": 125.03
+      },
+      {
+        "c": 130.04,
+        "h": 130.64,
+        "l": 126.5,
+        "n": 1494294,
+        "o": 128.66,
+        "t": "2020-09-01T04:00:00Z",
+        "v": 162353762,
+        "vw": 128.84
+      },
+      {
+        "c": 127.34,
+        "h": 133.72,
+        "l": 123.08,
+        "n": 1843494,
+        "o": 133.34,
+        "t": "2020-09-02T04:00:00Z",
+        "v": 210023657,
+        "vw": 127.54
+      }
+    ],
+    "next_page_token": null,
+    "symbol": "AAPL"
+  }
+}

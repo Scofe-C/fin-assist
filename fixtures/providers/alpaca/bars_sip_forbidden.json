@@ -1,0 +1,19 @@
+{
+  "_fixture": "Captured from the live endpoint by scripts/capture_bar_fixture.py. Do not hand-edit: the point of the file is that a real provider produced it.",
+  "_note": "The consolidated tape asked for a window ending TODAY, and refused: HTTP 403, and the body says 'recent'. That one word is why the daily history uses this feed anyway -- the same request for a settled window answers 200, and bars_aapl_split_raw.json is that request. `get_json` turns this status into ProviderAuthError, which is deliberately not caught: falling back to IEX would write two tapes under one `src`.",
+  "captured_at": "2026-08-18T23:03:10.533174+00:00",
+  "provider": "alpaca",
+  "url": "https://data.alpaca.markets/v2/stocks/AAPL/bars",
+  "params": {
+    "timeframe": "1Day",
+    "start": "2026-08-13",
+    "end": "2026-08-18T23:59:59.999999Z",
+    "limit": 10000,
+    "feed": "sip",
+    "adjustment": "raw"
+  },
+  "http_status": 403,
+  "response": {
+    "message": "subscription does not permit querying recent SIP data"
+  }
+}

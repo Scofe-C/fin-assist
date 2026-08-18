@@ -35,9 +35,10 @@ from datetime import UTC, date, datetime, time, timedelta
 from psycopg import AsyncConnection
 
 from app.logging_setup import get_logger
-from app.providers import binance_rest, frankfurter
+from app.providers import alpaca, binance_rest, frankfurter
 from app.providers.base import RAW, ProviderBar, rest_client
 from app.services.partitions import uncovered_months
+from app.settings import get_settings
 from app.store import fx as fx_store
 from app.store import instruments as instrument_store
 from app.store import users as user_store
@@ -45,11 +46,13 @@ from app.store.bars import DailyBar, LatestClose, latest_daily, upsert_daily_bar
 
 log = get_logger(__name__)
 
-# One name per bar source, matching `instrument_alias.src`. Alpaca joins this
-# when its client lands; an alias for a provider absent here is skipped and
-# said so, rather than failing the run -- capability before data, the same
-# ordering `services/alerts` uses.
-BAR_FETCHERS = {binance_rest.NAME: binance_rest.fetch_daily_bars}
+# One name per bar source, matching `instrument_alias.src`. An alias for a
+# provider absent here is skipped and said so, rather than failing the run --
+# capability before data, the same ordering `services/alerts` uses.
+BAR_FETCHERS = {
+    binance_rest.NAME: binance_rest.fetch_daily_bars,
+    alpaca.NAME: alpaca.fetch_daily_bars,
+}
 
 # How far back to reach for an instrument that has no bars yet, and for one whose
 # last bar is older than that. Not a backfill: three years is what
@@ -130,6 +133,25 @@ def rate_observed_at(day: date, now: datetime | None = None) -> datetime:
     return min(bar_end_of_day(day), (now or datetime.now(UTC)).astimezone(UTC))
 
 
+def source_headers(src: str) -> dict[str, str] | None:
+    """The headers this source's requests need, or `None` if its credential is missing.
+
+    `None` is a **skip**, not a failure: a build with no Alpaca key must still poll the
+    keyless sources, and it must say why the other one did not run. That is the same
+    capability-before-data ordering as an alias with no fetcher, and the same reason
+    `check_all.py` prints SKIP distinctly from PASS.
+
+    The credential is read here rather than inside the provider, so `app/providers/` stays
+    settings-free -- `stream_sources` makes the same split for the Finnhub token.
+    """
+    if src != alpaca.NAME:
+        return {}
+    settings = get_settings()
+    if not settings.alpaca_key_id or not settings.alpaca_secret_key:
+        return None
+    return alpaca.auth_headers(settings.alpaca_key_id, settings.alpaca_secret_key)
+
+
 async def poll_daily_bars(
     conn: AsyncConnection,
     *,
@@ -140,12 +162,19 @@ async def poll_daily_bars(
     end = through or yesterday()
     result = PollResult()
 
-    async with rest_client() as client:
-        for src in sorted(_bar_sources()):
-            aliases = await instrument_store.aliases_for(conn, src)
-            if not aliases:
-                result.skipped.append(f"{src}: no aliases")
-                continue
+    # One client per source rather than one for the run: two sources now need different
+    # headers, and a shared client would have to carry both accounts' credentials to
+    # every host it talks to.
+    for src in sorted(_bar_sources()):
+        aliases = await instrument_store.aliases_for(conn, src)
+        if not aliases:
+            result.skipped.append(f"{src}: no aliases")
+            continue
+        headers = source_headers(src)
+        if headers is None:
+            result.skipped.append(f"{src}: no credential configured")
+            continue
+        async with rest_client(headers=headers) as client:
             await _poll_one_source(conn, client, src, aliases, end, catchup_days, result)
 
     for src in sorted(await _aliased_sources_without_fetcher(conn)):

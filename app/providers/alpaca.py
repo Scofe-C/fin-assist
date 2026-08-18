@@ -1,0 +1,243 @@
+"""Alpaca daily bars: US equity history, and the first provider with corporate actions.
+
+The designed equity source since Block 01, unbuilt until a credential existed. Two
+things about it are unlike `binance_rest`, and both were measured against the live
+endpoint rather than read:
+
+**The free tier serves the consolidated tape for settled days and refuses it for today.**
+The first probe of `feed=sip` came back 403 and the message is the part that matters:
+"subscription does not permit querying **recent** SIP data". Measured across three
+windows -- 2020, a fortnight ending a month ago, and one ending yesterday -- SIP answers
+200 for all three, and 403 only for a window reaching into today. So daily history takes
+`sip`, because `ingest_poll`'s bar window is always `yesterday()` and IEX would have
+recorded about 2.5% of the volume and a close a few cents off the tape (AAPL on
+2026-08-17: 305.59 on 38.4M shares consolidated, 305.655 on IEX alone).
+
+That refusal is left **loud rather than degraded**. A window reaching into today raises
+`ProviderAuthError` instead of quietly falling back to IEX: a silent switch would write
+two different tapes into one `src` with nothing in the row saying which, and thin-feed
+figures wearing the consolidated tape's name is the provenance defect this project has
+already paid for once.
+
+**It serves two adjustments, and this is the first provider where they differ.**
+`adjustment=raw` is the observed OHLC; `adjustment=all` is the series re-adjusted for
+splits *and dividends*. AAPL's 4:1 on 2020-08-31 is inside a three-year window, so a
+`raw`-only history shows a -75% day to anything computing returns -- which is exactly
+what `adjust_kind` exists to prevent, and why `fetch_daily_bars` returns **both series**
+from one call. `adjust_kind` is part of `daily_bar`'s primary key, so they coexist.
+
+The caveat that goes with `back` here: `all` includes dividends, so this `back` series is
+a total-return series, not a split-only one. That is the right input for returns,
+volatility and drawdown -- the readers ARCHITECTURE names for `back` -- and it is not the
+same as "the same prices with splits undone". A reader wanting split-only adjustment does
+not have it and must not assume this is it.
+
+Crypto stays `raw`-only in `binance_rest`, deliberately: there are no corporate actions,
+so a `back` row there would claim a re-adjustment nobody performed. The consequence is
+that a `back` reader sees equities only, and whoever writes the first `back` consumer has
+to decide between duplicating crypto rows and falling back to `raw` for instruments that
+have no corporate actions. Recorded rather than guessed at.
+
+Decoding is pure and lives in `decode_bars`; `fetch_daily_bars` pages and nothing else.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from datetime import UTC, date, datetime, timedelta
+from typing import Any
+
+from app.providers.base import (
+    BACK,
+    RAW,
+    MalformedFrameError,
+    ProviderBar,
+    ProviderPagingError,
+    bars_field,
+    decimal_field,
+    get_json,
+)
+
+NAME = "alpaca"
+BARS_URL = "https://data.alpaca.markets/v2/stocks/{symbol}/bars"
+
+# The consolidated tape. Free on this subscription for settled days and 403 for a window
+# reaching into today -- see the module docstring. `ingest_poll` asks for `yesterday()`.
+FEED = "sip"
+# The always-available feed, about 2.5% of volume. Kept as a name because the capture
+# script records both, and deliberately **not** used as a fallback.
+FEED_IEX = "iex"
+
+# The provider's own maximum rows per page for this endpoint.
+PAGE_LIMIT = 10_000
+# A bound rather than a budget, same reasoning as `binance_rest.MAX_PAGES`: an
+# unbounded loop inside a job holding a transaction is the failure this prevents.
+# 10,000 daily bars a page is forty years, so any real window is one page and this
+# only ever catches a provider that keeps handing back a token.
+MAX_PAGES = 8
+
+# `adjustment` value -> the `adjust_kind` it produces. Written as a mapping because
+# the pairing is the whole point: `all` is a re-adjusted series and `raw` is not, and
+# a provider that grew a third adjustment would need a third `adjust_kind` before it
+# could be added here.
+ADJUSTMENTS: Mapping[str, str] = {"raw": RAW, "all": BACK}
+
+_OPEN = "o"
+_HIGH = "h"
+_LOW = "l"
+_CLOSE = "c"
+_VOLUME = "v"
+_TIMESTAMP = "t"
+
+
+def bar_params(
+    start: date, end: date, adjustment: str, page_token: str | None, *, feed: str = FEED
+) -> dict[str, Any]:
+    """The query for one page.
+
+    `end` is sent as the last instant of that day, because the parameter is a timestamp
+    and a bare date would be read as its midnight -- which excludes the day asked for.
+    """
+    params: dict[str, Any] = {
+        "timeframe": "1Day",
+        "start": start.isoformat(),
+        "end": datetime.combine(end, datetime.max.time(), tzinfo=UTC)
+        .isoformat()
+        .replace("+00:00", "Z"),
+        "limit": PAGE_LIMIT,
+        "feed": feed,
+        "adjustment": adjustment,
+    }
+    if page_token:
+        params["page_token"] = page_token
+    return params
+
+
+def _session_date(frame: str, value: object) -> tuple[date, datetime]:
+    """The bar's date and the timestamp the provider gave it.
+
+    Alpaca stamps a daily bar with the **start** of the session -- `04:00:00Z` on a
+    summer day, `05:00:00Z` in winter, which is midnight in New York either way. There is
+    no close time in the payload, so `as_of` is that instant and **not** a fabricated
+    20:00Z: ARCHITECTURE's rule is that a price record carries the `as_of` the provider
+    gave, and inventing a close would be our timestamp wearing the provider's clothes.
+
+    Nothing reads it as a tick age. A `daily_close` is judged by
+    `staleness.close_within_window`, a **day** rule, precisely because a settled close is
+    hours or days old by construction.
+
+    The UTC date of that instant is the session date, since 04:00Z and 05:00Z both fall on
+    the same calendar day as the session they open. That is the only place this module
+    would otherwise need a trading calendar.
+    """
+    if not isinstance(value, str):
+        raise MalformedFrameError(f"{frame}: {_TIMESTAMP}={value!r} is not a timestamp string")
+    try:
+        stamp = datetime.fromisoformat(value)
+    except ValueError as exc:
+        raise MalformedFrameError(f"{frame}: {_TIMESTAMP}={value!r} is not ISO 8601") from exc
+    if stamp.tzinfo is None:
+        raise MalformedFrameError(f"{frame}: {_TIMESTAMP}={value!r} carries no offset")
+    stamp = stamp.astimezone(UTC)
+    return stamp.date(), stamp
+
+
+def decode_bars(symbol: str, adjustment: str, payload: Any) -> tuple[list[ProviderBar], str | None]:
+    """One page -> its bars and the token for the next page, or None when done.
+
+    The single-symbol endpoint answers `{"bars": [...], "next_page_token": ...}`. The
+    multi-symbol form nests bars under each symbol instead, and this decoder deliberately
+    does not accept it: `BAR_FETCHERS` calls one symbol at a time, so supporting a shape
+    no caller can reach would be an untested branch.
+
+    A symbol with no bars in the window answers `{"bars": null}`, which is not an error --
+    a holiday week, or an instrument that had not listed yet.
+    """
+    if adjustment not in ADJUSTMENTS:
+        raise ValueError(f"{NAME}: unknown adjustment {adjustment!r}")
+    if not isinstance(payload, dict):
+        raise MalformedFrameError(
+            f"{NAME}: expected a bars object, got {type(payload).__name__}"
+        )
+
+    frame = f"{NAME}:{symbol}:{adjustment}"
+    raw_bars = payload.get("bars")
+    if raw_bars is None:
+        return [], None
+    if not isinstance(raw_bars, list):
+        raise MalformedFrameError(f"{frame}: bars is {type(raw_bars).__name__}, not a list")
+
+    adjust_kind = ADJUSTMENTS[adjustment]
+    bars: list[ProviderBar] = []
+    for row in raw_bars:
+        bar_date, as_of = _session_date(frame, bars_field(frame, row, _TIMESTAMP))
+        bars.append(
+            ProviderBar(
+                provider_symbol=symbol,
+                bar_date=bar_date,
+                open=decimal_field(frame, _OPEN, bars_field(frame, row, _OPEN)),
+                high=decimal_field(frame, _HIGH, bars_field(frame, row, _HIGH)),
+                low=decimal_field(frame, _LOW, bars_field(frame, row, _LOW)),
+                close=decimal_field(frame, _CLOSE, bars_field(frame, row, _CLOSE)),
+                volume=decimal_field(frame, _VOLUME, bars_field(frame, row, _VOLUME)),
+                as_of=as_of,
+                adjust_kind=adjust_kind,
+            )
+        )
+
+    token = payload.get("next_page_token")
+    if token is not None and not isinstance(token, str):
+        raise MalformedFrameError(f"{frame}: next_page_token is {type(token).__name__}")
+    return bars, token or None
+
+
+def auth_headers(key_id: str, secret_key: str) -> dict[str, str]:
+    """The two headers every request needs.
+
+    A function taking the credential rather than reading `settings`, so this package stays
+    settings-free -- the composition root decides which account answers, exactly as
+    `stream_sources` does for the Finnhub token.
+    """
+    return {"APCA-API-KEY-ID": key_id, "APCA-API-SECRET-KEY": secret_key}
+
+
+async def fetch_daily_bars(
+    client: Any, symbol: str, start: date, end: date, *, max_pages: int = MAX_PAGES
+) -> list[ProviderBar]:
+    """Both series for `start`..`end` inclusive: the observed OHLC and the adjusted one.
+
+    Two requests per adjustment window, and the reason they are one function is that they
+    have to stay in step. `ingest_poll` resumes from the newest stored `raw` bar, so a run
+    that fetched `raw` and not `back` would leave the adjusted series permanently short by
+    exactly the days it had already marked as done.
+    """
+    if end < start:
+        raise ValueError(f"{NAME}: end {end} is before start {start}")
+
+    url = BARS_URL.format(symbol=symbol)
+    bars: list[ProviderBar] = []
+    for adjustment in sorted(ADJUSTMENTS):
+        token: str | None = None
+        pages = 0
+        while True:
+            pages += 1
+            if pages > max_pages:
+                raise ProviderPagingError(
+                    f"{NAME}: {symbol} {adjustment} took more than {max_pages} pages"
+                )
+            params = bar_params(start, end, adjustment, token)
+            page, token = decode_bars(
+                symbol, adjustment, await get_json(client, NAME, url, params)
+            )
+            bars.extend(page)
+            if token is None:
+                break
+
+    # The window is closed on both ends by the request, and asserted here anyway: a bar
+    # outside it would silently extend a history whose reach the caller thinks it knows.
+    return [bar for bar in bars if start <= bar.bar_date <= end]
+
+
+def probe_window(today: date, *, days: int = 5) -> tuple[date, date]:
+    """A small recent window, for the fixture capture script."""
+    return today - timedelta(days=days), today
