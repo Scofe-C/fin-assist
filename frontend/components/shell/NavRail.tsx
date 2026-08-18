@@ -1,6 +1,5 @@
 import type { Account } from "../../lib/board";
 import type { Translate } from "../../lib/i18n";
-import { NavGroup } from "./NavGroup";
 import { ScopeSwitcher } from "./ScopeSwitcher";
 
 /**
@@ -82,7 +81,17 @@ export function NavRail({
         />
       </div>
 
-      <NavGroup active={active} orientation="column" t={t} />
+      {/* No page links yet, and that is a decision rather than an omission.
+          `/chat` is **not** a page beside the board -- `page-ask.md` says the rail and
+          `/chat` are one component at two widths, so it is the Ask panel expanded, and its
+          control belongs on the right beside the panel it grows. It was a nav item here,
+          which put the pair of controls that resize one panel on the opposite side of the
+          screen from it; the reported symptom was that the expansion could not be undone.
+          `AskHeader` owns both directions now.
+          That leaves exactly one real page, and a chooser with one option is a control
+          that lies about the shape of what is behind it -- the same rule `ScopeSwitcher`
+          applies to itself when there is a single account. Links land here with the second
+          page, which is `/holdings`. */}
     </div>
   );
 }

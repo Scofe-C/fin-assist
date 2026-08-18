@@ -1,9 +1,6 @@
-import Link from "next/link";
-
 import { ChatClient } from "../chat/ChatClient";
-import { buttonClass } from "../primitives/Button";
 import type { Account } from "../../lib/board";
-import { scopeHref, scopeName } from "../../lib/board";
+import { AskHeader } from "./AskHeader";
 import { type Locale, catalogue, translator } from "../../lib/i18n";
 
 /**
@@ -57,32 +54,10 @@ export function AskRail({
   locale: Locale;
 }) {
   const t = translator(locale);
-  const name = scopeName(scope, accounts);
 
   return (
     <div className="space-y-3">
-      <div className="flex items-baseline justify-between gap-2">
-        <h2 className="text-sm font-medium text-fg">{t("ask.label")}</h2>
-        {/* An escape to the full-width surface, which is where a chart or a long answer
-            is readable. Section 9's "Expand", minus the state to carry over -- a run is
-            fetchable by id, so the link is honest even though it starts a fresh panel. */}
-        {/* A bordered control, not a dotted-underline label. This was the latter, and a
-            reader who followed it to /chat then reported having no way back -- the way
-            back existed and looked no more pressable than this did. */}
-        <Link
-          href={scopeHref("/chat", scope)}
-          className={buttonClass("secondary", "h-7 px-2 text-xs")}
-        >
-          {t("ask.expand")}
-        </Link>
-      </div>
-
-      {name === null ? null : (
-        <p className="label">
-          {/* Two facts in one line, and the second is what keeps the first from lying. */}
-          {t("ask.scope.viewing", { name })} {t("ask.scope.all_accounts")}
-        </p>
-      )}
+      <AskHeader mode="rail" scope={scope} accounts={accounts} t={t} />
 
       {/* The catalogue rather than a translator: this is a client component and a
           function does not cross that boundary. Same shape as the board's table. */}

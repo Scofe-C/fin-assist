@@ -1,6 +1,5 @@
 {
   "app.title": "fin-assist",
-  "nav.board": "看板",
   "nav.chat": "提问",
   "chat.heading": "提问",
   "chat.placeholder": "问一个价格、参考价位，或者告警",
@@ -75,7 +74,6 @@
   "scope.all": "全部账户",
   "board.empty.scope.title": "这个账户里没有持仓",
   "board.empty.scope.body": "这个账户没有未平仓的持仓。其他账户可能有；在上面切换范围，或者选「全部账户」。",
-  "nav.label": "导航",
   "ask.label": "提问",
   "prefs.theme.label": "配色主题",
   "prefs.theme.light": "浅色",
@@ -89,5 +87,6 @@
   "chat.step.state.done": "已完成",
   "ask.expand": "展开",
   "ask.scope.viewing": "正在查看 {name}。",
-  "ask.scope.all_accounts": "回答涵盖所有账户。"
+  "ask.scope.all_accounts": "回答涵盖所有账户。",
+  "ask.collapse": "收回"
 }

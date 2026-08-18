@@ -2,7 +2,7 @@
  * The handful of icons the shell needs, as inline SVG.
  *
  * No icon library. `lucide-react` is the obvious candidate and it is a dependency for
- * six glyphs, on an image already over its size budget, in a repository whose
+ * five glyphs, on an image already over its size budget, in a repository whose
  * engineering boundaries name "no speculative abstraction" and list every dependency it
  * has refused. Six paths cost nothing to keep.
  *
@@ -86,21 +86,28 @@ export function MonitorIcon(props: IconProps) {
   );
 }
 
-/** The portfolio board. */
-export function BoardIcon(props: IconProps) {
+/**
+ * Grow the Ask panel to the full page.
+ *
+ * Arrows out of a corner pair, and `CollapseIcon` is the same drawing reversed. Drawn as
+ * mirror images on purpose: the two controls are inverses, and if the glyphs were merely
+ * *different* the pairing would rest on the labels alone.
+ */
+export function ExpandIcon(props: IconProps) {
   return (
     <Svg {...props}>
-      <path d="M3 20.5h18" />
-      <path d="M6 20.5V11M11 20.5V4.5M16 20.5v-6M21 20.5V8" />
+      <path d="M14.5 4.5h5v5M9.5 19.5h-5v-5" />
+      <path d="M19.5 4.5 13 11M4.5 19.5 11 13" />
     </Svg>
   );
 }
 
-/** The chat surface. */
-export function ChatIcon(props: IconProps) {
+/** Shrink it back to the rail. `ExpandIcon` reversed. */
+export function CollapseIcon(props: IconProps) {
   return (
     <Svg {...props}>
-      <path d="M20.5 12.5a7.5 7.5 0 0 1-7.5 7.5H8l-4 3v-5.6A7.5 7.5 0 0 1 8 4.5h5a7.5 7.5 0 0 1 7.5 7.5Z" />
+      <path d="M13.5 10.5h5v-5M10.5 13.5h-5v5" />
+      <path d="M18.5 5.5 12 12M5.5 18.5 12 12" />
     </Svg>
   );
 }

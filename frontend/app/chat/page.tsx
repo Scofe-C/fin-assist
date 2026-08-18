@@ -1,5 +1,6 @@
 import { ChatClient } from "../../components/chat/ChatClient";
 import { AppShell } from "../../components/shell/AppShell";
+import { AskHeader } from "../../components/shell/AskHeader";
 import { type Account, scopeFromParam } from "../../lib/board";
 import { catalogue, translator } from "../../lib/i18n";
 import { fetchJson } from "../../lib/server/api";
@@ -39,7 +40,14 @@ export default async function ChatPage({
   // satisfied here by the page rather than by a second copy of it.
   return (
     <AppShell accounts={accounts} scope={scope} active="chat" t={t}>
-      <ChatClient messages={catalogue(locale)} />
+      {/* The same header the rail renders, so the control that collapses this back to the
+          board occupies the corner the one that expanded it did. `mode` is the only
+          difference, which is what makes the two visibly inverse rather than merely both
+          present somewhere. */}
+      <div className="space-y-3">
+        <AskHeader mode="expanded" scope={scope} accounts={accounts} t={t} />
+        <ChatClient messages={catalogue(locale)} />
+      </div>
     </AppShell>
   );
 }
