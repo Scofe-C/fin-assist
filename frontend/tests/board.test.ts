@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  allocation,
   type Portfolio,
   type PositionRow,
   bannerKey,
@@ -62,6 +63,7 @@ function row(overrides: Partial<PositionRow> = {}): PositionRow {
     unrealized: "905",
     unrealized_pct: "0.905",
     weight: "0.5",
+    cost_share: "0.5",
     unavailable_reason: null,
     // A base-currency holding, so no conversion. The default row is USD in a USD
     // portfolio and `fxConversion` must answer null for it.
@@ -707,5 +709,43 @@ describe("pnlTone: the direction of money, and when there is none", () => {
     expect(
       pnlToneClass(row({ freshness: "stale", price_age_seconds: 2820, unrealized: "-5.00" })),
     ).toBe("text-fg-stale");
+  });
+});
+
+describe("allocation", () => {
+  const slice = (symbol: string, share: string | null) =>
+    ({ ...row({}), symbol, exchange: "XNAS", cost_share: share }) as PositionRow;
+
+  it("orders descending and drops nothing that has a share", () => {
+    const portfolio = {
+      ...portfolioOf([slice("SMALL", "0.1"), slice("BIG", "0.6"), slice("MID", "0.3")]),
+    };
+    expect(allocation(portfolio)?.map((s) => s.symbol)).toEqual(["BIG", "MID", "SMALL"]);
+  });
+
+  it("withholds the whole block when any share is null, rather than showing the rest", () => {
+    // The backend nulls every share together, so one null means the denominator is short.
+    // Rendering the non-null rows would produce exactly the false statement it withheld the
+    // field to prevent.
+    const portfolio = portfolioOf([slice("A", "0.5"), slice("B", null)]);
+    expect(allocation(portfolio)).toBeNull();
+  });
+
+  it("drops a zero share rather than drawing an invisible segment", () => {
+    const portfolio = portfolioOf([slice("HELD", "1"), slice("CLOSED", "0")]);
+    expect(allocation(portfolio)?.map((s) => s.symbol)).toEqual(["HELD"]);
+  });
+
+  it("answers null when every holding is closed", () => {
+    // Not an empty bar: there is no composition, which is a different statement from a
+    // composition of nothing.
+    expect(allocation(portfolioOf([slice("CLOSED", "0")]))).toBeNull();
+  });
+
+  it("compares shares as decimals and not as text", () => {
+    // "0.9" sorts above "0.1" either way; "0.09" against "0.1" is what a string comparison
+    // gets wrong, and it is a realistic pair of holdings.
+    const portfolio = portfolioOf([slice("NINE", "0.09"), slice("TEN", "0.1")]);
+    expect(allocation(portfolio)?.map((s) => s.symbol)).toEqual(["TEN", "NINE"]);
   });
 });

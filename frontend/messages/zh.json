@@ -105,5 +105,8 @@
   "holdings.filter.empty": "没有持仓符合这个筛选。",
   "holdings.filter.clear": "显示全部持仓",
   "holdings.count.filtered": "显示 {shown} / {total}",
-  "holdings.totals.unfiltered": "全部 {total} 个持仓，不是筛选后的行"
+  "holdings.totals.unfiltered": "全部 {total} 个持仓，不是筛选后的行",
+  "board.allocation": "持仓构成",
+  "board.allocation.basis": "按成本计",
+  "board.allocation.withheld": "构成已扣住：有持仓的成本无法换算为基准币种，占比将是部分合计的占比。"
 }

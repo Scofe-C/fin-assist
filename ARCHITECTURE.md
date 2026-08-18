@@ -265,7 +265,8 @@ frontend/
                        none                                                     built
   components/primitives/  Button, Chip, SegmentedControl, StatusToken, Card --
                        the closed token set is a union type here               built
-  components/board/    the two display rules: CoverageBanner, SimulatedBanner,
+  components/board/    the two display rules: AllocationBar, CoverageBanner,
+                       SimulatedBanner,
                        Kpis, HoldingsTable, WeightBar, FoldFailure, and
                        HoldingCards -- the same five renderings below 768,
                        one shape per state                                  built
@@ -625,7 +626,43 @@ Unit 14   the column budget nothing was computing, and three of
           the four breakpoints that were never built            done
 Unit 15   /holdings, the view state that had to leave a
           component, and two false positives in the instrument  done
+Unit 16   the allocation bar, and the one field a chart may
+          not derive for itself                                 done
 ```
+
+**Unit 16: the one chart this page can have, and the field it could not compute itself.**
+`page-portfolio.md` puts allocation in v1 and the two other charts in v2, and the reason is
+the whole design: allocation **by cost basis** is a fold over the ledger, so it renders while
+the two market-dependent KPIs above it read `unavailable`, while the P&L baseline and the
+contribution bars wait on `daily_bar`.
+
+**The share is a wire field because the alternative is wrong three ways.** Dividing
+`cost_basis` by `total_cost` in the frontend is a domain calculation in the UI, it is a number
+parse outside `lib/money.ts` -- which this page's own acceptance criteria forbid by name,
+"including the allocation bar widths" -- and on a foreign row it divides EUR by USD.
+Measured: a 1000 HKD holding beside a 1500 USD one is 40% of the cost basis by its own
+numbers and **7.9%** of it converted. So `PositionValuation.cost_share` is computed in
+`domain/valuation` from the same converted cost `total_cost` was summed from; `value_positions`
+now carries those per-row costs out of its loop rather than recomputing them, because a
+numerator from a second computation can disagree with its denominator.
+
+**It is not a mode of `weight`, and the asymmetry is the point.** Both are withheld
+all-or-nothing, and on **different conditions**: a weight needs every holding priced, while a
+cost share needs only that `total_cost` is whole -- precisely the condition that makes
+`coverage_by_cost` null. One unpriced holding therefore withholds every weight and no share,
+which is what makes the spec's "allocation still valid" state true, and the test asserts both
+halves. A closed position gets `0` rather than null, because zero of anything is statable --
+and `board.allocation` drops it, since an invisible segment with a visible label reads as a
+slice that failed to draw.
+
+**No hue, which a composition bar normally assumes.** Section 2 reserves colour for the
+direction of money, so the segments cycle three neutral inks with a `--surface` hairline and
+the legend carries identity. Ten hues here would spend the page's one meaning-carrying
+channel on labelling.
+
+Verified on the running stack: nine slices summing to 1, the EUR row among them at its
+converted weight, and `KO` -- sold to zero -- correctly absent from the bar and present in
+the ledger's totals.
 
 **Unit 15: the second page, and what having two of them settled.** `/holdings` is
 `page-holdings.md` -- "the only page that can be built completely today" -- and it needed no
@@ -1791,6 +1828,7 @@ in the Block 01 job list).
 | The window around a number | Two of them, and they must not be merged. `entities_near` is clipped to the number's own line, because it decides whether to **raise** an attribution failure and a structured list puts the next record's heading a few characters away -- that withheld a wholly correct answer. `_reads_as_money` is not clipped, because it decides whether to **refuse** an `[est]` and narrowing it would remove refusals. Same span, opposite consequences |
 | Which number a marker is about | `_bind`, and it is decided by what the marker points at rather than by how far away it sits -- a fifth of well-formed markers in real traffic sit one space from their number, so an adjacency rule discards them. The kinds are deliberately unlike each other: a `calc` never consults distance because dropping one fails correct answers, a `ref` that fails to resolve must stay a failure or "unresolvable" becomes a way out, and a word-separated `est` is dropped only when the number is already cited -- unconditionally is what reintroduced the defect the unit removes. Anything added to `_NON_FINANCIAL` changes what counts as a number at all, which changes both `numbers_checked` and the coverage the badge shows |
 | **Any endpoint's response shape** | Declare it as a `TypedDict` beside the `as_json()` that produces it -- `ChatAnswerOut`, `PortfolioOut`, `DataQualityOut` -- and annotate the handler with it. `check_openapi_drift` guards what the app *declares*, so a handler returning `-> dict` passes every gate, puts an untyped object in `openapi.json`, and hands the frontend `unknown`. The key-set test must recurse into nested shapes, because FastAPI **drops** keys a declared type does not name: the endpoint keeps returning 200 with the field silently gone. Then regenerate `openapi.json` and `frontend/lib/api-types.ts` through their scripts; both are committed, so both can be stale. A field added for a renderer must be the value the backend **already** decided from, not a second derivation: `price_age_seconds` carries out the integer `valuation` had already given to `display_freshness` and `age_phrase`, so the cell and the reason string cannot describe one price differently |
+| **A share of a total** | Two fields, two denominators, and they must not be merged. `weight` is a share of market value and needs every holding priced; `cost_share` is a share of `total_cost` and needs no market, so it survives partial coverage -- which is what makes `page-portfolio.md`'s allocation block v1 while its charts are v2. Both are withheld for **every** row or for none, and a new one must say which condition withholds it. The numerator is the **converted** cost, carried out of `value_positions`' own loop rather than recomputed: a consumer dividing `cost_basis` by `total_cost` divides EUR by USD, which on a measured two-holding portfolio is 40% against a true 7.9%. Zero is not null here -- a closed position's share is `0`, and the renderer drops it rather than drawing an invisible segment with a visible label |
 | **A currency conversion reaching a reader** | `domain/valuation.FxConversion` carries the rate **and** its date, and `FxTable.rate()` returns that object rather than a `Decimal` -- so the figure a page shows is read off the conversion the arithmetic multiplied by, never looked up a second time. The rule is `price_age_seconds`': a field added for a renderer must be the value the backend already decided from. `rate_date` is **None for the identity** and a caller must ask `is_identity` rather than testing `rate == 1`, because a pegged pair can genuinely fix at 1.0000 and reclassifying that as "no conversion" hides the one fact explaining a foreign-currency row. `fx_rate`/`fx_rate_date` on `PositionRowOut` have **no defaults** on `PositionValuation` for the reason Unit 12 learned: `_replace_weight` rebuilds every field by hand and a default turns a forgotten one from a `TypeError` into every weighted row silently reporting no conversion. And `on_date` walking back over a weekend returns **Friday's** date, not the Saturday asked for -- invisible until the date travelled, and a page naming the Saturday would claim a day nobody published on |
 | **Where a price came from** | `PricePoint` carries `source` (the tier, in descending immediacy) **and** `provider` (the writer), and they are two fields because they are two facts -- adding `replay` to `PRICE_SOURCES` would make a closed set documented as immediacy carry an origin instead. `services/market.price_points` must pass the writer at **all three** tiers: only wiring the live one leaves the fallback laundering a fixture into an unattributed price, and the fallback is what a reader sees exactly when something has gone wrong. `data_quality.simulated` lists the symbols, filled once by `value_positions` and passed through, never recomputed in `services/` -- and the frontend reads that list rather than the allowlist, so there is one producer. The defect it exists for: `compose.dev.yml` defaults `STREAM_SOURCE=replay`, Redis stored `src` all along, and dropping it at one line meant the whole board showed fixture prices as `price_source: "live"`, `freshness: fresh`, seconds old -- measured wrong by 14 to 43 percent against the live feed with no marker anywhere. It is a **correctness** defect because it reaches `numeric_verify`: a tool result carrying fixture prices stamped `as_of: now` is internally consistent, so verification passes it. That check stops a model inventing figures and cannot see figures the data layer invented, so the data layer has to say so itself. And a replay source marks its ticks **at load**, not at emit: `once` mode keeps the recorded timestamps and never reaches `_at`, so a capture from a live endpoint replayed in that mode arrived under the real provider's name |
 | **A surface that expands, or a rail that collapses** | A panel's control belongs in **its own corner**, not in whichever cluster is convenient: the nav rail's is the wordmark (`components/shell/BrandToggle`, top left, above the rail), the Ask rail's is the icon in the top right, and neither may sit inside the panel it hides or collapsing it takes its own way back with it. Both are hidden below 1024, where neither rail can dock, because a control that writes a cookie and changes nothing on screen asserts a panel that is not there. Two toggles in one corner is what produced the report *the sidebar button is still not on the left*. The control that grows a surface and the control that shrinks it are **one component**, rendered in the same corner at both widths -- `components/shell/AskHeader` with a `mode`. `/chat` is the Ask panel expanded and **not a page beside the board**, which `page-ask.md` states outright ('one component, two widths'). Putting it in the left nav as a peer of the board put the pair of controls that resize one panel on the opposite side of the screen from it, under two unrelated names (`chat` and `board`), and the reported symptom was that the expansion could not be undone. Both directions go through `board.scopeHref`, so expanding under one account and collapsing returns to that account -- losing the scope on the round trip would silently change what the figures are about. A consequence worth keeping: with `/chat` out of the page list there is exactly **one** page, so the rail renders no page links at all, on the rule `ScopeSwitcher` already applies to itself -- a chooser with one option lies about the shape of what is behind it. They land with `/holdings` |

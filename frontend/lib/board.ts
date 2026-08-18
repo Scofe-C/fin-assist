@@ -548,3 +548,40 @@ export function anySimulated(portfolio: Portfolio): boolean {
 export function scopeHref(basePath: string, accountId: number | null): string {
   return accountId === null ? basePath : `${basePath}?account=${accountId}`;
 }
+
+/** One holding's slice of the cost basis. `share` is a decimal string, never a number. */
+export type AllocationSlice = {
+  symbol: string;
+  exchange: string;
+  share: string;
+};
+
+/**
+ * The allocation block's slices, or `null` when there is no allocation to show.
+ *
+ * Sorted descending, per `page-portfolio.md`, and **withheld whole** when any row's
+ * `cost_share` is null: the backend nulls all of them together, because `total_cost` is then
+ * short by an amount nothing can state and a share of it would read as a share of the
+ * portfolio. So the null check is not per row -- one null means the block does not render,
+ * and reading only the non-null rows would produce exactly the false statement the backend
+ * withheld the field to prevent.
+ *
+ * Zero shares are dropped. A closed position genuinely is 0% of the cost basis -- that is a
+ * statable fact and the reason the backend sends `"0"` rather than null -- and a zero-width
+ * segment in a composition bar is invisible while its label is not, so it would read as a
+ * holding whose slice failed to draw.
+ *
+ * Here rather than in the component because this is three decisions (withhold, order, drop)
+ * and `vitest.config.ts` is node-only: a decision inside JSX is a decision no test can see,
+ * which this project has now paid for four times.
+ */
+export function allocation(portfolio: Portfolio): AllocationSlice[] | null {
+  const slices: AllocationSlice[] = [];
+  for (const row of portfolio.positions) {
+    if (row.cost_share === null) return null;
+    if (compareAmounts(row.cost_share, "0") === 0) continue;
+    slices.push({ symbol: row.symbol, exchange: row.exchange, share: row.cost_share });
+  }
+  if (slices.length === 0) return null;
+  return slices.sort((a, b) => compareAmounts(b.share, a.share));
+}

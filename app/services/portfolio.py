@@ -99,6 +99,13 @@ class PositionRowOut(TypedDict):
     unrealized: str | None
     unrealized_pct: str | None
     weight: str | None
+    # Share of `total_cost`, not of market value -- the allocation block's denominator, and
+    # deliberately a separate field rather than a mode of `weight`, because
+    # `page-portfolio.md` forbids switching denominators without saying so. Null for every
+    # row when `total_cost` is short by an amount nothing can state, which is the same
+    # condition that makes `coverage_by_cost` null. A consumer must not divide `cost_basis`
+    # by `total_cost` itself: those two are in different currencies on a foreign row.
+    cost_share: str | None
     unavailable_reason: str | None
     # The conversion this row's figures were computed with, and the date it was
     # published for. Both null when the position is already in the base currency or
@@ -175,6 +182,7 @@ class PositionRow:
     unrealized: str | None
     unrealized_pct: str | None
     weight: str | None
+    cost_share: str | None
     unavailable_reason: str | None
     fx_rate: str | None
     fx_rate_date: date | None
@@ -201,6 +209,7 @@ class PositionRow:
             "unrealized": self.unrealized,
             "unrealized_pct": self.unrealized_pct,
             "weight": self.weight,
+            "cost_share": self.cost_share,
             "unavailable_reason": self.unavailable_reason,
             "fx_rate": self.fx_rate,
             "fx_rate_date": self.fx_rate_date.isoformat() if self.fx_rate_date else None,
@@ -367,6 +376,7 @@ def _row(row: valuation.PositionValuation) -> PositionRow:
         unrealized=_maybe(row.unrealized),
         unrealized_pct=_maybe(row.unrealized_pct),
         weight=_maybe(row.weight),
+        cost_share=_maybe(row.cost_share),
         unavailable_reason=row.unavailable_reason,
         fx_rate=_maybe(row.fx_rate),
         fx_rate_date=row.fx_rate_date,

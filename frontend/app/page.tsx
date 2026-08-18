@@ -1,3 +1,4 @@
+import { AllocationBar } from "../components/board/AllocationBar";
 import { CoverageBanner } from "../components/board/CoverageBanner";
 import { FoldFailure } from "../components/board/FoldFailure";
 import { Kpis } from "../components/board/Kpis";
@@ -26,6 +27,11 @@ import { readPortfolio } from "../lib/server/portfolio";
  * `page-portfolio.md`'s layout is fixed -- KPI row, coverage banner, then charts -- and
  * contains no holdings table. The table was here because this was the only page; it is
  * `/holdings` now, which is also what lets the nav rail carry links at all.
+ *
+ * What it does have is the allocation block, which is the one chart in this page's v1:
+ * `page-portfolio.md` puts it there because allocation by **cost basis** needs no market at
+ * all, so it renders while the two market-dependent KPIs read `unavailable`. The P&L
+ * baseline and the contribution bars are v2 and wait on `daily_bar`.
  *
  * What stays is the pair of display rules that do not need a row: an incomplete aggregate
  * says so at the top (`CoverageBanner`), and the two market-dependent KPIs take the dashed
@@ -138,6 +144,15 @@ export default async function Board({
 
       <CoverageBanner portfolio={portfolio} t={t} />
       <SimulatedBanner portfolio={portfolio} t={t} />
+
+      {/* Last in the fixed order, and the only chart this page can have today: allocation by
+          cost basis is a fold over the ledger, so it survives the partial coverage that
+          withholds the two KPIs above it. The two market-dependent charts -- unrealised P&L
+          over a baseline, and the diverging contribution bars -- need `daily_bar`, which
+          holds one seeded row. */}
+      <Panel title={t("board.allocation")} meta={t("board.allocation.basis")}>
+        <AllocationBar portfolio={portfolio} t={t} />
+      </Panel>
 
     </div>
   );

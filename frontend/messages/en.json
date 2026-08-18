@@ -105,5 +105,8 @@
   "holdings.filter.empty": "No holding matches this filter.",
   "holdings.filter.clear": "Show all holdings",
   "holdings.count.filtered": "showing {shown} of {total}",
-  "holdings.totals.unfiltered": "all {total} holdings, not the filtered rows"
+  "holdings.totals.unfiltered": "all {total} holdings, not the filtered rows",
+  "board.allocation": "Allocation",
+  "board.allocation.basis": "by cost basis",
+  "board.allocation.withheld": "Allocation is withheld: one holding's cost basis cannot be stated in the base currency, so the shares would be shares of a partial total."
 }

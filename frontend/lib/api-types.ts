@@ -329,6 +329,8 @@ export interface components {
             avg_cost: string;
             /** Cost Basis */
             cost_basis: string;
+            /** Cost Share */
+            cost_share: string | null;
             /** Currency */
             currency: string;
             /** Exchange */

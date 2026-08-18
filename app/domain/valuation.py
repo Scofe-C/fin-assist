@@ -51,6 +51,11 @@ the per-row `market_value` fields are right there for a consumer that wants to
 own that choice explicitly. `coverage_by_cost` says how much of the portfolio the
 answer covers.
 
+Each row carries **two** shares and they answer different questions. `weight` is a share
+of market value and needs every holding priced. `cost_share` is a share of `total_cost` and
+needs no market, so it survives partial coverage -- which is why the allocation block ships
+in v1 and the charts do not. Neither is ever a share of a partial denominator.
+
 `total_cost` has one honest limit: a position whose currency has no rate is left
 out of it, so under mixed currencies it can be short by an amount nothing here can
 state. `coverage_by_cost` goes `None` in exactly that case rather than dividing by a
@@ -260,6 +265,16 @@ class PositionValuation:
     unrealized: Decimal | None
     unrealized_pct: Decimal | None
     weight: Decimal | None
+    # This row's share of `total_cost`, which is a **different question** from `weight`:
+    # the weight is a share of market value and needs a price, while this needs only the
+    # ledger and an FX rate. `page-portfolio.md` puts the allocation block in v1 for that
+    # reason -- "allocation by cost basis needs no market at all" -- and forbids switching
+    # denominators silently, which is why this is its own field and not a mode of `weight`.
+    #
+    # Withheld for **every** row when `total_cost` is short by an amount nothing can state,
+    # on the same all-or-nothing rule as `weight`: a share of a partial sum reads as a share
+    # of the portfolio. It is exactly the condition that makes `coverage_by_cost` None.
+    cost_share: Decimal | None
     unavailable_reason: str | None
     # Deliberately without defaults. Unit 12 added `price_age_seconds` and forgot it
     # in `_replace_weight`, which raised `TypeError` at the first call -- loudly, and
@@ -317,6 +332,11 @@ def value_positions(
         raise ValueError(f"now must be tz-aware: {now!r}")
 
     rows: list[PositionValuation] = []
+    # The converted cost of each row, positionally aligned with `rows`. Kept rather than
+    # recomputed because it is the value `total_cost` was summed from: a share derived from
+    # a second computation of the numerator could disagree with the denominator, which is
+    # the shape this codebase has been bitten by five times.
+    costs: list[Decimal | None] = []
     excluded: list[int] = []
     stale_symbols: list[str] = []
     simulated_symbols: list[str] = []
@@ -380,13 +400,14 @@ def value_positions(
             contributing.append(priced.price_as_of)
 
         rows.append(priced)
+        costs.append(cost_in_base)
 
     complete = not excluded
     total_value = valued_market if complete else None
     total_unrealized = valued_unrealized if complete else None
 
     return ValuationResult(
-        rows=tuple(_with_weights(rows, total_value)),
+        rows=tuple(_with_shares(rows, costs, total_value, total_cost, cost_unstated)),
         base_currency=base_currency,
         total_value=total_value,
         total_cost=total_cost,
@@ -439,25 +460,48 @@ def _coverage_by_cost(
     return _divide(valued_cost, total_cost)
 
 
-def _with_weights(
-    rows: list[PositionValuation], total_value: Decimal | None
+def _with_shares(
+    rows: list[PositionValuation],
+    costs: list[Decimal | None],
+    total_value: Decimal | None,
+    total_cost: Decimal,
+    cost_unstated: bool,
 ) -> list[PositionValuation]:
-    """Attach each row's share of the total, or `None` for all of them.
+    """Attach both shares: of market value, and of cost basis.
 
-    All or nothing, deliberately. See the module docstring: a weight computed
-    against the priced subset reads as a weight against the portfolio.
+    All or nothing for each, and the two conditions are **not the same one**. A weight
+    needs a complete market value, so one unpriced holding withholds every weight -- see
+    the module docstring: a weight computed against the priced subset reads as a weight
+    against the portfolio. A cost share needs no market at all and is withheld only when
+    `total_cost` itself is short, which is precisely when `coverage_by_cost` is None.
+
+    That asymmetry is the point of having two fields. A portfolio with one unpriced holding
+    has no weights and still has a complete allocation by cost, which is what makes
+    `page-portfolio.md`'s "allocation still valid" row true.
     """
-    if total_value is None or total_value == 0:
+    weights_available = total_value is not None and total_value != 0
+    shares_available = not cost_unstated and total_cost != 0
+    if not weights_available and not shares_available:
         return rows
-    return [
-        row
-        if row.market_value is None
-        else _replace_weight(row, _divide(row.market_value, total_value))
-        for row in rows
-    ]
+    out: list[PositionValuation] = []
+    for row, cost in zip(rows, costs, strict=True):
+        weight = (
+            _divide(row.market_value, total_value)
+            if weights_available and row.market_value is not None and total_value is not None
+            else None
+        )
+        # A closed position is unconvertible in the same way an unpriced one is, and its
+        # share is nonetheless statable: zero of anything is zero. This mirrors the loop
+        # above, which leaves a zero cost basis out of `cost_unstated` for the same reason.
+        stated = cost if cost is not None else (Decimal(0) if row.cost_basis == 0 else None)
+        share = _divide(stated, total_cost) if shares_available and stated is not None else None
+        out.append(_replace_shares(row, weight, share))
+    return out
 
 
-def _replace_weight(row: PositionValuation, weight: Decimal) -> PositionValuation:
+def _replace_shares(
+    row: PositionValuation, weight: Decimal | None, cost_share: Decimal | None
+) -> PositionValuation:
     # dataclasses.replace does not work on a frozen slots dataclass under every
     # supported Python without __getstate__ gymnastics, and spelling the fields
     # out here is checked by the type checker anyway.
@@ -483,6 +527,7 @@ def _replace_weight(row: PositionValuation, weight: Decimal) -> PositionValuatio
         unrealized=row.unrealized,
         unrealized_pct=row.unrealized_pct,
         weight=weight,
+        cost_share=cost_share,
         unavailable_reason=row.unavailable_reason,
         fx_rate=row.fx_rate,
         fx_rate_date=row.fx_rate_date,
@@ -529,6 +574,7 @@ def _price_for(
         first_acquired=position.first_acquired,
         last_txn_date=position.last_txn_date,
         weight=None,
+        cost_share=None,
     )
 
     def unvalued(

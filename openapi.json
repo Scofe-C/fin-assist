@@ -349,6 +349,17 @@
             "title": "Cost Basis",
             "type": "string"
           },
+          "cost_share": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cost Share"
+          },
           "currency": {
             "title": "Currency",
             "type": "string"
@@ -553,6 +564,7 @@
           "unrealized",
           "unrealized_pct",
           "weight",
+          "cost_share",
           "unavailable_reason",
           "fx_rate",
           "fx_rate_date"

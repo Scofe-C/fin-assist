@@ -284,6 +284,104 @@ def test_an_empty_portfolio_has_nothing_to_weigh_and_reads_as_complete():
     assert result.rows == ()
 
 
+def test_cost_shares_survive_the_unpriced_position_that_withholds_every_weight():
+    """The asymmetry that is the whole reason `cost_share` is not a mode of `weight`.
+
+    `page-portfolio.md`: allocation "needs no market at all", and the partial-coverage row
+    of its state table says the allocation is **still valid**. So one unpriced holding
+    withholds every weight and withholds no share -- and a test asserting only the null half
+    would pass with the two fields wired to one condition.
+    """
+    result = value(
+        {1: position(1, "10", "100"), 2: position(2, "1", "1000")},
+        {1: AAPL, 2: BTC},
+        {1: price("110")},
+    )
+
+    assert [row.weight for row in result.rows] == [None, None]
+    assert [row.cost_share for row in result.rows] == [Decimal("0.5"), Decimal("0.5")]
+
+
+def test_cost_shares_sum_to_one():
+    result = value(
+        {
+            1: position(1, "10", "100"),
+            2: position(2, "2", "300"),
+            3: position(3, "5", "20"),
+        },
+        {1: AAPL, 2: BTC, 3: InstrumentRef(3, "KO", "XNYS", "USD")},
+        {1: price("110"), 2: price("310"), 3: price("21")},
+    )
+
+    shares = [row.cost_share for row in result.rows]
+    assert None not in shares
+    assert sum(shares, Decimal(0)) == Decimal("1")
+
+
+def test_a_cost_basis_that_cannot_be_converted_withholds_every_share():
+    """The same all-or-nothing rule, on the condition that makes `coverage_by_cost` null.
+
+    A share of a denominator that is short by an unstatable amount reads as a share of the
+    portfolio. The HKD position is missing from `total_cost` entirely, so the USD row's
+    "share" would be a share of a sum that does not include its neighbour.
+    """
+    result = value(
+        {1: position(1, "10", "100"), 3: position(3, "100", "300")},
+        {1: AAPL, 3: TENCENT},
+        {1: price("110")},
+    )
+
+    assert result.coverage_by_cost is None
+    assert [row.cost_share for row in result.rows] == [None, None]
+
+
+def test_a_closed_position_has_a_share_of_zero_and_not_a_withheld_one():
+    """Zero and unstatable are different, here as everywhere.
+
+    A sold-out holding contributes nothing to the cost basis, which is a **statable** fact
+    -- and it is what keeps `cost_unstated` false for it in the sum, so the two halves have
+    to agree or a closed foreign position would withhold the whole allocation.
+    """
+    result = value(
+        {1: position(1, "10", "100"), 3: position(3, "0", "0")},
+        {1: AAPL, 3: TENCENT},
+        {1: price("110")},
+    )
+
+    assert result.coverage_by_cost == Decimal("1")
+    assert [row.cost_share for row in result.rows] == [Decimal("1"), Decimal("0")]
+
+
+def test_a_share_uses_the_converted_cost_and_not_the_raw_basis():
+    """The numerator is the value `total_cost` was summed from, in the base currency.
+
+    Dividing `cost_basis` by `total_cost` -- which is what a frontend would do if this field
+    did not exist -- divides HKD by USD. Here the HKD position is 40% of the cost by its own
+    numbers and 7.1% of it once converted, so the wrong arithmetic is not merely imprecise.
+    """
+    fx = FxTable({("HKD", "USD"): FxConversion(Decimal("0.128"), date(2026, 8, 14))})
+    result = value(
+        {1: position(1, "10", "150"), 3: position(3, "100", "10")},
+        {1: AAPL, 3: TENCENT},
+        {1: price("150"), 3: price("10")},
+        fx=fx,
+    )
+
+    # 1500 USD and 1000 HKD = 128 USD.
+    assert result.total_cost == Decimal("1628.000")
+    shares = [row.cost_share for row in result.rows]
+    assert shares[1] is not None
+    assert round(shares[1], 4) == Decimal("0.0786")
+    assert sum(shares, Decimal(0)) == Decimal("1")
+
+
+def test_an_empty_portfolio_withholds_shares_rather_than_dividing_by_zero():
+    result = value({}, {}, {})
+
+    assert result.rows == ()
+    assert result.total_cost == Decimal(0)
+
+
 def test_weights_are_all_none_when_any_position_is_unpriced():
     """Not weighted against the priced subset, and the reason is a sentence.
 
