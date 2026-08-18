@@ -18,6 +18,12 @@ changed the moment a real feed arrived behind it. Each of the other three
 lands with its first real consumer: BarProvider with ingest_poll, NewsProvider
 with the news pipeline, BrokerSyncProvider with broker import.
 
+Unit 11 adds two REST sources -- binance_rest for crypto history, frankfurter
+for FX -- and still no BarProvider: the equity source is gated on a credential,
+so the Protocol would have one implementation and its shape would be guessed
+from that one. It lands with Alpaca. What did land is `ProviderBar`, a frozen
+row, and `get_json`, which is the only place in this package that speaks HTTP.
+
 Each provider gets a set of recorded fixtures. CI does zero network access.
 Two things learned from actually recording them, both in fixtures/providers/:
 

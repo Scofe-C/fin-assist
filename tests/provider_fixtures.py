@@ -1,14 +1,18 @@
-"""Reading recorded provider frames, shared by the decoder tests.
+"""Reading recorded provider responses, shared by the decoder tests.
 
 Same shape as tests/ordering_cases.py: one loader, so that the header
-convention is defined once rather than reimplemented per provider. The header
-is line one and every following line is a frame exactly as it arrived.
+convention is defined once rather than reimplemented per provider.
+
+Two formats, because two transports. A websocket recording is a header line
+followed by one frame per line; a REST recording is one JSON object holding the
+request, the status and the body.
 """
 
 from __future__ import annotations
 
 import json
 from dataclasses import dataclass
+from decimal import Decimal
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -46,4 +50,30 @@ def load(provider: str, name: str = "trades.jsonl") -> Recording:
         frames=frames,
         provisional=bool(header.get("provisional", False)),
         header=header,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class RestRecording:
+    provider: str
+    status: int
+    payload: object
+    header: dict
+
+
+def load_rest(provider: str, name: str) -> RestRecording:
+    """One captured REST response.
+
+    Parsed with parse_float=Decimal, exactly as providers.base.load_frame does,
+    so a test can never see a float the production path would not have made.
+    """
+    path = FIXTURE_ROOT / provider / f"{name}.json"
+    envelope = json.loads(path.read_text(encoding="utf-8"), parse_float=Decimal)
+    if "_fixture" not in envelope:
+        raise AssertionError(f"{path}: not a fixture envelope")
+    return RestRecording(
+        provider=envelope.get("provider", provider),
+        status=int(envelope["http_status"]),
+        payload=envelope["response"],
+        header=envelope,
     )

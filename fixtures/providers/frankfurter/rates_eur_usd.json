@@ -1,0 +1,41 @@
+{
+  "_fixture": "Captured from the live endpoint by scripts/capture_bar_fixture.py. Do not hand-edit: the point of the file is that a real provider produced it.",
+  "_note": "Ten calendar days with EUR as the base, so the rate is USD per EUR and nothing has to be inverted. Two things this file proves: the rates are JSON numbers rather than strings, and weekends are simply absent.",
+  "captured_at": "2026-08-18T00:32:18.127207+00:00",
+  "provider": "frankfurter",
+  "url": "https://api.frankfurter.dev/v1/2026-08-09..2026-08-18",
+  "params": {
+    "base": "EUR",
+    "symbols": "USD"
+  },
+  "http_status": 200,
+  "response": {
+    "amount": 1.0,
+    "base": "EUR",
+    "start_date": "2026-08-07",
+    "end_date": "2026-08-17",
+    "rates": {
+      "2026-08-07": {
+        "USD": 1.1535
+      },
+      "2026-08-10": {
+        "USD": 1.1555
+      },
+      "2026-08-11": {
+        "USD": 1.154
+      },
+      "2026-08-12": {
+        "USD": 1.1545
+      },
+      "2026-08-13": {
+        "USD": 1.1534
+      },
+      "2026-08-14": {
+        "USD": 1.1567
+      },
+      "2026-08-17": {
+        "USD": 1.1593
+      }
+    }
+  }
+}

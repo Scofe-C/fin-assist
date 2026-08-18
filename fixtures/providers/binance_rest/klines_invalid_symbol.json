@@ -1,0 +1,19 @@
+{
+  "_fixture": "Captured from the live endpoint by scripts/capture_bar_fixture.py. Do not hand-edit: the point of the file is that a real provider produced it.",
+  "_note": "An unknown symbol. The status and the body are the whole observation: it is not an empty list, so a caller cannot read a typo as an instrument with no history.",
+  "captured_at": "2026-08-18T00:32:17.827650+00:00",
+  "provider": "binance_rest",
+  "url": "https://data-api.binance.vision/api/v3/klines",
+  "params": {
+    "symbol": "NOTAPAIR",
+    "interval": "1d",
+    "startTime": 1786579200000,
+    "endTime": 1787011200000,
+    "limit": 1000
+  },
+  "http_status": 400,
+  "response": {
+    "code": -1121,
+    "msg": "Invalid symbol."
+  }
+}

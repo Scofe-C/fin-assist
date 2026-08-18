@@ -159,10 +159,15 @@ app/
   providers/           the one abstraction point, because there are >=2 real
                        implementations: Finnhub, Binance, Alpaca, AkShare,
                        Frankfurter
-    base.py            QuoteProvider protocol, ProviderQuote, stream_quotes    built
+    base.py            QuoteProvider protocol, ProviderQuote, stream_quotes,
+                       and the REST half: ProviderBar plus get_json, the one
+                       place this package speaks HTTP                          built
     binance.py         combined-stream trade decoder, carries a trade id       built
     finnhub.py         trade decoder, no sequence number, 50-symbol cap        built
-                       Alpaca / AkShare / Frankfurter (REST side)              planned
+    binance_rest.py    daily klines, keyless, paged with two guards            built
+    frankfurter.py     daily FX rates, queried with the foreign currency as
+                       base so nothing is ever inverted                        built
+                       Alpaca (REST side); still no BarProvider protocol       planned
   agent/
     core.py            run_turn: the tool loop. Imports no driver, no database  built
     budget.py          five limits, list-price cost accounting, pure           built
@@ -211,6 +216,7 @@ schemas/               alert_rule.v1.json (one of four types consumed)         p
 scripts/               six gates + check_all.py, and five developer tools
                        that are deliberately not gates                         built
   capture_ws_fixture.py  developer tool, makes network calls, never a gate     built
+  capture_bar_fixture.py the same, for the two REST sources                     built
 tests/
   unit/                zero I/O, the bulk of the suite                         built
   contract/            contracts + fixture replay, needs Postgres              built

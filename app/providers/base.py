@@ -1,11 +1,13 @@
-"""The QuoteProvider seam, and the websocket mechanics every provider shares.
+"""The QuoteProvider seam, plus the websocket and REST mechanics providers share.
 
-Only QuoteProvider is defined here. BarProvider, NewsProvider and
+QuoteProvider is the only Protocol here. BarProvider, NewsProvider and
 BrokerSyncProvider are named in the design but have no implementation yet, and
 `providers/` earns its place as the one abstraction point in this codebase
 precisely because there are two real implementations behind it. An interface
 with zero implementations is the speculative abstraction this project forbids;
-each of the other three arrives with its first real consumer.
+each of the other three arrives with its first real consumer. `ProviderBar` and
+the REST helpers below are data shapes and plumbing, not an interface, so they
+land with the first bar source rather than waiting for the second.
 
 A provider contributes three things and nothing else: where to connect, what to
 say on connect, and how to read a frame. Everything else about a websocket --
@@ -23,10 +25,10 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import AsyncIterator, Callable, Sequence
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from functools import partial
 from typing import Any, Protocol, runtime_checkable
@@ -161,11 +163,105 @@ def load_frame(provider: str, raw: str) -> Any:
     Decimal(repr(x)): the float is never constructed in the first place, so
     there is nothing to recover from. parse_int is deliberately left alone --
     epoch millis and sequence numbers are integers and should stay integers.
+
+    Every decoder in this package goes through here, including the REST ones.
+    `httpx.Response.json()` is forbidden: it parses with default hooks, so a
+    price quoted as a JSON number arrives as a float, and no `float(` call
+    appears for check_no_float_money.py or ruff to catch.
     """
     try:
         return json.loads(raw, parse_float=Decimal)
     except (json.JSONDecodeError, UnicodeDecodeError) as exc:
         raise MalformedFrameError(f"{provider}: frame is not JSON: {exc}") from exc
+
+
+# -- the REST half: historical bars and FX rates --------------------------------
+#
+# No BarProvider Protocol here. `providers/__init__.py` states the rule: this
+# package is the one abstraction point and earns it by having two real
+# implementations, and the equity bar source is gated on a credential nobody has
+# entered yet. `ProviderBar` is a data shape rather than an interface, so it can
+# land now; the Protocol lands with the second implementation.
+
+RAW = "raw"
+BACK = "back"
+
+# Generous, because these are batch calls inside a job rather than a request a
+# person is waiting on: three years of klines is one 1000-row page.
+REST_TIMEOUT_SECONDS = 30
+
+
+class ProviderHttpError(Exception):
+    """A REST call did not answer 200. Carries the status, or None for a
+    transport failure that never got one."""
+
+    def __init__(self, provider: str, status: int | None, detail: str) -> None:
+        super().__init__(f"{provider}: HTTP {status if status is not None else 'error'}: {detail}")
+        self.provider = provider
+        self.status = status
+
+
+class ProviderPagingError(Exception):
+    """A paginated fetch did not terminate: too many pages, or a window that
+    failed to advance. Raised rather than returning what we have, because a
+    silently short history reads as a young instrument."""
+
+
+@dataclass(frozen=True, slots=True)
+class ProviderBar:
+    """One daily OHLC bar, in the provider's own symbol space.
+
+    `adjust_kind` travels with the bar because it is part of daily_bar's primary
+    key and the provider is what decides it -- 'raw' is an observed OHLC for a
+    settled date, 'back' is the whole series re-adjusted.
+    """
+
+    provider_symbol: str
+    bar_date: date
+    open: Decimal
+    high: Decimal
+    low: Decimal
+    close: Decimal
+    volume: Decimal | None
+    adjust_kind: str = RAW
+
+
+def rest_client(timeout: int = REST_TIMEOUT_SECONDS) -> Any:
+    """One httpx.AsyncClient for a batch of calls, so the connection is reused."""
+    import httpx
+
+    return httpx.AsyncClient(timeout=timeout)
+
+
+async def get_json(
+    client: Any, provider: str, url: str, params: Mapping[str, Any] | None = None
+) -> Any:
+    """GET, classify the status, and decode through load_frame.
+
+    The only HTTP entry point in this package, which is what keeps the
+    no-`.json()` rule in one place instead of in every decoder.
+    """
+    import httpx
+
+    try:
+        response = await client.get(url, params=dict(params or {}))
+    except httpx.HTTPError as exc:
+        raise ProviderHttpError(provider, None, str(exc)) from exc
+
+    if response.status_code in (401, 403):
+        raise ProviderAuthError(f"{provider}: rejected with HTTP {response.status_code}")
+    if response.status_code != 200:
+        raise ProviderHttpError(provider, response.status_code, response.text[:200])
+    return load_frame(provider, response.text)
+
+
+def bars_field(frame: str, row: Any, key: object) -> Any:
+    """One field out of a decoded row, by index or by name, with a readable
+    failure. Klines are positional arrays and Alpaca's bars are objects."""
+    try:
+        return row[key]
+    except (TypeError, KeyError, IndexError) as exc:
+        raise MalformedFrameError(f"{frame}: no field {key!r} in {type(row).__name__}") from exc
 
 
 async def stream_quotes(
