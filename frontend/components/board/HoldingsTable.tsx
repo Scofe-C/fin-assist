@@ -123,16 +123,25 @@ export function HoldingsTable({
           Units are `ch`, which in a monospace face is one glyph, and the allowances are
           the wider locale rather than the current one. A CJK glyph is about two `ch`.
           The symbol column takes what is left, because it is the only one whose content
-          has no bound. */}
+          has no bound.
+
+          **Each allowance includes its cell's padding.** `table-fixed` with
+          `box-sizing: border-box` measures the declared width inclusive of padding, so the
+          first version -- these widths with no horizontal padding at all -- put every
+          right-aligned figure flush against the previous column's, and the header labels
+          ran together. The padding is `pl-3` on the numeric columns rather than a
+          symmetric `px`, because right-aligned text ends at its own right edge: the gap
+          that needs defending is on a cell's *left*, against the column before it. */}
       <colgroup>
+        {/* Symbol: no width, so it absorbs whatever the fixed columns leave. */}
         <col />
-        <col className="w-[11ch]" />
-        <col className="w-[15ch]" />
-        <col className="w-[15ch]" />
-        <col className="w-[13ch]" />
-        <col className="w-[16ch]" />
-        <col className="w-[22ch]" />
-        <col className="w-[15ch]" />
+        <col className="w-[13ch]" /> {/* quantity */}
+        <col className="w-[17ch]" /> {/* avg cost */}
+        <col className="w-[17ch]" /> {/* last price, or a token */}
+        <col className="w-[15ch]" /> {/* as of: a time, an age or a date */}
+        <col className="w-[18ch]" /> {/* market value */}
+        <col className="w-[24ch]" /> {/* unrealized: a figure and a percentage, or a token */}
+        <col className="w-[17ch]" /> {/* weight */}
       </colgroup>
       <thead>
         <tr className="border-b border-border">
@@ -193,7 +202,7 @@ function Row({
       className={"border-b border-border last:border-0 " + (rowIsGreyed(row) ? "row-stale" : "")}
       title={reason}
     >
-      <td className="mono py-1.5">
+      <td className="mono py-1.5 pr-3">
         {row.symbol}
         <span className="label ml-2">{row.exchange}</span>
         {state === "stale" ? (
@@ -212,10 +221,10 @@ function Row({
         ) : null}
       </td>
 
-      <td className="num py-1.5">{fmtQty(row.quantity)}</td>
-      <td className="num py-1.5">{fmtMoney(row.avg_cost, row.currency)}</td>
+      <td className="num py-1.5 pl-3">{fmtQty(row.quantity)}</td>
+      <td className="num py-1.5 pl-3">{fmtMoney(row.avg_cost, row.currency)}</td>
 
-      <td className="num py-1.5">
+      <td className="num py-1.5 pl-3">
         {state === "missing" ? (
           <StatusToken kind="no_price" t={t} title={reason} />
         ) : (
@@ -223,11 +232,11 @@ function Row({
         )}
       </td>
 
-      <td className="num py-1.5">
+      <td className="num py-1.5 pl-3">
         <AsOf row={row} t={t} reason={reason} />
       </td>
 
-      <td className="num py-1.5">
+      <td className="num py-1.5 pl-3">
         {valued ? fmtMoney(row.market_value, base) : MISSING}
         {/* The conversion that produced the figure above, on a second line and only
             when there was one. A row priced in EUR and valued in USD does not
@@ -240,7 +249,7 @@ function Row({
         ) : null}
       </td>
 
-      <td className="num py-1.5">
+      <td className="num py-1.5 pl-3">
         {/* Four answers, chosen in lib/board.ts rather than here. When this branch was
             inline it sent a `missing` row down the `unavailable` path -- the one collapse
             the brief forbids by name -- and no test could see three lines of JSX. */}
@@ -260,7 +269,7 @@ function Row({
         )}
       </td>
 
-      <td className="num py-1.5">{valued ? <WeightBar weight={row.weight} /> : MISSING}</td>
+      <td className="num py-1.5 pl-3">{valued ? <WeightBar weight={row.weight} /> : MISSING}</td>
     </tr>
   );
 }
@@ -308,7 +317,7 @@ function AsOf({ row, t, reason }: { row: PositionRow; t: Translate; reason?: str
 }
 
 function PlainTh({ labelKey, t }: { labelKey: string; t: Translate }) {
-  return <th className="label py-1 text-right font-normal">{t(labelKey)}</th>;
+  return <th className="label py-1 pl-3 text-right font-normal">{t(labelKey)}</th>;
 }
 
 function SortableTh({
@@ -325,7 +334,8 @@ function SortableTh({
   const active = sort.column === column.key;
   return (
     <th
-      className={"label py-1 font-normal " + (column.numeric ? "text-right" : "text-left")}
+      className={"label py-1 font-normal " +
+        (column.numeric ? "pl-3 text-right" : "pr-3 text-left")}
       aria-sort={active ? (sort.direction === "asc" ? "ascending" : "descending") : "none"}
     >
       <button

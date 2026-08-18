@@ -6,13 +6,13 @@ import { buttonClass } from "../primitives/Button";
 import { CollapseIcon, ExpandIcon } from "./Icons";
 
 /**
- * The Ask panel's header, in both of its widths, with the control that switches between
+ * The chat panel's header, in both of its widths, with the control that switches between
  * them.
  *
  * ## Why expand and collapse are one component
  *
  * `/chat` is not a page beside the board. `page-ask.md` says outright that the rail and
- * `/chat` are one component at two widths, so `/chat` is the Ask panel **expanded** -- and
+ * `/chat` are one component at two widths, so `/chat` is the chat panel **expanded** -- and
  * a control that expands something belongs where the something is.
  *
  * The first version got that wrong twice over. `/chat` was a nav item in the left rail,
@@ -32,7 +32,7 @@ import { CollapseIcon, ExpandIcon } from "./Icons";
  * again returns to that account rather than to the combined view. Losing the scope on the
  * round trip would be a silent change of what the figures are about.
  */
-export function AskHeader({
+export function ChatHeader({
   mode,
   scope,
   accounts,
@@ -50,7 +50,7 @@ export function AskHeader({
   return (
     <div className="space-y-1.5">
       <div className="flex items-baseline justify-between gap-2">
-        <h2 className="text-sm font-medium text-fg">{t("ask.label")}</h2>
+        <h2 className="text-sm font-medium text-fg">{t("nav.chat")}</h2>
         <Link
           // Expanded goes back to the board; docked goes to the expanded panel. Same
           // corner either way, which is the point.
@@ -58,7 +58,7 @@ export function AskHeader({
           className={buttonClass("secondary", "h-7 gap-1 px-2 text-xs")}
         >
           {expanded ? <CollapseIcon /> : <ExpandIcon />}
-          {t(expanded ? "ask.collapse" : "ask.expand")}
+          {t(expanded ? "chat.collapse" : "chat.expand")}
         </Link>
       </div>
 
@@ -66,7 +66,7 @@ export function AskHeader({
         <p className="label">
           {/* Two facts in one line, and the second is what keeps the first from lying:
               `POST /v1/chat` carries no scope yet, so answers are not actually scoped. */}
-          {t("ask.scope.viewing", { name })} {t("ask.scope.all_accounts")}
+          {t("chat.scope.viewing", { name })} {t("chat.scope.all_accounts")}
         </p>
       )}
     </div>

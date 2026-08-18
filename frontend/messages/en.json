@@ -74,7 +74,6 @@
   "scope.all": "All accounts",
   "board.empty.scope.title": "Nothing held in this account",
   "board.empty.scope.body": "This account has no open positions. Other accounts may; switch scope above, or choose All accounts.",
-  "ask.label": "Ask",
   "prefs.theme.label": "Colour theme",
   "prefs.theme.light": "Light",
   "prefs.theme.dark": "Dark",
@@ -85,8 +84,12 @@
   "chat.step.state.pending": "not started",
   "chat.step.state.active": "in progress",
   "chat.step.state.done": "finished",
-  "ask.expand": "expand",
-  "ask.scope.viewing": "Viewing {name}.",
-  "ask.scope.all_accounts": "Answers cover every account.",
-  "ask.collapse": "collapse"
+  "chat.expand": "expand",
+  "chat.scope.viewing": "Viewing {name}.",
+  "chat.scope.all_accounts": "Answers cover every account.",
+  "chat.collapse": "collapse",
+  "panel.hide.rail": "Hide the sidebar",
+  "panel.show.rail": "Show the sidebar",
+  "panel.hide.chat": "Hide chat",
+  "panel.show.chat": "Show chat"
 }

@@ -5,6 +5,12 @@ import { cookies } from "next/headers";
 
 import { LOCALE_COOKIE } from "../lib/locale";
 import { currentLocale } from "../lib/locale";
+import {
+  PANEL_FIELD,
+  isPanel,
+  panelCookie,
+  toggled,
+} from "../lib/panels";
 import { nextLocale, themeChoice } from "../lib/prefs";
 import { THEME_COOKIE, THEME_FIELD } from "../lib/theme";
 
@@ -58,6 +64,32 @@ export async function setTheme(formData: FormData): Promise<void> {
     store.delete(THEME_COOKIE);
   } else {
     store.set(THEME_COOKIE, choice, { path: "/", maxAge: ONE_YEAR, sameSite: "lax" });
+  }
+  refresh();
+}
+
+/**
+ * Collapse or expand one rail, remembering it.
+ *
+ * Section 7 asks for both rails to collapse independently and remember their state. The
+ * decision -- and in particular that expanding **deletes** the cookie rather than writing
+ * `"expanded"` -- is `lib/panels.toggled`, where a test can reach it.
+ *
+ * An unknown panel name is ignored rather than raising. The value arrives from a form, so
+ * a stray one is a bad request; changing nothing is the outcome that cannot corrupt a
+ * preference the reader did express.
+ */
+export async function togglePanel(formData: FormData): Promise<void> {
+  const submitted = formData.get(PANEL_FIELD);
+  if (!isPanel(submitted)) return;
+
+  const store = await cookies();
+  const name = panelCookie(submitted);
+  const next = toggled(store.get(name)?.value);
+  if (next === null) {
+    store.delete(name);
+  } else {
+    store.set(name, next, { path: "/", maxAge: ONE_YEAR, sameSite: "lax" });
   }
   refresh();
 }

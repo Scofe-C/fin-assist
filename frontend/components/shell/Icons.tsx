@@ -2,7 +2,7 @@
  * The handful of icons the shell needs, as inline SVG.
  *
  * No icon library. `lucide-react` is the obvious candidate and it is a dependency for
- * five glyphs, on an image already over its size budget, in a repository whose
+ * a handful of glyphs, on an image already over its size budget, in a repository whose
  * engineering boundaries name "no speculative abstraction" and list every dependency it
  * has refused. Six paths cost nothing to keep.
  *
@@ -87,7 +87,7 @@ export function MonitorIcon(props: IconProps) {
 }
 
 /**
- * Grow the Ask panel to the full page.
+ * Grow the chat panel to the full page.
  *
  * Arrows out of a corner pair, and `CollapseIcon` is the same drawing reversed. Drawn as
  * mirror images on purpose: the two controls are inverses, and if the glyphs were merely
@@ -108,6 +108,28 @@ export function CollapseIcon(props: IconProps) {
     <Svg {...props}>
       <path d="M13.5 10.5h5v-5M10.5 13.5h-5v5" />
       <path d="M18.5 5.5 12 12M5.5 18.5 12 12" />
+    </Svg>
+  );
+}
+
+/** The left rail, for the control that puts it away. A panel beside a wider one. */
+export function RailIcon(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <rect x="3" y="4" width="18" height="16" rx="1.5" />
+      <path d="M9 4v16" />
+    </Svg>
+  );
+}
+
+/**
+ * The chat panel. Returns after `NavGroup`'s removal orphaned it, now naming the panel
+ * rather than a route -- which is what it should have named all along.
+ */
+export function ChatIcon(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <path d="M20.5 12.5a7.5 7.5 0 0 1-7.5 7.5H8l-4 3v-5.6A7.5 7.5 0 0 1 8 4.5h5a7.5 7.5 0 0 1 7.5 7.5Z" />
     </Svg>
   );
 }

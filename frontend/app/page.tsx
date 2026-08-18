@@ -2,7 +2,7 @@ import { CoverageBanner } from "../components/board/CoverageBanner";
 import { HoldingsTable } from "../components/board/HoldingsTable";
 import { Kpis } from "../components/board/Kpis";
 import { AppShell } from "../components/shell/AppShell";
-import { AskRail } from "../components/shell/AskRail";
+import { ChatRail } from "../components/shell/ChatRail";
 import { ScopeSwitcher } from "../components/shell/ScopeSwitcher";
 import { Panel } from "../components/ui/Panel";
 import {
@@ -15,6 +15,7 @@ import {
 } from "../lib/board";
 import { catalogue, translator } from "../lib/i18n";
 import { currentLocale } from "../lib/locale";
+import { collapsedPanels } from "../lib/panels-server";
 import { fetchJson } from "../lib/server/api";
 
 /**
@@ -50,6 +51,7 @@ export default async function Board({
   // An accounts read that fails is not fatal: the switcher disappears and the combined
   // view still renders. That is the failing-open direction here, because the scope is a
   // filter and its absence means "everything" rather than "nothing".
+  const collapsed = await collapsedPanels();
   const accountsResult = await fetchJson<Account[]>("/v1/accounts");
   const accounts = accountsResult.ok ? accountsResult.data : [];
   const scope = scopeFromParam((await searchParams).account, accounts);
@@ -75,7 +77,7 @@ export default async function Board({
   // itself sends them to restart a container instead of reading the sentence
   // underneath.
   const switcher = <ScopeSwitcher accounts={accounts} current={scope} t={t} />;
-  // Every branch below returns through this, so the rail and the Ask panel are present
+  // Every branch below returns through this, so the rail and the chat panel are present
   // on the failure pages too. That is deliberate: the fold-failure page keeps the scope
   // switcher because a reader who cannot fold one account reaches for it to find out
   // which account the unfoldable transaction is in.
@@ -84,7 +86,8 @@ export default async function Board({
       accounts={accounts}
       scope={scope}
       active="board"
-      ask={<AskRail scope={scope} accounts={accounts} locale={locale} />}
+      collapsed={collapsed}
+      chat={<ChatRail scope={scope} accounts={accounts} locale={locale} />}
       t={t}
     >
       {content}

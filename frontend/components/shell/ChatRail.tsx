@@ -1,10 +1,10 @@
 import { ChatClient } from "../chat/ChatClient";
 import type { Account } from "../../lib/board";
-import { AskHeader } from "./AskHeader";
+import { ChatHeader } from "./ChatHeader";
 import { type Locale, catalogue, translator } from "../../lib/i18n";
 
 /**
- * The Ask panel at rail width. FRONTEND_BRIEF.md section 9.
+ * The chat panel at rail width. FRONTEND_BRIEF.md section 9.
  *
  * ## One component, two widths -- and it really is the same component
  *
@@ -44,7 +44,7 @@ import { type Locale, catalogue, translator } from "../../lib/i18n";
  * would claim a scoping that does not happen, and a reader on the Retirement view asking
  * "what do I hold" would read a combined answer as a per-account one.
  */
-export function AskRail({
+export function ChatRail({
   scope,
   accounts,
   locale,
@@ -57,7 +57,7 @@ export function AskRail({
 
   return (
     <div className="space-y-3">
-      <AskHeader mode="rail" scope={scope} accounts={accounts} t={t} />
+      <ChatHeader mode="rail" scope={scope} accounts={accounts} t={t} />
 
       {/* The catalogue rather than a translator: this is a client component and a
           function does not cross that boundary. Same shape as the board's table. */}

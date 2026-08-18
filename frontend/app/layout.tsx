@@ -4,7 +4,9 @@ import { Button } from "../components/primitives/Button";
 
 import { translator } from "../lib/i18n";
 import { currentLocale } from "../lib/locale";
+import { collapsedPanels } from "../lib/panels-server";
 import { currentTheme } from "../lib/theme";
+import { PanelToggles } from "../components/shell/PanelToggles";
 import { ThemeChoice } from "../components/shell/ThemeChoice";
 import { toggleLocale } from "./actions";
 import { plexMono, plexSans } from "./fonts";
@@ -50,6 +52,7 @@ export default async function RootLayout({
 }: Readonly<{ children: React.ReactNode }>) {
   const locale = await currentLocale();
   const theme = await currentTheme();
+  const collapsed = await collapsedPanels();
   const t = translator(locale);
 
   return (
@@ -82,6 +85,11 @@ export default async function RootLayout({
                 state you are *in* while a cycling button's label has to name what a press
                 will *do*, and those two conventions conflict -- see ThemeChoice. */}
             <ThemeChoice theme={theme} t={t} />
+            {/* The two rail toggles, here rather than inside the rails: a control that
+                hides a panel cannot live in the panel it hides, or collapsing it takes the
+                control with it and there is nothing left to press. This row is present at
+                every width and on every route. */}
+            <PanelToggles collapsed={collapsed} t={t} />
             <form action={toggleLocale}>
               <Button type="submit">
                 {/* Not translated: a language switch has to be legible to somebody who

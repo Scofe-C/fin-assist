@@ -1,8 +1,9 @@
 import { ChatClient } from "../../components/chat/ChatClient";
 import { AppShell } from "../../components/shell/AppShell";
-import { AskHeader } from "../../components/shell/AskHeader";
+import { ChatHeader } from "../../components/shell/ChatHeader";
 import { type Account, scopeFromParam } from "../../lib/board";
 import { catalogue, translator } from "../../lib/i18n";
+import { collapsedPanels } from "../../lib/panels-server";
 import { fetchJson } from "../../lib/server/api";
 import { currentLocale } from "../../lib/locale";
 
@@ -31,6 +32,7 @@ export default async function ChatPage({
   // The rail's scope switcher needs these, and an accounts read that fails is not fatal:
   // the switcher disappears and the page still works. Failing open is right here for the
   // same reason it is on the board -- the scope is a lens, not the content.
+  const collapsed = await collapsedPanels();
   const accountsResult = await fetchJson<Account[]>("/v1/accounts");
   const accounts = accountsResult.ok ? accountsResult.data : [];
   const scope = scopeFromParam((await searchParams).account, accounts);
@@ -39,13 +41,13 @@ export default async function ChatPage({
   // is chrome pretending to be content -- section 9's "present on every page" is
   // satisfied here by the page rather than by a second copy of it.
   return (
-    <AppShell accounts={accounts} scope={scope} active="chat" t={t}>
+    <AppShell accounts={accounts} scope={scope} active="chat" collapsed={collapsed} t={t}>
       {/* The same header the rail renders, so the control that collapses this back to the
           board occupies the corner the one that expanded it did. `mode` is the only
           difference, which is what makes the two visibly inverse rather than merely both
           present somewhere. */}
       <div className="space-y-3">
-        <AskHeader mode="expanded" scope={scope} accounts={accounts} t={t} />
+        <ChatHeader mode="expanded" scope={scope} accounts={accounts} t={t} />
         <ChatClient messages={catalogue(locale)} />
       </div>
     </AppShell>

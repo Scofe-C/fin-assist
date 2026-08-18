@@ -42,7 +42,7 @@ import { ScopeSwitcher } from "./ScopeSwitcher";
  * Below 1024 the rail disappears and `AppShell` renders the same `NavGroup` as a
  * horizontal row, so no route becomes unreachable -- the only thing a disappearing rail
  * must not do. The links are bordered controls in both places, which they were not: the
- * borderless version was reported as having no way back from the expanded Ask panel, and
+ * borderless version was reported as having no way back from the expanded chat panel, and
  * the way back was there the whole time.
  */
 export function NavRail({
@@ -83,11 +83,11 @@ export function NavRail({
 
       {/* No page links yet, and that is a decision rather than an omission.
           `/chat` is **not** a page beside the board -- `page-ask.md` says the rail and
-          `/chat` are one component at two widths, so it is the Ask panel expanded, and its
+          `/chat` are one component at two widths, so it is the chat panel expanded, and its
           control belongs on the right beside the panel it grows. It was a nav item here,
           which put the pair of controls that resize one panel on the opposite side of the
           screen from it; the reported symptom was that the expansion could not be undone.
-          `AskHeader` owns both directions now.
+          `ChatHeader` owns both directions now.
           That leaves exactly one real page, and a chooser with one option is a control
           that lies about the shape of what is behind it -- the same rule `ScopeSwitcher`
           applies to itself when there is a single account. Links land here with the second
