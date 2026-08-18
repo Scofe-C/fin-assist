@@ -44,6 +44,7 @@ from app.services.partitions import (  # noqa: E402
 from app.settings import get_settings  # noqa: E402
 from app.store import instruments as instrument_store  # noqa: E402
 from app.store.bars import latest_daily  # noqa: E402
+from app.store.partitions import month_start, months_between, next_month  # noqa: E402
 
 FALLBACK_URL = "postgresql://fin:fin@localhost:5432/fin"
 
@@ -75,7 +76,13 @@ async def backfill(*, years: int, symbols: list[str] | None, extend: bool, dry_r
             # Its own transaction, committed before the first insert.
             await conn.commit()
 
-        missing = await uncovered_months(conn, "daily_bar", [start, through])
+        # Every month in the window, not just its two endpoints. A three-year
+        # backfill spans ~37 months, and checking only the ends left ~35 of them
+        # unexamined -- so the refusal that exists to fire *before* any network call
+        # did not, and `write_bars` raised PartitionGapError after the fetch instead.
+        missing = await uncovered_months(
+            conn, "daily_bar", months_between(month_start(start), next_month(month_start(through)))
+        )
         if missing:
             print(f"REFUSED: no partition for {[m.isoformat() for m in missing]}")
             print("re-run with --extend-partitions")

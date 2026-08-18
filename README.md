@@ -221,10 +221,13 @@ the internal token never leaves the server either way.
   lives for ninety seconds on crypto, so `get_quotes` degrades to the most recent
   `minute_bar` close and says `source: "last_bar"` when it does. Without that, a
   price simply vanished two minutes after the streamer stopped.
-- **A foreign currency with no rate is refused, not assumed.** `fx_rate` is empty
-  and has no writer yet, so a non-USD holding reports that its value cannot be
-  stated in the base currency. Converting at 1.0 would be wrong by a factor of
-  eight with nothing downstream to question it.
+- **A foreign currency with no rate is refused, not assumed.** Converting at 1.0
+  would be wrong by a factor of eight with nothing downstream to question it, so
+  the demo's EUR holding reports that its value cannot be stated in the base
+  currency. `daily_fx` is that writer, and it runs on a daily bucket -- so on a
+  clone `fx_rate` is empty for up to a day, and in that window `total_value` and
+  `coverage_by_cost` are both null with the banner naming the row. Run the backfill
+  below to skip the wait.
 
 Load a simulated portfolio for the seeded demo user:
 
@@ -233,8 +236,22 @@ uv run python scripts/seed_demo_portfolio.py          # idempotent; run it twice
 uv run python scripts/seed_demo_portfolio.py --show   # fold and print, write nothing
 ```
 
+Then fetch the prices it is valued against:
+
+```bash
+uv run python scripts/backfill_daily_bars.py --years 3   # keyless; ~1100 bars per coin
+```
+
+Not optional in practice, though nothing fails without it. The nightly `daily_bars`
+job reaches back a week, so until this has run the daily history is a week deep: the
+third display tier has little to fall back on when the streamer stops, and
+`tests/contract/test_demo_fixture.py` -- which checks every recorded trade price
+against the day it claims to have happened on -- **skips** rather than passes.
+
 The trades live in `fixtures/portfolio/demo_txns.jsonl`, one per line, hand-written
-and invented -- **no real portfolio goes through the free model tier**. A data file
+and invented -- **no real portfolio goes through the free model tier**. The crypto
+prices are values those instruments really traded at on those dates, checked by the
+test above; the equities have no daily source until Alpaca, so theirs are unchecked. A data file
 plus a loader rather than a fourth seed migration, because `txn` is append-only: a
 migration's `downgrade` would have to `DELETE FROM txn` and so would be the first
 thing to break the invariant its own table exists to hold.

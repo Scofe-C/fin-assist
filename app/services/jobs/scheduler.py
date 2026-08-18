@@ -25,6 +25,16 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime
 
 from app.logging_setup import get_logger
+
+# The day a run's data is *about*, which is not the day it runs: `daily_bucket` fires
+# at 00:00 UTC and both daily pollers fetch `through = yesterday`. Stamping today
+# would make `is_kind_done(kind, D)` answer true off a run that delivered D-1.
+#
+# Imported rather than restated, because two definitions of one date rule is the shape
+# this codebase has been bitten by four times -- and this direction is the only safe
+# one: `app.services.jobs.__init__` imports the handlers for their side effect, so
+# `ingest_poll` importing back would meet a half-initialised module.
+from app.services.ingest_poll import yesterday as data_day
 from app.services.jobs.registry import lookup
 from app.store import jobs as job_store
 from app.store.db import connection
@@ -56,16 +66,6 @@ def monthly_bucket(now: datetime) -> str:
     return now.astimezone(UTC).strftime("%Y-%m")
 
 
-def utc_trading_day(now: datetime) -> date:
-    """The trading day, standing in for market_clock.
-
-    The UTC date, which is wrong for a US session after 20:00 ET and is the
-    fourth stand-in ARCHITECTURE tracks. Named rather than inlined so it is one
-    of the things that goes when the module lands.
-    """
-    return now.astimezone(UTC).date()
-
-
 @dataclass(frozen=True, slots=True)
 class Periodic:
     kind: str
@@ -92,9 +92,9 @@ SCHEDULE: tuple[Periodic, ...] = (
         "daily_bars",
         daily_bucket,
         "yesterday's daily bar per bar-provider alias",
-        trading_day=utc_trading_day,
+        trading_day=data_day,
     ),
-    Periodic("daily_fx", daily_bucket, "daily FX rates", trading_day=utc_trading_day),
+    Periodic("daily_fx", daily_bucket, "daily FX rates", trading_day=data_day),
 )
 
 

@@ -116,6 +116,38 @@ async def test_one_symbol_failing_is_a_partial_success(conn, two_aliased, monkey
     assert (survived.bar_date, survived.close) == (END, Decimal("100"))
 
 
+async def test_a_row_from_another_writer_is_not_this_provider_s_watermark(
+    conn, two_aliased, monkeypatch
+):
+    """Migration 016's synthetic row is dated yesterday, which is exactly `through`.
+
+    Read unscoped, that said "yesterday is already stored" and the resume date landed
+    past the end, so a fresh clone's first nightly run fetched **nothing** for
+    BTCUSDT -- and `price_points`' fourth tier then marked the demo position at a
+    hand-written 61250.10 labelled as a settled close. The watermark is per source,
+    so the seeded row is overwritten by the first real fetch instead of blocking it.
+    """
+    seeded = two_aliased["TESTA"]
+    await conn.execute(
+        """
+        INSERT INTO daily_bar (instrument_id, bar_date, adjust_kind, open, high, low,
+                               close, volume, src, as_of)
+        VALUES (%s, %s, 'raw', 1, 1, 1, 61250.10, 0, 'seed', %s)
+        """,
+        (seeded, END, datetime(2026, 8, 17, 23, 59, 59, tzinfo=UTC)),
+    )
+
+    async def fetch(client, symbol, start, end):
+        return [bar(symbol, END, "100")]
+
+    only_source(monkeypatch, fetch)
+    result = await ingest_poll.poll_daily_bars(conn, through=END)
+
+    assert result.written == 2, "the seeded row did not stop the fetch"
+    stored = await ingest_poll.latest_daily(conn, [seeded], adjust_kind=RAW)
+    assert stored[seeded].close == Decimal("100"), "and the real bar replaced it"
+
+
 async def test_an_alias_with_no_fetcher_is_reported_rather_than_ignored(
     conn, two_aliased, monkeypatch
 ):

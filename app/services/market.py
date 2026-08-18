@@ -240,7 +240,20 @@ async def price_points(
         )
 
     for instrument_id, bar in aged.items():
-        points.setdefault(instrument_id, bar)
+        # An aged bar loses to a close that can still be *valued*, which is the
+        # demotion above. Where the close is too old to value either, neither is
+        # a mark and both only feed "last known X at T" -- so the newer of the two
+        # wins, because printing a three-week-old close beside a two-hour-old bar
+        # we also hold is a worse answer with no compensating virtue.
+        held = points.get(instrument_id)
+        if held is None:
+            points[instrument_id] = bar
+        elif (
+            held.source == DAILY_CLOSE
+            and bar.as_of > held.as_of
+            and not staleness.close_within_window(int((moment - held.as_of).total_seconds()))
+        ):
+            points[instrument_id] = bar
     return points
 
 
@@ -309,12 +322,13 @@ async def get_quotes(
                 as_of=point.as_of,
                 freshness=freshness,
                 source=point.source,
-                unavailable_reason=(
-                    staleness.age_phrase(
-                        point.source, point.as_of, age_seconds, instrument.exchange, threshold
-                    )
-                    if freshness != staleness.FRESH
-                    else None
+                # Two sentences, the same split `valuation._price_for` makes. A
+                # refusal has to quote the threshold that refused it: naming the
+                # 600s stale threshold on a row dropped at 3600s sends a reader to
+                # the wrong constant, and "the close of 2026-02-01" on its own
+                # never says the close was refused at all.
+                unavailable_reason=_quote_reason(
+                    point, age_seconds, instrument.exchange, threshold, freshness
                 ),
             )
         )
@@ -330,6 +344,24 @@ async def get_quotes(
         ),
         as_of=min(ages) if ages else None,
     )
+
+
+def _quote_reason(
+    point: PricePoint, age_seconds: int, exchange: str, threshold: int, freshness: str
+) -> str | None:
+    """Why a quote is not current, in the terms its own state makes true.
+
+    The same two-sentence split `valuation._price_for` makes, and for the same
+    reason the cross-block table gives: one price described two ways by two
+    producers is the shape this codebase has been bitten by four times.
+    """
+    if freshness == staleness.FRESH:
+        return None
+    if freshness == staleness.UNAVAILABLE:
+        return staleness.too_old_phrase(
+            point.source, point.as_of, age_seconds, staleness.DISPLAY_UNAVAILABLE_AFTER_SECONDS
+        )
+    return staleness.age_phrase(point.source, point.as_of, age_seconds, exchange, threshold)
 
 
 @dataclass(frozen=True, slots=True)

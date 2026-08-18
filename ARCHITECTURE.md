@@ -1273,11 +1273,19 @@ discovering it later:
 
 - **The reference price was seeded, not fetched, until Unit 11.** Migration 016
   wrote one labelled `daily_bar` row so the evaluator's query would be the query
-  the real poller feeds. The poller now feeds it, and the seeded row is
-  overwritten on the first run -- which armed the rule for real, because 61250.10
-  sat far enough below spot that a 5% drawdown was unreachable. It fired on a
-  5.02% move within two minutes of the backfill, one mail, which is the first
+  the real poller feeds. The poller feeds it now, which armed the rule for real --
+  61250.10 sat far enough below spot that a 5% drawdown was unreachable, and it
+  fired on a 5.02% move within two minutes of the backfill, one mail, the first
   time that path has run end to end on data nobody hand-wrote.
+
+  It very nearly could not: that seeded row is dated **yesterday**, which is
+  exactly the poller's `through`, so `latest_daily` read unscoped said "yesterday
+  is already stored" and the first nightly run fetched nothing at all. The claim
+  here used to be that the poller overwrote the row on its first run, and it was
+  only ever the *backfill script* that did -- verified through the path that was
+  not the one claimed. `latest_daily` now takes a `src`, because a price consumer
+  wants the best close there is while a poller wants how far its own history
+  reaches, and one read was answering both.
 - **Only `drawdown_from_ref` is evaluated**, and of its four references only
   `prev_close` and `day_open`. Everything unimplemented is recognised and skipped
   with a log line rather than silently ignored, and the skip is decided before

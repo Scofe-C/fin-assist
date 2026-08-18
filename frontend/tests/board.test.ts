@@ -4,9 +4,12 @@ import {
   type Portfolio,
   type PositionRow,
   bannerKey,
+  dateOnlyUtc,
   hasLastKnownPrice,
+  priceAsOfLabel,
   rowTier,
   timeOfDayUtc,
+  timestampUtc,
   staleLabelKey,
   totalIsAvailable,
   unvaluedSymbols,
@@ -240,6 +243,38 @@ describe("staleLabelKey", () => {
     // render the key itself into the page.
     expect(staleLabelKey(row({ price_source: "something_new" }))).toBe("board.stale");
     expect(staleLabelKey(row({ price_source: null }))).toBe("board.stale");
+  });
+});
+
+describe("priceAsOfLabel", () => {
+  it("dates a settled close instead of timing it", () => {
+    // 23:59:59Z on a Monday morning is indistinguishable from a price 30 seconds
+    // old. What a reader needs from a close is which session it is.
+    const row_ = row({ price_source: "daily_close", price_as_of: "2026-08-17T23:59:59+00:00" });
+    expect(priceAsOfLabel(row_)).toBe("2026-08-17");
+  });
+
+  it("keeps the time of day for a price that has one", () => {
+    const row_ = row({ price_source: "live", price_as_of: "2026-08-17T17:02:25.128000+00:00" });
+    expect(priceAsOfLabel(row_)).toBe("17:02:25Z");
+  });
+
+  it("returns null rather than an em dash, so money.ts owns how absence renders", () => {
+    expect(priceAsOfLabel(row({ price_as_of: null }))).toBe(null);
+  });
+
+  it("returns a non-ISO string whole, like the two readers it is built on", () => {
+    expect(dateOnlyUtc("not-a-timestamp")).toBe("not-a-timestamp");
+  });
+});
+
+describe("timestampUtc", () => {
+  it("carries the date, because the portfolio as_of has no source beside it", () => {
+    expect(timestampUtc("2026-08-17T23:59:59+00:00")).toBe("2026-08-17 23:59:59Z");
+  });
+
+  it("leaves something it cannot read alone rather than gluing two fallbacks together", () => {
+    expect(timestampUtc("2026-08-17T23:59:59+08:00")).toBe("2026-08-17T23:59:59+08:00");
   });
 });
 

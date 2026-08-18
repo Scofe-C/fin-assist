@@ -2,9 +2,9 @@ import {
   type Portfolio,
   type PositionRow,
   hasLastKnownPrice,
+  priceAsOfLabel,
   rowTier,
   staleLabelKey,
-  timeOfDayUtc,
 } from "../../lib/board";
 import type { Translate } from "../../lib/i18n";
 import { MISSING, fmtMoney, fmtPct, fmtQty, fmtSignedMoney } from "../../lib/money";
@@ -95,7 +95,7 @@ function Row({ row, base, t }: { row: PositionRow; base: string; t: Translate })
             <span className="ml-2">
               {t("common.last_known", {
                 price: fmtMoney(row.price, row.currency),
-                at: timeOfDayUtc(row.price_as_of ?? ""),
+                at: priceAsOfLabel(row) ?? MISSING,
               })}
             </span>
           ) : null}
@@ -105,7 +105,7 @@ function Row({ row, base, t }: { row: PositionRow; base: string; t: Translate })
           <td className="num py-1.5">
             {fmtMoney(row.price, row.currency)}
             <span className="label ml-2">
-              {row.price_as_of === null ? MISSING : timeOfDayUtc(row.price_as_of)}
+              {priceAsOfLabel(row) ?? MISSING}
             </span>
           </td>
           <td className="num py-1.5">{fmtMoney(row.market_value, base)}</td>

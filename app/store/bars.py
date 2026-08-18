@@ -378,6 +378,7 @@ async def latest_daily(
     instrument_ids: Sequence[int],
     *,
     adjust_kind: str,
+    src: str | None = None,
 ) -> dict[int, LatestClose]:
     """The most recent daily close for each instrument.
 
@@ -385,6 +386,14 @@ async def latest_daily(
     either: a bar from March comes back, and `domain/staleness` is what refuses
     it -- a store function withholding a row would make "no bar" and "an old bar"
     arrive identically.
+
+    `src` narrows it to one writer, and the two callers want different things from
+    one read -- the shape this codebase has been bitten by repeatedly. A price
+    consumer wants the best close there is whoever wrote it; a **poller** wants how
+    far its own history reaches, and any other row is not evidence of that. Migration
+    016's synthetic row is dated yesterday, so unscoped it read as "yesterday is
+    already fetched" and the nightly job fetched nothing at all on a clone's first
+    day, leaving a hand-written 61250.10 presented as a settled close.
     """
     if not instrument_ids:
         return {}
@@ -393,9 +402,10 @@ async def latest_daily(
         SELECT DISTINCT ON (instrument_id) instrument_id, bar_date, close, as_of
         FROM daily_bar
         WHERE instrument_id = ANY(%s) AND adjust_kind = %s
+          AND (%s::text IS NULL OR src = %s)
         ORDER BY instrument_id, bar_date DESC
         """,
-        (list(instrument_ids), adjust_kind),
+        (list(instrument_ids), adjust_kind, src, src),
     )
     return {
         row["instrument_id"]: LatestClose(

@@ -399,16 +399,78 @@ async def test_an_aged_minute_bar_does_not_shadow_the_settled_close(
     as current, so taking it would refuse the row -- while the close beside it would
     have been valued. A stopped streamer leaves exactly this state behind, which is
     the state the fourth tier exists for, so an aged bar must not win.
+
+    `days_ago=2` rather than 1, and that is what makes this test discriminating.
+    A close carries `23:59:59` of its own date, so with yesterday's close the bar is
+    the *older* of the two for the first three hours of any UTC day -- and an
+    implementation that simply preferred the newer `as_of` passed here, at 02:00,
+    while breaking the other twenty-one hours. Two days back, the bar is always
+    newer, so the assertion is about the rule rather than about the clock.
     """
     symbol, instrument_id = await private_instrument(conn)
     await insert_bar(conn, instrument_id, minutes_ago=180, close="61000")
-    day = await insert_close(conn, instrument_id, days_ago=1, close="64532.10")
+    day = await insert_close(conn, instrument_id, days_ago=2, close="64532.10")
 
     quote = (await registry.invoke("get_quote", {"symbols": [symbol]})).payload["quotes"][0]
 
     assert quote["source"] == "daily_close"
     assert quote["price"] == "64532.1"
     assert quote["unavailable_reason"] == f"the close of {day.isoformat()}"
+
+
+async def test_a_refused_quote_quotes_the_threshold_that_refused_it(
+    registry, conn: psycopg.AsyncConnection
+):
+    """Two sentences, not one, and this is the half `get_quotes` was missing.
+
+    `age_phrase` names the *stale* threshold, which is 600s for an equity -- so a row
+    dropped at the 3600s mark reported "past the 600s threshold for XNAS" and sent a
+    reader to the wrong constant. `valuation._price_for` has said the right thing
+    since Unit 11 part 4; this producer did not, and one price described two ways by
+    two producers is what the cross-block table exists to stop.
+    """
+    symbol, instrument_id = await private_instrument(conn)
+    await insert_bar(conn, instrument_id, minutes_ago=180, close="61000")
+
+    quote = (await registry.invoke("get_quote", {"symbols": [symbol]})).payload["quotes"][0]
+
+    assert quote["freshness"] == "unavailable"
+    assert "3600s mark" in quote["unavailable_reason"]
+    assert "threshold" not in quote["unavailable_reason"], "that is the stale sentence"
+
+
+async def test_a_close_past_its_window_says_so_rather_than_naming_the_session(
+    registry, conn: psycopg.AsyncConnection
+):
+    """"the close of 2026-02-01" is true and does not say it was refused. A refusal
+    has to state that it is one."""
+    symbol, instrument_id = await private_instrument(conn)
+    day = await insert_close(conn, instrument_id, days_ago=30, close="190.25")
+
+    quote = (await registry.invoke("get_quote", {"symbols": [symbol]})).payload["quotes"][0]
+
+    assert quote["freshness"] == "unavailable"
+    assert quote["unavailable_reason"] == (
+        f"the close of {day.isoformat()}, more than 14 days ago"
+    )
+
+
+async def test_where_neither_price_can_be_valued_the_newer_one_is_shown(
+    registry, conn: psycopg.AsyncConnection
+):
+    """Both are past presenting as current, so nothing is valued either way and the
+    only question is which price the "last known X at T" sentence names. A close from
+    beyond CLOSE_MAX_AGE_DAYS has no claim over a bar from this morning."""
+    symbol, instrument_id = await private_instrument(conn)
+    bucket = await insert_bar(conn, instrument_id, minutes_ago=180, close="61000")
+    await insert_close(conn, instrument_id, days_ago=30, close="64532.10")
+
+    quote = (await registry.invoke("get_quote", {"symbols": [symbol]})).payload["quotes"][0]
+
+    assert quote["source"] == "last_bar"
+    assert quote["price"] == "61000"
+    assert quote["freshness"] == "unavailable", "still refused; only the price shown changed"
+    assert quote["as_of"] == bucket.isoformat()
 
 
 async def test_a_recent_minute_bar_still_beats_the_close(

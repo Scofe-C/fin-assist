@@ -2,7 +2,7 @@ import { CoverageBanner } from "../components/board/CoverageBanner";
 import { HoldingsTable } from "../components/board/HoldingsTable";
 import { Kpis } from "../components/board/Kpis";
 import { Panel } from "../components/ui/Panel";
-import { type Portfolio, timeOfDayUtc } from "../lib/board";
+import { type Portfolio, timestampUtc } from "../lib/board";
 import { translator } from "../lib/i18n";
 import { currentLocale } from "../lib/locale";
 import { fetchJson } from "../lib/server/api";
@@ -68,7 +68,7 @@ export default async function Board() {
     <div className="space-y-4">
       <Panel
         title={t("board.heading")}
-        meta={portfolio.as_of === null ? null : t("board.as_of", { at: timeOfDayUtc(portfolio.as_of) })}
+        meta={portfolio.as_of === null ? null : t("board.as_of", { at: timestampUtc(portfolio.as_of) })}
       >
         <Kpis portfolio={portfolio} t={t} />
       </Panel>

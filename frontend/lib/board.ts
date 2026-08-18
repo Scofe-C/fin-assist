@@ -35,6 +35,9 @@ export type RowTier = "priced" | "stale" | "unvalued";
 /** `domain/staleness.DISPLAY_FRESHNESS`, as the wire spells it. */
 export const FRESH = "fresh";
 
+/** `domain/types.DAILY_CLOSE`. A settled close is dated, not timed -- see below. */
+const DAILY_CLOSE = "daily_close";
+
 export function rowTier(row: PositionRow): RowTier {
   // Absence first. A row with no market value has nothing for the value columns to
   // show, and that is true whether the cause was a missing price, a price too old to
@@ -154,3 +157,45 @@ export function staleLabelKey(row: PositionRow): string {
 export function bannerKey(portfolio: Portfolio): string {
   return portfolio.coverage_by_cost === null ? "board.banner.no_coverage" : "board.banner";
 }
+
+/**
+ * The label beside a price: a time of day, or a *date* for a settled close.
+ *
+ * A close carries `23:59:59` of its own session, so `timeOfDayUtc` renders one as
+ * "23:59:59Z" -- which on a Monday morning is indistinguishable from a price thirty
+ * seconds old, with only a label three columns away to say otherwise. That is the
+ * failure this module's own docstring warns about: a wrong time that looks right.
+ * What a reader needs from a close is which session it is, and the time carries no
+ * information at all.
+ *
+ * `null` for an absent timestamp rather than an em dash, so the one place that knows
+ * how absence renders stays `lib/money.ts`.
+ */
+export function priceAsOfLabel(row: PositionRow): string | null {
+  if (row.price_as_of === null) return null;
+  return row.price_source === DAILY_CLOSE
+    ? dateOnlyUtc(row.price_as_of)
+    : timeOfDayUtc(row.price_as_of);
+}
+
+/** The date out of an ISO timestamp, or the whole string if it is not one. */
+export function dateOnlyUtc(iso: string): string {
+  const match = /^(\d{4}-\d{2}-\d{2})T/.exec(iso);
+  return match === null ? iso : match[1];
+}
+
+/**
+ * A whole timestamp, for the one label that cannot know its own source.
+ *
+ * `PortfolioResult.as_of` is the *oldest* contributing price and carries no
+ * `price_source`, so the trick `priceAsOfLabel` uses is unavailable: on a Monday
+ * morning a portfolio priced entirely from Friday's closes would head itself
+ * "as of 23:59:59Z". Deciding by "is this today" would need a clock in the
+ * frontend, which this module refuses for the reason above, and the date costs
+ * eleven characters in a header that has room.
+ */
+export function timestampUtc(iso: string): string {
+  const time = timeOfDayUtc(iso);
+  return time === iso ? iso : `${dateOnlyUtc(iso)} ${time}`;
+}
+

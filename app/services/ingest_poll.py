@@ -115,7 +115,9 @@ async def _poll_one_source(
     result: PollResult,
 ) -> None:
     fetch = BAR_FETCHERS[src]
-    stored = await latest_daily(conn, sorted(aliases.values()), adjust_kind=RAW)
+    # Scoped to this source: how far *its* history reaches. A row from another
+    # writer is data, not evidence that this provider has been polled.
+    stored = await latest_daily(conn, sorted(aliases.values()), adjust_kind=RAW, src=src)
 
     for symbol, instrument_id in sorted(aliases.items()):
         start = _resume_from(stored.get(instrument_id), end, catchup_days)

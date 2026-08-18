@@ -122,6 +122,18 @@ CLOSE_MAX_AGE_DAYS = 14
 SECONDS_PER_DAY = 86_400
 
 
+def close_within_window(age_seconds: int) -> bool:
+    """Whether a settled close is recent enough to be a mark at all.
+
+    The day rule itself, named because two callers need it and only one of them has
+    an exchange to hand: `freshness` below, and the tier choice in
+    `services/market.price_points`, which decides between an unusable close and an
+    unusable minute bar. A second copy of this comparison is the shape this codebase
+    has been bitten by four times, so there is one.
+    """
+    return age_seconds // SECONDS_PER_DAY <= CLOSE_MAX_AGE_DAYS
+
+
 def freshness(
     age_seconds: int | None,
     *,
@@ -144,7 +156,7 @@ def freshness(
         return MISSING
     if source == DAILY_CLOSE:
         # A close is never FRESH, whatever the clock says.
-        return STALE if age_seconds // SECONDS_PER_DAY <= CLOSE_MAX_AGE_DAYS else UNAVAILABLE
+        return STALE if close_within_window(age_seconds) else UNAVAILABLE
     if age_seconds > unavailable_after:
         return UNAVAILABLE
     if age_seconds > stale_after:

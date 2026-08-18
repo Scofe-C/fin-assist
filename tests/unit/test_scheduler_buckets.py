@@ -116,9 +116,13 @@ def test_only_the_kinds_something_can_depend_on_carry_a_trading_day():
     assert carried == {"daily_bars", "daily_fx"}
 
 
-def test_utc_trading_day_is_the_utc_date_whatever_the_offset():
+def test_the_stamped_day_is_the_one_the_data_covers_not_the_one_it_runs_on():
+    """The stamp answers "which day's data is this", and `daily_bucket` fires at
+    00:00 UTC over `through = yesterday`. Stamping the run's own date made
+    `is_kind_done(kind, D)` answer true off a run that had delivered D-1. Tokyo
+    08:30 on the 18th is 23:30 UTC on the 17th, so the data day is the 16th."""
     late_in_tokyo = datetime(2026, 8, 18, 8, 30, tzinfo=timezone(timedelta(hours=9)))
-    assert scheduler.utc_trading_day(late_in_tokyo) == date(2026, 8, 17)
+    assert scheduler.data_day(late_in_tokyo) == date(2026, 8, 16)
 
 
 @pytest.mark.asyncio
@@ -129,6 +133,10 @@ async def test_tick_passes_each_kind_its_own_trading_day(monkeypatch: pytest.Mon
     every scheduled job and the daily chain's prerequisite check could not match
     anything. Asserting the boring half too -- that the per-minute kinds still
     pass None -- because that is the half a careless fix would break.
+
+    The date is the 17th for a run at 00:00 on the 18th: the stamp names the day
+    the bars are *for*, and the first version of this test pinned the run's own
+    date because that is what the code did.
     """
     calls: list[tuple[str, object]] = []
 
@@ -151,8 +159,8 @@ async def test_tick_passes_each_kind_its_own_trading_day(monkeypatch: pytest.Mon
     assert await scheduler.tick(moment) == 0
 
     passed = dict(calls)
-    assert passed["daily_bars"] == date(2026, 8, 18)
-    assert passed["daily_fx"] == date(2026, 8, 18)
+    assert passed["daily_bars"] == date(2026, 8, 17)
+    assert passed["daily_fx"] == date(2026, 8, 17)
     assert passed["evaluate_alerts"] is None
     assert passed["send_outbox"] is None
     assert passed["ensure_partitions"] is None
