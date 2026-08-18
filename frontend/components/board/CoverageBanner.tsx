@@ -1,5 +1,5 @@
 import { fmtPct } from "../../lib/money";
-import { type Portfolio, unvaluedSymbols } from "../../lib/board";
+import { bannerKey, type Portfolio, unvaluedSymbols } from "../../lib/board";
 import type { Translate } from "../../lib/i18n";
 
 /**
@@ -14,6 +14,11 @@ import type { Translate } from "../../lib/i18n";
  * sends a reader hunting; "AAPL could not be priced" is the whole answer. And the
  * coverage it quotes is `coverage_by_cost`, not the count -- one unpriced position
  * that is 1% of the money and one that is 70% of it read identically on a count.
+ *
+ * Two sentences, because `coverage_by_cost` can itself be null: a holding priced in a
+ * currency with no rate is missing from `total_cost`, so the share it covers is
+ * unknown rather than 100%. Passing null through `fmtPct` would print "the coverage
+ * is --" inside a sentence whose grammar promises a number.
  */
 export function CoverageBanner({ portfolio, t }: { portfolio: Portfolio; t: Translate }) {
   const symbols = unvaluedSymbols(portfolio);
@@ -22,9 +27,10 @@ export function CoverageBanner({ portfolio, t }: { portfolio: Portfolio; t: Tran
   return (
     <div className="border-serious bg-surface border-l-2 px-3 py-2">
       <p className="text-secondary text-sm">
-        {t("board.banner", {
+        {t(bannerKey(portfolio), {
           symbols: symbols.join(", "),
           coverage: fmtPct(portfolio.coverage_by_cost, 1),
+          currency: portfolio.base_currency,
         })}
       </p>
     </div>

@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   type Portfolio,
   type PositionRow,
+  bannerKey,
   hasLastKnownPrice,
   rowTier,
   timeOfDayUtc,
@@ -162,6 +163,21 @@ describe("unvaluedSymbols", () => {
     // string is the cheapest guard against someone adding a Number() to derive the
     // same fact the rows already carry.
     expect(typeof portfolio.data_quality.coverage).toBe("string");
+  });
+});
+
+describe("bannerKey", () => {
+  it("quotes a percentage when the cost basis can be stated", () => {
+    expect(bannerKey(portfolioOf([row({ market_value: null })]))).toBe("board.banner");
+  });
+
+  it("switches sentence when coverage itself is unknown", () => {
+    // A holding priced in a currency with no rate is unpriced *and* missing from
+    // total_cost, so the backend sends null rather than a ratio it knows is wrong.
+    // The other sentence's grammar promises a figure, and fmtPct would fill the gap
+    // with an em dash.
+    const portfolio = portfolioOf([row({ market_value: null })], { coverage_by_cost: null });
+    expect(bannerKey(portfolio)).toBe("board.banner.no_coverage");
   });
 });
 

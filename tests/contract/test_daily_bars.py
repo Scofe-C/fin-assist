@@ -149,7 +149,12 @@ async def test_no_instruments_makes_no_query(conn):
 # -- fx_rate --------------------------------------------------------------------
 
 
-def rate(day: date, value: str, base: str = "EUR", quote: str = "USD") -> FxRate:
+# XTS is ISO 4217's code reserved for testing, so these rows cannot collide with a
+# pair the real poller writes. They did: `latest()` is DISTINCT ON (base, quote), and
+# once `daily_fx` had run for real the table held a newer EUR/USD row than the one
+# these tests insert -- so three of them started asserting against the provider's rate.
+# Third time this suite has depended on the absence of rows it did not create.
+def rate(day: date, value: str, base: str = "XTS", quote: str = "USD") -> FxRate:
     return FxRate(
         base=base,
         quote=quote,
@@ -165,7 +170,7 @@ async def test_rates_round_trip_and_re_polling_is_free(conn):
     assert await upsert_rates(conn, [rate(DAY, "1.1567")]) == 1
 
     table = await latest(conn)
-    assert table.rate("EUR", "USD") == Decimal("1.1567")
+    assert table.rate("XTS", "USD") == Decimal("1.1567")
 
 
 async def test_on_date_walks_back_over_the_weekend_the_provider_skipped(conn):
@@ -175,10 +180,10 @@ async def test_on_date_walks_back_over_the_weekend_the_provider_skipped(conn):
     await upsert_rates(conn, [rate(date(2026, 8, 14), "1.1567")])  # a Friday
 
     saturday = await on_date(conn, date(2026, 8, 15))
-    assert saturday.rate("EUR", "USD") == Decimal("1.1567")
+    assert saturday.rate("XTS", "USD") == Decimal("1.1567")
 
     before_any = await on_date(conn, date(2026, 8, 13))
-    assert before_any.rate("EUR", "USD") is None
+    assert before_any.rate("XTS", "USD") is None
 
 
 async def test_the_direction_stored_is_the_one_valuation_asks_for(conn):
@@ -188,8 +193,8 @@ async def test_the_direction_stored_is_the_one_valuation_asks_for(conn):
     await upsert_rates(conn, [rate(DAY, "1.1567")])
     table = await latest(conn)
 
-    assert table.rate("EUR", "USD") == Decimal("1.1567")
-    assert table.rate("USD", "EUR") is None
+    assert table.rate("XTS", "USD") == Decimal("1.1567")
+    assert table.rate("USD", "XTS") is None
 
 
 async def test_no_rates_makes_no_query(conn):

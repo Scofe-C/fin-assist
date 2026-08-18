@@ -229,6 +229,52 @@ def test_coverage_by_cost_weights_by_value_not_by_count():
     assert large_gap.coverage_by_cost == Decimal("0.01")
 
 
+def test_coverage_is_none_when_a_cost_basis_cannot_be_stated_in_the_base_currency():
+    """The defect a EUR holding made reachable, and it is the fifth of this shape.
+
+    A position with no rate is unpriced *and* absent from `total_cost`, so
+    `valued_cost / total_cost` came out as exactly 1: full coverage, quoted in a
+    banner that is naming the position it does not cover. The denominator is short
+    by an amount nothing here can state, so the honest answer is that there is no
+    ratio -- the same rule `total_value` already follows.
+    """
+    positions = {1: position(1, "10", "100"), 3: position(3, "5", "300")}
+    result = value(positions, {1: AAPL, 3: TENCENT}, {1: price("110"), 3: price("320")})
+
+    assert result.coverage_by_cost is None
+    assert result.total_value is None
+    assert result.excluded == (3,)
+    assert result.total_cost == Decimal("1000"), "the HKD cost is not summed into USD"
+
+
+def test_coverage_is_stated_once_every_currency_has_a_rate():
+    """The other side of the same branch: a rate makes the denominator whole.
+
+    Without this the fix could be `return None` whenever a foreign currency is
+    present at all, which would withhold a figure the normal case can state.
+    """
+    positions = {1: position(1, "10", "100"), 3: position(3, "5", "300")}
+    rates = FxTable({("HKD", "USD"): Decimal("0.128")})
+    result = value(positions, {1: AAPL, 3: TENCENT}, {1: price("110"), 3: price("320")}, fx=rates)
+
+    assert result.coverage_by_cost == Decimal("1")
+    assert result.total_value is not None
+
+
+def test_a_closed_position_with_no_rate_still_leaves_coverage_statable():
+    """Zero is unconvertible in every currency, so nothing is missing from the sum.
+
+    Nulling coverage on any unconvertible row would withhold the figure for a
+    portfolio that sold its one foreign holding years ago, where the denominator is
+    exactly right.
+    """
+    positions = {1: position(1, "10", "100"), 3: position(3, "0", "0", realized="40")}
+    result = value(positions, {1: AAPL, 3: TENCENT}, {1: price("110")})
+
+    assert result.coverage_by_cost == Decimal("1")
+    assert result.total_value == Decimal("1100")
+
+
 def test_an_empty_portfolio_has_nothing_to_weigh_and_reads_as_complete():
     """Mirrors the `"0/0"` decision on the count side: an empty ask is answered."""
     result = value({}, {}, {})

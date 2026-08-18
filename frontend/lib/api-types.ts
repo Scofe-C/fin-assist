@@ -223,7 +223,9 @@ export interface components {
          *     Three of the totals are never null and three can be, and the split is not
          *     arbitrary: `total_cost`, `total_realized` and `total_fees` come out of the
          *     ledger and need no market, while `total_value` and `total_unrealized` need every
-         *     position priced.
+         *     position priced. `coverage_by_cost` is null when a holding's currency has no
+         *     rate, because then `total_cost` is short by an amount nothing can state and the
+         *     ratio would read as full coverage.
          *
          *     There is deliberately **no partial sum** beside them. A field holding "the rows
          *     we could price add up to X" would be read as the portfolio's value by a person
@@ -239,7 +241,7 @@ export interface components {
             /** Base Currency */
             base_currency: string;
             /** Coverage By Cost */
-            coverage_by_cost: string;
+            coverage_by_cost: string | null;
             data_quality: components["schemas"]["DataQualityOut"];
             /** Positions */
             positions: components["schemas"]["PositionRowOut"][];

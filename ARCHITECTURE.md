@@ -223,7 +223,8 @@ app/
   tracing.py           W3C traceparent, propagated into job payloads           built
   settings.py          fail loud at startup and name the missing variable      built
 
-migrations/versions/   001-017: 26 tables, 5 DOMAIN types, partitions, seed    built
+migrations/versions/   001-019: 26 tables, 5 DOMAIN types, partitions, seed,
+                       and eleven instruments the demo ledger holds ten of    built
 schemas/               alert_rule.v1.json (one of four types consumed)         partial
 scripts/               six gates + check_all.py, and five developer tools
                        that are deliberately not gates                         built
@@ -234,7 +235,8 @@ tests/
   contract/            contracts + fixture replay, needs Postgres              built
   ordering_cases.py    one table driving both the Python and Lua implementations  built
   e2e/                 the acceptance, against the running stack; opt-in        built
-fixtures/ticks/        hand-written ticks for offline replay                   built
+fixtures/ticks/        hand-written ticks for offline replay; ten instruments  built
+fixtures/portfolio/    the simulated demo ledger, loaded by a script           built
 fixtures/providers/    frames captured from the live endpoints                 partial
 frontend/
   app/page.tsx         the board: KPIs plus the holdings table                  built
@@ -1373,7 +1375,8 @@ in the Block 01 job list).
 | Adding any new defence | **An adversarial test case must land with it.** A defence with no test guarding it does not exist |
 | Any new "cannot compute" case | Confirm it uses a distinct representation, not `0` |
 | `txn.kind`, or a folding rule | `domain/ledger.FOLDABLE_KINDS`. Four of the seven kinds have a rule and the other three **raise**; adding a value to the CHECK constraint without adding a rule turns every portfolio read for a user who has one into an error, which is deliberate -- silently skipping it would understate a holding |
-| `coverage` anywhere | Two names, two meanings, and they must not be merged. `data_quality.coverage` is a count string (`"2/5"`) and the frontend compares it as a string on purpose; `coverage_by_cost` is a cost-weighted ratio serialized as a string. An unpriced position that is 1% of the money and one that is 70% read identically on the count. The board's banner derives which rows it is about by filtering `positions[]`, never by parsing the count -- that would put a number parse outside `lib/money.ts` |
+| `coverage` anywhere | Two names, two meanings, and they must not be merged. `data_quality.coverage` is a count string (`"2/5"`) and the frontend compares it as a string on purpose; `coverage_by_cost` is a cost-weighted ratio serialized as a string. An unpriced position that is 1% of the money and one that is 70% read identically on the count. The board's banner derives which rows it is about by filtering `positions[]`, never by parsing the count -- that would put a number parse outside `lib/money.ts`. And `coverage_by_cost` is **null** when a holding's cost basis cannot be stated in the base currency: such a position is missing from `total_cost`, so the ratio came back as exactly 1 -- full coverage, quoted in a banner naming the position it does not cover. The board therefore needs two banner sentences, because the other one's grammar promises a figure |
+| **An instrument in a currency nobody held before** | Four things. `daily_fx` starts doing work, because it reads `active_currencies` over every active instrument rather than an alias list; a contract test that asserted the shipped set was all-USD has to make that state instead of assuming it. `coverage_by_cost` goes null until the first rate lands, which on a fresh clone is up to a day. `total_cost` leaves an unconvertible position out, so it is a partial sum in a field documented as always answerable, and `total_realized` / `total_fees` are summed **unconverted** -- exact only while one currency is in play, and the fix needs each transaction's own rate, which is `get_period_pnl`'s. The demo ledger's EUR row therefore carries no fee and no sell |
 | **Adding any job** | It must be registered in the Block 01 job list, and it must decide whether it carries `trading_day`. `store/jobs.is_kind_done` filters on that column, so a kind leaving it NULL cannot be another kind's prerequisite -- which was true of every scheduled kind until Unit 11 gave `Periodic` a `trading_day` callable |
 | A new prompt purpose | Register the `prompt_version` namespace |
 | **A new `DOMAIN`** | Confirm the name does not collide with a `pg_catalog` type |

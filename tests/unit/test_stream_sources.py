@@ -118,7 +118,19 @@ def test_file_order_is_preserved_even_when_out_of_order(tmp_path: Path):
 
 def test_the_dev_fixture_parses():
     """It is loaded by the streamer at startup in compose; a typo is a crash."""
-    assert len(load_records(DEV_FIXTURE)) == 24
+    assert len(load_records(DEV_FIXTURE)) == 72
+
+
+def test_the_dev_fixture_covers_every_held_instrument():
+    """The point of the file: the offline stack prices the whole demo portfolio.
+
+    A count alone would not say that. `fixtures/portfolio/demo_txns.jsonl` holds
+    these ten instruments (8, SPY, is a benchmark nobody holds), and a holding with
+    no tick reads `missing` on the board -- which is a real state, but not one a
+    default dev stack should be stuck in.
+    """
+    ticks = load_records(DEV_FIXTURE)
+    assert {tick.instrument_id for tick in ticks} == {1, 2, 3, 4, 5, 6, 7, 9, 10, 11}
 
 
 def test_the_dev_fixture_still_contains_its_two_rejection_cases():

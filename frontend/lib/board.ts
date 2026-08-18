@@ -138,3 +138,19 @@ const SOURCE_LABELS: Record<string, string> = {
 export function staleLabelKey(row: PositionRow): string {
   return (row.price_source && SOURCE_LABELS[row.price_source]) || "board.stale";
 }
+
+/**
+ * Which of the banner's two sentences to render.
+ *
+ * `coverage_by_cost` can itself be null -- a holding priced in a currency with no
+ * rate is absent from `total_cost`, so the share covered is unknown rather than
+ * 100%. The two sentences differ in more than a number: one quotes a percentage,
+ * the other has to say why there is none, and passing null through `fmtPct` would
+ * print an em dash inside a sentence whose grammar promises a figure.
+ *
+ * Here rather than in the component so it is testable: `vitest.config.ts` is
+ * node-only, so a branch inside a `.tsx` render has no test.
+ */
+export function bannerKey(portfolio: Portfolio): string {
+  return portfolio.coverage_by_cost === null ? "board.banner.no_coverage" : "board.banner";
+}

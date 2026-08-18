@@ -29,6 +29,7 @@ from app.domain.types import DAILY_CLOSE, LIVE
 ALERT_MAX_AGE_SECONDS: dict[str, int] = {
     "XNYS": 60,
     "XNAS": 60,
+    "ARCX": 60,
     "CRYPTO": 30,
     "XSHG": 180,
     "XSHE": 180,
@@ -52,6 +53,7 @@ def alert_max_age_seconds(exchange: str) -> int:
 DISPLAY_MAX_AGE_SECONDS: dict[str, int] = {
     "XNYS": 600,
     "XNAS": 600,
+    "ARCX": 600,
     "CRYPTO": 300,
     "XSHG": 1800,
     "XSHE": 1800,

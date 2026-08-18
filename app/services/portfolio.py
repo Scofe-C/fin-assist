@@ -102,7 +102,9 @@ class PortfolioOut(TypedDict):
     Three of the totals are never null and three can be, and the split is not
     arbitrary: `total_cost`, `total_realized` and `total_fees` come out of the
     ledger and need no market, while `total_value` and `total_unrealized` need every
-    position priced.
+    position priced. `coverage_by_cost` is null when a holding's currency has no
+    rate, because then `total_cost` is short by an amount nothing can state and the
+    ratio would read as full coverage.
 
     There is deliberately **no partial sum** beside them. A field holding "the rows
     we could price add up to X" would be read as the portfolio's value by a person
@@ -116,7 +118,7 @@ class PortfolioOut(TypedDict):
     as_of: str | None
     data_quality: DataQualityOut
     base_currency: str
-    coverage_by_cost: str
+    coverage_by_cost: str | None
     total_value: str | None
     total_cost: str
     total_unrealized: str | None
@@ -189,7 +191,7 @@ class PortfolioResult:
     positions: tuple[PositionRow, ...]
     base_currency: str
     data_quality: DataQuality
-    coverage_by_cost: str
+    coverage_by_cost: str | None
     total_value: str | None
     total_cost: str
     total_unrealized: str | None
@@ -293,7 +295,7 @@ def _as_dto(result: valuation.ValuationResult) -> PortfolioResult:
             answered=result.valued_count,
             stale=result.stale,
         ),
-        coverage_by_cost=serialize(result.coverage_by_cost),
+        coverage_by_cost=_maybe(result.coverage_by_cost),
         total_value=_maybe(result.total_value),
         total_cost=serialize(result.total_cost),
         total_unrealized=_maybe(result.total_unrealized),

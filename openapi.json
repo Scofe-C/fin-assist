@@ -213,7 +213,7 @@
         "type": "object"
       },
       "PortfolioOut": {
-        "description": "A whole portfolio on the wire.\n\nThree of the totals are never null and three can be, and the split is not\narbitrary: `total_cost`, `total_realized` and `total_fees` come out of the\nledger and need no market, while `total_value` and `total_unrealized` need every\nposition priced.\n\nThere is deliberately **no partial sum** beside them. A field holding \"the rows\nwe could price add up to X\" would be read as the portfolio's value by a person\nand, far worse, cited as one by a model -- this same object is a tool result, so\na partial sum is a figure that would pass `numeric_verify` inside a false\nsentence. What a consumer gets instead is every row's own `market_value`, the\ncount in `data_quality.coverage`, and `coverage_by_cost`; a caller that wants to\nown the partial sum has to do so explicitly.",
+        "description": "A whole portfolio on the wire.\n\nThree of the totals are never null and three can be, and the split is not\narbitrary: `total_cost`, `total_realized` and `total_fees` come out of the\nledger and need no market, while `total_value` and `total_unrealized` need every\nposition priced. `coverage_by_cost` is null when a holding's currency has no\nrate, because then `total_cost` is short by an amount nothing can state and the\nratio would read as full coverage.\n\nThere is deliberately **no partial sum** beside them. A field holding \"the rows\nwe could price add up to X\" would be read as the portfolio's value by a person\nand, far worse, cited as one by a model -- this same object is a tool result, so\na partial sum is a figure that would pass `numeric_verify` inside a false\nsentence. What a consumer gets instead is every row's own `market_value`, the\ncount in `data_quality.coverage`, and `coverage_by_cost`; a caller that wants to\nown the partial sum has to do so explicitly.",
         "properties": {
           "as_of": {
             "anyOf": [
@@ -231,8 +231,15 @@
             "type": "string"
           },
           "coverage_by_cost": {
-            "title": "Coverage By Cost",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Coverage By Cost"
           },
           "data_quality": {
             "$ref": "#/components/schemas/DataQualityOut"

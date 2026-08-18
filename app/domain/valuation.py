@@ -51,6 +51,12 @@ the per-row `market_value` fields are right there for a consumer that wants to
 own that choice explicitly. `coverage_by_cost` says how much of the portfolio the
 answer covers.
 
+`total_cost` has one honest limit: a position whose currency has no rate is left
+out of it, so under mixed currencies it can be short by an amount nothing here can
+state. `coverage_by_cost` goes `None` in exactly that case rather than dividing by a
+denominator it knows is incomplete. Converting `total_realized` and `total_fees`
+needs each transaction's own rate, which is `get_period_pnl`'s job.
+
 `weight` follows `total_value`: `None` for every row when coverage is incomplete.
 The alternative -- weighting against the priced subset -- produces "AAPL is 60% of
 your portfolio" while 40% of it is unpriced, and that sentence is false in a way
@@ -209,7 +215,7 @@ class ValuationResult:
     total_unrealized: Decimal | None
     total_realized: Decimal
     total_fees: Decimal
-    coverage_by_cost: Decimal
+    coverage_by_cost: Decimal | None
     valued_count: int
     position_count: int
     excluded: tuple[int, ...]
@@ -243,6 +249,7 @@ def value_positions(
     contributing: list[datetime] = []
 
     total_cost = Decimal(0)
+    cost_unstated = False
     total_realized = Decimal(0)
     total_fees = Decimal(0)
     valued_market = Decimal(0)
@@ -257,6 +264,11 @@ def value_positions(
         cost_in_base = _cost_in_base(position, instrument, fx, base_currency)
         if cost_in_base is not None:
             total_cost += cost_in_base
+        elif position.cost_basis != 0:
+            # A cost basis this function cannot convert is left out of `total_cost`,
+            # so the denominator below is short by an amount nothing can state. Zero
+            # is unconvertible in every currency and leaves the sum whole.
+            cost_unstated = True
         # Realized P&L and fees are historical amounts in the instrument's
         # currency. Converting them properly needs the rate of each transaction's
         # own date, which is `get_period_pnl`'s problem and needs `fx_rate` rows
@@ -302,7 +314,7 @@ def value_positions(
         total_unrealized=total_unrealized,
         total_realized=total_realized,
         total_fees=total_fees,
-        coverage_by_cost=_coverage_by_cost(valued_cost, total_cost),
+        coverage_by_cost=_coverage_by_cost(valued_cost, total_cost, cost_unstated),
         valued_count=sum(1 for row in rows if row.valued),
         position_count=len(rows),
         excluded=tuple(excluded),
@@ -311,7 +323,9 @@ def value_positions(
     )
 
 
-def _coverage_by_cost(valued_cost: Decimal, total_cost: Decimal) -> Decimal:
+def _coverage_by_cost(
+    valued_cost: Decimal, total_cost: Decimal, cost_unstated: bool
+) -> Decimal | None:
     """What share of the portfolio's cost basis could be priced.
 
     Block 03 defines coverage as priced market value over *all* market value, and
@@ -330,7 +344,16 @@ def _coverage_by_cost(valued_cost: Decimal, total_cost: Decimal) -> Decimal:
     A portfolio with no cost basis at all -- everything closed, or nothing held --
     has nothing to weight and reads as complete. That mirrors the `"0/0"` decision
     on the count side, where an empty request is fully answered.
+
+    `None` when a position's cost basis cannot be expressed in the base currency at
+    all, because then the denominator is short by an unknown amount. Returning a
+    ratio anyway is the failure this field exists to prevent: a EUR holding with no
+    EUR/USD rate is unpriced *and* absent from `total_cost`, so the ratio came back
+    as exactly 1 -- full coverage, quoted in a banner naming the position it does
+    not cover.
     """
+    if cost_unstated:
+        return None
     if total_cost == 0:
         return Decimal(1)
     return _divide(valued_cost, total_cost)

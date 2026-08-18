@@ -59,7 +59,11 @@ MONEY_FIELDS = (
     "weight",
 )
 ALWAYS_PRESENT = ("quantity", "avg_cost", "cost_basis", "realized_pnl", "total_fees")
-NEVER_NULL_TOTALS = ("total_cost", "total_realized", "total_fees", "coverage_by_cost")
+# `coverage_by_cost` is deliberately not here. It is null when a holding's cost basis
+# cannot be stated in the base currency -- which the demo ledger's EUR position
+# produces until `daily_fx` has run once -- and pinning it non-null would fail on a
+# fresh clone for a correct answer.
+NEVER_NULL_TOTALS = ("total_cost", "total_realized", "total_fees")
 
 
 @pytest.fixture
@@ -113,7 +117,7 @@ def test_every_number_is_a_string_and_absence_is_null(portfolio: PortfolioOut):
     """
     for field in NEVER_NULL_TOTALS:
         assert isinstance(portfolio[field], str), f"{field} is {type(portfolio[field])}"
-    for field in ("total_value", "total_unrealized"):
+    for field in ("total_value", "total_unrealized", "coverage_by_cost"):
         assert portfolio[field] is None or isinstance(portfolio[field], str)
 
     for row in portfolio["positions"]:
@@ -183,4 +187,5 @@ def test_coverage_is_a_count_string_and_not_a_ratio(portfolio: PortfolioOut):
     answered, _, requested = portfolio["data_quality"]["coverage"].partition("/")
     assert answered.isdigit() and requested.isdigit()
     assert int(requested) == len(portfolio["positions"])
-    assert "/" not in portfolio["coverage_by_cost"]
+    if portfolio["coverage_by_cost"] is not None:
+        assert "/" not in portfolio["coverage_by_cost"]

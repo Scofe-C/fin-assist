@@ -185,8 +185,15 @@ async def test_fx_asks_for_the_foreign_currency_as_base(conn, monkeypatch):
 
 
 async def test_fx_skips_when_every_instrument_is_already_in_the_base_currency(conn, monkeypatch):
-    """The state the demo database is in before a EUR holding exists. Saying so
-    beats a silent zero-row success that reads like a provider outage."""
+    """Saying so beats a silent zero-row success that reads like a provider outage.
+
+    It has to make that state rather than assume it. Migration 019 seeds BTCEUR, so
+    this was passing on the shipped instrument set being all-USD -- the same thing
+    six contract tests were doing in Unit 8, and the same fix: create the state you
+    are testing. Deactivating is what `active_currencies` reads, and the connection
+    rolls back.
+    """
+    await conn.execute("UPDATE instrument SET is_active = false WHERE currency <> 'USD'")
 
     async def refuse(*_args, **_kwargs):
         raise AssertionError("asked for rates with nothing to convert")

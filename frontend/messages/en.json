@@ -52,6 +52,7 @@
   "board.col.unrealized": "unrealized",
   "board.col.weight": "weight",
   "board.banner": "{symbols} could not be priced. The totals above are withheld rather than partial, and {coverage} of the cost basis is covered.",
+  "board.banner.no_coverage": "{symbols} could not be priced. The totals above are withheld rather than partial, and the covered share of the cost basis cannot be stated either: one holding's cost cannot be converted into {currency}.",
   "board.stale": "stale",
   "board.empty.title": "No transactions yet",
   "board.empty.body": "The ledger is empty, so there is nothing to value. Load the demo portfolio with scripts/seed_demo_portfolio.py.",
