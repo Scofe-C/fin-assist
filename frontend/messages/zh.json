@@ -108,5 +108,6 @@
   "holdings.totals.unfiltered": "全部 {total} 个持仓，不是筛选后的行",
   "board.allocation": "持仓构成",
   "board.allocation.basis": "按成本计",
-  "board.allocation.withheld": "构成已扣住：有持仓的成本无法换算为基准币种，占比将是部分合计的占比。"
+  "board.allocation.withheld": "构成已扣住：有持仓的成本无法换算为基准币种，占比将是部分合计的占比。",
+  "board.col.weight.title": "按市值算的占比。总览页的持仓构成是按成本算的，两者是不同的问题，数字也不同。"
 }

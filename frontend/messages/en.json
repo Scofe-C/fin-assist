@@ -108,5 +108,6 @@
   "holdings.totals.unfiltered": "all {total} holdings, not the filtered rows",
   "board.allocation": "Allocation",
   "board.allocation.basis": "by cost basis",
-  "board.allocation.withheld": "Allocation is withheld: one holding's cost basis cannot be stated in the base currency, so the shares would be shares of a partial total."
+  "board.allocation.withheld": "Allocation is withheld: one holding's cost basis cannot be stated in the base currency, so the shares would be shares of a partial total.",
+  "board.col.weight.title": "Share of market value. The allocation block on the portfolio page is a share of cost basis, which is a different question and a different figure."
 }

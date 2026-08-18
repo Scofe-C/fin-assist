@@ -212,7 +212,19 @@ export function HoldingsTable({
                 t={t}
               />
             ))}
-            <PlainTh labelKey="board.col.weight" columnKey="weight" t={t} />
+            {/* The one column on this page that is a share, and `/`'s allocation block is
+                a share of something else -- market value here, cost basis there. The two
+                differ by a percentage point on the same holding, which is exactly small
+                enough to read as an inconsistency rather than as a different question, so
+                the header names its denominator on hover. `page-portfolio.md` forbids
+                switching denominators silently within one block; two blocks disagreeing at
+                the same moment is the same problem wearing different clothes. */}
+            <PlainTh
+              labelKey="board.col.weight"
+              columnKey="weight"
+              titleKey="board.col.weight.title"
+              t={t}
+            />
           </tr>
         </thead>
         <tbody>
@@ -379,16 +391,22 @@ function AsOf({ row, t, reason }: { row: PositionRow; t: Translate; reason?: str
 function PlainTh({
   labelKey,
   columnKey,
+  titleKey,
   t,
 }: {
   labelKey: string;
   /** Absent for a column that always renders. */
   columnKey?: string;
+  /** A message key naming what the column means, for a heading that needs disambiguating. */
+  titleKey?: string;
   t: Translate;
 }) {
   const shed = columnKey === undefined ? "" : shedClass(columnKey);
   return (
-    <th className={shed + "label py-1 pl-3 text-right font-normal"}>
+    <th
+      className={shed + "label py-1 pl-3 text-right font-normal"}
+      title={titleKey === undefined ? undefined : t(titleKey)}
+    >
       {shed ? <span className="shed-inner">{t(labelKey)}</span> : t(labelKey)}
     </th>
   );

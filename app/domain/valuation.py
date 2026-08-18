@@ -479,6 +479,12 @@ def _with_shares(
     has no weights and still has a complete allocation by cost, which is what makes
     `page-portfolio.md`'s "allocation still valid" row true.
     """
+    # Every row is rebuilt when either share is available, where the weight pass this
+    # replaced returned the list untouched. Equivalent because `_price_for` is the only
+    # producer of these rows and it sets `weight=None` -- but it means this function
+    # *assigns* both fields rather than filling in blanks, so a caller passing a row that
+    # already carries a weight would have it recomputed. There is no such caller, and this
+    # note is here so adding one is a decision rather than a surprise.
     weights_available = total_value is not None and total_value != 0
     shares_available = not cost_unstated and total_cost != 0
     if not weights_available and not shares_available:
