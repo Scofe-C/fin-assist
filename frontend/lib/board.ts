@@ -41,7 +41,7 @@
  */
 
 import type { components } from "./api-types";
-import { compareAmounts, fmtRate } from "./money";
+import { compareAmounts, fmtRate, fmtSignedMoney } from "./money";
 
 export type Portfolio = components["schemas"]["PortfolioOut"];
 export type PositionRow = components["schemas"]["PositionRowOut"];
@@ -371,6 +371,59 @@ export function pnlCell(row: PositionRow): PnlCell {
   // `unavailable` keeps a price, so this column carries the reason. `missing` has
   // already said it in the Last column.
   return state === "unavailable" ? "unavailable" : "none";
+}
+
+/**
+ * Which way a row's unrealized figure reads: the direction of money, or no direction at
+ * all because the price it came from is too old to quote.
+ *
+ * ## Why this is here and not in the component
+ *
+ * It was a `signClass` local to `HoldingsTable`, wrapped in a second inline decision
+ * (`state === "fresh" ? signClass(...) : "text-fg-stale"`). When the card layout arrived
+ * it needed the same answer, reproduced it from memory, and got it wrong: every figure
+ * came out `--fg-stale`, so a fresh gain and a two-hour-old loss looked identical and the
+ * one channel the brief reserves for the direction of money carried nothing. Rendering it
+ * is what found that; no geometry check could, because nothing was overlapping.
+ *
+ * So the decision is one pure function with a test, which is the Unit 12 lesson stated in
+ * that unit's own words -- put the decision where a test can see it.
+ *
+ * ## The four answers
+ *
+ * `stale` is not a fifth colour, it is the *absence* of the money channel: a loss computed
+ * from a 47-minute-old price is not a quotable loss, so it must not carry the strongest
+ * signal on the page. `flat` is zero, which is neither a gain nor a loss -- giving it one
+ * of them would make a flat position read as a small win.
+ *
+ * Asked of the **formatted** figure, so it agrees with what the cell beside it prints.
+ * Not symmetric below the displayed precision: `-0.0001` prints `-0.00` and reads as a
+ * loss while `+0.0001` prints `+0.00` and reads as neither. That is the honest description
+ * rather than the tidy one -- the sign is what the reader is shown either way, and the
+ * alternative is a second rounding rule that would have to agree with `fmtSignedMoney`
+ * forever.
+ */
+export type PnlTone = "up" | "down" | "flat" | "stale";
+
+export function pnlTone(row: PositionRow): PnlTone {
+  if (pnlCell(row) !== "figure" || row.unrealized === null) return "flat";
+  // Everything in the row derives from one price, so a row that is not fresh has no
+  // quotable direction -- the same reason the greying is on the whole row.
+  if (rowState(row) !== FRESH) return "stale";
+  const shown = fmtSignedMoney(row.unrealized, "").trim();
+  if (shown.startsWith("-")) return "down";
+  return shown === "+0.00" ? "flat" : "up";
+}
+
+/**
+ * The one mapping from tone to ink. Both the table and the cards read it, so they cannot
+ * disagree about what a gain looks like -- which they already did once.
+ */
+export function pnlToneClass(row: PositionRow): string {
+  const tone = pnlTone(row);
+  if (tone === "up") return "text-fg-up";
+  if (tone === "down") return "text-fg-down";
+  return tone === "stale" ? "text-fg-stale" : "";
 }
 
 export type Account = components["schemas"]["AccountOut"];

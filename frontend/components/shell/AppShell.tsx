@@ -1,6 +1,7 @@
 import type { Account } from "../../lib/board";
 import type { Translate } from "../../lib/i18n";
 import type { Panel } from "../../lib/panels";
+import { AskButton } from "./AskButton";
 import { NavRail } from "./NavRail";
 
 /**
@@ -49,24 +50,52 @@ export function AppShell({
   children: React.ReactNode;
 }) {
   return (
-    <div className="flex items-stretch">
+    // `min-h` so both rail hairlines run the height of the viewport. Without it the
+    // flex row is only as tall as its content, and on a short page the borders stopped
+    // part-way down -- which reads as an unfinished rail rather than as a short page.
+    <div className="flex min-h-[calc(100vh-3rem)] items-stretch">
       {collapsed.rail ? null : (
         <NavRail accounts={accounts} scope={scope} active={active} t={t} />
       )}
 
       {/* `min-w-0` is load-bearing: a flex child defaults to `min-width: auto`, so the
           holdings table's fixed `ch` widths would push the whole row wider than the
-          viewport instead of the table scrolling inside its own column. */}
-      <main className="min-w-0 flex-1 px-4 py-4">{children}</main>
+          viewport instead of the table scrolling inside its own column.
+
+          `content-column` makes this a container query context, and that is the fix for
+          the defect this unit exists for. The two rails collapse independently and are
+          also removed by a cookie, so one viewport is several different content widths --
+          measured, 1280px is a 794px container with both rails docked and 1112px with the
+          Ask rail put away. The holdings table decides how many columns to show from the
+          width it has rather than from the width of the window, because a viewport media
+          query cannot tell those two apart.
+
+          `pb-20` below 1024, because that is where the Ask control floats over the bottom
+          right corner. Rendering it found the last holding sitting underneath it; a fixed
+          control does not reserve its own space, so the scroll container has to. */}
+      <main className="content-column min-w-0 flex-1 px-4 pt-4 pb-20 lg:pb-4">{children}</main>
+
+      {/* Below 1024 the Ask panel leaves the flow, per section 7, and is reached as a
+          floating control rather than a docked column. It is deliberately outside the
+          `collapsed.chat` branch below: the cookie says "do not dock the rail", and hiding
+          the only way to the panel on a narrow screen because of a choice made on a wide
+          one would take the feature away rather than the column. */}
+      {chat === undefined ? null : <AskButton scope={scope} t={t} />}
 
       {chat === undefined || collapsed.chat ? null : (
         <aside
           aria-label={t("nav.chat")}
-          // 320px at full width, per section 7, and gone below 1280 -- the chat rail collapses
-          // before the nav rail because an icon rail is still usable and a 120px chat is
-          // not. Below that width the whole panel is reachable at /chat, which is why it
-          // can be dropped rather than shrunk.
-          className="hidden w-[320px] shrink-0 border-l border-border px-3 py-4 xl:block"
+          // 320px, docked from 1024 up. Section 7's table keeps the Ask rail docked
+          // through the 1024-1280 band and collapses the *nav* rail to icons there
+          // instead -- "Ask collapses before the nav rail" is about the 768-1024 band,
+          // where it leaves the flow entirely for a drawer.
+          //
+          // This was `xl:block`, so the rail vanished at 1279 and came back at 1280, and
+          // the nav rail kept its full width in a band the brief gives to icons. That is
+          // the inversion the reported layout complaint was about: the content column got
+          // *narrower* as the window got wider, which is why a table that fitted at 1279
+          // collapsed at 1280.
+          className="hidden w-[320px] shrink-0 border-l border-border px-3 py-4 lg:block"
         >
           {chat}
         </aside>

@@ -13,6 +13,7 @@ import {
   compareRows,
   dateOnlyUtc,
   pnlCell,
+  pnlToneClass,
   priceAsOfLabel,
   rowIsGreyed,
   rowState,
@@ -20,6 +21,13 @@ import {
   timeOfDayUtc,
 } from "../../lib/board";
 import { type Messages, type Translate, makeTranslate } from "../../lib/i18n";
+import {
+  FIXED_COLUMNS,
+  TIER_FULL_PX,
+  TIER_TABLE_PX,
+  colWidth,
+  isShed,
+} from "../../lib/table-widths";
 import { MISSING, ageParts, fmtMoney, fmtPct, fmtQty, fmtSignedMoney } from "../../lib/money";
 import { Chip } from "../primitives/Chip";
 import { StatusToken } from "../primitives/StatusToken";
@@ -57,6 +65,13 @@ import { WeightBar } from "./WeightBar";
  * --fg-stale and not --fg-down -- otherwise the strongest signal on the page would be
  * carried by the row whose numbers are least trustworthy. Every figure also carries a
  * sign, because direction is never colour alone.
+ *
+ * **That decision is `board.pnlTone`, not this file.** It used to be a `signClass` local
+ * to this component with a second condition inline beside it, and when the card layout
+ * arrived it needed the same answer, reproduced it from memory and got it wrong -- every
+ * figure came out --fg-stale. The paragraph above still describes the behaviour; it no
+ * longer describes where the behaviour is decided, and this note is here so the next
+ * reader does not add a third copy.
  *
  * ## Why this is a client component
  *
@@ -112,68 +127,113 @@ export function HoldingsTable({
     );
 
   return (
-    <table className="w-full table-fixed text-sm">
-      {/* Fixed widths, sized against the longer of the two locales per column, because
-          FRONTEND_BRIEF.md section 4 requires that switching language reflows nothing.
-          Auto layout would: `unavailable` is eleven latin characters and its Chinese form
-          is three CJK ones, which in a monospace face is roughly six -- so every column
-          holding a token would resize, and a reader comparing two languages would see
-          the whole table move.
+    // The scroll container, and it is a floor rather than the answer. The tiers in
+    // `globals.css` are what should keep the table inside its container; `min-width` plus
+    // `overflow-x-auto` is what makes being wrong about that *visible*. Before this, the
+    // unrealized and weight columns were painted outside the section with
+    // `overflow-x: visible` -- they existed, sat off screen, and nothing scrolled to
+    // them, which is the worse half of a width defect.
+    <div className="overflow-x-auto">
+      <table
+        // `mono` on the table, not only on the cells. Every `<col>` allowance below is in
+        // `ch`, and `ch` resolves in the element's *own* font -- so without this the
+        // widths were computed in IBM Plex Sans while the cells rendered in Plex Mono.
+        // Both faces put the zero glyph at 0.6em, which is why the wrong premise was
+        // invisible rather than wrong; it is still the wrong premise.
+        className="holdings-table w-full table-fixed text-sm mono"
+        // Both tiers' requirements, so the stylesheet can pick one per container
+        // width. The numbers come from the module rather than being written twice.
+        style={
+          {
+            "--table-min-full": `${TIER_FULL_PX}px`,
+            "--table-min-shed": `${TIER_TABLE_PX}px`,
+          } as React.CSSProperties
+        }
+      >
+        {/* Fixed widths, sized against the longer of the two locales per column, because
+            FRONTEND_BRIEF.md section 4 requires that switching language reflows nothing.
+            Auto layout would: `unavailable` is eleven latin characters and its Chinese form
+            is three CJK ones, which in a monospace face is roughly six -- so every column
+            holding a token would resize, and a reader comparing two languages would see
+            the whole table move.
 
-          Units are `ch`, which in a monospace face is one glyph, and the allowances are
-          the wider locale rather than the current one. A CJK glyph is about two `ch`.
-          The symbol column takes what is left, because it is the only one whose content
-          has no bound.
+            **The allowances live in `lib/table-widths.ts` and are measured, not chosen.**
+            They were seven literals here, and they were grown by 2ch each to pay for the
+            `pl-3` below -- which took their total past the container and made `table-fixed`
+            hand the unspecified symbol column zero width, so its content painted on top of
+            the quantity column. Nothing computed the sum, so nothing could notice. That
+            module is now the sum, and a test adds it up.
 
-          **Each allowance includes its cell's padding.** `table-fixed` with
-          `box-sizing: border-box` measures the declared width inclusive of padding, so the
-          first version -- these widths with no horizontal padding at all -- put every
-          right-aligned figure flush against the previous column's, and the header labels
-          ran together. The padding is `pl-3` on the numeric columns rather than a
-          symmetric `px`, because right-aligned text ends at its own right edge: the gap
-          that needs defending is on a cell's *left*, against the column before it. */}
-      <colgroup>
-        {/* Symbol: no width, so it absorbs whatever the fixed columns leave. */}
-        <col />
-        <col className="w-[13ch]" /> {/* quantity */}
-        <col className="w-[17ch]" /> {/* avg cost */}
-        <col className="w-[17ch]" /> {/* last price, or a token */}
-        <col className="w-[15ch]" /> {/* as of: a time, an age or a date */}
-        <col className="w-[18ch]" /> {/* market value */}
-        <col className="w-[24ch]" /> {/* unrealized: a figure and a percentage, or a token */}
-        <col className="w-[17ch]" /> {/* weight */}
-      </colgroup>
-      <thead>
-        <tr className="border-b border-border">
-          {SORTABLE_LEADING.map((column) => (
-            <SortableTh key={column.key} column={column} sort={sort} onSort={toggle} t={t} />
+            Each allowance includes its cell's padding, because `table-fixed` with
+            `box-sizing: border-box` measures a declared width inclusive of it. The padding
+            is `pl-3` on the numeric columns rather than a symmetric `px`, because
+            right-aligned text ends at its own right edge: the gap that needs defending is
+            on a cell's *left*, against the column before it. */}
+        <colgroup>
+          {/* Symbol: still no width, so it still absorbs whatever the fixed columns
+              leave. What changed is that the remainder can no longer be negative -- the
+              table's `min-width` above reserves `SYMBOL_MIN_CH` for it, so a container
+              too narrow scrolls instead of crushing this column to nothing. */}
+          <col />
+          {FIXED_COLUMNS.map((column) =>
+            column.shed ? (
+              // Width through a custom property, because the container query has to be
+              // able to take it back to zero: hiding the cells alone would leave the
+              // colgroup still holding the space, which is the whole quantity being
+              // reclaimed.
+              <col
+                key={column.key}
+                className="shed-col"
+                style={{ "--col-w": colWidth(column) } as React.CSSProperties}
+              />
+            ) : (
+              <col key={column.key} style={{ width: colWidth(column) }} />
+            ),
+          )}
+        </colgroup>
+        <thead>
+          <tr className="border-b border-border">
+            {SORTABLE_LEADING.map((column) => (
+              <SortableTh key={column.key} column={column} sort={sort} onSort={toggle} t={t} />
+            ))}
+            {/* Not sortable: this cell holds a time, an age or a date depending on the
+                row, so there is no single ordering it could mean. Price is the column a
+                reader sorts to find old data, and the tail grouping already collects
+                the rows that have no price at all. */}
+            <PlainTh labelKey="board.col.as_of" t={t} />
+            {SORTABLE_TRAILING.map((column) => (
+              <SortableTh key={column.key} column={column} sort={sort} onSort={toggle} t={t} />
+            ))}
+            <PlainTh labelKey="board.col.weight" columnKey="weight" t={t} />
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((row) => (
+            // instrument is UNIQUE (exchange, display_symbol), so a dual-listed symbol
+            // is two rows and the symbol alone is not an identity.
+            <Row
+              key={row.exchange + ":" + row.symbol}
+              row={row}
+              base={portfolio.base_currency}
+              simulated={simulated.has(row.symbol)}
+              t={t}
+            />
           ))}
-          {/* Not sortable: this cell holds a time, an age or a date depending on the
-              row, so there is no single ordering it could mean. Price is the column a
-              reader sorts to find old data, and the tail grouping already collects
-              the rows that have no price at all. */}
-          <PlainTh labelKey="board.col.as_of" t={t} />
-          {SORTABLE_TRAILING.map((column) => (
-            <SortableTh key={column.key} column={column} sort={sort} onSort={toggle} t={t} />
-          ))}
-          <PlainTh labelKey="board.col.weight" t={t} />
-        </tr>
-      </thead>
-      <tbody>
-        {rows.map((row) => (
-          // instrument is UNIQUE (exchange, display_symbol), so a dual-listed symbol
-          // is two rows and the symbol alone is not an identity.
-          <Row
-            key={row.exchange + ":" + row.symbol}
-            row={row}
-            base={portfolio.base_currency}
-            simulated={simulated.has(row.symbol)}
-            t={t}
-          />
-        ))}
-      </tbody>
-    </table>
+        </tbody>
+      </table>
+    </div>
   );
+}
+
+/**
+ * `shed-cell` when this column is one of the two that leave a narrow container.
+ *
+ * The key is passed rather than the answer so that the header and the body cells ask
+ * `lib/table-widths.ts` the same question. A hard-coded list in each would be two
+ * definitions of one set, which in this codebase has produced a defect every single time.
+ */
+function shedClass(columnKey: string): string {
+  return isShed(columnKey) ? "shed-cell " : "";
 }
 
 function Row({
@@ -222,7 +282,12 @@ function Row({
       </td>
 
       <td className="num py-1.5 pl-3">{fmtQty(row.quantity)}</td>
-      <td className="num py-1.5 pl-3">{fmtMoney(row.avg_cost, row.currency)}</td>
+      {/* The cell stays in the row whatever the tier -- removing it shifts every later
+          cell one column left, which put figures under the wrong headings. Only the
+          content is hidden. */}
+      <td className={shedClass("avg_cost") + "num py-1.5 pl-3"}>
+        <span className="shed-inner">{fmtMoney(row.avg_cost, row.currency)}</span>
+      </td>
 
       <td className="num py-1.5 pl-3">
         {state === "missing" ? (
@@ -242,8 +307,13 @@ function Row({
             when there was one. A row priced in EUR and valued in USD does not
             reconcile on its face without it: quantity times price gives the foreign
             amount, not this one. `fxConversion` decides; this only renders. */}
+        {/* Not `whitespace-nowrap`. Measured at 157px inside a 139px cell, it spilled into
+            the unrealized column beside it -- and it was also setting the whole column's
+            budget: 21 characters of tracked uppercase 11px mono made market value the
+            widest column in the table, wider than any figure in it. Wrapping costs nothing
+            here, because this is already a second line. */}
         {valued && conversion !== null ? (
-          <div className="label mt-0.5 whitespace-nowrap text-fg-stale">
+          <div className="label mt-0.5 text-fg-stale">
             {t("board.fx.at", { rate: conversion.rate, date: conversion.date })}
           </div>
         ) : null}
@@ -255,7 +325,7 @@ function Row({
             the brief forbids by name -- and no test could see three lines of JSX. */}
         {cell === "figure" ? (
           <>
-            <span className={state === "fresh" ? signClass(row.unrealized) : "text-fg-stale"}>
+            <span className={pnlToneClass(row)}>
               {fmtSignedMoney(row.unrealized, base)}
             </span>
             <span className="label ml-2">{fmtPct(row.unrealized_pct, 1)}</span>
@@ -269,31 +339,13 @@ function Row({
         )}
       </td>
 
-      <td className="num py-1.5 pl-3">{valued ? <WeightBar weight={row.weight} /> : MISSING}</td>
+      <td className={shedClass("weight") + "num py-1.5 pl-3"}>
+        <span className="shed-inner">
+          {valued ? <WeightBar weight={row.weight} /> : MISSING}
+        </span>
+      </td>
     </tr>
   );
-}
-
-/**
- * The direction of money, and the only place hue appears in this table.
- *
- * Zero takes neither colour: it is not a gain and not a loss, and giving it one of them
- * would make a flat position read as a small win. Asked of the *formatted* figure, so
- * "0.000" and "0" agree with what the cell beside it prints.
- *
- * Not symmetric below the displayed precision, and that is the honest description rather
- * than the tidy one: `-0.0001` prints as `-0.00` and is coloured as a loss, while
- * `+0.0001` prints as `+0.00` and is coloured not at all. Left alone -- the sign is what
- * the reader is being shown either way, and the alternative is a second rounding rule
- * here that would have to agree with `fmtSignedMoney` forever. The claim is what was
- * wrong; a docstring asserting an agreement the code does not have is worse than the
- * asymmetry it was covering for.
- */
-function signClass(amount: string | null): string {
-  if (amount === null) return "";
-  const shown = fmtSignedMoney(amount, "").trim();
-  if (shown.startsWith("-")) return "text-fg-down";
-  return shown === "+0.00" ? "" : "text-fg-up";
 }
 
 function AsOf({ row, t, reason }: { row: PositionRow; t: Translate; reason?: string }) {
@@ -316,8 +368,22 @@ function AsOf({ row, t, reason }: { row: PositionRow; t: Translate; reason?: str
   );
 }
 
-function PlainTh({ labelKey, t }: { labelKey: string; t: Translate }) {
-  return <th className="label py-1 pl-3 text-right font-normal">{t(labelKey)}</th>;
+function PlainTh({
+  labelKey,
+  columnKey,
+  t,
+}: {
+  labelKey: string;
+  /** Absent for a column that always renders. */
+  columnKey?: string;
+  t: Translate;
+}) {
+  const shed = columnKey === undefined ? "" : shedClass(columnKey);
+  return (
+    <th className={shed + "label py-1 pl-3 text-right font-normal"}>
+      {shed ? <span className="shed-inner">{t(labelKey)}</span> : t(labelKey)}
+    </th>
+  );
 }
 
 function SortableTh({
@@ -334,14 +400,23 @@ function SortableTh({
   const active = sort.column === column.key;
   return (
     <th
-      className={"label py-1 font-normal " +
-        (column.numeric ? "pl-3 text-right" : "pr-3 text-left")}
+      className={
+        shedClass(column.key) +
+        "label py-1 font-normal " +
+        (column.numeric ? "pl-3 text-right" : "pr-3 text-left")
+      }
       aria-sort={active ? (sort.direction === "asc" ? "ascending" : "descending") : "none"}
     >
       <button
         type="button"
         onClick={() => onSort(column.key)}
-        className="hover:text-fg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fg-interactive"
+        // `shed-inner` goes on the button rather than on the `<th>`, because the `<th>`
+        // has to keep its column: a header cell removed from the row shifts every later
+        // header one column left, and then the labels no longer sit over their figures.
+        className={
+          (isShed(column.key) ? "shed-inner " : "") +
+          "hover:text-fg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fg-interactive"
+        }
       >
         {t(column.labelKey)}
         {/* A glyph rather than a colour, so the sorted column is identifiable with hue

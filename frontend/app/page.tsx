@@ -1,4 +1,5 @@
 import { CoverageBanner } from "../components/board/CoverageBanner";
+import { HoldingCards } from "../components/board/HoldingCards";
 import { HoldingsTable } from "../components/board/HoldingsTable";
 import { Kpis } from "../components/board/Kpis";
 import { AppShell } from "../components/shell/AppShell";
@@ -169,9 +170,25 @@ export default async function Board({
         title={t("board.holdings")}
         meta={t("board.holdings.count", { count: portfolio.positions.length })}
       >
-        {/* The catalogue rather than a translator: this one is a client component, for
-            the sort, and a function does not cross that boundary. */}
-        <HoldingsTable portfolio={portfolio} messages={catalogue(locale)} />
+        {/* Cards below 768 and the table above it, per FRONTEND_BRIEF.md section 7. A
+            viewport query rather than the container query the table's own columns use, and
+            the difference is deliberate: how many columns fit is a question about the space
+            the table has, while table-versus-cards is a question about the device -- the
+            brief puts the second at 768 along with the single column and the tab bar.
+
+            Both are in the markup and one is hidden, which duplicates ten rows of HTML. At
+            ten rows that is cheaper than shipping JavaScript to measure the viewport and
+            flashing the wrong layout first; at several hundred it would not be, and the
+            page that has to care is `/holdings`.
+
+            The catalogue rather than a translator: the table is a client component, for the
+            sort, and a function does not cross that boundary. */}
+        <div className="md:hidden">
+          <HoldingCards portfolio={portfolio} messages={catalogue(locale)} />
+        </div>
+        <div className="hidden md:block">
+          <HoldingsTable portfolio={portfolio} messages={catalogue(locale)} />
+        </div>
       </Panel>
     </div>
   );

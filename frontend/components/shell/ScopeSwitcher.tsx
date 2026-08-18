@@ -73,23 +73,51 @@ export function ScopeSwitcher({
           : "flex flex-wrap items-center gap-1"
       }
     >
-      <Scope href={scopeHref(basePath, null)} active={current === null} label={t("scope.all")} />
+      <Scope
+        href={scopeHref(basePath, null)}
+        active={current === null}
+        label={t("scope.all")}
+        abbreviate={stacked}
+      />
       {accounts.map((account) => (
         <Scope
           key={account.account_id}
           href={scopeHref(basePath, account.account_id)}
           active={current === account.account_id}
           label={account.name}
+          abbreviate={stacked}
         />
       ))}
     </nav>
   );
 }
 
-function Scope({ href, active, label }: { href: string; active: boolean; label: string }) {
+function Scope({
+  href,
+  active,
+  label,
+  abbreviate,
+}: {
+  href: string;
+  active: boolean;
+  label: string;
+  /**
+   * In the rail, where section 7 gives the 1024-1280 band 38 pixels. The full label and
+   * its initial are both rendered and one is hidden by CSS, so this ships no JavaScript
+   * and the served HTML is the same at every width.
+   *
+   * The initial is not the whole story and is not meant to be: `title` and `aria-label`
+   * carry the full name, so the control is never identified by one letter alone. Two
+   * accounts can share a first letter, which is exactly why the accessible name is the
+   * name and not the abbreviation.
+   */
+  abbreviate?: boolean;
+}) {
   return (
     <Link
       href={href}
+      title={abbreviate ? label : undefined}
+      aria-label={abbreviate ? label : undefined}
       // `aria-current="page"` rather than colour alone, and the active scope is the
       // filled one -- the same ink inversion the segmented control uses, so a reader who
       // has learned one control has learned this one.
@@ -98,12 +126,22 @@ function Scope({ href, active, label }: { href: string; active: boolean; label: 
         "rounded-control border px-2 py-0.5 text-xs " +
         "focus-visible:outline-2 focus-visible:outline-offset-2 " +
         "focus-visible:outline-fg-interactive " +
+        (abbreviate ? "text-center xl:text-left " : "") +
         (active
           ? "border-fg bg-fg text-page"
           : "border-control-edge text-fg-muted hover:border-fg-muted hover:text-fg")
       }
     >
-      {label}
+      {abbreviate ? (
+        <>
+          <span className="hidden xl:inline">{label}</span>
+          <span aria-hidden="true" className="xl:hidden">
+            {label.slice(0, 1)}
+          </span>
+        </>
+      ) : (
+        label
+      )}
     </Link>
   );
 }

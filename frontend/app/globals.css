@@ -114,3 +114,86 @@ body {
     transition-duration: 0.01ms !important;
   }
 }
+
+/* The content column is a container query context, so the holdings table can decide
+   how many columns to show from the width it actually has rather than from the width
+   of the window.
+
+   That distinction is the whole fix. Two rails collapse independently and are also
+   removed by a cookie, so one viewport is several different content widths: 1280px is
+   a 794px container with both rails docked and a 1112px container with the Ask rail
+   put away, measured. A viewport media query cannot tell those apart, and the column
+   set that fits one does not fit the other. */
+@utility content-column {
+  container-type: inline-size;
+  container-name: content;
+}
+
+/* The holdings table's column tier.
+   `Avg` and `Wt` are the two columns page-holdings.md already drops on a narrow
+   viewport, on the reason that both are on the holding detail page. Here the trigger is
+   the container instead.
+
+   The threshold is `TIER_FULL_PX` from `lib/table-widths.ts`, which is the sum of every
+   column's measured allowance plus the symbol column's floor.
+   `tests/table-widths.test.ts` reads this file and fails if the two disagree -- the
+   original defect was seven allowances that no longer fitted their container with
+   nothing anywhere computing the sum, and a round number in a query that happens to be
+   big enough is the same mistake with a different face.
+
+   ## The cell has to stay in the row, and this is the part that was got wrong once
+
+   The obvious way to drop a column is `display: none` on its cells. That is wrong, and
+   measurably so: a table cell removed from its row does not leave a gap -- every later
+   cell shifts one column to the left. Measured, it put the price figure in the avg-cost
+   column and the market value in the quantity column, so the table looked plausible and
+   every number was under the wrong heading, which is worse than the overlap it replaced.
+
+   So the cell stays and its *content* goes. `.shed-col` takes the column's width to zero,
+   which under `table-fixed` is what actually returns the space; `.shed-inner` hides the
+   content so there is nothing to overflow the zero-width cell; and the padding goes with
+   it, because 12px of padding in a column that is supposed to be gone is still 12px.
+
+   `display: contents` rather than `inline` when it comes back, so the wrapper is
+   transparent and the weight bar keeps its own `inline-flex`.
+
+   Two classes rather than one because a `<col>` cannot take `display: table-cell` -- its
+   display is `table-column` and overriding that breaks the column. These rules sit
+   outside any cascade layer, so they win over Tailwind's utilities regardless of order,
+   which is what lets `.shed-cell` overrule the `pl-3` on the same element. */
+.shed-col {
+  width: 0;
+}
+
+.shed-cell {
+  padding-left: 0;
+}
+
+.shed-inner {
+  display: none;
+}
+
+/* Which tier's requirement the table reserves. It has to move with the tier: pinning it
+   to the full tier's width made a shed table 992px wide inside a 930px container, so it
+   scrolled while showing six columns that would have fitted. */
+.holdings-table {
+  min-width: var(--table-min-shed);
+}
+
+@container content (min-width: 975px) {
+  .shed-cell {
+    padding-left: 0.75rem; /* pl-3, restated rather than read from a Tailwind internal */
+  }
+
+  .shed-inner {
+    display: contents;
+  }
+
+  .holdings-table {
+    min-width: var(--table-min-full);
+  }
+
+  .shed-col {
+    width: var(--col-w);
+  }
+}

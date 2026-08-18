@@ -226,8 +226,13 @@ app/
 migrations/versions/   001-019: 26 tables, 5 DOMAIN types, partitions, seed,
                        and eleven instruments the demo ledger holds ten of    built
 schemas/               alert_rule.v1.json (one of four types consumed)         partial
-scripts/               seven gates + check_all.py, and six developer tools
+scripts/               seven gates + check_all.py, and seven developer tools
                        that are deliberately not gates                         built
+  measure_layout.py    drives the local Chrome over CDP and reports
+                       overlapping text, unreachable overflow and the
+                       resolved colgroup. Not a gate: it needs a browser
+                       binary and a running stack, and it fails loudly
+                       naming the paths it looked for                          built
   check_message_catalogues.py  the two UI catalogues must agree on keys and on
                        placeholders. The one gate over `frontend/messages/`,
                        which the ASCII gate deliberately does not scan         built
@@ -258,10 +263,12 @@ frontend/
   components/primitives/  Button, Chip, SegmentedControl, StatusToken, Card --
                        the closed token set is a union type here               built
   components/board/    the two display rules: CoverageBanner, Kpis,
-                       HoldingsTable, WeightBar                                built
+                       HoldingsTable, WeightBar, and HoldingCards -- the
+                       same five renderings below 768, one shape per state  built
   components/chat/     the answer, the progress trail, the client              built
-  components/shell/    section 7's three-column frame: the rail (scope
-                       switcher only, for now), the Ask rail, AskHeader's
+  components/shell/    section 7's three-column frame at all four widths:
+                       the rail (132px, 38px icons from 1024), the Ask rail
+                       (docked from 1024), AskButton below it, AskHeader's
                        expand/collapse pair, the palette control, 5 icons  built
   lib/board.ts         which of the five renderings a row gets, what each cell
                        holds, the row comparator, and the one timestamp
@@ -273,6 +280,10 @@ frontend/
   lib/progress.ts      a turn's events as section 9's three fixed steps.
                        Pure, because the tool names it replaces were a
                        forbidden decision living in three lines of JSX     built
+  lib/table-widths.ts  the holdings column budget: measured `ch` allowances,
+                       the symbol floor, and both tier thresholds as sums.
+                       A value rather than seven literals in a className,
+                       because nothing was adding them up                  built
 ```
 
 ## 5. The sixteen components
@@ -600,7 +611,113 @@ Unit 12   the design tokens in both modes, self-hosted type,
           the primitives, and the five-rendering holdings table  done
 Unit 13   the account dimension, and the fold that has to run
           per account and sum                                   done
+Unit 14   the column budget nothing was computing, and three of
+          the four breakpoints that were never built            done
 ```
+
+**Unit 14: the sum nothing computed, and a defect 67 passing tests could not see.** Two
+reports -- overlapping text in the holdings table, and a cramped left rail -- turned out to
+be one cause and one omission, both measured against a real browser rather than reasoned
+about. `scripts/measure_layout.py` is the instrument, and it is a developer tool rather than
+a gate: it drives the local Chrome over the DevTools Protocol using the `websockets`
+dependency the streamer already has, and reports overlapping text boxes, unreachable
+overflow, and the resolved `<colgroup>`.
+
+**The overlap was the seven column allowances exceeding their container.** `HoldingsTable`
+declared 121ch of fixed columns -- 1016px at the measured 8.4px/ch -- inside the 954px
+container a 1440px viewport gives when both rails are docked. `table-fixed` honours declared
+widths, so it overflowed and gave the one column with **no** declared width zero: the symbol
+column collapsed and painted `AAPL XNAS simulated` on top of the quantity column. 24
+overlapping text boxes at 1440px, 14 still at 1600px, clean at 1920px -- which is exactly
+the report, fine on a 27-inch screen and broken on an 18-inch one.
+
+The direct cause was the previous commit. `fde96ec` grew all seven allowances by 2ch to pay
+for new `pl-3` padding, taking them from 107ch (899px, which fitted) to 121ch (which did
+not). That commit's reasoning about `box-sizing` was right and its assumption that there was
+room was wrong, and **nothing in the codebase computed the sum**, so no test and no review
+could have caught it. The comment even stated the premise it had just broken: "the symbol
+column takes what is left". The remainder can be negative.
+
+**So the budget is a value now, and the guard is arithmetic.** `frontend/lib/table-widths.ts`
+holds the allowances, the symbol floor and both tier thresholds;
+`frontend/tests/table-widths.test.ts` adds them up, checks each threshold *equals* its own
+sum rather than merely exceeding it, and reads `globals.css` to confirm the container query
+still carries the module's figure -- the `tokens.test.ts` trick. Mutation-tested: growing one
+column by 24ch fails two assertions in under a second.
+
+**Every allowance is measured, and the measurement refuted two guesses.** `--fit` binary-
+searches the narrowest width at which a real cell stops overflowing, per column and per
+locale. The symbol column is **narrower** in Chinese (156px against 193px) because the
+`simulated` chip is shorter there, so "size to the wider locale" is a per-column question and
+not a global one. And market value was the widest column in the table only because the FX
+note inside it was `whitespace-nowrap`: 21 characters of tracked uppercase 11px mono, setting
+the budget for a column of figures, and spilling 18px into `unrealized` besides. The
+hand-written allowances turned out to be 13ch more generous than the content needs.
+
+**Three tiers, decided by the container and not the viewport.** That distinction is the fix
+rather than a refinement of it: the two rails collapse independently and a cookie removes
+either, so one viewport is several content widths -- 1280px is a 794px container with both
+rails docked and 1112px with the Ask rail put away, measured, and the column set that fits
+one does not fit the other. `<main>` is a container query context; below the shed tier the
+table scrolls inside its own column, which is a **floor and not the answer** -- a `min-width`
+so that being wrong about width produces a scrollbar rather than a silently clipped figure.
+
+**The rail complaint was three of the brief's four breakpoints never being built.** The nav
+rail was `lg:block xl:w-[132px]`: visible from 1024 and sized only from 1280, so in that
+whole band it was a `shrink-0` flex item auto-sized to its longest account name, squeezing
+the content column by an amount that depended on the data in it. Section 7 gives that band a
+38px icon rail with the Ask rail **still docked**, and the implementation did the reverse --
+it kept a full-width labelled rail and *hid* the Ask rail below 1280. So the content column
+got **narrower as the window got wider**, which is why a table that fitted at 1279 collapsed
+at 1280. The icon rail is not cosmetic: it returns 94px in exactly the band with the least
+room. Also built here: cards below 768, the floating Ask control, full-height rail hairlines,
+and a top bar that wraps instead of pushing out of a narrow viewport.
+
+**Two defects only rendering could find, after the geometry was already clean.** The tool
+reported zero overlaps and zero unreachable overflow, and the screenshot showed a card
+layout in which every P&L figure was `--fg-stale` -- a fresh gain and a two-hour-old loss
+indistinguishable, with the one channel the brief reserves for the direction of money
+carrying nothing. The cause is the familiar one: `signClass` was local to `HoldingsTable`
+with a second inline condition beside it, so the new layout reproduced the decision from
+memory and got it wrong. It is `board.pnlTone` now, with a test asserting the four answers
+and that up and down differ. **Third time this project has learned that a decision living
+inside a component is a decision no test can see.** The other was the floating control:
+`secondary` is `bg-transparent`, so holdings scrolled visibly through it.
+
+**Two mistakes made and kept as warnings.** `display: none` on a shed cell is the obvious
+implementation and it is wrong -- a cell removed from its row does not leave a gap, so every
+later cell shifts one column left. Measured, it put the price under the avg-cost heading and
+the market value under quantity: a table where every figure is plausible and mis-labelled,
+which is worse than the overlap it replaced and far harder to notice. The cell keeps its slot
+and only its content is hidden, and the test asserts the *negative* half. And `min-width`
+pinned to the full tier made a shed table 992px wide inside a 930px container -- six columns
+that fitted, scrolling anyway.
+
+One thing confirmed rather than fixed: `ch` was resolving in IBM Plex Sans, because the
+`<table>` carried no `mono` class while its cells did. Both faces put the zero glyph at
+0.6em, so it measured 8.4px either way -- the wrong premise was invisible rather than wrong.
+The class is on the table now and `CH_PX` was re-measured afterwards rather than assumed.
+
+Left as a measured consequence rather than papered over: the 1024-1280 band docks a 320px
+Ask rail beside a 38px icon rail, which at 1024 leaves 608px against a shed tier needing
+714px, so that band scrolls about a hundred pixels. Closing it means shedding a third column
+or narrowing the Ask rail, and both are changes to the brief rather than to an
+implementation.
+
+A second measured limit, in the band that had no measurement until it was asked for: at
+360px the card's position line **wraps**, so the constant row height section 7 requires is
+not achieved below about 420px. It wraps rather than colliding, so the geometry pass reports
+it clean -- which is the point worth keeping, because a check that sees overlap cannot see a
+layout rule about heights. The cause is that the card carries a `simulated` chip and an
+unrealized line beyond the two lines the brief specifies, and every way out changes what the
+brief specifies, so it is recorded there as a decision rather than taken here.
+
+Also deliberate here: the Ask control below 1024 **navigates to `/chat`** instead of opening
+the drawer section 7 describes. A drawer has to render `ChatClient` and the docked rail
+already renders one, so two instances would be two state machines with their own run-id
+recovery and polling loops -- and `page-ask.md` claims the rail and `/chat` are one component
+at two widths. Re-parenting a single instance by CSS is not available: an element cannot be a
+docked `<aside>` at one width and a `<details>` drawer at another.
 
 **Unit 13: the account dimension, and a split that applied twice.** Migration 020 adds
 `account` and a NOT NULL `txn.account_id`, `GET /v1/positions?account=` scopes the read,
@@ -1588,6 +1705,9 @@ in the Block 01 job list).
 | **Where a price came from** | `PricePoint` carries `source` (the tier, in descending immediacy) **and** `provider` (the writer), and they are two fields because they are two facts -- adding `replay` to `PRICE_SOURCES` would make a closed set documented as immediacy carry an origin instead. `services/market.price_points` must pass the writer at **all three** tiers: only wiring the live one leaves the fallback laundering a fixture into an unattributed price, and the fallback is what a reader sees exactly when something has gone wrong. `data_quality.simulated` lists the symbols, filled once by `value_positions` and passed through, never recomputed in `services/` -- and the frontend reads that list rather than the allowlist, so there is one producer. The defect it exists for: `compose.dev.yml` defaults `STREAM_SOURCE=replay`, Redis stored `src` all along, and dropping it at one line meant the whole board showed fixture prices as `price_source: "live"`, `freshness: fresh`, seconds old -- measured wrong by 14 to 43 percent against the live feed with no marker anywhere. It is a **correctness** defect because it reaches `numeric_verify`: a tool result carrying fixture prices stamped `as_of: now` is internally consistent, so verification passes it. That check stops a model inventing figures and cannot see figures the data layer invented, so the data layer has to say so itself. And a replay source marks its ticks **at load**, not at emit: `once` mode keeps the recorded timestamps and never reaches `_at`, so a capture from a live endpoint replayed in that mode arrived under the real provider's name |
 | **A surface that expands** | The control that grows it and the control that shrinks it are **one component**, rendered in the same corner at both widths -- `components/shell/AskHeader` with a `mode`. `/chat` is the Ask panel expanded and **not a page beside the board**, which `page-ask.md` states outright ('one component, two widths'). Putting it in the left nav as a peer of the board put the pair of controls that resize one panel on the opposite side of the screen from it, under two unrelated names (`chat` and `board`), and the reported symptom was that the expansion could not be undone. Both directions go through `board.scopeHref`, so expanding under one account and collapsing returns to that account -- losing the scope on the round trip would silently change what the figures are about. A consequence worth keeping: with `/chat` out of the page list there is exactly **one** page, so the rail renders no page links at all, on the rule `ScopeSwitcher` already applies to itself -- a chooser with one option lies about the shape of what is behind it. They land with `/holdings` |
 | **Anything a reader can press** | Its boundary is `--control-edge`, never `--border`. Two tokens because they are two jobs and one value cannot serve both: measured against the page, `--border` is **1.18:1** light and **1.34:1** dark, which is correct for a hairline between table rows and invisible on a control -- WCAG 1.4.11 wants 3:1 for the boundary of a user interface component. Every bordered button in the product had a border nobody could see, and it surfaced as a usability report naming a consequence rather than a cause: *after expanding the Ask panel there is no button to go back*. There was one. Raising `--border` is the wrong fix -- it puts a heavy line between every pair of rows -- so `frontend/tests/tokens.test.ts` computes both ratios and fails if `--control-edge` drops below 3.0 **or** `--border` rises above 2.0, in both modes. Section 5's `ghost` variant is for table row actions only; using it for header chrome is what produced borderless controls in the first place, and `secondary` is the brief's stated default. A `<Link>` that acts as a control wears `buttonClass()` rather than hand-rolled classes, so section 5's numbers have one home |
+| **A holdings column allowance, or either rail's width** | `frontend/lib/table-widths.ts`, and `frontend/tests/table-widths.test.ts` must pass. The allowances are `ch` values summed against a measured symbol-column floor, and the two tier thresholds **are** those sums -- the container query in `app/globals.css` carries the same figure and the test fails if they drift. This row exists because the defect it prevents had no owner: seven allowances grew by 2ch each, their total crossed the container, `table-fixed` gave the one undeclared column zero width, and its content painted over the column beside it, with nothing anywhere computing the sum and 67 passing tests silent. Set a new allowance from `scripts/measure_layout.py --fit "<selector>" --nowrap` in **both** locales rather than by adjusting the old number -- the symbol column is narrower in Chinese, so the wider locale is a per-column answer. Changing either rail's width changes the container and therefore which tier a viewport lands in, which is why the rails are named here too |
+| **Hiding a table column** | Never `display: none` on the cell. A cell removed from its row does not leave a gap: every later cell shifts one column left, which puts each figure under the previous heading -- plausible, mis-labelled, and much harder to notice than a collision. Take the `<col>`'s width to zero and hide the cell's *content*; the width is what `table-fixed` actually reclaims, and hiding content alone leaves the colgroup still holding the space |
+| **A rendering decision inside a component** | Move it to a pure function in `frontend/lib/` with a test before adding a second consumer. Three instances so far, each found by rendering rather than by testing: the `missing`-versus-`unavailable` collapse that shipped as three lines of JSX (`board.pnlCell`), the sort test that passed with the grouping disabled, and `signClass` -- which a second layout reproduced from memory and got backwards, putting every P&L figure in `--fg-stale` so a fresh gain and a stale loss looked identical (`board.pnlTone`). `vitest.config.ts` refuses DOM testing on purpose, so a decision in JSX is a decision with no possible test, and `scripts/measure_layout.py` sees geometry and cannot see this class at all |
 | What counts as `stale` | One field, two producers. `data_quality.stale` is filled by `get_quotes` for every price that is not `fresh` and by `value_positions` for the same set -- and it listed only the `STALE` state until the board rendered a price aged past an hour, so a portfolio holding one reported `stale: []` while a quote for the same instrument listed it. `services/market.Quote.stale` is the definition to match: `freshness in (STALE, UNAVAILABLE)`. Fourth instance of the shape the row above describes |
 | The SSE event vocabulary | `Progress.kind` is the loop's own; `api/v1/chat._progress_json` maps it and the BFF renders it. Adding a kind is additive, renaming one is a break for every client, and no kind may carry a tool result |
 | `agent_run.outcome` values | `services/chat._status`, which decides whether a run reads as answered, withheld, failed or still running. A new outcome that is not `completed` reads as `failed` by default, which is right for a stop and wrong for anything else |

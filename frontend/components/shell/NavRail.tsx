@@ -66,7 +66,21 @@ export function NavRail({
     //
     // A hairline on the right rather than a fill: the rail is chrome and the figures are
     // the content, which is the whole argument of section 2.
-    <div className="hidden shrink-0 border-r border-border px-3 py-4 lg:block xl:w-[132px]">
+    // A declared width in **every** band it is visible in, which is the defect this
+    // unit fixes on this file. It was `lg:block xl:w-[132px]`: visible from 1024 and
+    // sized only from 1280, so between those widths it was a `shrink-0` flex item
+    // auto-sized to its longest account name -- squeezing the content column by an
+    // amount that depended on the data in it.
+    //
+    // 38px between 1024 and 1280 is section 7's icon rail, and it is load-bearing rather
+    // than cosmetic: it returns 94px to the content column in exactly the band where the
+    // Ask rail is docked and the holdings table has the least room.
+    <div
+      className={
+        "hidden shrink-0 border-r border-border py-4 lg:block " +
+        "lg:w-[38px] lg:px-1.5 xl:w-[132px] xl:px-3"
+      }
+    >
       {/* Scope first, because it qualifies everything below it -- every figure on every
           page is "under this scope", so a switcher placed after the links would read as
           a property of whichever page happened to be open. */}

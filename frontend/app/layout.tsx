@@ -62,7 +62,7 @@ export default async function RootLayout({
       {...(theme === null ? {} : { "data-theme": theme })}
     >
       <body className="antialiased">
-        <header className="flex items-baseline gap-6 border-b border-border px-4 py-2">
+        <header className="flex flex-wrap items-baseline gap-x-6 gap-y-2 border-b border-border px-4 py-2">
           <span className="mono text-sm font-semibold text-fg">{t("app.title")}</span>
           {/* No nav here. It moved into `AppShell`, which knows which route is
               showing -- a layout receives neither the pathname nor `searchParams` without
@@ -74,7 +74,7 @@ export default async function RootLayout({
               client JavaScript at all and the next paint is already correct. A client
               toggle would have to either flash the previous palette or ship a
               blocking script to pre-empt it. */}
-          <div className="ml-auto flex items-center gap-2">
+          <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-2">
             {/* `secondary`, the brief's stated default, and **not** `ghost`. This used
                 to be ghost on the reasoning that chrome must not outweigh the figures --
                 which is not what section 5 says. It says all buttons carry a 1px border,

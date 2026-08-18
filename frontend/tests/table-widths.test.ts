@@ -1,0 +1,194 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
+import { describe, expect, it } from "vitest";
+
+import {
+  CH_PX,
+  FIXED_COLUMNS,
+  SYMBOL_MIN_CH,
+  TIER_FULL_PX,
+  TIER_TABLE_PX,
+  colWidth,
+  columnsFor,
+  fixedTotalCh,
+  isShed,
+  tableMinPx,
+  tierMinPx,
+} from "../lib/table-widths";
+
+/**
+ * The guard the original defect did not have.
+ *
+ * `fde96ec` grew seven column allowances by 2ch each, taking their total from 107ch to
+ * 121ch -- which is 1016px, against a 954px container on a 1440px screen. `table-fixed`
+ * honours declared widths and gives the unspecified column whatever is left, so the
+ * symbol column became **zero** and painted its contents over the quantity column. 67
+ * frontend tests passed. Nothing anywhere added the seven numbers up.
+ *
+ * So this is arithmetic and not a rendering test, which is also the only kind of test
+ * that can exist here: `vitest.config.ts` is `environment: "node"` with no jsdom and no
+ * component rendering, on purpose. `tests/tokens.test.ts` is the precedent -- it reads a
+ * CSS file off disk and asserts over its contents, and the same trick is what lets this
+ * check the container query against the module that the query's number came from.
+ *
+ * The measuring instrument is `scripts/measure_layout.py`, which drives a real browser.
+ * That one cannot be a gate; this one cannot see a pixel. Between them the arithmetic is
+ * guarded in CI and the rendering is checkable by hand, which is the split the unit
+ * settled on rather than pretending either half does the other's job.
+ */
+
+/** The narrowest content column the layout is designed to put a table in. */
+const NARROWEST_TABLE_CONTAINER_PX = TIER_TABLE_PX;
+
+/** A 1280px viewport with both rails docked and section 7's 38px icon rail. */
+const TIGHTEST_REAL_CONTAINER_PX = 1280 - 38 - 320 - 32 - 26;
+
+describe("the column budget adds up", () => {
+  it("fits every column, plus the symbol floor, inside its own tier threshold", () => {
+    // The assertion the defect needed. Widening the allowances again pushes this over.
+    expect(tierMinPx("full")).toBe(TIER_FULL_PX);
+    expect((fixedTotalCh("full") + SYMBOL_MIN_CH) * CH_PX).toBeLessThanOrEqual(TIER_FULL_PX);
+  });
+
+  it("fits the shed set inside the narrowest container that still renders a table", () => {
+    expect(tierMinPx("shed")).toBe(TIER_TABLE_PX);
+    expect((fixedTotalCh("shed") + SYMBOL_MIN_CH) * CH_PX).toBeLessThanOrEqual(TIER_TABLE_PX);
+  });
+
+  it("puts the shed set inside the tightest container the shell can actually produce", () => {
+    // Not a restatement of the test above. That one asks whether the arithmetic is
+    // self-consistent; this one asks whether it is *true of this layout*, by naming the
+    // one viewport where the container is smallest -- 1280px, where the Ask rail docks.
+    // A 1279px viewport has no Ask rail and 300px more room, which is why the failure
+    // appeared on the wider screen and why a threshold chosen by eye missed it.
+    expect(TIER_TABLE_PX).toBeLessThanOrEqual(TIGHTEST_REAL_CONTAINER_PX);
+  });
+
+  it("keeps the shed tier genuinely narrower than the full tier", () => {
+    // Otherwise the middle band is empty and shedding two columns buys nothing, which
+    // would make the whole tier mechanism decorative.
+    expect(TIER_TABLE_PX).toBeLessThan(TIER_FULL_PX);
+  });
+
+  it("never lets the symbol column go below its measured floor", () => {
+    // 13.33ch measured for BTCUSDT + CRYPTO + the simulated chip. A value below that is
+    // the original defect in slower motion: not zero, but still too narrow, which is what
+    // 74px at a 1600px viewport was -- 14 overlapping pairs rather than 24.
+    expect(SYMBOL_MIN_CH).toBeGreaterThanOrEqual(14);
+  });
+
+  it("declares a positive allowance for every fixed column", () => {
+    for (const column of FIXED_COLUMNS) {
+      expect(column.ch, column.key).toBeGreaterThan(0);
+    }
+  });
+
+  it("has no duplicate column keys", () => {
+    const keys = FIXED_COLUMNS.map((c) => c.key);
+    expect(new Set(keys).size).toBe(keys.length);
+  });
+});
+
+describe("the tiers are a partition", () => {
+  it("keeps every column in the full tier", () => {
+    expect(columnsFor("full")).toHaveLength(FIXED_COLUMNS.length);
+  });
+
+  it("drops exactly the columns marked shed, and drops at least one", () => {
+    const shed = FIXED_COLUMNS.filter((c) => c.shed);
+    expect(shed.length).toBeGreaterThan(0);
+    expect(columnsFor("shed")).toHaveLength(FIXED_COLUMNS.length - shed.length);
+    for (const column of shed) {
+      expect(columnsFor("shed").map((c) => c.key)).not.toContain(column.key);
+    }
+  });
+
+  it("sheds the two columns the page spec puts on the detail page, and only those", () => {
+    // Named rather than counted. page-holdings.md drops `Wt` and `Avg` on a narrow
+    // viewport with a stated reason -- both are on the holding detail page -- so this is
+    // the spec's decision and not a width convenience. Shedding a third column would be
+    // a design change and should fail here first.
+    expect(FIXED_COLUMNS.filter((c) => c.shed).map((c) => c.key).sort()).toEqual([
+      "avg_cost",
+      "weight",
+    ]);
+  });
+
+  it("answers isShed for both a shed and a kept column", () => {
+    // Both directions. A test asserting only that `weight` sheds would pass against a
+    // function that returned true for everything, which is the shape this project has
+    // paid for three times.
+    expect(isShed("weight")).toBe(true);
+    expect(isShed("avg_cost")).toBe(true);
+    expect(isShed("price")).toBe(false);
+    expect(isShed("unrealized")).toBe(false);
+    expect(isShed("symbol")).toBe(false);
+  });
+
+  it("reports the table's min-width as the tier's own requirement", () => {
+    expect(tableMinPx("full")).toBe(TIER_FULL_PX);
+    expect(tableMinPx("shed")).toBe(TIER_TABLE_PX);
+  });
+
+  it("emits a ch width for a column", () => {
+    expect(colWidth({ key: "price", ch: 15, shed: false })).toBe("15ch");
+  });
+});
+
+describe("the stylesheet and the budget agree", () => {
+  const css = readFileSync(join(__dirname, "..", "app", "globals.css"), "utf8");
+
+  it("declares the content column as a container query context", () => {
+    // Without this the query below never matches and the table silently stays in one
+    // tier -- which would look like the tiers working, at whichever tier was the default.
+    expect(css).toMatch(/container-type:\s*inline-size/);
+    expect(css).toMatch(/container-name:\s*content/);
+  });
+
+  it("uses the module's own threshold in the container query", () => {
+    // The assertion that stops the two halves drifting. A round number in the query that
+    // happens to be big enough is the original defect wearing a different hat: it would
+    // be correct today, wrong after the next allowance change, and nothing would say so.
+    //
+    // Compared as a string, and not because `Number` is banned outside `lib/money.ts` --
+    // though it is, and this file is not an exception. Comparing the text is the stronger
+    // assertion: it fails on `975.0` and on `0975`, which parse equal and are not the
+    // same stylesheet, and it says the query literally carries the module's own figure.
+    const query = css.match(/@container\s+content\s*\(min-width:\s*(\d+)px\)/);
+    expect(query, "no `@container content (min-width: Npx)` rule in globals.css").not.toBeNull();
+    expect((query as RegExpMatchArray)[1]).toBe(String(TIER_FULL_PX));
+  });
+
+  it("takes the shed column's width to zero, which is what reclaims the space", () => {
+    // Hiding content alone leaves the colgroup still holding the width, so the columns
+    // would vanish and the table would be exactly as wide as before -- the mechanism
+    // would look right on screen and reclaim nothing.
+    expect(css).toMatch(/\.shed-col\s*\{\s*width:\s*0/);
+  });
+
+  it("hides the content and not the cell", () => {
+    // The regression guard for the mistake this unit actually made. `display: none` on a
+    // shed *cell* is the obvious implementation and it is wrong: a cell removed from its
+    // row does not leave a gap, so every later cell shifts one column left. Measured, it
+    // put the price under the avg-cost heading and the market value under quantity --
+    // a table where every number is plausible and mis-labelled, which is worse than the
+    // overlap it replaced and much harder to notice.
+    //
+    // So `.shed-inner` hides the content while the cell keeps its column slot. Asserted
+    // in both directions, because only the negative half catches the regression.
+    expect(css).toMatch(/\.shed-inner\s*\{\s*display:\s*none/);
+    expect(css).not.toMatch(/\.shed-cell\s*\{[^}]*display:\s*none/);
+  });
+
+  it("moves the table's reserved width with the tier", () => {
+    // Pinning `min-width` to the full tier made a shed table 992px wide inside a 930px
+    // container: six columns that fitted, scrolling anyway. Both custom properties are
+    // set by the component from the module, so this only checks that the stylesheet reads
+    // the narrow one by default and the wide one inside the query.
+    const beforeQuery = css.slice(0, css.search(/@container\s+content/));
+    expect(beforeQuery).toMatch(/\.holdings-table\s*\{\s*min-width:\s*var\(--table-min-shed\)/);
+    const inQuery = css.slice(css.search(/@container\s+content/));
+    expect(inQuery).toMatch(/min-width:\s*var\(--table-min-full\)/);
+  });
+});

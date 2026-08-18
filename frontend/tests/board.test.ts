@@ -9,6 +9,8 @@ import {
   asOfKind,
   compareRows,
   pnlCell,
+  pnlTone,
+  pnlToneClass,
   priceAsOfLabel,
   rowIsGreyed,
   rowIsValued,
@@ -661,5 +663,49 @@ describe("scopeHref", () => {
     const param = new URL(href, "http://x").searchParams.get("account");
     expect(scopeFromParam(param ?? undefined, accounts)).toBe(2);
     expect(scopeFromParam(undefined, accounts)).toBeNull();
+  });
+});
+
+describe("pnlTone: the direction of money, and when there is none", () => {
+  // Extracted from a `signClass` local to HoldingsTable plus a second inline condition
+  // beside it. The card layout needed the same answer, wrote its own, and put every
+  // figure in --fg-stale -- so a fresh gain and a stale loss looked the same and the one
+  // channel reserved for the direction of money carried nothing. Rendering it is what
+  // found that, which is why the decision now lives somewhere a test can reach.
+  it("colours a fresh gain up and a fresh loss down", () => {
+    expect(pnlTone(row({ unrealized: "1200.00" }))).toBe("up");
+    expect(pnlTone(row({ unrealized: "-1200.00" }))).toBe("down");
+  });
+
+  it("gives a stale row no direction at all, whichever way it went", () => {
+    // Both signs, because the bug being guarded is a branch that ignores the sign and a
+    // branch that ignores the freshness, and only testing both can tell them apart.
+    const stale = { freshness: "stale", price_age_seconds: 2820 } as const;
+    expect(pnlTone(row({ ...stale, unrealized: "1200.00" }))).toBe("stale");
+    expect(pnlTone(row({ ...stale, unrealized: "-1200.00" }))).toBe("stale");
+  });
+
+  it("gives zero neither colour", () => {
+    // A flat position must not read as a small win.
+    expect(pnlTone(row({ unrealized: "0" }))).toBe("flat");
+    expect(pnlTone(row({ unrealized: "0.00" }))).toBe("flat");
+  });
+
+  it("gives a row with no figure no colour", () => {
+    expect(pnlTone(row({ unrealized: null, market_value: null, freshness: "missing" }))).toBe(
+      "flat",
+    );
+  });
+
+  it("maps each tone to one class, and the up and down classes differ", () => {
+    // The mapping is the thing the two components share, so it is asserted rather than
+    // assumed. Distinctness is the half that matters: a mapping returning one class for
+    // both directions would satisfy every test above.
+    expect(pnlToneClass(row({ unrealized: "1200.00" }))).toBe("text-fg-up");
+    expect(pnlToneClass(row({ unrealized: "-1200.00" }))).toBe("text-fg-down");
+    expect(pnlToneClass(row({ unrealized: "0" }))).toBe("");
+    expect(
+      pnlToneClass(row({ freshness: "stale", price_age_seconds: 2820, unrealized: "-5.00" })),
+    ).toBe("text-fg-stale");
   });
 });
