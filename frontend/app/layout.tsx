@@ -5,9 +5,9 @@ import { Button } from "../components/primitives/Button";
 
 import { translator } from "../lib/i18n";
 import { currentLocale } from "../lib/locale";
-import { nextTheme } from "../lib/prefs";
 import { currentTheme } from "../lib/theme";
-import { cycleTheme, toggleLocale } from "./actions";
+import { ThemeChoice } from "../components/shell/ThemeChoice";
+import { toggleLocale } from "./actions";
 import { plexMono, plexSans } from "./fonts";
 import "./globals.css";
 
@@ -80,15 +80,10 @@ export default async function RootLayout({
                 row of controls in the header does not outweigh the figures below it.
                 Using the primitive rather than a raw `<button>` is the point -- a
                 variant with no consumer is a variant nobody has looked at. */}
-            <form action={cycleTheme}>
-              <Button type="submit" variant="ghost" title={t("prefs.theme.hint")}>
-                {/* The label names what a press will *do*, not the current state. A
-                    three-stop cycle -- system, light, dark -- because "follow the
-                    system" is only reachable if the control offers it, and a two-way
-                    switch would let a user leave that state and never return. */}
-                {t(`prefs.theme.next.${nextTheme(theme) ?? "system"}`)}
-              </Button>
-            </form>
+            {/* Three icon buttons rather than one cycling button. An icon reads as the
+                state you are *in* while a cycling button's label has to name what a press
+                will *do*, and those two conventions conflict -- see ThemeChoice. */}
+            <ThemeChoice theme={theme} t={t} />
             <form action={toggleLocale}>
               <Button type="submit" variant="ghost">
                 {/* Not translated: a language switch has to be legible to somebody who
@@ -98,7 +93,9 @@ export default async function RootLayout({
             </form>
           </div>
         </header>
-        <main className="px-4 py-4">{children}</main>
+        {/* No `<main>` here. `AppShell` owns it, because the nav rail carries the scope
+            switcher and a layout cannot read `searchParams`. */}
+        {children}
       </body>
     </html>
   );

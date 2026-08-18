@@ -1,6 +1,8 @@
 import { CoverageBanner } from "../components/board/CoverageBanner";
 import { HoldingsTable } from "../components/board/HoldingsTable";
 import { Kpis } from "../components/board/Kpis";
+import { AppShell } from "../components/shell/AppShell";
+import { AskRail } from "../components/shell/AskRail";
 import { ScopeSwitcher } from "../components/shell/ScopeSwitcher";
 import { Panel } from "../components/ui/Panel";
 import {
@@ -73,13 +75,28 @@ export default async function Board({
   // itself sends them to restart a container instead of reading the sentence
   // underneath.
   const switcher = <ScopeSwitcher accounts={accounts} current={scope} t={t} />;
+  // Every branch below returns through this, so the rail and the Ask panel are present
+  // on the failure pages too. That is deliberate: the fold-failure page keeps the scope
+  // switcher because a reader who cannot fold one account reaches for it to find out
+  // which account the unfoldable transaction is in.
+  const shell = (content: React.ReactNode) => (
+    <AppShell
+      accounts={accounts}
+      scope={scope}
+      active="board"
+      ask={<AskRail scope={scope} accounts={accounts} locale={locale} />}
+      t={t}
+    >
+      {content}
+    </AppShell>
+  );
   const heading = scopeName(scope, accounts) ?? t("scope.all");
 
   if (!result.ok) {
     if (result.status === 422) {
-      return <FoldFailure detail={result.detail} switcher={switcher} t={t} />;
+      return shell(<FoldFailure detail={result.detail} switcher={switcher} t={t} />);
     }
-    return (
+    return shell(
       <Panel title={heading} meta={switcher}>
         <p className="text-sm text-fg-muted">
           {t(result.status === 0 ? "common.unreachable" : "common.api_error")}
@@ -94,7 +111,7 @@ export default async function Board({
   const portfolio = result.data;
 
   if (portfolio.positions.length === 0) {
-    return (
+    return shell(
       <Panel title={heading} meta={switcher}>
         {/* An account with nothing in it is not an empty ledger, and sending somebody to
             the seed script would be wrong -- their other accounts have holdings. Two
@@ -109,10 +126,13 @@ export default async function Board({
     );
   }
 
-  return (
+  return shell(
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        {switcher}
+        {/* The rail carries the switcher on wide screens; this one is what a narrow
+            viewport has, since the rail is hidden below 1024. Not a duplicate control --
+            the same links, rendered where they are reachable. */}
+        <div className="lg:hidden">{switcher}</div>
         <span className="label">
           {portfolio.as_of === null
             ? null

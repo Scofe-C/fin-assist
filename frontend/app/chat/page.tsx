@@ -1,5 +1,8 @@
 import { ChatClient } from "../../components/chat/ChatClient";
-import { catalogue } from "../../lib/i18n";
+import { AppShell } from "../../components/shell/AppShell";
+import { type Account, scopeFromParam } from "../../lib/board";
+import { catalogue, translator } from "../../lib/i18n";
+import { fetchJson } from "../../lib/server/api";
 import { currentLocale } from "../../lib/locale";
 
 /**
@@ -16,7 +19,27 @@ import { currentLocale } from "../../lib/locale";
  */
 export const dynamic = "force-dynamic";
 
-export default async function ChatPage() {
+export default async function ChatPage({
+  searchParams,
+}: {
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}) {
   const locale = await currentLocale();
-  return <ChatClient messages={catalogue(locale)} />;
+  const t = translator(locale);
+
+  // The rail's scope switcher needs these, and an accounts read that fails is not fatal:
+  // the switcher disappears and the page still works. Failing open is right here for the
+  // same reason it is on the board -- the scope is a lens, not the content.
+  const accountsResult = await fetchJson<Account[]>("/v1/accounts");
+  const accounts = accountsResult.ok ? accountsResult.data : [];
+  const scope = scopeFromParam((await searchParams).account, accounts);
+
+  // No `ask` slot. This page *is* the panel, and a rail duplicating the page it sits on
+  // is chrome pretending to be content -- section 9's "present on every page" is
+  // satisfied here by the page rather than by a second copy of it.
+  return (
+    <AppShell accounts={accounts} scope={scope} active="chat" t={t}>
+      <ChatClient messages={catalogue(locale)} />
+    </AppShell>
+  );
 }

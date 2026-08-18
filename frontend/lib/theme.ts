@@ -23,6 +23,16 @@ import { cookies } from "next/headers";
  * Separate from `lib/i18n.ts`'s pure half for the same reason `lib/locale.ts` is:
  * this module reads a request and cannot run in the test environment.
  */
+/**
+ * The form field the palette buttons submit under.
+ *
+ * Named here beside the cookie so the control and the server action cannot disagree
+ * about it. A mismatch would not error -- `formData.get` would answer null, every press
+ * would resolve to "follow the system", and the palette would appear to work in exactly
+ * one of its three states.
+ */
+export const THEME_FIELD = "theme";
+
 export const THEME_COOKIE = "theme";
 
 export const THEMES = ["light", "dark"] as const;

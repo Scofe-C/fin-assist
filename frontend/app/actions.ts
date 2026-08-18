@@ -5,8 +5,8 @@ import { cookies } from "next/headers";
 
 import { LOCALE_COOKIE } from "../lib/locale";
 import { currentLocale } from "../lib/locale";
-import { nextLocale, nextTheme } from "../lib/prefs";
-import { THEME_COOKIE, currentTheme } from "../lib/theme";
+import { nextLocale, themeChoice } from "../lib/prefs";
+import { THEME_COOKIE, THEME_FIELD } from "../lib/theme";
 
 /**
  * The only writers of the two preference cookies.
@@ -36,17 +36,28 @@ function refresh(): void {
   revalidatePath("/", "layout");
 }
 
-export async function cycleTheme(): Promise<void> {
+/**
+ * Set the palette from a submitted choice, or clear it to follow the system.
+ *
+ * Takes `FormData` because a submit button's `name`/`value` lands there, which is what
+ * keeps three explicit buttons working with **no client JavaScript** -- the same
+ * property the cycling version had and the reason neither is a client component. It
+ * replaced `cycleTheme`: with a button per state there is no cycle to advance.
+ *
+ * The decision is `themeChoice`, in `lib/prefs.ts`, so that it is testable. Anything in
+ * this file imports `next/headers` and `vitest.config.ts` is node-only, so a branch
+ * written here is a branch no test can reach -- and the branch that matters is the one
+ * that **deletes** rather than writes.
+ */
+export async function setTheme(formData: FormData): Promise<void> {
   const store = await cookies();
-  const next = nextTheme(await currentTheme());
-  if (next === null) {
-    // Back to following the system, which is the *absence* of a choice and so the
-    // absence of a cookie. Writing "system" as a value would mean `isTheme` had to
-    // know a third string and `layout.tsx` had to map it back to no attribute --
-    // two places to get wrong instead of none.
+  const submitted = formData.get(THEME_FIELD);
+  const choice = themeChoice(typeof submitted === "string" ? submitted : null);
+  if (choice === null) {
+    // Following the system is the absence of a cookie, not a third value.
     store.delete(THEME_COOKIE);
   } else {
-    store.set(THEME_COOKIE, next, { path: "/", maxAge: ONE_YEAR, sameSite: "lax" });
+    store.set(THEME_COOKIE, choice, { path: "/", maxAge: ONE_YEAR, sameSite: "lax" });
   }
   refresh();
 }

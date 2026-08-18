@@ -1,6 +1,7 @@
 "use client";
 
 import type { Translate } from "../../lib/i18n";
+import { type StepState, steps } from "../../lib/progress";
 
 export type TurnProgress = {
   kind: string;
@@ -11,27 +12,61 @@ export type TurnProgress = {
 };
 
 /**
- * What the turn is doing, one line per step.
+ * What the turn is doing, as section 9's three fixed steps.
  *
- * This is what streams instead of the prose. Verification runs on a complete
- * answer, so text rendered as it arrives is text a reader has already believed --
- * and the process is worth showing on its own: seeing "calling get_quote" is how
- * a reader learns the number came from somewhere rather than from the model.
+ * This is what streams instead of the prose. Verification runs on a complete answer, so
+ * text rendered as it arrives is text a reader has already believed -- and the process is
+ * worth showing on its own, because seeing that figures were fetched and then checked is
+ * how a reader learns the numbers came from somewhere rather than from the model.
  *
- * An unknown `kind` renders its own name rather than being dropped. The event
- * vocabulary is additive by contract, so a client from before a new kind existed
- * has to degrade to something readable instead of a blank.
+ * ## It used to render tool names, which section 9 forbids by name
+ *
+ * The first version printed one line per event with the tool interpolated in --
+ * `calling get_quotes`. Both the brief and the CLAUDE.md frontend section say tool names
+ * must never reach the UI, and it shipped in Unit 7b-1 as a recorded violation deferred
+ * to this unit. The wire is unchanged: `_progress_json` still carries `tool`, because the
+ * SSE vocabulary is a contract. What changed is what a reader is shown.
+ *
+ * The mapping lives in `lib/progress.ts`, not here, because `vitest.config.ts` is
+ * node-only and a decision written as JSX is a decision no test can reach. That is the
+ * Unit 12 lesson, which cost a shipped collapse the brief forbids by name.
+ *
+ * ## Fixed height from the first paint
+ *
+ * Three known rows rather than a growing list, so nothing reflows as rounds complete. At
+ * rail width a list that grows pushes the question off screen, and a progress display
+ * that moves the thing you were reading is worse than none.
  */
-export function ProgressTrail({ events, t }: { events: TurnProgress[]; t: Translate }) {
+export function ProgressTrail({
+  events,
+  settled = false,
+  t,
+}: {
+  events: TurnProgress[];
+  /**
+   * Whether the answer has arrived. The stream cannot say so on its own -- the last
+   * event before an answer is `verifying`, and a turn stuck there looks identical to one
+   * that finished.
+   */
+  settled?: boolean;
+  t: Translate;
+}) {
   if (events.length === 0) return null;
 
   return (
-    <ol className="mono text-fg-muted space-y-0.5 text-xs">
-      {events.map((event, index) => (
-        <li key={`${event.kind}-${event.seq ?? index}-${index}`} className="flex gap-2">
-          <span className="text-fg-subtle">{marker(event)}</span>
-          <span className={event.ok === false ? "text-fg-stale" : undefined}>
-            {label(event, t)}
+    <ol className="mono space-y-0.5 text-xs text-fg-muted">
+      {steps(events, settled).map((step) => (
+        <li key={step.key} className="flex gap-2">
+          {/* State by glyph and ink weight, never by hue: colour is the direction of
+              money, and a step of a turn is not money. */}
+          <span aria-hidden="true" className="text-fg-subtle">
+            {MARKERS[step.state]}
+          </span>
+          <span className={step.state === "pending" ? "text-fg-subtle" : undefined}>
+            {t(`chat.step.${step.key}`)}
+            {/* The accessible name carries the state, because the glyph is decoration
+                and a screen reader would otherwise hear three identical lines. */}
+            <span className="sr-only"> {t(`chat.step.state.${step.state}`)}</span>
           </span>
         </li>
       ))}
@@ -39,28 +74,8 @@ export function ProgressTrail({ events, t }: { events: TurnProgress[]; t: Transl
   );
 }
 
-function marker(event: TurnProgress): string {
-  if (event.ok === false) return "x";
-  if (event.ok === true) return "+";
-  return ">";
-}
-
-function label(event: TurnProgress, t: Translate): string {
-  const tool = event.tool ?? "";
-  switch (event.kind) {
-    case "run_started":
-      return t("chat.progress.run_started");
-    case "tool_call":
-      return t("chat.progress.tool_call", { tool });
-    case "tool_result":
-      return event.ok === false
-        ? t("chat.progress.tool_result_failed", { tool })
-        : t("chat.progress.tool_result", { tool });
-    case "verifying":
-      return t("chat.progress.verifying");
-    case "compacting":
-      return t("chat.progress.compacting");
-    default:
-      return t("chat.progress.unknown", { kind: event.kind });
-  }
-}
+const MARKERS: Record<StepState, string> = {
+  pending: "-",
+  active: ">",
+  done: "+",
+};

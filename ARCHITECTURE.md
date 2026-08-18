@@ -260,6 +260,8 @@ frontend/
   components/board/    the two display rules: CoverageBanner, Kpis,
                        HoldingsTable, WeightBar                                built
   components/chat/     the answer, the progress trail, the client              built
+  components/shell/    section 7's three-column frame: nav rail, scope
+                       switcher, Ask rail, the palette control, six icons  built
   lib/board.ts         which of the five renderings a row gets, what each cell
                        holds, the row comparator, and the one timestamp
                        reading in the frontend                                 built
@@ -267,6 +269,9 @@ frontend/
                        system, and the attribute must then be absent           built
   lib/prefs.ts         the two preference cycles, pure so they are testable    built
   lib/money.ts         the only place allowed a JS number                      built
+  lib/progress.ts      a turn's events as section 9's three fixed steps.
+                       Pure, because the tool names it replaces were a
+                       forbidden decision living in three lines of JSX     built
 ```
 
 ## 5. The sixteen components
@@ -290,7 +295,7 @@ One line of responsibility each.
 | `numeric_verify` | Check every number in model output against the tool transcript | partial (L1-L3, the tolerance model, and both halves of the failure path -- one correction retry, then the prose is withheld; L4's async judge waits on Block 08) |
 | `evals` | Frozen, versioned evaluation across three regimes | planned |
 | `web_api` | Read-only REST plus chat SSE; runs no scheduled work | partial (chat SSE, the run-fetch endpoint and `GET /v1/positions`; watchlist, alerts and reports remain, so `FIRING -> ACKED` still has no trigger) |
-| `ui` | Six pages, two display rules, bilingual copy | partial (two of six pages; both display rules built and exercised in all five renderings; the design tokens, both modes, the self-hosted faces and the primitives are in, and the language switch is reachable from the interface for the first time, measured by submitting the form rather than by reading the cookie back. No nav rail, no Ask rail, no scope switcher -- see Unit 12) |
+| `ui` | Six pages, two display rules, bilingual copy | partial (two of six pages, now inside section 7's three-column shell: a nav rail with the scope switcher at its top, and an Ask rail reusing `ChatClient` **unchanged** at 320px, which is the claim `page-ask.md` makes about one component at two widths. Both display rules exercised in all five renderings; design tokens, both modes, self-hosted faces, primitives. The palette is three icon buttons rather than a cycle, so follow-the-system is directly selectable, and the write path is measured by submitting the form -- including the transition that **deletes** the cookie. Still absent: the rail's status block, because streamer liveness and tick age have no HTTP surface; and `/holdings`, `/holdings/[symbol]`, `/alerts`, `/reports`, four of which are blocked on endpoints that do not exist rather than on frontend work) |
 
 ## 6. Invariants
 

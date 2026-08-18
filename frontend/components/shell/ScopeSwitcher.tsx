@@ -36,11 +36,18 @@ export function ScopeSwitcher({
   accounts,
   current,
   t,
+  stacked = false,
 }: {
   accounts: readonly Account[];
   /** The `?account=` value as it arrived, or null for the combined view. */
   current: number | null;
   t: Translate;
+  /**
+   * One per line, for the nav rail. A row of chips is right in a page header and wrong
+   * in a 132px column, where it would wrap after every item anyway -- and wrapping is
+   * not the same as stacking: it leaves the last row ragged and the hit targets uneven.
+   */
+  stacked?: boolean;
 }) {
   // One account is not a choice. Rendering a switcher over it would imply a dimension
   // the data does not have, which is the reason this control did not exist until there
@@ -48,7 +55,14 @@ export function ScopeSwitcher({
   if (accounts.length < 2) return null;
 
   return (
-    <nav aria-label={t("scope.label")} className="flex flex-wrap items-center gap-1">
+    <nav
+      aria-label={t("scope.label")}
+      className={
+        stacked
+          ? "flex flex-col items-stretch gap-0.5"
+          : "flex flex-wrap items-center gap-1"
+      }
+    >
       <Scope href="/" active={current === null} label={t("scope.all")} />
       {accounts.map((account) => (
         <Scope

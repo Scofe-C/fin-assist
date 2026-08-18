@@ -258,7 +258,10 @@ export function ChatClient({ messages }: { messages: Messages }) {
           meta={runId !== null ? `${t("chat.footer.run")} ${runId}` : undefined}
         >
           <div className="space-y-3">
-            <ProgressTrail events={events} t={t} />
+            {/* `settled` rather than letting the trail infer it: the last event before
+                an answer is `verifying`, so a turn stuck there is indistinguishable from
+                one that finished. The phase is the only thing that knows. */}
+            <ProgressTrail events={events} settled={phase === "settled"} t={t} />
             {detail !== null && answer === null ? (
               <p className="text-fg-muted text-sm">{detail}</p>
             ) : null}
