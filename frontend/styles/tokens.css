@@ -40,11 +40,34 @@
    values are already light. A fourth block would be a fourth thing to keep in
    step for no behaviour. */
 
+/* `--border` and `--control-edge` are two tokens because they are two jobs, and one
+   value cannot serve both. Measured against the page rather than argued:
+
+     --border        #E2E2E2   1.18:1 light    #2C2C2C   1.34:1 dark
+     --control-edge  #8D8D8D   3.02:1 light    #666666   3.26:1 dark
+
+   A hairline separator between table rows *should* be 1.18:1 -- that is what makes it a
+   hairline, and the brief asks for exactly that. The boundary of a control must not be:
+   WCAG 1.4.11 wants 3:1 for the visual boundary of a user interface component, and at
+   1.18:1 every bordered button in this product had a border nobody could see.
+
+   That was reported as a bug rather than found by measuring, and the report named a
+   consequence rather than a cause -- "after expanding the Ask panel there is no button to
+   go back". The way back existed. It did not look pressable, because its border was
+   1.18:1 against the page, and neither did any other control.
+
+   Splitting the token is the fix rather than raising `--border`, which would put a heavy
+   grey line between every pair of table rows and lose the hairline the brief wants. Same
+   shape as the two staleness tables and the two meanings of `coverage`: one name doing
+   two jobs, where the failure stays invisible until something depends on the half that
+   was wrong. `tests/tokens.test.ts` now computes both ratios and fails below 3.0. */
+
 /* --- light: the default, and the whole palette once ------------------------ */
 :root {
   --page: #F4F4F4;
   --surface: #FFFFFF;
   --border: #E2E2E2;
+  --control-edge: #8D8D8D;
   --rule: #ECECEC;
   --fg: #0E0E0E;
   --fg-muted: #5E5E5E;
@@ -62,6 +85,7 @@
   --page: #121212;
   --surface: #191919;
   --border: #2C2C2C;
+  --control-edge: #666666;
   --rule: #242424;
   --fg: #EFEFEF;
   --fg-muted: #A0A0A0;
@@ -80,6 +104,7 @@
     --page: #121212;
     --surface: #191919;
     --border: #2C2C2C;
+    --control-edge: #666666;
     --rule: #242424;
     --fg: #EFEFEF;
     --fg-muted: #A0A0A0;
@@ -98,6 +123,7 @@
   --color-page: var(--page);
   --color-surface: var(--surface);
   --color-border: var(--border);
+  --color-control-edge: var(--control-edge);
   --color-rule: var(--rule);
   --color-fg: var(--fg);
   --color-fg-muted: var(--fg-muted);

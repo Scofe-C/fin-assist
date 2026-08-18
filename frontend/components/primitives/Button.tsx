@@ -29,15 +29,35 @@ const VARIANTS: Record<ButtonVariant, string> = {
   // At most one per view. The brief's rule, not enforceable here, but worth
   // reading beside the definition.
   primary: "border-fg bg-fg text-page hover:opacity-90",
-  secondary: "border-border bg-transparent text-fg hover:border-fg-muted",
+  secondary: "border-control-edge bg-transparent text-fg hover:border-fg-muted",
   // Table row actions: no border at rest, one on hover. The absence is the point
   // -- a row of bordered buttons reads as more important than the data.
-  ghost: "border-transparent bg-transparent text-fg-muted hover:border-border hover:text-fg",
+  ghost: "border-transparent bg-transparent text-fg-muted hover:border-control-edge hover:text-fg",
   // Irreversible actions only. The one sanctioned use of `--fg-down` outside a
   // money figure, and it is a border and a label rather than a fill, so it does
   // not read as a loss.
   danger: "border-fg-down bg-transparent text-fg-down hover:bg-fill-down",
 };
+
+/**
+ * The classes for a variant, so a `<Link>` can look like a button without being one.
+ *
+ * Exported because navigation that acts as a control has to *read* as a control, and the
+ * correct element for "go somewhere" is an anchor. Wrapping a `<Link>` in a `<button>`
+ * would give a screen reader a button that is really a link, and styling the anchor by
+ * hand would be a second copy of section 5's numbers -- which is how a border ends up on
+ * three controls and missing from the fourth.
+ *
+ * This exists because that is exactly what happened. The top bar's links were bare text
+ * and its toggles were `ghost`, on the reasoning that chrome must not outweigh the
+ * figures. The brief does not say that: it says **all** buttons carry a 1px border, that
+ * `secondary` is *the default*, and that `ghost` is for **table row actions**. The result
+ * was a nav rail whose "board" link did not look pressable, so the way back from the
+ * expanded Ask panel was present and invisible.
+ */
+export function buttonClass(variant: ButtonVariant = "secondary", extra = ""): string {
+  return `${SHARED} ${VARIANTS[variant]} ${extra}`;
+}
 
 export function Button({
   variant = "secondary",
@@ -45,5 +65,5 @@ export function Button({
   type = "button",
   ...rest
 }: ButtonHTMLAttributes<HTMLButtonElement> & { variant?: ButtonVariant }) {
-  return <button type={type} className={`${SHARED} ${VARIANTS[variant]} ${className}`} {...rest} />;
+  return <button type={type} className={buttonClass(variant, className)} {...rest} />;
 }

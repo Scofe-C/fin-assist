@@ -50,7 +50,7 @@ export function ThemeChoice({ theme, t }: { theme: Theme | null; t: Translate })
       <div
         role="group"
         aria-label={t("prefs.theme.label")}
-        className="inline-flex rounded-control border border-border"
+        className="inline-flex rounded-control border border-control-edge"
       >
         <Choice value="light" active={active === "light"} t={t}>
           <SunIcon />

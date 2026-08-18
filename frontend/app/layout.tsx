@@ -1,5 +1,4 @@
 import type { Metadata } from "next";
-import Link from "next/link";
 
 import { Button } from "../components/primitives/Button";
 
@@ -62,30 +61,29 @@ export default async function RootLayout({
       <body className="antialiased">
         <header className="flex items-baseline gap-6 border-b border-border px-4 py-2">
           <span className="mono text-sm font-semibold text-fg">{t("app.title")}</span>
-          <nav className="label flex gap-4">
-            <Link className="hover:text-fg" href="/">
-              {t("nav.board")}
-            </Link>
-            <Link className="hover:text-fg" href="/chat">
-              {t("nav.chat")}
-            </Link>
-          </nav>
+          {/* No nav here. It moved into `AppShell`, which knows which route is
+              showing -- a layout receives neither the pathname nor `searchParams` without
+              becoming a client component, so the current page could not be marked. These
+              were bare text links, which is how the expanded Ask panel came to have no
+              visible way back. */}
 
           {/* Plain forms posting to server actions, so both toggles work with no
               client JavaScript at all and the next paint is already correct. A client
               toggle would have to either flash the previous palette or ship a
               blocking script to pre-empt it. */}
           <div className="ml-auto flex items-center gap-2">
-            {/* `ghost` because these are chrome: no border at rest, one on hover, so a
-                row of controls in the header does not outweigh the figures below it.
-                Using the primitive rather than a raw `<button>` is the point -- a
-                variant with no consumer is a variant nobody has looked at. */}
+            {/* `secondary`, the brief's stated default, and **not** `ghost`. This used
+                to be ghost on the reasoning that chrome must not outweigh the figures --
+                which is not what section 5 says. It says all buttons carry a 1px border,
+                that secondary is the default, and that ghost is for table row actions.
+                Borderless chrome did not recede politely; it stopped reading as
+                pressable, and the way back from the expanded Ask panel went with it. */}
             {/* Three icon buttons rather than one cycling button. An icon reads as the
                 state you are *in* while a cycling button's label has to name what a press
                 will *do*, and those two conventions conflict -- see ThemeChoice. */}
             <ThemeChoice theme={theme} t={t} />
             <form action={toggleLocale}>
-              <Button type="submit" variant="ghost">
+              <Button type="submit">
                 {/* Not translated: a language switch has to be legible to somebody who
                     cannot read the current language. */}
                 {locale === "en" ? "ZH" : "EN"}

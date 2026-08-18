@@ -474,3 +474,24 @@ export function simulatedSymbols(portfolio: Portfolio): Set<string> {
 export function anySimulated(portfolio: Portfolio): boolean {
   return portfolio.data_quality.simulated.length > 0;
 }
+
+/**
+ * The address of one scope on the page you are already on.
+ *
+ * A pure function rather than a template literal inside the component, for the reason
+ * `pnlCell` and `fxConversion` are: `vitest.config.ts` is node-only, so a decision written
+ * in JSX is a decision no test can reach, and this one shipped wrong.
+ *
+ * It was `href="/"` and `` href={`/?account=${id}`} `` hard-coded. That was invisible while
+ * the switcher lived only on the board, and became a defect the moment the nav rail put it
+ * on every page: from `/chat`, picking an account navigated to the holdings table. The
+ * scope is a lens on the current view, not a way to leave it.
+ *
+ * `null` is the combined view, which is the **absence** of the parameter rather than a
+ * value for it -- `?account=` or `?account=all` would both be strings `scopeFromParam` has
+ * to have an opinion about, and the opinion would have to be "not an account", which is
+ * what leaving it out already says.
+ */
+export function scopeHref(basePath: string, accountId: number | null): string {
+  return accountId === null ? basePath : `${basePath}?account=${accountId}`;
+}

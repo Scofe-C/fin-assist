@@ -1,8 +1,6 @@
-import Link from "next/link";
-
 import type { Account } from "../../lib/board";
 import type { Translate } from "../../lib/i18n";
-import { BoardIcon, ChatIcon } from "./Icons";
+import { NavGroup } from "./NavGroup";
 import { ScopeSwitcher } from "./ScopeSwitcher";
 
 /**
@@ -37,13 +35,16 @@ import { ScopeSwitcher } from "./ScopeSwitcher";
  * ## Responsive by CSS, not by state
  *
  * Section 7 wants the labels gone between 1024 and 1280 and the whole thing gone below
- * 768. Both are media queries here rather than a stored collapse: `hidden lg:block` on
- * the rail and `hidden xl:inline` on each label. A manual collapse toggle is a third
- * preference cookie and a third server action for a problem the viewport already
- * answers, so it is deferred with that as the reason rather than as an oversight.
+ * 768. Both are media queries rather than a stored collapse: `hidden lg:block` here and
+ * `hidden xl:inline` on each label inside `NavGroup`. A manual collapse toggle is a third
+ * preference cookie and a third server action for a problem the viewport already answers,
+ * so it is deferred with that as the reason rather than as an oversight.
  *
- * Below 768 the rail disappears entirely and the top bar keeps the two links, so no
- * route becomes unreachable -- which is the only thing a disappearing rail must not do.
+ * Below 1024 the rail disappears and `AppShell` renders the same `NavGroup` as a
+ * horizontal row, so no route becomes unreachable -- the only thing a disappearing rail
+ * must not do. The links are bordered controls in both places, which they were not: the
+ * borderless version was reported as having no way back from the expanded Ask panel, and
+ * the way back was there the whole time.
  */
 export function NavRail({
   accounts,
@@ -59,65 +60,29 @@ export function NavRail({
   t: Translate;
 }) {
   return (
-    <nav
-      aria-label={t("nav.label")}
-      // A hairline on the right rather than a fill: the rail is chrome and the figures
-      // are the content, which is the whole argument of section 2.
-      className="hidden shrink-0 border-r border-border px-3 py-4 lg:block xl:w-[132px]"
-    >
+    // A plain container, not a `<nav>`. `NavGroup` and `ScopeSwitcher` each provide their
+    // own landmark, and wrapping them in a third one labelled the same as `NavGroup`
+    // would announce two navigations with one name -- worse than none, because a screen
+    // reader user cannot tell which is which.
+    //
+    // A hairline on the right rather than a fill: the rail is chrome and the figures are
+    // the content, which is the whole argument of section 2.
+    <div className="hidden shrink-0 border-r border-border px-3 py-4 lg:block xl:w-[132px]">
       {/* Scope first, because it qualifies everything below it -- every figure on every
           page is "under this scope", so a switcher placed after the links would read as
           a property of whichever page happened to be open. */}
       <div className="mb-5">
         <h2 className="label mb-1.5 hidden xl:block">{t("scope.label")}</h2>
-        <ScopeSwitcher accounts={accounts} current={scope} t={t} stacked />
+        <ScopeSwitcher
+          accounts={accounts}
+          current={scope}
+          t={t}
+          basePath={active === "chat" ? "/chat" : "/"}
+          stacked
+        />
       </div>
 
-      <ul className="space-y-0.5">
-        <RailLink href="/" active={active === "board"} label={t("nav.board")}>
-          <BoardIcon />
-        </RailLink>
-        <RailLink href="/chat" active={active === "chat"} label={t("nav.chat")}>
-          <ChatIcon />
-        </RailLink>
-      </ul>
-    </nav>
-  );
-}
-
-function RailLink({
-  href,
-  active,
-  label,
-  children,
-}: {
-  href: string;
-  active: boolean;
-  label: string;
-  children: React.ReactNode;
-}) {
-  return (
-    <li>
-      <Link
-        href={href}
-        // `aria-current="page"` is the real signal. The ink weight is the visual one, and
-        // there is no hue in either: this is navigation, not money.
-        aria-current={active ? "page" : undefined}
-        // The label is always in the DOM and only visually hidden at narrow widths, so
-        // the accessible name never depends on the viewport. `aria-label` on the anchor
-        // would be the tempting shortcut and it would make the visible text redundant
-        // with a second source of truth.
-        title={label}
-        className={
-          "flex items-center gap-2 rounded-control px-2 py-1.5 text-sm " +
-          "focus-visible:outline-2 focus-visible:outline-offset-2 " +
-          "focus-visible:outline-fg-interactive " +
-          (active ? "bg-rule font-medium text-fg" : "text-fg-muted hover:text-fg")
-        }
-      >
-        {children}
-        <span className="hidden xl:inline">{label}</span>
-      </Link>
-    </li>
+      <NavGroup active={active} orientation="column" t={t} />
+    </div>
   );
 }

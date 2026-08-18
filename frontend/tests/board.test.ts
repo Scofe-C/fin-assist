@@ -13,6 +13,8 @@ import {
   rowIsGreyed,
   rowIsValued,
   anySimulated,
+  scopeFromParam,
+  scopeHref,
   fxConversion,
   simulatedSymbols,
   rowState,
@@ -630,5 +632,34 @@ describe("simulated provenance", () => {
     const p = fake([], [row({ symbol: "AAPL", price_provider: "replay" })]);
     expect(anySimulated(p)).toBe(false);
     expect(simulatedSymbols(p).has("AAPL")).toBe(false);
+  });
+});
+
+describe("scopeHref", () => {
+  it("keeps you on the page you are on", () => {
+    // The defect: these were hard-coded to "/", so changing scope from /chat navigated to
+    // the holdings table. Invisible while the switcher lived only on the board, and a real
+    // bug the moment the nav rail put it on every page.
+    expect(scopeHref("/chat", 2)).toBe("/chat?account=2");
+    expect(scopeHref("/chat", null)).toBe("/chat");
+    expect(scopeHref("/", 2)).toBe("/?account=2");
+  });
+
+  it("omits the parameter entirely for the combined view", () => {
+    // Absence, not a value. `?account=` or `?account=all` would each be a string
+    // `scopeFromParam` needs an opinion about, and the opinion would be "not an account" --
+    // which is what leaving it out already says.
+    expect(scopeHref("/", null)).toBe("/");
+    expect(scopeHref("/", null)).not.toContain("account");
+  });
+
+  it("round-trips through scopeFromParam", () => {
+    // The two halves have to agree, or a link the switcher renders marks a different
+    // segment active than the one that was clicked.
+    const accounts = [{ account_id: 2, name: "Retirement", kind: "retirement", base_currency: "USD" }];
+    const href = scopeHref("/", 2);
+    const param = new URL(href, "http://x").searchParams.get("account");
+    expect(scopeFromParam(param ?? undefined, accounts)).toBe(2);
+    expect(scopeFromParam(undefined, accounts)).toBeNull();
   });
 });

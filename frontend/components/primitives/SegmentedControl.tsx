@@ -44,7 +44,7 @@ export function SegmentedControl({
   label: string;
 }) {
   return (
-    <div role="group" aria-label={label} className="inline-flex rounded-control border border-border">
+    <div role="group" aria-label={label} className="inline-flex rounded-control border border-control-edge">
       {segments.map((segment) => {
         const unavailable = segment.reasonKey !== undefined;
         const active = segment.value === value;
@@ -59,7 +59,10 @@ export function SegmentedControl({
               unavailable ? onUnavailable(segment.reasonKey as string) : onSelect(segment.value)
             }
             className={
-              "h-8 border-r border-border px-3 text-sm font-medium last:border-r-0 " +
+              // The divider between segments, at the same weight as the outer boundary: a
+              // hairline here would leave a reader unable to see where one segment ends,
+              // which matters more in a control than between two table rows.
+              "h-8 border-r border-control-edge px-3 text-sm font-medium last:border-r-0 " +
               "first:rounded-l-control last:rounded-r-control " +
               "focus-visible:outline-2 focus-visible:outline-offset-2 " +
               "focus-visible:outline-fg-interactive " +

@@ -55,6 +55,31 @@ def postgres_reachable(url: str) -> bool:
         return False
 
 
+def _utf8_streams() -> None:
+    """Make this script's own output UTF-8, whatever the console codepage says.
+
+    `run()` already forces UTF-8 on every child, and that was only half the problem: the
+    *parent* writes what it captured to `sys.stdout`, which on a Chinese Windows box is
+    GBK. So a tool that fails and prints a non-ASCII character -- eslint's `x` glyph in
+    its summary line -- raised `UnicodeEncodeError` from the reporting code, and a real
+    lint failure was reported as a crash in the harness with the actual error nowhere on
+    screen.
+
+    Fifth instance of one shape in this repository: `configparser` reading a config in the
+    system encoding, `try_agent_turn.py` printing an answer through a GBK console, a check
+    piping `curl` into Python and mangling UTF-8, a mutation script decoding vitest output.
+    The habit is to name the encoding at every boundary; a gate runner is the last place
+    that should be discovered by a traceback.
+
+    `errors="replace"` rather than strict: the job here is to show a failure, and a
+    substituted glyph shows it while an exception hides it.
+    """
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:
+            reconfigure(encoding="utf-8", errors="replace")
+
+
 def run(name: str, cmd: list[str], cwd: Path | None = None) -> Result:
     started = time.monotonic_ns()
     env = {**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"}
@@ -90,6 +115,7 @@ def decide_skills_gate(repo_root: Path) -> Result | None:
 
 
 def main() -> int:
+    _utf8_streams()
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument(
         "--fast",

@@ -1,8 +1,9 @@
 import Link from "next/link";
 
 import { ChatClient } from "../chat/ChatClient";
+import { buttonClass } from "../primitives/Button";
 import type { Account } from "../../lib/board";
-import { scopeName } from "../../lib/board";
+import { scopeHref, scopeName } from "../../lib/board";
 import { type Locale, catalogue, translator } from "../../lib/i18n";
 
 /**
@@ -65,9 +66,12 @@ export function AskRail({
         {/* An escape to the full-width surface, which is where a chart or a long answer
             is readable. Section 9's "Expand", minus the state to carry over -- a run is
             fetchable by id, so the link is honest even though it starts a fresh panel. */}
+        {/* A bordered control, not a dotted-underline label. This was the latter, and a
+            reader who followed it to /chat then reported having no way back -- the way
+            back existed and looked no more pressable than this did. */}
         <Link
-          href="/chat"
-          className="label underline decoration-dotted hover:text-fg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fg-interactive"
+          href={scopeHref("/chat", scope)}
+          className={buttonClass("secondary", "h-7 px-2 text-xs")}
         >
           {t("ask.expand")}
         </Link>

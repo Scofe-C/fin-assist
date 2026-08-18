@@ -92,3 +92,75 @@ describe("tokens.css", () => {
     for (const value of aliases) expect(value).toMatch(/^var\(--[a-z-]+\)$/);
   });
 });
+
+/**
+ * WCAG relative luminance, so a contrast claim is computed rather than asserted.
+ *
+ * The formula rather than a hard-coded ratio per pair: a hard-coded number is a comment
+ * that lies as soon as a hex changes, and the whole point of reading the real file is
+ * that nothing here restates what the file says.
+ */
+function luminance(hex: string): number {
+  const h = hex.replace("#", "");
+  // A colour channel is not money. The rule exists because a decimal string parsed
+  // outside lib/money.ts is a float where a Decimal belongs; this is a base-16 digit pair
+  // for an integer 0-255 with no precision to lose, and a helper for it in `money.ts`
+  // would put colour arithmetic in the one module whose whole subject is money. The
+  // disable is the narrowest scope there is -- a file-wide exemption would let a test
+  // dodge the real rule, and `Number.parseInt` would dodge the rule while keeping the
+  // behaviour, which this codebase already calls out by name.
+  //
+  // The directive sits immediately above the code on purpose: `eslint-disable-next-line`
+  // applies to the *literal* next line, so explanation placed after it lands on a comment
+  // and the rule still fires. That is how this was first written and it failed.
+  // eslint-disable-next-line no-restricted-globals
+  const channels = [0, 2, 4].map((i) => parseInt(h.slice(i, i + 2), 16) / 255);
+  const linear = channels.map((c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
+  return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2];
+}
+
+function contrast(a: string, b: string): number {
+  const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+describe("control boundaries are visible", () => {
+  /**
+   * The defect this exists for was reported as "there is no button to go back", and the
+   * button was there. Its border was `--border` at **1.18:1** against the page, which is
+   * a hairline: correct for a table row separator and invisible on a control. Every
+   * bordered control in the product had the same border.
+   *
+   * WCAG 1.4.11 wants 3:1 for the visual boundary of a user interface component. A prose
+   * invariant would have rotted at the first token anybody adjusted, which is the same
+   * argument the rest of this file makes for reading the real CSS.
+   */
+  const MODES = [
+    [":root", "light"],
+    ['[data-theme="dark"]', "dark"],
+  ] as const;
+
+  it.each(MODES)("--control-edge clears 3:1 against the page in %s mode", (selector) => {
+    const tokens = block(selector);
+    const ratio = contrast(tokens["--page"], tokens["--control-edge"]);
+    expect(
+      ratio,
+      `--control-edge ${tokens["--control-edge"]} is ${ratio.toFixed(2)}:1 against ` +
+        `${tokens["--page"]}; WCAG 1.4.11 wants 3:1 for a control's boundary`,
+    ).toBeGreaterThanOrEqual(3);
+  });
+
+  it.each(MODES)("--border stays a hairline in %s mode, well under it", (selector) => {
+    // The boring half, and the half that keeps the split honest. If somebody "fixes"
+    // contrast by raising `--border`, every pair of table rows gets a heavy grey line and
+    // the hairline the brief asks for is gone -- so this asserts it stays faint. Two
+    // tokens, two jobs, and neither may drift into the other's range.
+    const tokens = block(selector);
+    expect(contrast(tokens["--page"], tokens["--border"])).toBeLessThan(2);
+  });
+
+  it.each(MODES)("the two are genuinely different values in %s mode", (selector) => {
+    const tokens = block(selector);
+    expect(tokens["--control-edge"]).not.toBe(tokens["--border"]);
+  });
+});

@@ -32,7 +32,11 @@ export function ChipButton({
     <button
       type={type}
       className={
-        `${SHARED} text-fg-muted hover:border-fg-muted hover:text-fg ` +
+        // `border-control-edge` overriding `SHARED`'s `border-border`, because this one is
+        // pressable and the plain `Chip` is not. A chip is a label and may take the
+        // hairline; the boundary of something you can click has to clear 3:1, which
+        // `--border` does not at 1.18:1. Same token, two jobs -- see styles/tokens.css.
+        `${SHARED} border-control-edge text-fg-muted hover:border-fg-muted hover:text-fg ` +
         "focus-visible:outline-2 focus-visible:outline-offset-2 " +
         `focus-visible:outline-fg-interactive ${className}`
       }

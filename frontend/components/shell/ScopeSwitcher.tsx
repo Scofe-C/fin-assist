@@ -1,6 +1,6 @@
 import Link from "next/link";
 
-import type { Account } from "../../lib/board";
+import { type Account, scopeHref } from "../../lib/board";
 import type { Translate } from "../../lib/i18n";
 
 /**
@@ -36,12 +36,22 @@ export function ScopeSwitcher({
   accounts,
   current,
   t,
+  basePath = "/",
   stacked = false,
 }: {
   accounts: readonly Account[];
   /** The `?account=` value as it arrived, or null for the combined view. */
   current: number | null;
   t: Translate;
+  /**
+   * Which route the links point at, so changing scope stays on the page you are on.
+   *
+   * It was hard-coded to `/`, which was invisible while the switcher only existed on the
+   * board and became a defect the moment the nav rail put it on every page: from `/chat`,
+   * picking an account navigated to the holdings table. The scope is a lens on the current
+   * view, not a way to leave it.
+   */
+  basePath?: string;
   /**
    * One per line, for the nav rail. A row of chips is right in a page header and wrong
    * in a 132px column, where it would wrap after every item anyway -- and wrapping is
@@ -63,11 +73,11 @@ export function ScopeSwitcher({
           : "flex flex-wrap items-center gap-1"
       }
     >
-      <Scope href="/" active={current === null} label={t("scope.all")} />
+      <Scope href={scopeHref(basePath, null)} active={current === null} label={t("scope.all")} />
       {accounts.map((account) => (
         <Scope
           key={account.account_id}
-          href={`/?account=${account.account_id}`}
+          href={scopeHref(basePath, account.account_id)}
           active={current === account.account_id}
           label={account.name}
         />
@@ -90,7 +100,7 @@ function Scope({ href, active, label }: { href: string; active: boolean; label: 
         "focus-visible:outline-fg-interactive " +
         (active
           ? "border-fg bg-fg text-page"
-          : "border-border text-fg-muted hover:border-fg-muted hover:text-fg")
+          : "border-control-edge text-fg-muted hover:border-fg-muted hover:text-fg")
       }
     >
       {label}

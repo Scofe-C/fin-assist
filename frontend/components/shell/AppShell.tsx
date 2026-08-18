@@ -1,5 +1,6 @@
 import type { Account } from "../../lib/board";
 import type { Translate } from "../../lib/i18n";
+import { NavGroup } from "./NavGroup";
 import { NavRail } from "./NavRail";
 
 /**
@@ -47,7 +48,16 @@ export function AppShell({
       {/* `min-w-0` is load-bearing: a flex child defaults to `min-width: auto`, so the
           holdings table's fixed `ch` widths would push the whole row wider than the
           viewport instead of the table scrolling inside its own column. */}
-      <main className="min-w-0 flex-1 px-4 py-4">{children}</main>
+      <main className="min-w-0 flex-1 px-4 py-4">
+        {/* The same `NavGroup`, horizontally, for the widths where the rail is hidden.
+            One component in two orientations rather than two treatments: the previous
+            arrangement had bare text links in the top bar and borderless rows in the
+            rail, so the current route was marked in one place and not the other. */}
+        <div className="mb-4 lg:hidden">
+          <NavGroup active={active} orientation="row" t={t} />
+        </div>
+        {children}
+      </main>
 
       {ask === undefined ? null : (
         <aside
