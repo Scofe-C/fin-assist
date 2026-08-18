@@ -69,7 +69,7 @@ and a dividend with no price is refused rather than read as zero income.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from datetime import date
 from decimal import ROUND_HALF_EVEN, Decimal, localcontext
 
@@ -287,3 +287,79 @@ def _dividend(state: _Running, txn: Txn) -> None:
     # docstring; a test asserts this, because folding it would inflate a holding.
     state.realized_pnl += txn.quantity * price - txn.fee
     state.total_fees += txn.fee
+
+
+def merge_positions(per_account: Iterable[Mapping[int, Position]]) -> dict[int, Position]:
+    """Sum positions folded separately, keyed by instrument id.
+
+    ## Why this exists rather than folding every account's transactions together
+
+    Both produce a combined view and they do not agree. Average cost is per account,
+    because that is where the shares are: selling 10 AAPL in a taxable account
+    realizes against *that* account's average cost, not against a blend of it and an
+    untouched retirement tranche. Concatenating both accounts' transactions and folding
+    once computes the sale against the blend, and reports a realized figure that
+    happened in no account.
+
+    FRONTEND_BRIEF.md's open question 1 asked which of the two the combined scope
+    should use and recommended this one, for the reason above: each account stays
+    internally consistent, and the combined view is a sum of answers rather than an
+    answer about a portfolio nobody holds.
+
+    The difference is invisible until the same instrument is held in two accounts
+    *and* one of them has a sale. That is exactly the state
+    `fixtures/portfolio/demo_txns.jsonl` now constructs, so the demo can be looked at
+    rather than reasoned about.
+
+    ## What is summed, and the one field that is not
+
+    `quantity`, `realized_pnl` and `total_fees` add. `cost_basis` adds -- it is what
+    the remaining shares cost, and that is additive wherever they sit. `avg_cost` is
+    then **derived** from the two, never averaged: averaging two averages weights the
+    accounts equally instead of by size, which is the classic version of this mistake.
+
+    `avg_cost` is zero when the merged quantity is zero, matching `Position`'s own rule
+    that an average cost of nothing is not a number while a realized result survives.
+    Every input's currency is the instrument's, so there is nothing to convert and no
+    rate is needed -- which is why this can live in `domain/` at all.
+
+    `first_acquired` takes the earliest and `last_txn_date` the latest across accounts.
+    A holding acquired in 2024 in one account and 2026 in another was first acquired in
+    2024; taking either account's answer alone would be wrong for the combined row.
+    """
+    merged: dict[int, Position] = {}
+
+    for positions in per_account:
+        for instrument_id, position in positions.items():
+            existing = merged.get(instrument_id)
+            merged[instrument_id] = position if existing is None else _add(existing, position)
+
+    return merged
+
+
+def _add(left: Position, right: Position) -> Position:
+    quantity = left.quantity + right.quantity
+    cost_basis = left.cost_basis + right.cost_basis
+    return Position(
+        instrument_id=left.instrument_id,
+        quantity=quantity,
+        # Derived from the sum, not averaged. A zero merged quantity has no average
+        # cost, exactly as a single closed position does not.
+        avg_cost=_divide(cost_basis, quantity) if quantity != 0 else Decimal(0),
+        realized_pnl=left.realized_pnl + right.realized_pnl,
+        total_fees=left.total_fees + right.total_fees,
+        first_acquired=_earliest(left.first_acquired, right.first_acquired),
+        last_txn_date=_latest(left.last_txn_date, right.last_txn_date),
+    )
+
+
+def _earliest(left: date | None, right: date | None) -> date | None:
+    if left is None:
+        return right
+    return left if right is None else min(left, right)
+
+
+def _latest(left: date | None, right: date | None) -> date | None:
+    if left is None:
+        return right
+    return left if right is None else max(left, right)

@@ -1,41 +1,48 @@
 @import "tailwindcss";
+@import "../styles/tokens.css";
 
-/* Instrument panel on paper. Dense, hairline-ruled, no cards, near-zero radius,
-   monospace for anything that is data.
+/* Instrument panel on paper, restated for FRONTEND_BRIEF.md: dense,
+   hairline-ruled, near-zero radius on data surfaces, monospace for anything that
+   came out of the ledger.
 
-   Colours are the light column of the data-viz reference palette, named with
-   shadcn's token names -- not because shadcn is coming, but because it makes the
-   whole visual language a one-file change and costs nothing now.
+   Every value lives in `styles/tokens.css`. Nothing below and nothing in a
+   component may contain a hex literal -- the point of one file is that the whole
+   visual language is a one-file change, and a stray hex is the thing that
+   silently stops being true.
 
-   Light only, deliberately: a dark palette is a second set of steps chosen and
-   validated against a dark surface, not an inversion of this one, so it is a
-   second job rather than a media query. */
-@theme {
-  --color-background: #f9f9f7; /* page plane */
-  --color-surface: #fcfcfb; /* a panel, one step up from the plane */
-  --color-foreground: #0b0b0b; /* primary ink */
-  --color-secondary: #52514e; /* prose that is not the headline */
-  --color-muted: #898781; /* labels, axis ticks, timestamps */
-  --color-border: #e1e0d9; /* hairline */
-  --color-baseline: #c3c2b7; /* a heavier rule, and disabled ink */
+   Both modes ship together now. The previous version of this file argued the
+   opposite ("light only, deliberately: a dark palette is a second set of steps
+   chosen and validated against a dark surface, not an inversion of this one") and
+   that argument was right about the method and is answered rather than ignored:
+   the brief's dark column is a chosen second set of steps, not an inversion, and
+   it is checked in both modes on every state the board can render. */
 
-  /* Status, fixed and never themed. On this surface `warning` and `serious` are
-     below 3:1 by design, so a status colour never carries meaning alone -- every
-     use pairs it with the state's name. */
-  --color-good: #0ca30c;
-  --color-warning: #fab219;
-  --color-serious: #ec835a;
-  --color-critical: #d03b3b;
+/* `dark:` bound to the attribute rather than to `prefers-color-scheme`, so a
+   persisted choice wins. The block form carries both branches: the attribute when
+   a choice exists, the media query when it does not.
 
-  --color-accent: #2a78d6; /* categorical slot 1, for the one series there is */
+   Almost nothing should need this. Colour comes through `var()`, so a token
+   override re-themes every utility automatically; reach for `dark:` only where the
+   two modes need different *structure*, and think twice even then. */
+@custom-variant dark {
+  &:where([data-theme="dark"], [data-theme="dark"] *) {
+    @slot;
+  }
+  @media (prefers-color-scheme: dark) {
+    &:where(:root:not([data-theme]), :root:not([data-theme]) *) {
+      @slot;
+    }
+  }
 }
 
 /* Numbers are right-aligned in a monospace face: scanning a column vertically
    only works for comparison when the decimal points line up (Block 06).
-   .num is the class for every money, ratio and quantity cell. */
+   `.num` is the class for every money, ratio and quantity cell, and
+   `lib/money.ts` exports its name so formatting and alignment stay together --
+   brief section 4. Do not spell the string into a component. */
 @utility num {
   font-variant-numeric: tabular-nums;
-  font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospace;
+  font-family: var(--font-mono);
   text-align: right;
 }
 
@@ -43,27 +50,67 @@
    things that are data but read left to right. */
 @utility mono {
   font-variant-numeric: tabular-nums;
-  font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospace;
+  font-family: var(--font-mono);
 }
 
 /* A section label: small, spaced, muted. The panel title in the terminal look,
-   carrying no border and no background of its own. */
+   carrying no border and no background of its own. 11px is the brief's metadata
+   step and there is no fourth size. */
 @utility label {
-  font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospace;
+  font-family: var(--font-mono);
   font-size: 0.6875rem;
   letter-spacing: 0.08em;
   text-transform: uppercase;
-  color: var(--color-muted);
+  color: var(--fg-muted);
 }
 
 /* A whole row whose price is too old to present as current. Greying is a row
    property, not a cell property: everything derived from that price is just as
-   stale, and greying only the price makes the rest look fresh. */
+   stale, and greying only the price makes the rest look fresh.
+
+   `--fg-subtle` rather than a dedicated grey, because this is the same
+   de-emphasis timestamps and em dashes get. The age tag beside it carries the
+   meaning in `--fg-stale`, which is what keeps this readable as "old" rather than
+   "disabled" -- brief section 10's open contrast item is measured against this
+   rule, not against the tag. */
 @utility row-stale {
-  color: var(--color-baseline);
+  color: var(--fg-subtle);
+}
+
+/* A status token: text, in its own column, never a sentence and never spanning.
+   Text rather than an icon so screen readers get it for free (brief section 10).
+   No hue -- an uncomputable figure is a structural absence, and hue belongs to
+   the direction of money alone. */
+@utility token {
+  font-family: var(--font-mono);
+  font-size: 0.6875rem;
+  letter-spacing: 0.04em;
+  color: var(--fg-stale);
+}
+
+/* The provenance underline from brief section 9: dotted, interactive, on a figure
+   inside model prose. Interactive colour is allowed here because the figure IS
+   pressable -- it highlights its source row. */
+@utility provenance {
+  text-decoration-line: underline;
+  text-decoration-style: dotted;
+  text-decoration-color: var(--fg-interactive);
+  text-underline-offset: 2px;
 }
 
 body {
-  background: var(--color-background);
-  color: var(--color-foreground);
+  background: var(--page);
+  color: var(--fg);
+}
+
+/* Brief section 10: `prefers-reduced-motion` is respected including the highlight
+   pulse. Stated once, globally, rather than remembered per component. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
 }

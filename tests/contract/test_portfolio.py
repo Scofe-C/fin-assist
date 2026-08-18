@@ -85,6 +85,33 @@ async def instrument(
     return row["id"]
 
 
+async def account(
+    conn: psycopg.AsyncConnection,
+    *,
+    user_id: int = TEST_USER,
+    name: str = "test account",
+    kind: str = "brokerage",
+) -> int:
+    """An account for this test's own user.
+
+    Its own row rather than a shared one, for the reason the six contract tests broken by
+    Unit 8's demo data record: a test reading state another process writes depends on
+    something it cannot see. Migration 020 seeds three accounts for user 1 and these
+    tests are not user 1.
+    """
+    cur = await conn.execute(
+        """
+        INSERT INTO account (user_id, name, kind, base_currency)
+        VALUES (%s, %s, %s, 'USD')
+        RETURNING id
+        """,
+        (user_id, name, kind),
+    )
+    row = await cur.fetchone()
+    assert row is not None
+    return row["id"]
+
+
 async def txn(
     conn: psycopg.AsyncConnection,
     instrument_id: int,
@@ -92,6 +119,7 @@ async def txn(
     quantity: str,
     *,
     user_id: int = TEST_USER,
+    account_id: int | None = None,
     price: str | None = None,
     fee: str = "0",
     day: date = date(2026, 1, 5),
@@ -102,17 +130,27 @@ async def txn(
 
     `sign_in`, `sign_out`, `need_px` and `need_ratio` are the database's opinion
     about what a transaction may look like, and a test that built `Txn` objects
-    directly would never meet them.
+    directly would never meet them. `account_id` is NOT NULL since migration 020, and
+    creating one on demand keeps every existing caller unchanged -- a default of "the
+    user's first account, made if absent" is what these tests mean by "an account", and
+    the ones that care about the account dimension pass an explicit id.
     """
+    if account_id is None:
+        cur = await conn.execute(
+            "SELECT id FROM account WHERE user_id = %s ORDER BY id LIMIT 1", (user_id,)
+        )
+        row = await cur.fetchone()
+        account_id = row["id"] if row else await account(conn, user_id=user_id)
     cur = await conn.execute(
         """
-        INSERT INTO txn (user_id, instrument_id, kind, trade_date, quantity, price, fee,
-                         currency, split_ratio, source, reverses_txn_id)
-        VALUES (%s, %s, %s, %s, %s, %s, %s, 'USD', %s, 'manual', %s)
+        INSERT INTO txn (user_id, account_id, instrument_id, kind, trade_date, quantity,
+                         price, fee, currency, split_ratio, source, reverses_txn_id)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, 'USD', %s, 'manual', %s)
         RETURNING id
         """,
         (
             user_id,
+            account_id,
             instrument_id,
             kind,
             day,

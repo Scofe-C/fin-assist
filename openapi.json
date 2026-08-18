@@ -1,6 +1,35 @@
 {
   "components": {
     "schemas": {
+      "AccountOut": {
+        "description": "One account on the wire.\n\nDeclared beside the serializer for the reason `PositionRowOut` records: FastAPI\nvalidates a response against the declared type and **drops** keys it does not know\nabout, so a shape that lives only in a dict is a shape that can lose a field and\nkeep returning 200.\n\nNo holdings count and no value. Both would make this endpoint depend on pricing --\na switcher that cannot render until every quote resolves is a switcher that breaks\nwhen a feed does, and the figures belong to the portfolio read that follows.",
+        "properties": {
+          "account_id": {
+            "title": "Account Id",
+            "type": "integer"
+          },
+          "base_currency": {
+            "title": "Base Currency",
+            "type": "string"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "account_id",
+          "name",
+          "kind",
+          "base_currency"
+        ],
+        "title": "AccountOut",
+        "type": "object"
+      },
       "ChatAnswerOut": {
         "properties": {
           "cost_usd": {
@@ -368,6 +397,17 @@
             ],
             "title": "Price"
           },
+          "price_age_seconds": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Price Age Seconds"
+          },
           "price_as_of": {
             "anyOf": [
               {
@@ -465,6 +505,7 @@
           "price",
           "price_as_of",
           "price_source",
+          "price_age_seconds",
           "freshness",
           "market_value",
           "unrealized",
@@ -597,6 +638,60 @@
         "summary": "Readiness: Postgres, Redis and migration head must all pass"
       }
     },
+    "/v1/accounts": {
+      "get": {
+        "description": "Every active account, for the scope switcher.\n\nDeliberately carries no figures. A switcher that had to wait for pricing would be\nunusable in exactly the states somebody reaches for it -- a feed down, or a 422 over\nan unfoldable transaction they are trying to locate.\n\nA list rather than an object with a `accounts` key, because there is nothing else to\nsay about the collection. `data_quality` has no meaning here: an account either\nexists or does not, and there is no price to be missing.",
+        "operationId": "accounts_v1_accounts_get",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "X-Internal-Token",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Internal-Token"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/AccountOut"
+                  },
+                  "title": "Response Accounts V1 Accounts Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "The accounts a portfolio can be scoped to",
+        "tags": [
+          "portfolio"
+        ]
+      }
+    },
     "/v1/chat": {
       "post": {
         "description": "Run one turn for the demo user and stream it.\n\nAuthentication and validation happen here, before the first byte: once a 200 and\n`text/event-stream` are on the wire the status can no longer change, so an error\nafter that point can only be an event, and a client would have to parse a\nfailure out of a successful response.",
@@ -721,9 +816,28 @@
     },
     "/v1/positions": {
       "get": {
-        "description": "Fold the ledger, price it, and report what could not be priced.\n\nEvery money field is a string and anything that could not be computed is null --\nnever zero. `total_value` is null unless *every* position was priced, and the\npage renders a banner plus the per-row values rather than a partial sum.",
+        "description": "Fold the ledger, price it, and report what could not be priced.\n\nEvery money field is a string and anything that could not be computed is null --\nnever zero. `total_value` is null unless *every* position was priced, and the\npage renders a banner plus the per-row values rather than a partial sum.\n\n`account` is validated as `>= 1` and is otherwise **not** checked for existence,\nwhich is deliberate: an id belonging to nobody selects no transactions and the\nanswer is an empty portfolio. That is the truthful reply -- there really is nothing\nheld under that scope -- and a 404 would require this endpoint to read the account\ntable to say the same thing. An id belonging to *another user* is filtered by\n`user_id` in the same statement, so it cannot leak a holding.",
         "operationId": "positions_v1_positions_get",
         "parameters": [
+          {
+            "description": "Scope to one account. Omitted means every account, which folds each account separately and sums rather than folding the whole ledger at once -- average cost belongs to the account holding the shares.",
+            "in": "query",
+            "name": "account",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Scope to one account. Omitted means every account, which folds each account separately and sums rather than folding the whole ledger at once -- average cost belongs to the account holding the shares.",
+              "title": "Account"
+            }
+          },
           {
             "in": "header",
             "name": "X-Internal-Token",

@@ -79,7 +79,7 @@ sys.path.insert(0, str(REPO_ROOT))
 from psycopg import AsyncConnection  # noqa: E402
 from psycopg.rows import dict_row  # noqa: E402
 
-from app.domain.ledger import fold_positions  # noqa: E402
+from app.domain.ledger import fold_positions, merge_positions  # noqa: E402
 from app.domain.money import serialize  # noqa: E402
 from app.settings import get_settings  # noqa: E402
 from app.store import ledger as ledger_store  # noqa: E402
@@ -129,7 +129,14 @@ def load_rows(path: Path) -> list[dict[str, Any]]:
         record = json.loads(line)
         if "_fixture" in record:
             continue
-        missing = {"external_id", "instrument", "kind", "trade_date", "quantity"} - set(record)
+        missing = {
+            "external_id",
+            "account",
+            "instrument",
+            "kind",
+            "trade_date",
+            "quantity",
+        } - set(record)
         if missing:
             raise SystemExit(f"{path.name}:{lineno} is missing {sorted(missing)}")
         rows.append(record)
@@ -158,24 +165,52 @@ async def resolve_instruments(conn: AsyncConnection, symbols: set[str]) -> dict[
     return found
 
 
+async def resolve_accounts(conn: AsyncConnection, names: set[str]) -> dict[str, int]:
+    """Account name -> id, refusing rather than skipping an unknown name.
+
+    Same refusal as `resolve_instruments`, for the same reason: `txn.account_id` is NOT
+    NULL, so an unresolved name cannot be written as an absence -- it would either fail
+    the constraint or, if this quietly picked a default, file a transaction into an
+    account it did not happen in. A holding attributed to the wrong account is a wrong
+    answer under every scope but the combined one.
+    """
+    cur = await conn.execute(
+        "SELECT id, name FROM account WHERE user_id = %s AND name = ANY(%s)",
+        (DEMO_USER, sorted(names)),
+    )
+    found = {row["name"]: row["id"] for row in await cur.fetchall()}
+    unknown = names - set(found)
+    if unknown:
+        raise SystemExit(
+            f"no account row for {sorted(unknown)}. Migration 020 creates "
+            "'Main brokerage', 'Retirement' and 'Crypto exchange'"
+        )
+    return found
+
+
 async def insert_txns(
-    conn: AsyncConnection, rows: list[dict[str, Any]], ids: dict[str, int]
+    conn: AsyncConnection,
+    rows: list[dict[str, Any]],
+    ids: dict[str, int],
+    accounts: dict[str, int],
 ) -> int:
     """Insert what is not already there. Returns how many rows were new."""
     inserted = 0
     for record in rows:
         cur = await conn.execute(
             """
-            INSERT INTO txn (user_id, instrument_id, kind, trade_date, quantity, price,
-                             fee, currency, split_ratio, source, external_id, note)
-            VALUES (%(user_id)s, %(instrument_id)s, %(kind)s, %(trade_date)s, %(quantity)s,
-                    %(price)s, %(fee)s, %(currency)s, %(split_ratio)s, %(source)s,
-                    %(external_id)s, %(note)s)
+            INSERT INTO txn (user_id, account_id, instrument_id, kind, trade_date,
+                             quantity, price, fee, currency, split_ratio, source,
+                             external_id, note)
+            VALUES (%(user_id)s, %(account_id)s, %(instrument_id)s, %(kind)s,
+                    %(trade_date)s, %(quantity)s, %(price)s, %(fee)s, %(currency)s,
+                    %(split_ratio)s, %(source)s, %(external_id)s, %(note)s)
             ON CONFLICT (user_id, source, external_id) DO NOTHING
             RETURNING id
             """,
             {
                 "user_id": DEMO_USER,
+                "account_id": accounts[record["account"]],
                 "instrument_id": ids[record["instrument"]],
                 "kind": record["kind"],
                 "trade_date": record["trade_date"],
@@ -204,14 +239,35 @@ async def report(conn: AsyncConnection) -> None:
     Reads back through `store/ledger` and `domain/ledger` rather than summing the
     file it just wrote. A script that reported its own input would pass while the
     rows were rejected by a CHECK constraint.
+
+    ## It folds per account and sums, and the flat fold was not merely less accurate
+
+    This used to read the whole ledger as one sequence and fold it once, which stopped
+    being right the moment a second account held the same instrument. Not subtly: a
+    split is an event on the *instrument*, so every account holding it carries its own
+    split row -- and one running position meeting both of them applies the 4:1 twice.
+    AAPL came out at 1584 shares against a true 396, with the average cost at a quarter
+    of the real one, so every figure was internally consistent and the position was four
+    times too large.
+
+    That is what a development script reporting a different number from the endpoint
+    costs: the reader has to choose between "the seed is broken" and "the API is broken",
+    and neither was.
     """
     from datetime import UTC, datetime
 
     today = datetime.now(UTC).date()
-    txns = await ledger_store.txns_for(conn, user_id=DEMO_USER, as_of=today)
-    positions = fold_positions(txns, today)
+    by_account = await ledger_store.txns_by_account(conn, user_id=DEMO_USER, as_of=today)
+    positions = merge_positions(
+        fold_positions(txns, today) for txns in by_account.values()
+    )
+    count = sum(len(txns) for txns in by_account.values())
 
-    print(f"\n{len(txns)} transaction(s) in the ledger, folding to {len(positions)} position(s):")
+    print()
+    print(
+        f"{count} transaction(s) across {len(by_account)} account(s), "
+        f"folding to {len(positions)} position(s):"
+    )
     for instrument_id in sorted(positions):
         position = positions[instrument_id]
         print(
@@ -241,7 +297,8 @@ async def seed(*, show_only: bool) -> int:
 
         rows = load_rows(DATA_FILE)
         ids = await resolve_instruments(conn, {r["instrument"] for r in rows})
-        inserted = await insert_txns(conn, rows, ids)
+        accounts = await resolve_accounts(conn, {r["account"] for r in rows})
+        inserted = await insert_txns(conn, rows, ids, accounts)
         await conn.commit()
 
         print(f"{len(rows)} row(s) in {DATA_FILE.name}: {inserted} inserted, "

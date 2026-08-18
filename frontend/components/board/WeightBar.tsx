@@ -14,6 +14,13 @@ import { MISSING, barWidth, fmtPct } from "../../lib/money";
  * indistinguishable from a position that really is 0% of the portfolio, and the whole
  * reason the backend nulls every weight when coverage is incomplete is that a share of
  * a partial total is a false statement.
+ *
+ * The fill is a **neutral ink, not the interactive colour** it used to be.
+ * FRONTEND_BRIEF.md section 3 reserves `--fg-interactive` for controls, links and
+ * focus rings, and says outright that it must never appear inside a data cell or a
+ * chart: if a reader sees that blue, something is pressable. This bar is not. A weight
+ * is also not a direction of money, so it takes no hue at all -- the proportion is
+ * carried by the length, which is the channel a bar actually has.
  */
 export function WeightBar({ weight }: { weight: string | null }) {
   const width = barWidth(weight);
@@ -21,8 +28,8 @@ export function WeightBar({ weight }: { weight: string | null }) {
 
   return (
     <span className="inline-flex items-center gap-2">
-      <span className="bg-border relative inline-block h-1.5 w-16 align-middle">
-        <span className="bg-accent absolute inset-y-0 left-0" style={{ width }} />
+      <span className="bg-rule relative inline-block h-1.5 w-16 align-middle">
+        <span className="bg-fg-muted absolute inset-y-0 left-0" style={{ width }} />
       </span>
       {fmtPct(weight, 1)}
     </span>

@@ -226,8 +226,11 @@ app/
 migrations/versions/   001-019: 26 tables, 5 DOMAIN types, partitions, seed,
                        and eleven instruments the demo ledger holds ten of    built
 schemas/               alert_rule.v1.json (one of four types consumed)         partial
-scripts/               six gates + check_all.py, and five developer tools
+scripts/               seven gates + check_all.py, and five developer tools
                        that are deliberately not gates                         built
+  check_message_catalogues.py  the two UI catalogues must agree on keys and on
+                       placeholders. The one gate over `frontend/messages/`,
+                       which the ASCII gate deliberately does not scan         built
   capture_ws_fixture.py  developer tool, makes network calls, never a gate     built
   capture_bar_fixture.py the same, for the two REST sources                     built
 tests/
@@ -239,17 +242,31 @@ fixtures/ticks/        hand-written ticks for offline replay; ten instruments  b
 fixtures/portfolio/    the simulated demo ledger, loaded by a script           built
 fixtures/providers/    frames captured from the live endpoints                 partial
 frontend/
-  app/page.tsx         the board: KPIs plus the holdings table                  built
+  styles/tokens.css    every colour in both modes, the radii, and the two font
+                       families. The one file a hex may appear in                built
+  app/globals.css      the `dark:` variant and the six shared utilities         built
+  app/fonts.ts         IBM Plex Sans and Mono through next/font/local, so the
+                       faces land in .next/static and not in public/            built
+  app/actions.ts       the only writers of the theme and locale cookies         built
+  app/layout.tsx       the top bar, and the tri-state `data-theme` attribute    built
+  app/page.tsx         the board: KPIs, banner, table, and the fold-failure
+                       full-page replacement                                    built
   app/chat/page.tsx    the chat surface                                        built
   app/api/health/      BFF health route                                        built
   app/api/chat/        the SSE pipe; the only BFF route, because a read needs
                        none                                                     built
+  components/primitives/  Button, Chip, SegmentedControl, StatusToken, Card --
+                       the closed token set is a union type here               built
   components/board/    the two display rules: CoverageBanner, Kpis,
                        HoldingsTable, WeightBar                                built
   components/chat/     the answer, the progress trail, the client              built
-  lib/board.ts         which of the three renderings a row gets, and the one
-                       timestamp reading in the frontend                       built
-  lib/money.ts         the only place allowed to parse numbers                 built
+  lib/board.ts         which of the five renderings a row gets, what each cell
+                       holds, the row comparator, and the one timestamp
+                       reading in the frontend                                 built
+  lib/theme.ts         the palette cookie, tri-state: null means follow the
+                       system, and the attribute must then be absent           built
+  lib/prefs.ts         the two preference cycles, pure so they are testable    built
+  lib/money.ts         the only place allowed a JS number                      built
 ```
 
 ## 5. The sixteen components
@@ -273,7 +290,7 @@ One line of responsibility each.
 | `numeric_verify` | Check every number in model output against the tool transcript | partial (L1-L3, the tolerance model, and both halves of the failure path -- one correction retry, then the prose is withheld; L4's async judge waits on Block 08) |
 | `evals` | Frozen, versioned evaluation across three regimes | planned |
 | `web_api` | Read-only REST plus chat SSE; runs no scheduled work | partial (chat SSE, the run-fetch endpoint and `GET /v1/positions`; watchlist, alerts and reports remain, so `FIRING -> ACKED` still has no trigger) |
-| `ui` | Six pages, two display rules, bilingual copy | partial (two of six pages; both display rules built and exercised in every tier) |
+| `ui` | Six pages, two display rules, bilingual copy | partial (two of six pages; both display rules built and exercised in all five renderings; the design tokens, both modes, the self-hosted faces and the primitives are in, and the language switch is reachable from the interface for the first time, measured by submitting the form rather than by reading the cookie back. No nav rail, no Ask rail, no scope switcher -- see Unit 12) |
 
 ## 6. Invariants
 
@@ -572,7 +589,193 @@ Unit 9    which number a marker is about, measured against the
 Unit 10   a second provider, and the paid-is-not-safe correction   done
 Unit 7b-2 the board, GET /v1/positions, and the two display
           rules exercised in every tier                          done
+Unit 11   daily bars, FX, and a bigger simulated portfolio       done
+Unit 12   the design tokens in both modes, self-hosted type,
+          the primitives, and the five-rendering holdings table  done
+Unit 13   the account dimension, and the fold that has to run
+          per account and sum                                   done
 ```
+
+**Unit 13: the account dimension, and a split that applied twice.** Migration 020 adds
+`account` and a NOT NULL `txn.account_id`, `GET /v1/positions?account=` scopes the read,
+`GET /v1/accounts` feeds the switcher, and `/` binds it to a URL parameter. This is what
+Unit 12 deferred for want of a data model.
+
+**The combined view folds each account separately and sums, and that is not a refinement
+of folding the whole ledger at once.** `domain/ledger.merge_positions` is the sum; the
+brief's open question 1 recommended it and the reason is that average cost belongs to the
+account holding the shares, so a sale realizes against that account's average and not
+against a blend with an untouched tranche elsewhere. `cost_basis` adds and `avg_cost` is
+**derived** from the sums, never averaged -- averaging two averages weights the accounts
+equally instead of by size.
+
+**How large the difference is was the surprise.** Expected: a few percent on a realized
+figure. Measured, once the demo ledger held AAPL in two accounts: **1584 shares against a
+true 396**. A split is an event on the *instrument*, so every account holding it carries
+its own split row -- and one running position meeting both of them applies the 4:1 twice.
+The cost basis is conserved by a split, so it agreed either way; the quantity was four
+times too large and the average cost a quarter of the real one, and every figure
+reconciled with every other one. That is the shape worth remembering: the wrong answer
+was internally consistent, and only a second account could produce it.
+
+`scripts/seed_demo_portfolio.py --show` was reporting the flat fold, so the script and
+the endpoint printed different numbers for the same ledger -- leaving a reader to choose
+between "the seed is broken" and "the API is broken" when neither was. It folds per
+account now.
+
+**Two gates earned their keep and one had to be tightened.**
+`tests/contract/test_demo_fixture.py` refused an invented BTC price: 97,400 on a day BTC
+never traded above 73,341. That guard exists because a previous draft of this fixture was
+plausible and impossible, and it caught the same class of thing again within minutes.
+
+The tightened one is `test_the_positions_endpoint_cannot_be_pointed_at_another_user`. It
+asserted the handler's signature was **empty**, as a proxy for "no user id", and that held
+only while the endpoint happened to need no parameters. Adding a legitimate `account`
+scope failed it, reporting a parameter and implying the boundary had moved. It names
+`user_id` and `as_of` now, and additionally asserts the scope is passed *beside* the fixed
+user id. A blunt proxy fails in whichever direction is convenient, and the too-tight
+direction is worse -- the fix under time pressure is to delete the gate.
+
+**Decisions worth keeping.** `account_id` is NOT NULL rather than nullable: `NULL` would
+have to mean "attributed to no account", and then every per-account read excludes those
+rows while the combined read includes them -- a holding in the total and in none of the
+parts. The migration backfills, which is not a `txn` correction: no economic field
+changes, and a nullable column is the only alternative. An unknown `account` id is an
+**empty portfolio, not a 404** -- there really is nothing held under that scope, and
+`user_id` filters in the same statement so it cannot leak. `GET /v1/accounts` carries no
+figures, so the switcher renders when pricing is down or when the portfolio read is
+refusing with a 422 -- which is exactly when somebody reaches for it to find out which
+account the unfoldable transaction is in, and the fold-failure page keeps the switcher for
+that reason.
+
+Still deferred: writing transactions, so accounts can only be created by a migration or
+the seed script; and per-account base currencies, which the column carries and nothing
+yet reads -- `account.base_currency` is what an account is denominated in and is
+deliberately not `app_user.base_currency`.
+
+**Unit 12: the design foundation, and the collapse a test could not see.**
+`FRONTEND_BRIEF.md` and six page specs became the design authority, and the frontend
+predated all of it. Three of the brief's rules were not merely absent but **inverted**:
+colour encoded verification state, banner severity and a weight bar while P&L -- the one
+thing hue is reserved for -- had none; the holdings table wrote a sentence inside a
+`colSpan`; and there was no dark mode at all.
+
+**One field was added to the wire, and it is the one decision that reached past the
+frontend.** Section 6's closed token set has `47m old` in the As of column and the wire
+carried no age -- only prose, inside `unavailable_reason`, which nothing may parse. The
+field is not a second derivation: `valuation` already computed `age_seconds` and already
+handed it to *both* `display_freshness` and `age_phrase`, so `price_age_seconds` carries
+that same integer out. A test asserts the age reported is the age the verdict was made
+from, because the failure worth preventing is a cell reading "47m old" beside a reason
+string that says something else. It goes out as a **number and not a formatted string**,
+because the token has a Chinese form and an English `"47m old"` from the backend could
+not be translated; `lib/money.ts` splits it into a magnitude and a unit and the catalogue
+supplies the wording.
+
+**The `colSpan` was undone, and the argument for it was half right.** ARCHITECTURE said
+four em dashes invite a reader to hunt for numbers that do not exist. True of four *bare*
+dashes -- and the five-row matrix is not that: it prints the last known price in `Last`,
+its age in `As of`, and one token only in the column that genuinely cannot be computed.
+More information than the sentence carried, in a shape that scans downward. What survived
+is the distinction the argument was really defending: printing a last known price only
+when there is one is what tells a dead feed from an instrument nobody streams.
+
+**The defect this unit exists as a warning about.** With the five renderings built and 67
+tests green, the rendered page showed `unavailable` in the P&L column of a row whose state
+was `missing` -- the single collapse the brief forbids by name. The cause was that the
+choice lived in three lines of JSX, and `vitest.config.ts` is node-only, so nothing pure
+could reach it. It is now `board.pnlCell`, with a test asserting the four states get four
+distinct answers. **The lesson is not "write more tests" but "put the decision where a
+test can see it"**: every one of the five renderings had a test, and the composition of
+them did not.
+
+A second instance of the same shape, caught by mutation rather than by rendering. The
+sort test asserting that token rows tail the list *passed with the grouping disabled
+entirely*: `Array.prototype.sort` is stable and every unpriced row compares equal on a
+null amount, so the fixture's insertion order reproduced the expected tail by accident.
+The fixture is now fed in reverse and carries its own receipt. Third time this project has
+paid for a test that passed for a reason unrelated to what it checks.
+
+**Two Tailwind facts, measured against the installed 4.3.3 rather than reasoned about.**
+A colour utility requires the `--color-*` namespace -- `@theme { --page: #F4F4F4 }` with a
+`bg-page` candidate compiles to **nothing at all**, no error and no warning, which is how
+a renamed token silently stops painting. So the brief's names live in a plain `:root` and
+`@theme inline` aliases them, which keeps one vocabulary for utilities and hand-written
+CSS both. And plain `@theme` **tree-shakes**: `--color-warning` was already being dropped
+from the build, so a token could exist in the dark block and be missing from the light
+one. Plain CSS is always emitted, which is the other reason for that shape.
+
+Dark mode is tri-state and the third state is the default: `[data-theme]` for a persisted
+choice, `:root:not([data-theme])` inside a `prefers-color-scheme` query for the system, and
+`:root` for light. **`data-theme=""` would match `[data-theme]`** and silently kill the
+system branch, so the attribute is spread in conditionally and `currentTheme()` returns
+`Theme | null`. The dark assignment list has to be written twice, because CSS cannot share
+a declaration block across an at-rule boundary; `tests/tokens.test.ts` reads the file and
+fails if the two copies disagree, if a light token has no dark value, or if any pair is
+equal -- a prose invariant would have rotted at the first token added.
+
+**Fonts through `next/font/local`, and `public/` would have shipped a 404.** The runtime
+stage of `frontend/Dockerfile` copies `.next/standalone` and `.next/static`, and Next's
+standalone output does not include `public/` -- while `.dockerignore` does not exclude it,
+so the *builder* carries it and the runtime does not. Committed fonts under `public/` work
+perfectly under `pnpm dev` and 404 in the container. `next/font/local` emits to
+`.next/static/media/`, which that Dockerfile already copies; verified by fetching all four
+faces from the running container at their committed byte counts.
+
+**The contrast measurement Block 06 left open, now taken rather than argued.** Section 10
+asked for it and this is the first unit that could answer. `--fg-subtle`, which is the
+greyed row, is **2.56:1** against the page in light mode and 3.45:1 in dark -- below 3.0
+either way. It matters more than the brief assumed: a settled close is never `fresh`, so
+overnight the whole table is that treatment rather than one row of it. The mitigations are
+real and were designed in for other reasons -- the age tag is `--fg-stale` at 4.57:1 and
+carries the meaning, and every figure carries a sign -- but the number is what it is.
+Reaching 3.0 needs `#8D8D8D` and 4.5 needs `#707070`, at the cost of the de-emphasis the
+greying exists for. **Left as a decision to take rather than one to make in passing.**
+
+The measurement also found something the open item did not ask about: **`--fg-up` is
+3.99:1 in light mode and `--fg-down` is 4.54**, so the money pair is asymmetric and the
+gain is the half that fails. Nothing depends on the colour alone, because direction always
+carries a sign, but a token pair the brief presents as symmetric is not.
+
+**The write path was measured through the form, not inferred from the reader.** Both
+toggles are server actions, which cannot be curled like a page, so the read path got
+checked exhaustively and the write path not at all -- and this file was about to claim the
+language switch works on that basis. `docs/LESSONS.md` already names the mistake: a claim
+about mechanism A confirmed by exercising mechanism B is unverified, and reads as verified
+afterwards. Posting the rendered form's own action id against the running container walks
+the full cycle: no cookie to `theme=light`, to `theme=dark`, then to a **deleted** cookie
+-- which is the riskiest link, because returning to follow-the-system is an absence rather
+than a value and `cookies().delete()` inside an action is the only thing that produces it.
+`lib/prefs.ts` gained the test its own docstring had argued for, walked over four calls
+rather than three, since the state that would vanish silently is the return to `null`.
+
+Two smaller corrections a review caught, both the same kind -- something built and then
+not connected to. `Button` had four variants and no consumer while the top bar wrote raw
+`<button>` elements beside it, so the toggles use the primitive now. And the table had no
+fixed widths at all, which made the locale-reflow rule a checked box that had not been
+checked: `unavailable` against its three-glyph Chinese form would have resized the column.
+`table-fixed` plus a `<colgroup>` in `ch` units closes it.
+
+A near-miss worth recording because it is the third instance of one shape: a check
+reported the container serving no Chinese at all, and the **check** was wrong -- piping
+`curl` into Python decodes stdin as GBK on this machine, so the UTF-8 bytes were mangled
+before the comparison. Same family as `try_agent_turn.py` printing through a GBK console,
+and as the `configparser` failure that motivated the source-ASCII gate. Reading a response
+from a file with an explicit encoding is the habit; a pipe is where it gets forgotten.
+
+Deferred, with reasons rather than silence: the nav rail and Ask rail (two routes, and the
+rail's stated purpose -- streamer liveness and tick age -- has no HTTP surface, only an
+exec probe); the `?account=` scope switcher (**there is no `account` table and `txn` has no
+account column**, so it would offer one option and imply a dimension the data does not
+have, which also leaves the brief's aggregate-cost-basis question unanswerable); the
+allocation bar (it needs a cost-basis share per row, and dividing `cost_basis` by
+`total_cost` in the frontend would put a domain calculation in the UI); and the other three
+chart templates, which have no data source while `risk_model`, `get_period_pnl` and
+`get_risk_metrics` do not exist.
+
+One defect found and deliberately left, because it belongs to the Ask panel: `ProgressTrail`
+renders tool names, which section 9 forbids. `_progress_json` does put `tool` on the wire,
+so the fix is UI-only.
 
 **Unit 7b-2: the board, and what only rendering it could settle.** `GET /v1/positions`
 and `/`, the portfolio overview. Its scope was set before Unit 8 existed and was
@@ -602,11 +805,14 @@ Three consequences, each measured against a rendered page rather than argued:
 - **The greying is on the `<tr>`.** Market value and unrealized P&L are that one price
   times something, so they are exactly as old as it is, and greying only the price cell
   leaves two derived figures looking current.
-- **The four dependent columns collapse into one `colSpan` cell, not four em dashes.**
-  With no usable price they are not missing but *uncomputable*, and four dashes invite
-  a reader to hunt for numbers that do not exist. The cell has room for the last known
-  price and its time -- and prints it only when there is one, which is the difference
-  between a feed that died and an instrument nobody ever streamed. Both were rendered.
+- **The four dependent columns collapsed into one `colSpan` cell, and Unit 12 undid
+  that.** The argument here was that four dashes invite a reader to hunt for numbers
+  that do not exist, which is true of four *bare* dashes and is not what the design
+  called for: the five-row matrix prints the last known price in its own column, its
+  age beside it, and one token only in the column that genuinely cannot be computed.
+  That carries more than the sentence did. The half of this that survived is the
+  distinction it was really defending -- printing a last known price only when there is
+  one is what tells a feed that died from an instrument nobody ever streamed.
 - **`unavailable_reason` is backend prose and therefore English in a Chinese UI**, so
   it lives in a `title` attribute while the visible copy is translated. The diagnostic
   ("711s old, past the 600s threshold for XNAS") is one hover away for whoever wants
@@ -1371,12 +1577,12 @@ in the Block 01 job list).
 | What counts as a timestamp | Two definitions with different scope, and this codebase has been bitten by that shape three times already (`_known_entities` versus `entity_of`, the two staleness tables, `NO_SEQ` in Python and in Lua). `_NON_FINANCIAL[0]` reads prose and must match the whole of an ISO string including the fractional second and the offset; `_looks_like_timestamp` reads a JSON leaf and only needs the prefix. They do not disagree today because a leaf with a fractional tail fails `Decimal()` anyway -- so the coupling is real but currently harmless, which is exactly when it is cheapest to write down |
 | The window around a number | Two of them, and they must not be merged. `entities_near` is clipped to the number's own line, because it decides whether to **raise** an attribution failure and a structured list puts the next record's heading a few characters away -- that withheld a wholly correct answer. `_reads_as_money` is not clipped, because it decides whether to **refuse** an `[est]` and narrowing it would remove refusals. Same span, opposite consequences |
 | Which number a marker is about | `_bind`, and it is decided by what the marker points at rather than by how far away it sits -- a fifth of well-formed markers in real traffic sit one space from their number, so an adjacency rule discards them. The kinds are deliberately unlike each other: a `calc` never consults distance because dropping one fails correct answers, a `ref` that fails to resolve must stay a failure or "unresolvable" becomes a way out, and a word-separated `est` is dropped only when the number is already cited -- unconditionally is what reintroduced the defect the unit removes. Anything added to `_NON_FINANCIAL` changes what counts as a number at all, which changes both `numbers_checked` and the coverage the badge shows |
-| **Any endpoint's response shape** | Declare it as a `TypedDict` beside the `as_json()` that produces it -- `ChatAnswerOut`, `PortfolioOut`, `DataQualityOut` -- and annotate the handler with it. `check_openapi_drift` guards what the app *declares*, so a handler returning `-> dict` passes every gate, puts an untyped object in `openapi.json`, and hands the frontend `unknown`. The key-set test must recurse into nested shapes, because FastAPI **drops** keys a declared type does not name: the endpoint keeps returning 200 with the field silently gone. Then regenerate `openapi.json` and `frontend/lib/api-types.ts` through their scripts; both are committed, so both can be stale |
+| **Any endpoint's response shape** | Declare it as a `TypedDict` beside the `as_json()` that produces it -- `ChatAnswerOut`, `PortfolioOut`, `DataQualityOut` -- and annotate the handler with it. `check_openapi_drift` guards what the app *declares*, so a handler returning `-> dict` passes every gate, puts an untyped object in `openapi.json`, and hands the frontend `unknown`. The key-set test must recurse into nested shapes, because FastAPI **drops** keys a declared type does not name: the endpoint keeps returning 200 with the field silently gone. Then regenerate `openapi.json` and `frontend/lib/api-types.ts` through their scripts; both are committed, so both can be stale. A field added for a renderer must be the value the backend **already** decided from, not a second derivation: `price_age_seconds` carries out the integer `valuation` had already given to `display_freshness` and `age_phrase`, so the cell and the reason string cannot describe one price differently |
 | What counts as `stale` | One field, two producers. `data_quality.stale` is filled by `get_quotes` for every price that is not `fresh` and by `value_positions` for the same set -- and it listed only the `STALE` state until the board rendered a price aged past an hour, so a portfolio holding one reported `stale: []` while a quote for the same instrument listed it. `services/market.Quote.stale` is the definition to match: `freshness in (STALE, UNAVAILABLE)`. Fourth instance of the shape the row above describes |
 | The SSE event vocabulary | `Progress.kind` is the loop's own; `api/v1/chat._progress_json` maps it and the BFF renders it. Adding a kind is additive, renaming one is a break for every client, and no kind may carry a tool result |
 | `agent_run.outcome` values | `services/chat._status`, which decides whether a run reads as answered, withheld, failed or still running. A new outcome that is not `completed` reads as `failed` by default, which is right for a stop and wrong for anything else |
 | A price source | `domain/types.PRICE_SOURCES`, and how `domain/staleness.freshness` judges it. A tick's age in seconds is the right question and a settled close's is not: judged on the seconds table, yesterday's close is 24 hours old and every equity row would be refused whenever the market is shut. `daily_close` therefore has a **day** rule -- `staleness.close_within_window`, which is where that comparison lives because `freshness` and `services/market.price_points` both ask it and only one of them has an exchange to hand -- reads `stale` and never `fresh`, and is valued under `for_display` while `for_alerting` still excludes it -- one price, opposite outcomes, and nothing special-cases the source to get that. `services/market.price_points` orders the tiers by which answer is *better*, not by tier number: an aged `minute_bar` is demoted below a close, because taking it would refuse a row the close would have valued. Reason strings go through `age_phrase` and `too_old_phrase`, so a page and a tool result cannot describe one price differently, and the frontend's `staleLabelKey` needs a label for it |
-| A display tier, or a `freshness` state | `frontend/lib/board.rowTier` and `components/board/HoldingsTable.tsx`. Four states map onto three renderings and **not** one-to-one: a row can be `fresh` with no `market_value` (a price in a currency with no FX rate), so the value columns branch on `market_value === null` and only the greying branches on `freshness`. The greying belongs to the whole `<tr>`, because everything in the row derives from that one price. A new state defaults to the greyed-but-shown branch, which fails open |
+| A display tier, or a `freshness` state | `frontend/lib/board.rowState`, and the three functions that read it -- `rowIsGreyed`, `pnlCell`, `asOfKind`. Four `freshness` states plus one orthogonal refusal make **five** renderings: a row can be `fresh` with no `market_value` (a price in a currency with no FX rate), which has no state of its own and does have its own token. Every one of those decisions is a pure function in `board.ts` rather than a branch in the component, and that is not tidiness -- the `missing`-versus-`unavailable` collapse the brief forbids by name shipped as three lines of JSX that no test could see, and only rendering the page found it. The greying belongs to the whole `<tr>`, because everything in the row derives from that one price, and it is a **separate question** from whether the figures exist: a `no_fx_rate` row whose price arrived a second ago must not be greyed for an age it does not have |
 | `portfolio_metric` metrics | The `metric` value set; `metric_threshold` rules; the `risk` section of facts |
 | Facts schema | Bump `facts_version`; assertion paths in evaluations; report rendering. Adding an optional field is minor; changing semantics or removing a field is major, and only a major break invalidates A/B comparability |
 | A new tool, or a renamed tool | CI catches skill references automatically; bump `toolset_version` |

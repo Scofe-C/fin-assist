@@ -16,11 +16,63 @@ from datetime import date
 
 from psycopg import AsyncConnection
 
-from app.domain.types import Txn
+from app.domain.types import Account, Txn
+
+
+async def txns_by_account(
+    conn: AsyncConnection, *, user_id: int, as_of: date, account_id: int | None = None
+) -> dict[int, list[Txn]]:
+    """Transactions grouped by account, each group in the order to fold it.
+
+    Grouped rather than flat, because the fold is per account: average cost belongs to
+    the account holding the shares, and a sale realizes against that account's average
+    and not against a blend with an untouched tranche elsewhere. `domain/ledger`'s
+    `merge_positions` sums the results. Returning one flat list would make the caller's
+    only cheap option the wrong one.
+
+    `account_id` narrows to one account -- the scope switcher's per-account view. `None`
+    means every account, which is the combined view and therefore several groups.
+
+    The ordering guarantee is per group and is the same one `txns_for` documents at
+    length: `(trade_date, id)`, because `trade_date` cannot separate a buy from a sell
+    on the same day and `id` is the only sub-day ordering the schema carries.
+    """
+    cur = await conn.execute(
+        """
+        SELECT account_id, instrument_id, kind, trade_date, quantity, price, fee,
+               currency, split_ratio, reverses_txn_id
+        FROM txn
+        WHERE user_id = %s AND trade_date <= %s
+          AND (%s::bigint IS NULL OR account_id = %s)
+        ORDER BY account_id, trade_date, id
+        """,
+        (user_id, as_of, account_id, account_id),
+    )
+    grouped: dict[int, list[Txn]] = {}
+    for row in await cur.fetchall():
+        grouped.setdefault(row["account_id"], []).append(
+            Txn(
+                instrument_id=row["instrument_id"],
+                kind=row["kind"],
+                trade_date=row["trade_date"],
+                quantity=row["quantity"],
+                price=row["price"],
+                fee=row["fee"],
+                currency=row["currency"],
+                split_ratio=row["split_ratio"],
+                is_reversal=row["reverses_txn_id"] is not None,
+            )
+        )
+    return grouped
 
 
 async def txns_for(conn: AsyncConnection, *, user_id: int, as_of: date) -> list[Txn]:
     """Every transaction up to and including `as_of`, in the order to fold them.
+
+    Kept beside `txns_by_account` rather than replaced by it. This one answers "the
+    whole ledger as one sequence", which is what a per-instrument history or a CSV
+    export wants; folding a portfolio wants the grouped read. Collapsing them would
+    make the grouped shape the only shape and put a regrouping in every other caller.
 
     ## The sort is load-bearing, and the id is not a tiebreaker for tidiness
 
@@ -70,6 +122,35 @@ async def txns_for(conn: AsyncConnection, *, user_id: int, as_of: date) -> list[
             currency=row["currency"],
             split_ratio=row["split_ratio"],
             is_reversal=row["reverses_txn_id"] is not None,
+        )
+        for row in await cur.fetchall()
+    ]
+
+
+async def accounts_for(conn: AsyncConnection, *, user_id: int) -> list[Account]:
+    """This user's active accounts, in a stable order for a switcher to render.
+
+    Ordered by name rather than by id so the control does not reshuffle when an account
+    is added. `is_active` filters, because a closed account still owns its historical
+    transactions -- the combined view must keep them and the switcher must not offer a
+    scope nobody can add to. That is the same read/intent split `instruments.by_ids`
+    draws by deliberately not filtering.
+    """
+    cur = await conn.execute(
+        """
+        SELECT id, name, kind, base_currency
+        FROM account
+        WHERE user_id = %s AND is_active
+        ORDER BY name
+        """,
+        (user_id,),
+    )
+    return [
+        Account(
+            account_id=row["id"],
+            name=row["name"],
+            kind=row["kind"],
+            base_currency=row["base_currency"].strip(),
         )
         for row in await cur.fetchall()
     ]

@@ -20,7 +20,7 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from app.domain.ledger import UnfoldableTxnError, fold_positions
+from app.domain.ledger import UnfoldableTxnError, fold_positions, merge_positions
 from app.domain.types import InvalidTxnError, Txn
 
 AAPL = 1
@@ -333,3 +333,134 @@ def test_positions_are_folded_per_instrument():
 
     assert set(positions) == {1, 2}
     assert positions[2].quantity == Decimal("0.5")
+
+
+# -- merging accounts ----------------------------------------------------------
+#
+# `merge_positions` exists because average cost is per account. The interesting
+# assertion is not that it adds correctly -- it is that it does NOT agree with
+# concatenating two accounts' transactions and folding once, because that is the
+# implementation somebody will reach for and it reports a realized figure that
+# happened in no account.
+
+
+def test_merging_accounts_sums_the_parts():
+    taxable = fold(buy("100", "100"))
+    retirement = fold(buy("100", "150"))
+
+    merged = merge_positions([taxable, retirement])[AAPL]
+
+    assert merged.quantity == Decimal(100 + 100)
+    assert merged.cost_basis == Decimal(100 * 100 + 100 * 150)
+    # Derived from the sums, never an average of the two averages -- that would weight
+    # the accounts equally rather than by size, which is the classic form of this bug.
+    assert merged.avg_cost == Decimal(125)
+
+
+def test_merging_accounts_weights_by_size_and_not_by_account():
+    # 10 shares at 100 beside 90 at 200 averages to 190, not to 150. Equal-sized
+    # tranches could not tell the two apart, so these are deliberately lopsided.
+    small = fold(buy("10", "100"))
+    large = fold(buy("90", "200"))
+
+    assert merge_positions([small, large])[AAPL].avg_cost == Decimal(190)
+
+
+def test_merging_disagrees_with_refolding_the_two_ledgers_together():
+    """The whole reason this function exists, asserted as a difference.
+
+    Account A bought cheap and sold some of it; account B bought dearer and was left
+    alone. A sale in A realizes against A's own average cost. Fold both ledgers as one
+    and the sale is computed against the blend of them -- a number that describes no
+    account, and 25% off in this fixture.
+    """
+    a = [buy("100", "100", day=DAY), sell("-40", "200", day=LATER)]
+    b = [buy("100", "150", day=date(2026, 3, 1))]
+
+    merged = merge_positions([fold_positions(a, LATER), fold_positions(b, LATER)])[AAPL]
+    # Sorted, because one ledger holding both accounts' rows is what the alternative
+    # actually is. Unsorted they happen to agree, which is how this could go unnoticed.
+    refolded = fold_positions(sorted(a + b, key=lambda t: t.trade_date), LATER)[AAPL]
+
+    assert merged.realized_pnl == Decimal(40) * (Decimal(200) - Decimal(100))
+    assert refolded.realized_pnl == Decimal(40) * (Decimal(200) - Decimal(125))
+    assert merged.realized_pnl != refolded.realized_pnl
+
+    # And the remaining cost basis differs with it, so this is not only about a
+    # historical figure -- the value of what is still held disagrees too.
+    assert merged.cost_basis != refolded.cost_basis
+    # Quantity is the one thing both get right, which is why a check on quantity alone
+    # would have called the wrong implementation correct.
+    assert merged.quantity == refolded.quantity
+
+
+def test_a_position_closed_in_every_account_keeps_its_realized_result():
+    # `Position`'s own asymmetry, preserved through the merge: an average cost of
+    # nothing is not a number, while a realized result does not stop existing.
+    a = fold(buy("10", "100", day=DAY), sell("-10", "150", day=LATER))
+    b = fold(buy("5", "100", day=DAY), sell("-5", "120", day=LATER))
+
+    merged = merge_positions([a, b])[AAPL]
+
+    assert merged.quantity == 0
+    assert merged.avg_cost == 0
+    assert merged.realized_pnl == Decimal(10) * Decimal(50) + Decimal(5) * Decimal(20)
+
+
+def test_an_instrument_in_one_account_only_survives_the_merge_untouched():
+    # The common case, and the one a merge could quietly drop.
+    only = fold(buy("7", "31.50"))
+
+    merged = merge_positions([only, {}])
+
+    assert set(merged) == {AAPL}
+    assert merged[AAPL] == only[AAPL]
+
+
+def test_merging_nothing_is_an_empty_portfolio_and_not_an_error():
+    assert merge_positions([]) == {}
+    assert merge_positions([{}, {}]) == {}
+
+
+def test_the_earliest_acquisition_across_accounts_is_the_one_reported():
+    # A holding bought in one account in January and another in June was first
+    # acquired in January. Taking either account's own answer would be wrong for the
+    # combined row, and taking the later one would be wrong in the direction that
+    # makes a long-held position look new.
+    early = fold(buy("10", "100", day=date(2025, 1, 2)))
+    late = fold(buy("10", "100", day=date(2026, 7, 9)))
+
+    merged = merge_positions([late, early])[AAPL]
+
+    assert merged.first_acquired == date(2025, 1, 2)
+    assert merged.last_txn_date == date(2026, 7, 9)
+
+
+def test_a_split_in_two_accounts_is_two_rows_and_must_not_apply_twice():
+    """The starkest form of the difference, and the one that is not a rounding matter.
+
+    A split is an event on the *instrument*, so every account holding it carries its own
+    row -- one row cannot adjust two accounts, and omitting it would leave the second
+    account's tranche un-split and four times too expensive.
+
+    Fold the two accounts' ledgers together and one running position meets both split
+    rows, so the 4:1 is applied twice. That is not a slightly different average cost: it
+    is four times the shares, at a quarter of the cost, with every figure internally
+    consistent. The demo portfolio hit exactly this -- 1584 AAPL against a true 396.
+    """
+    taxable = [buy("100", "800", day=DAY), split("4", day=LATER)]
+    retirement = [buy("24", "764.50", day=DAY), split("4", day=LATER)]
+
+    merged = merge_positions(
+        [fold_positions(taxable, LATER), fold_positions(retirement, LATER)]
+    )[AAPL]
+    together = fold_positions(
+        sorted(taxable + retirement, key=lambda t: t.trade_date), LATER
+    )[AAPL]
+
+    assert merged.quantity == Decimal((100 + 24) * 4)
+    assert together.quantity == Decimal((100 + 24) * 4 * 4)
+    # The cost basis is conserved by a split, so both agree on it -- which is precisely
+    # why the wrong answer looks right: every figure reconciles with every other one.
+    assert merged.cost_basis == together.cost_basis
+    assert merged.avg_cost == together.avg_cost * 4

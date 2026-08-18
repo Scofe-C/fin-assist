@@ -88,6 +88,7 @@ class PositionRowOut(TypedDict):
     price: str | None
     price_as_of: str | None
     price_source: str | None
+    price_age_seconds: int | None
     freshness: str
     market_value: str | None
     unrealized: str | None
@@ -155,6 +156,7 @@ class PositionRow:
     price: str | None
     price_as_of: datetime | None
     price_source: str | None
+    price_age_seconds: int | None
     freshness: str
     market_value: str | None
     unrealized: str | None
@@ -177,6 +179,7 @@ class PositionRow:
             "price": self.price,
             "price_as_of": self.price_as_of.isoformat() if self.price_as_of else None,
             "price_source": self.price_source,
+            "price_age_seconds": self.price_age_seconds,
             "freshness": self.freshness,
             "market_value": self.market_value,
             "unrealized": self.unrealized,
@@ -225,11 +228,21 @@ async def get_portfolio(
     client: Redis,
     *,
     user_id: int,
+    account_id: int | None = None,
     as_of: date | None = None,
     policy: valuation.StalePolicy | None = None,
     now: datetime | None = None,
 ) -> PortfolioResult:
     """Fold the ledger, price it, and report what could not be priced.
+
+    `account_id` scopes the fold to one account; `None` is every account, which is the
+    combined view and the default. The combined view **folds each account separately
+    and sums**, which is not the same as folding every transaction together -- average
+    cost belongs to the account holding the shares, so a sale realizes against that
+    account's average and not against a blend with an untouched tranche somewhere else.
+    `domain/ledger.merge_positions` documents the difference and a test asserts the two
+    disagree, because "concatenate and fold once" is the implementation somebody will
+    reach for and it reports a realized figure that happened in no account.
 
     `as_of` bounds the *ledger*, not the prices: it answers "what did I hold on
     that date", valued at the latest price available. Block 03's design has
@@ -251,8 +264,12 @@ async def get_portfolio(
     user = await user_store.fetch(conn, user_id=user_id)
     base_currency = user["base_currency"] if user else DEFAULT_BASE_CURRENCY
 
-    txns = await ledger_store.txns_for(conn, user_id=user_id, as_of=ledger_date)
-    positions = ledger.fold_positions(txns, ledger_date)
+    by_account = await ledger_store.txns_by_account(
+        conn, user_id=user_id, as_of=ledger_date, account_id=account_id
+    )
+    positions = ledger.merge_positions(
+        ledger.fold_positions(txns, ledger_date) for txns in by_account.values()
+    )
 
     instrument_ids = sorted(positions)
     instruments = await instrument_store.by_ids(conn, instrument_ids)
@@ -320,6 +337,7 @@ def _row(row: valuation.PositionValuation) -> PositionRow:
         price=_maybe(row.price),
         price_as_of=row.price_as_of,
         price_source=row.price_source,
+        price_age_seconds=row.price_age_seconds,
         freshness=row.freshness,
         market_value=_maybe(row.market_value),
         unrealized=_maybe(row.unrealized),
@@ -327,3 +345,41 @@ def _row(row: valuation.PositionValuation) -> PositionRow:
         weight=_maybe(row.weight),
         unavailable_reason=row.unavailable_reason,
     )
+
+
+class AccountOut(TypedDict):
+    """One account on the wire.
+
+    Declared beside the serializer for the reason `PositionRowOut` records: FastAPI
+    validates a response against the declared type and **drops** keys it does not know
+    about, so a shape that lives only in a dict is a shape that can lose a field and
+    keep returning 200.
+
+    No holdings count and no value. Both would make this endpoint depend on pricing --
+    a switcher that cannot render until every quote resolves is a switcher that breaks
+    when a feed does, and the figures belong to the portfolio read that follows.
+    """
+
+    account_id: int
+    name: str
+    kind: str
+    base_currency: str
+
+
+async def get_accounts(conn: AsyncConnection, *, user_id: int) -> list[AccountOut]:
+    """This user's active accounts, for the scope switcher to render.
+
+    Its own read rather than a field on `PortfolioOut`, because the switcher has to be
+    drawable before and independently of a portfolio -- including when the portfolio
+    read is refusing with a 422 over an unfoldable transaction, which is exactly when
+    somebody wants to change scope to find out which account it is in.
+    """
+    return [
+        {
+            "account_id": account.account_id,
+            "name": account.name,
+            "kind": account.kind,
+            "base_currency": account.base_currency,
+        }
+        for account in await ledger_store.accounts_for(conn, user_id=user_id)
+    ]

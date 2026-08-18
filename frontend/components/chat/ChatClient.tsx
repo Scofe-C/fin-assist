@@ -218,7 +218,7 @@ export function ChatClient({ messages }: { messages: Messages }) {
         >
           <div className="flex gap-2">
             <input
-              className="border-border focus:border-accent flex-1 border bg-transparent px-2 py-1 text-sm outline-none"
+              className="flex-1 border border-border bg-transparent px-2 py-1 text-sm outline-none focus:border-fg-interactive"
               placeholder={t("chat.placeholder")}
               value={question}
               onChange={(change) => setQuestion(change.target.value)}
@@ -226,7 +226,7 @@ export function ChatClient({ messages }: { messages: Messages }) {
               disabled={busy}
             />
             <button
-              className="border-baseline label hover:text-foreground border px-3 disabled:opacity-50"
+              className="border-rule label hover:text-fg border px-3 disabled:opacity-50"
               type="submit"
               disabled={busy}
             >
@@ -238,7 +238,7 @@ export function ChatClient({ messages }: { messages: Messages }) {
               <button
                 key={key}
                 type="button"
-                className="border-border text-secondary hover:text-foreground border px-2 py-0.5 text-xs disabled:opacity-50"
+                className="border-border text-fg-muted hover:text-fg border px-2 py-0.5 text-xs disabled:opacity-50"
                 disabled={busy}
                 onClick={() => {
                   setQuestion(t(key));
@@ -260,12 +260,12 @@ export function ChatClient({ messages }: { messages: Messages }) {
           <div className="space-y-3">
             <ProgressTrail events={events} t={t} />
             {detail !== null && answer === null ? (
-              <p className="text-secondary text-sm">{detail}</p>
+              <p className="text-fg-muted text-sm">{detail}</p>
             ) : null}
             {phase === "busy" && runId !== null ? (
               <button
                 type="button"
-                className="border-border label hover:text-foreground border px-2 py-0.5"
+                className="border-border label hover:text-fg border px-2 py-0.5"
                 onClick={() => void recover(runId)}
               >
                 {t("chat.busy.recover")}

@@ -6,17 +6,32 @@
  * tests rather than inside a component. It computes nothing: every figure is already
  * a string the backend produced, and these functions only choose between branches.
  *
- * ## Block 06's rule 1 has three tiers and `freshness` has four states
+ * ## Five renderings, from four `freshness` states and one orthogonal refusal
  *
- * The mapping is not one-to-one, and reading `freshness` alone would be wrong. A row
+ * The mapping is not one-to-one and reading `freshness` alone would be wrong. A row
  * can be `fresh` and still have no `market_value` -- the price arrived a second ago
  * and the instrument prices in a currency with no FX rate, so valuation refuses
- * rather than converting at 1.0. So what decides whether the value columns are shown
- * is `market_value === null`, and `freshness` only decides whether the row is greyed.
+ * rather than converting at 1.0. That is a fifth case with no `freshness` state of
+ * its own, and FRONTEND_BRIEF.md section 6 gives it its own token.
  *
- *   priced    a value, and a price no older than its exchange's threshold
- *   stale     a value, from a price past that threshold -- shown, whole row greyed
- *   unvalued  no value at all, whatever the reason. The value columns are swallowed
+ *   fresh        a value, and a price inside its exchange's threshold
+ *   stale        a value, from a price past that threshold -- shown, whole row greyed
+ *   unavailable  a price too old to present as current: no figures, but the last
+ *                known price and its age are still printable
+ *   missing      there was never a price. Nothing to print at all
+ *   no_fx_rate   priced, and not statable in the base currency
+ *
+ * **The discriminator is `freshness` crossed with `market_value`, and every branch
+ * is reachable from the wire alone.** `unavailable` and `missing` are decided by
+ * `freshness`, because `domain/valuation` returns unvalued in both cases and only
+ * one of them keeps a price. `no_fx_rate` is the remaining combination: unvalued
+ * while `freshness` still says `fresh` or `stale`. The alerting-only fifth branch of
+ * that function (`on_stale === "exclude"`) cannot appear here, because the board
+ * reads `StalePolicy.for_display()`.
+ *
+ * **`unavailable_reason` is not consulted, ever.** It is prose, and it is present on
+ * successfully valued *stale* rows too -- so reading it as an "unpriced" flag would
+ * be wrong twice over. It goes in a `title` and nowhere else.
  *
  * ## Greying is a property of the row
  *
@@ -26,24 +41,50 @@
  */
 
 import type { components } from "./api-types";
+import { compareAmounts } from "./money";
 
 export type Portfolio = components["schemas"]["PortfolioOut"];
 export type PositionRow = components["schemas"]["PositionRowOut"];
 
-export type RowTier = "priced" | "stale" | "unvalued";
+export type RowState = "fresh" | "stale" | "unavailable" | "missing" | "no_fx_rate";
 
 /** `domain/staleness.DISPLAY_FRESHNESS`, as the wire spells it. */
 export const FRESH = "fresh";
+const STALE = "stale";
+const UNAVAILABLE = "unavailable";
+const MISSING = "missing";
 
 /** `domain/types.DAILY_CLOSE`. A settled close is dated, not timed -- see below. */
 const DAILY_CLOSE = "daily_close";
 
-export function rowTier(row: PositionRow): RowTier {
-  // Absence first. A row with no market value has nothing for the value columns to
-  // show, and that is true whether the cause was a missing price, a price too old to
-  // present, or a missing exchange rate -- `unavailable_reason` says which.
-  if (row.market_value === null) return "unvalued";
-  return row.freshness === FRESH ? "priced" : "stale";
+export function rowState(row: PositionRow): RowState {
+  // `freshness` first, because two of its states are self-describing: valuation
+  // refuses in both and they differ only in whether a price survived to be printed.
+  if (row.freshness === UNAVAILABLE) return "unavailable";
+  if (row.freshness === MISSING) return "missing";
+  // What is left is a usable price. If there is still no value the cause can only be
+  // the rate, which is the one refusal that leaves `freshness` alone.
+  if (row.market_value === null) return "no_fx_rate";
+  return row.freshness === FRESH ? "fresh" : "stale";
+}
+
+/**
+ * Whether the whole row is greyed.
+ *
+ * Not the same question as "are the figures shown". A `no_fx_rate` row has a price
+ * as fresh as any other and must not be greyed for a reason that is not about age;
+ * an `unavailable` row is greyed and keeps a price. So the two decisions are two
+ * functions, and collapsing them is what would put a lying label on a row.
+ */
+export function rowIsGreyed(row: PositionRow): boolean {
+  const state = rowState(row);
+  if (state === "no_fx_rate") return row.freshness !== FRESH;
+  return state !== "fresh";
+}
+
+/** Whether the four price-derived columns have figures in them. */
+export function rowIsValued(row: PositionRow): boolean {
+  return row.market_value !== null;
 }
 
 /**
@@ -199,3 +240,174 @@ export function timestampUtc(iso: string): string {
   return time === iso ? iso : `${dateOnlyUtc(iso)} ${time}`;
 }
 
+
+/**
+ * The sortable numeric columns, and how a row without one is ordered.
+ *
+ * `page-holdings.md`: rows holding a status token sort to the **end of any numeric
+ * sort, in both directions, grouped by token**. Both halves matter.
+ *
+ * *To the end in both directions* because such a row is not a small number. If
+ * unpriced rows sorted as zero they would appear among the break-even holdings
+ * ascending and at the bottom descending, and a reader would conclude the position
+ * was flat rather than unknown. This is the missing-versus-zero rule applied to an
+ * ordering, which is a place it is easy to forget it applies at all.
+ *
+ * *Grouped by token* because the three refusals are three different problems: a
+ * dead feed, an instrument nobody streams, and a currency with no rate. Interleaved
+ * they read as one undifferentiated tail.
+ *
+ * The group order is fixed rather than following the direction, so the tail does not
+ * reshuffle when a reader flips the arrow -- only the numbers above it move.
+ */
+const TAIL_ORDER: Record<RowState, number> = {
+  fresh: 0,
+  stale: 0,
+  no_fx_rate: 1,
+  unavailable: 2,
+  missing: 3,
+};
+
+export type SortColumn = "symbol" | "quantity" | "avg_cost" | "price" | "market_value" | "unrealized";
+export type SortDirection = "asc" | "desc";
+
+/** Which wire field a column sorts on, or null for the one that is not a number. */
+const FIELD: Record<Exclude<SortColumn, "symbol">, keyof PositionRow> = {
+  quantity: "quantity",
+  avg_cost: "avg_cost",
+  price: "price",
+  market_value: "market_value",
+  unrealized: "unrealized",
+};
+
+/**
+ * A comparator over rows. Never parses: amounts go through `compareAmounts`, which
+ * is decimal.js's own three-way compare, and symbols through `localeCompare`.
+ */
+export function compareRows(
+  column: SortColumn,
+  direction: SortDirection,
+): (a: PositionRow, b: PositionRow) => number {
+  const flip = direction === "asc" ? 1 : -1;
+
+  if (column === "symbol") {
+    // A symbol is text, so it has an answer in every state and no tail. Sorting it
+    // by anything but the visible string would be surprising.
+    return (a, b) => flip * (a.symbol.localeCompare(b.symbol) || a.exchange.localeCompare(b.exchange));
+  }
+
+  const field = FIELD[column];
+  return (a, b) => {
+    const groupA = TAIL_ORDER[rowState(a)];
+    const groupB = TAIL_ORDER[rowState(b)];
+    // The tail is outside the flip on purpose: it keeps its place when the arrow
+    // turns over, so only the figures move.
+    if (groupA !== groupB) return groupA - groupB;
+
+    const left = a[field];
+    const right = b[field];
+    // Inside a group a value can still be absent -- `price` is null on a `missing`
+    // row and `quantity` never is -- so absence is ordered here rather than inside
+    // `compareAmounts`, which has no business making a display decision.
+    if (left === null && right === null) return 0;
+    if (left === null) return 1;
+    if (right === null) return -1;
+    return flip * compareAmounts(left as string, right as string);
+  };
+}
+
+/**
+ * What the `As of` cell holds.
+ *
+ * FRONTEND_BRIEF.md section 6 wants an **age** there once a price is past its
+ * display threshold, and a time while it is inside one. Two exceptions, and both are
+ * about a reader being able to tell what they are looking at:
+ *
+ *   `date`  a settled close carries `23:59:59` of its own session, so rendering it
+ *           as a time makes Friday's close indistinguishable from a price thirty
+ *           seconds old on Monday morning. What a reader needs is which session it
+ *           is; the time carries no information at all. Its *age* is equally useless
+ *           -- "62h old" is true of every equity row over a weekend and says nothing
+ *           about whether the feed is healthy.
+ *   `none`  no price ever arrived, so there is no moment to name.
+ *
+ * Keyed on `price_source` and `freshness` rather than on the age itself, which is
+ * why `price_age_seconds` being large does not by itself mean an age is what to
+ * print.
+ */
+export type AsOfKind = "time" | "age" | "date" | "none";
+
+export function asOfKind(row: PositionRow): AsOfKind {
+  if (row.price_as_of === null) return "none";
+  if (row.price_source === DAILY_CLOSE) return "date";
+  if (row.freshness === FRESH) return "time";
+  // Past a threshold, so the age is the useful reading -- but only if we were given
+  // one. A wire that sent an old price with no age still has a timestamp to show,
+  // and printing nothing would lose information we hold.
+  return row.price_age_seconds === null ? "time" : "age";
+}
+
+/**
+ * What the unrealized-P&L cell holds.
+ *
+ * Four answers, and the fourth is the one this function exists for. When the component
+ * chose between them inline it collapsed `missing` into `unavailable` -- so a holding
+ * that had never been priced printed the same token as one whose feed had died, which
+ * is the single collapse FRONTEND_BRIEF.md section 6 forbids by name. Every test passed:
+ * the choice was three lines of JSX and nothing pure could see it.
+ *
+ * A `missing` row gets an **em dash**, not a token. The `no price` token in the Last
+ * column has already said the whole thing, and repeating a token in a second column
+ * would claim there are two facts here when there is one. `unavailable` is different:
+ * there the Last column shows a real price, so the P&L column has to be the thing that
+ * says the price is too old to compute from.
+ */
+export type PnlCell = "figure" | "unavailable" | "no_fx_rate" | "none";
+
+export function pnlCell(row: PositionRow): PnlCell {
+  const state = rowState(row);
+  if (state === "fresh" || state === "stale") return "figure";
+  if (state === "no_fx_rate") return "no_fx_rate";
+  // `unavailable` keeps a price, so this column carries the reason. `missing` has
+  // already said it in the Last column.
+  return state === "unavailable" ? "unavailable" : "none";
+}
+
+export type Account = components["schemas"]["AccountOut"];
+
+/**
+ * The `?account=` parameter, as a scope.
+ *
+ * Returns `null` for the combined view, which is both the default and what an
+ * unparseable value falls back to. Deliberately permissive: a hand-edited or truncated
+ * URL should show the whole portfolio rather than an error page, because the combined
+ * view is the safe answer -- it omits nothing.
+ *
+ * The digits check is a `RegExp` and not a parse. `Number()` is banned outside
+ * `lib/money.ts` and would be the wrong tool anyway: this is an opaque identifier that
+ * happens to be written in digits, and the only questions asked of it are "is it one of
+ * the accounts we were given" and "what goes in the next URL". Both are answered on the
+ * string. Nothing arithmetic ever happens to it.
+ */
+export function scopeFromParam(
+  raw: string | string[] | undefined,
+  accounts: readonly Account[],
+): number | null {
+  const value = Array.isArray(raw) ? raw[0] : raw;
+  if (value === undefined || !/^[0-9]+$/.test(value)) return null;
+  // Matched against the accounts we hold rather than trusted, so an id for another
+  // user's account -- or a deleted one -- reads as the combined view instead of as an
+  // empty portfolio that looks like a ledger with nothing in it. The API filters by
+  // user as well; this is about what the page says, not about access.
+  const match = accounts.find((account) => String(account.account_id) === value);
+  return match ? match.account_id : null;
+}
+
+/** The account a scope names, for a heading. `null` is the combined view. */
+export function scopeName(
+  scope: number | null,
+  accounts: readonly Account[],
+): string | null {
+  if (scope === null) return null;
+  return accounts.find((account) => account.account_id === scope)?.name ?? null;
+}

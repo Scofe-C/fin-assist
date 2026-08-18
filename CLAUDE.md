@@ -9,3 +9,30 @@ Local working notes -- `docs/`, `MEMORY.md`, `docs/CLAUDE.zh.md` -- are not in
 version control and are not present in a clone. Moving to another machine means
 copying them by hand. To load the local notes as well, add a line importing
 them to a personal, untracked file rather than to this one.
+
+## Frontend
+
+Design authority is `docs/blocks-frontend/FRONTEND_BRIEF.md`, then the page specs
+beside it. A change that contradicts the brief changes the brief first. Those files
+are untracked working notes, so the rules a clone must not break are restated in
+`ARCHITECTURE.md` section 6 rather than only cited here.
+
+- `frontend/lib/money.ts` is the only module allowed a JS number. No `parseFloat`,
+  `Number()` or `toNumber()` elsewhere, including for bar widths, chart inputs and
+  sort comparators. eslint and a CI grep both enforce it; the grep reads comments
+  too, so those literals cannot appear in a docstring either.
+- No hex literals in components. All colour comes from `frontend/styles/tokens.css`
+  by semantic name, and every component works in light and dark.
+- Colour encodes one thing: the direction of money. Freshness, verification and
+  alert state separate by structure, ink weight or a text label, never by hue.
+- Status tokens are a closed set (`StatusToken.TokenKind`). Adding a data state
+  means adding a member and a message key first. Never write a sentence inside a
+  table cell, and never span columns.
+- Missing, zero, unavailable and uncomputable are four different renderings. If you
+  find yourself collapsing two of them, stop.
+- An incomplete total is withheld, not partial -- and the weight column goes with it.
+- Prose from `/v1/chat` is never streamed token by token and never typed out
+  character by character.
+- UI strings live in `frontend/messages/{en,zh}.json`, never inline. That directory
+  is the one place non-ASCII belongs; everything else stays ASCII per
+  `scripts/check_ascii_source.py`.

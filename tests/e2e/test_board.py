@@ -32,6 +32,7 @@ import pytest
 
 from app.api.deps import TOKEN_HEADER
 from app.domain.staleness import DISPLAY_FRESHNESS
+from app.domain.types import PRICE_SOURCES
 from app.services.market import DataQualityOut
 from app.services.portfolio import PortfolioOut, PositionRowOut
 from app.settings import get_settings
@@ -153,10 +154,40 @@ def test_an_unvalued_row_nulls_all_four_derived_fields_together(portfolio: Portf
 
 def test_freshness_is_one_of_the_four_display_states(portfolio: PortfolioOut):
     """The page branches on this string, so an unknown value would fall through to
-    the normal rendering -- the failing-open direction."""
+    the normal rendering -- the failing-open direction.
+
+    `price_source` is checked against `PRICE_SOURCES` rather than a literal tuple. The
+    tuple here used to be `(None, "live", "last_bar")`, which had been wrong since Unit
+    11 added the settled-close tier and could only fail while the market was shut and
+    the streamer stopped -- so it passed every time anybody ran it. Same shape as the
+    test that could only fail for three hours a day, and the fix is the same: assert
+    against the constant that defines the set.
+    """
     for row in portfolio["positions"]:
         assert row["freshness"] in DISPLAY_FRESHNESS, row["freshness"]
-        assert row["price_source"] in (None, "live", "last_bar"), row["price_source"]
+        assert row["price_source"] is None or row["price_source"] in PRICE_SOURCES, (
+            row["price_source"]
+        )
+
+
+def test_the_age_is_present_exactly_when_a_price_is(portfolio: PortfolioOut):
+    """`price_age_seconds` is what the As of column renders as "47m old".
+
+    Two directions, because both are wrong in a way the page would show. An age with no
+    price would render a duration for a row that has nothing to be old; a price with no
+    age sends the cell to its timestamp fallback, which is correct but silently loses
+    the reading the column exists for.
+
+    Never negative: clock skew between a provider and us would otherwise print
+    "-3s old". `lib/money.ageParts` refuses one, and this says the API should not send
+    one either.
+    """
+    for row in portfolio["positions"]:
+        has_price = row["price"] is not None
+        age = row["price_age_seconds"]
+        assert (age is not None) == has_price, (row["symbol"], age, row["price"])
+        if age is not None:
+            assert age >= 0, (row["symbol"], age)
 
 
 def test_the_totals_are_withheld_exactly_when_a_row_is_unvalued(portfolio: PortfolioOut):

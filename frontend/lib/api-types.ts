@@ -55,6 +55,34 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/accounts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The accounts a portfolio can be scoped to
+         * @description Every active account, for the scope switcher.
+         *
+         *     Deliberately carries no figures. A switcher that had to wait for pricing would be
+         *     unusable in exactly the states somebody reaches for it -- a feed down, or a 422 over
+         *     an unfoldable transaction they are trying to locate.
+         *
+         *     A list rather than an object with a `accounts` key, because there is nothing else to
+         *     say about the collection. `data_quality` has no meaning here: an account either
+         *     exists or does not, and there is no price to be missing.
+         */
+        get: operations["accounts_v1_accounts_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/chat": {
         parameters: {
             query?: never;
@@ -118,6 +146,13 @@ export interface paths {
          *     Every money field is a string and anything that could not be computed is null --
          *     never zero. `total_value` is null unless *every* position was priced, and the
          *     page renders a banner plus the per-row values rather than a partial sum.
+         *
+         *     `account` is validated as `>= 1` and is otherwise **not** checked for existence,
+         *     which is deliberate: an id belonging to nobody selects no transactions and the
+         *     answer is an empty portfolio. That is the truthful reply -- there really is nothing
+         *     held under that scope -- and a 404 would require this endpoint to read the account
+         *     table to say the same thing. An id belonging to *another user* is filtered by
+         *     `user_id` in the same statement, so it cannot leak a holding.
          */
         get: operations["positions_v1_positions_get"];
         put?: never;
@@ -132,6 +167,29 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /**
+         * AccountOut
+         * @description One account on the wire.
+         *
+         *     Declared beside the serializer for the reason `PositionRowOut` records: FastAPI
+         *     validates a response against the declared type and **drops** keys it does not know
+         *     about, so a shape that lives only in a dict is a shape that can lose a field and
+         *     keep returning 200.
+         *
+         *     No holdings count and no value. Both would make this endpoint depend on pricing --
+         *     a switcher that cannot render until every quote resolves is a switcher that breaks
+         *     when a feed does, and the figures belong to the portfolio read that follows.
+         */
+        AccountOut: {
+            /** Account Id */
+            account_id: number;
+            /** Base Currency */
+            base_currency: string;
+            /** Kind */
+            kind: string;
+            /** Name */
+            name: string;
+        };
         /** ChatAnswerOut */
         ChatAnswerOut: {
             /** Cost Usd */
@@ -283,6 +341,8 @@ export interface components {
             market_value: string | null;
             /** Price */
             price: string | null;
+            /** Price Age Seconds */
+            price_age_seconds: number | null;
             /** Price As Of */
             price_as_of: string | null;
             /** Price Source */
@@ -395,6 +455,37 @@ export interface operations {
             };
         };
     };
+    accounts_v1_accounts_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Internal-Token"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccountOut"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     chat_v1_chat_post: {
         parameters: {
             query?: never;
@@ -472,7 +563,10 @@ export interface operations {
     };
     positions_v1_positions_get: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Scope to one account. Omitted means every account, which folds each account separately and sums rather than folding the whole ledger at once -- average cost belongs to the account holding the shares. */
+                account?: number | null;
+            };
             header?: {
                 "X-Internal-Token"?: string | null;
             };

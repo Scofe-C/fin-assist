@@ -121,6 +121,15 @@ def main() -> int:
     results.append(
         run("frontend token", [uv, "run", "python", "scripts/check_frontend_token.py"])
     )
+    # Not skippable and not behind --fast: it reads two small JSON files, needs no
+    # services, and guards the one directory the ASCII gate deliberately does not
+    # scan. A missing zh key falls back to English silently, so nothing else fails.
+    results.append(
+        run(
+            "message catalogues",
+            [uv, "run", "python", "scripts/check_message_catalogues.py"],
+        )
+    )
     presupplied = decide_skills_gate(REPO_ROOT)
     if presupplied is not None:
         results.append(presupplied)

@@ -24,20 +24,20 @@ export function AnswerPanel({ answer, t }: { answer: ChatAnswer; t: Translate })
   return (
     <div className="space-y-3">
       {answer.status === "answered" && answer.text !== null ? (
-        <p className="text-foreground leading-relaxed whitespace-pre-wrap">{answer.text}</p>
+        <p className="text-fg leading-relaxed whitespace-pre-wrap">{answer.text}</p>
       ) : null}
 
       {answer.status === "withheld" ? (
-        <div className="border-serious space-y-1 border-l-2 pl-3">
-          <p className="text-foreground text-sm font-semibold">{t("chat.withheld.title")}</p>
-          <p className="text-secondary text-sm">{t("chat.withheld.body")}</p>
+        <div className="space-y-1 border-l-2 border-fg-stale pl-3">
+          <p className="text-fg text-sm font-semibold">{t("chat.withheld.title")}</p>
+          <p className="text-fg-muted text-sm">{t("chat.withheld.body")}</p>
         </div>
       ) : null}
 
       {answer.status === "failed" ? (
-        <div className="border-critical space-y-1 border-l-2 pl-3">
-          <p className="text-foreground text-sm font-semibold">{t("chat.failed.title")}</p>
-          {answer.reason ? <p className="text-secondary mono text-xs">{answer.reason}</p> : null}
+        <div className="space-y-1 border-l-2 border-fg-stale pl-3">
+          <p className="text-fg text-sm font-semibold">{t("chat.failed.title")}</p>
+          {answer.reason ? <p className="text-fg-muted mono text-xs">{answer.reason}</p> : null}
         </div>
       ) : null}
 
@@ -67,10 +67,10 @@ function Findings({ answer, t }: { answer: ChatAnswer; t: Translate }) {
       <tbody>
         {answer.findings.map((finding, index) => (
           <tr key={`${finding.claim}-${index}`} className="border-border border-b last:border-0">
-            <td className="mono text-foreground py-1 pr-3 align-top whitespace-nowrap">
+            <td className="mono text-fg py-1 pr-3 align-top whitespace-nowrap">
               {finding.claim}
             </td>
-            <td className="text-secondary py-1 align-top">{finding.detail}</td>
+            <td className="text-fg-muted py-1 align-top">{finding.detail}</td>
           </tr>
         ))}
       </tbody>
@@ -93,21 +93,28 @@ function Footer({ answer, t }: { answer: ChatAnswer; t: Translate }) {
       <span
         className={
           answer.verification === "passed"
-            ? "text-good"
+            ? "text-fg"
             : answer.verification === "failed"
-              ? "text-critical"
-              : "text-muted"
+              ? "text-fg-stale"
+              : "text-fg-subtle"
         }
       >
-        {/* Text, not a coloured dot. On this surface two of the four status
-            colours are below 3:1 by design, and the mitigation is that the state
-            is always spelled out. */}
+        {/* Text, and no hue. FRONTEND_BRIEF.md section 2: colour encodes one thing,
+            the direction of money, and this used to be green for passed and red for
+            failed -- which put the page's strongest signal on something that is not
+            an amount. Verification separates by ink weight and by the word itself:
+            full ink for a checked answer, the degraded ink for one that did not
+            reconcile, subtle for a check that never ran.
+
+            `--fg-stale` rather than a danger colour is also section 9's point about
+            this state. Nothing failed; a claim was refused, and every answer this
+            check has ever withheld was a correct one. */}
         {answer.verification === "passed" ? t("chat.verified") : null}
         {answer.verification === "failed" ? t("chat.verification_failed") : null}
         {answer.verification === "not_checked" ? t("chat.unverified") : null}
       </span>
       {parts.map((part) => (
-        <span key={part} className="text-muted">
+        <span key={part} className="text-fg-subtle">
           {part}
         </span>
       ))}

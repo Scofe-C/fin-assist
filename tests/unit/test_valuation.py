@@ -432,3 +432,77 @@ def test_a_close_in_a_currency_with_no_rate_is_still_refused_for_the_rate():
     assert row.price == Decimal("320")
     assert row.market_value is None
     assert "no HKD/USD rate" in row.unavailable_reason
+
+
+# --- the age carried out to the wire -----------------------------------------
+#
+# `price_age_seconds` exists so a page can render "47m old" in its own locale
+# instead of parsing it out of `unavailable_reason`, which is prose. The whole
+# value of the field is that it is the *same* integer the freshness verdict was
+# made from -- otherwise it is a second definition of a price's age, and this
+# codebase has paid for that shape four times (`_known_entities` against
+# `entity_of`, the two staleness tables, `NO_SEQ` in Python and in Lua, the two
+# producers of `data_quality.stale`). These tests pin that, not the formatting.
+
+
+@pytest.mark.parametrize(
+    ("age", "expected"),
+    [
+        (30, staleness.FRESH),
+        (700, staleness.STALE),
+        (4000, staleness.UNAVAILABLE),
+    ],
+)
+def test_the_age_reported_is_the_age_the_freshness_verdict_was_made_from(age, expected):
+    rows = value({1: position(1, "10", "180")}, {1: AAPL}, {1: price("190", age_seconds=age)}).rows
+    row = rows[0]
+
+    assert row.price_age_seconds == age
+    # The claim that matters: one number, two consumers. If a later refactor
+    # recomputed either side from `now - as_of` these could drift and both
+    # assertions would still read as reasonable.
+    assert row.freshness == expected
+    assert staleness.display_freshness(AAPL.exchange, row.price_age_seconds) == row.freshness
+
+
+def test_a_row_that_never_had_a_price_reports_no_age_rather_than_zero():
+    # Missing is not zero, applied to the age itself: 0 would say the price
+    # arrived this instant, which is the opposite of what happened.
+    rows = value({1: position(1, "10", "180")}, {1: AAPL}, {}).rows
+
+    assert rows[0].price_age_seconds is None
+    assert rows[0].freshness == staleness.MISSING
+
+
+def test_a_priced_row_with_no_rate_still_reports_its_age():
+    # The no-FX-rate row is the one unvalued state that keeps a usable price, so
+    # it is the one that would look "missing" if the age went out as None. The
+    # display tier for it shows the price and its time, both of which exist.
+    rows = value(
+        {3: position(3, "100", "300")},
+        {3: TENCENT},
+        {3: price("320", age_seconds=120)},
+        fx=NO_RATES,
+    ).rows
+    row = rows[0]
+
+    assert row.market_value is None
+    assert row.price is not None
+    assert row.price_age_seconds == 120
+
+
+def test_a_settled_close_reports_its_real_age_and_is_still_not_fresh():
+    # A close is a day old and is deliberately never `fresh`. The age is
+    # therefore not what decides this one, and a renderer must key the "age
+    # token versus date" choice off `price_source` rather than off the number.
+    day = 26 * 3600
+    rows = value(
+        {2: position(2, "1", "60000")},
+        {2: BTC},
+        {2: price("61000", age_seconds=day, source=DAILY_CLOSE)},
+    ).rows
+    row = rows[0]
+
+    assert row.price_age_seconds == day
+    assert row.freshness == staleness.STALE
+    assert row.market_value is not None

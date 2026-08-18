@@ -186,20 +186,40 @@ def test_the_positions_endpoint_cannot_be_pointed_at_another_user():
     """The same boundary on the endpoint that serves the holdings themselves.
 
     Chat carries a portfolio into a prompt as tool results; this one returns it
-    directly. It takes no parameters at all today, so the assertion is about what a
-    later edit would add: a `user_id` query parameter is one line, reads as an
-    obvious generalisation, and is the whole boundary.
+    directly, so a `user_id` query parameter is one line, reads as an obvious
+    generalisation, and is the whole boundary.
+
+    ## This used to assert the signature was empty, and that was a proxy
+
+    "No parameters at all" stood in for "not a user id", and it held only while the
+    endpoint happened to need none. Unit 13 gave it `account`, which is a legitimate
+    scope inside one user's own data -- and the gate failed, correctly reporting a
+    parameter and wrongly implying the boundary had moved.
+
+    It names the two forbidden parameters instead. Blunter proxies fail in whichever
+    direction is convenient: too loose and they miss the thing, too tight and they fire
+    on work that is fine, and the second is worse because the fix under time pressure is
+    to delete the gate. `as_of` is here beside `user_id` for a reason of its own -- it
+    would mean the *ledger* date while a reader would take it for the price date, which
+    is why the tool layer refuses it rather than accepting it and meaning something else.
     """
     source = (REPO_ROOT / "app" / "api" / "v1" / "positions.py").read_text(encoding="utf-8")
 
     assert "DEMO_USER = 1" in source
     assert "user_id=DEMO_USER" in source
 
-    signature = source.split("async def positions(", 1)[1].split(")", 1)[0]
-    assert signature.strip() == "", (
-        "the positions endpoint grew a parameter; if it is a user id -- or an as_of, "
-        "which means the ledger date and not the price date -- the contract in "
-        "ARCHITECTURE.md no longer holds"
+    signature = source.split("async def positions(", 1)[1].split(") -> PortfolioOut:", 1)[0]
+    for forbidden in ("user_id", "as_of"):
+        assert f"{forbidden}:" not in signature, (
+            f"the positions endpoint grew a {forbidden} parameter; the contract in "
+            "ARCHITECTURE.md no longer holds"
+        )
+
+    # And the account scope may never widen past the one user. `get_portfolio` filters
+    # on `user_id` in the same statement, so this is about the call site staying honest.
+    assert "user_id=DEMO_USER, account_id=account" in " ".join(source.split()), (
+        "the account scope must be passed beside the fixed user id, so an account "
+        "belonging to somebody else selects nothing rather than leaking a holding"
     )
 
 

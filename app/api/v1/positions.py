@@ -39,11 +39,13 @@ gate test asserts this module does not grow one.
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 
 from app.api.deps import require_internal_token
 from app.domain.ledger import UnfoldableTxnError
-from app.services.portfolio import PortfolioOut, get_portfolio
+from app.services.portfolio import AccountOut, PortfolioOut, get_accounts, get_portfolio
 from app.store.db import get_pool
 from app.store.redis import get_client
 
@@ -66,18 +68,55 @@ DEMO_USER = 1
         }
     },
 )
-async def positions() -> PortfolioOut:
+async def positions(
+    account: Annotated[
+        int | None,
+        Query(
+            ge=1,
+            description=(
+                "Scope to one account. Omitted means every account, which folds each "
+                "account separately and sums rather than folding the whole ledger at "
+                "once -- average cost belongs to the account holding the shares."
+            ),
+        ),
+    ] = None,
+) -> PortfolioOut:
     """Fold the ledger, price it, and report what could not be priced.
 
     Every money field is a string and anything that could not be computed is null --
     never zero. `total_value` is null unless *every* position was priced, and the
     page renders a banner plus the per-row values rather than a partial sum.
+
+    `account` is validated as `>= 1` and is otherwise **not** checked for existence,
+    which is deliberate: an id belonging to nobody selects no transactions and the
+    answer is an empty portfolio. That is the truthful reply -- there really is nothing
+    held under that scope -- and a 404 would require this endpoint to read the account
+    table to say the same thing. An id belonging to *another user* is filtered by
+    `user_id` in the same statement, so it cannot leak a holding.
     """
     async with get_pool().connection() as conn:
         try:
-            result = await get_portfolio(conn, get_client(), user_id=DEMO_USER)
+            result = await get_portfolio(
+                conn, get_client(), user_id=DEMO_USER, account_id=account
+            )
         except UnfoldableTxnError as exc:
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
             ) from exc
     return result.as_json()
+
+
+@router.get("/accounts", summary="The accounts a portfolio can be scoped to")
+async def accounts() -> list[AccountOut]:
+    """Every active account, for the scope switcher.
+
+    Deliberately carries no figures. A switcher that had to wait for pricing would be
+    unusable in exactly the states somebody reaches for it -- a feed down, or a 422 over
+    an unfoldable transaction they are trying to locate.
+
+    A list rather than an object with a `accounts` key, because there is nothing else to
+    say about the collection. `data_quality` has no meaning here: an account either
+    exists or does not, and there is no price to be missing.
+    """
+    async with get_pool().connection() as conn:
+        return await get_accounts(conn, user_id=DEMO_USER)

@@ -26,11 +26,11 @@ export function ProgressTrail({ events, t }: { events: TurnProgress[]; t: Transl
   if (events.length === 0) return null;
 
   return (
-    <ol className="mono text-secondary space-y-0.5 text-xs">
+    <ol className="mono text-fg-muted space-y-0.5 text-xs">
       {events.map((event, index) => (
         <li key={`${event.kind}-${event.seq ?? index}-${index}`} className="flex gap-2">
-          <span className="text-muted">{marker(event)}</span>
-          <span className={event.ok === false ? "text-critical" : undefined}>
+          <span className="text-fg-subtle">{marker(event)}</span>
+          <span className={event.ok === false ? "text-fg-stale" : undefined}>
             {label(event, t)}
           </span>
         </li>

@@ -1,0 +1,135 @@
+/* The design tokens, in both modes. FRONTEND_BRIEF.md section 3 is the authority
+   for every value here; this file is that table transcribed.
+
+   ## Why two layers
+
+   Colour utilities require Tailwind's `--color-*` namespace: `@theme { --page:
+   #F4F4F4 }` with a `bg-page` candidate compiles to nothing at all -- no error
+   and no warning, which is how a renamed token breaks a UI silently. Measured
+   against the installed tailwindcss 4.3.3, not assumed.
+
+   So the brief's names live in a plain `:root` and `@theme inline` aliases them.
+   `bg-page` then resolves straight to `var(--page)`, which means a component's
+   `text-fg-muted` and a hand-written `var(--fg-muted)` in an `@utility` body are
+   the same name. One vocabulary, and the brief needs no correction.
+
+   `@theme inline` is correct ONLY because every value is a `var()`. With a
+   literal hex it bakes the hex into every utility and permanently breaks
+   re-theming.
+
+   Plain `:root` also avoids a tree-shaking asymmetry: a plain `@theme` emits a
+   token only if some matched utility uses it -- `--color-warning` was already
+   being dropped from the build for that reason -- so a token could exist in the
+   dark block and be missing from the light one. Plain CSS is always emitted.
+
+   ## Why the dark list is written twice
+
+   Three states are required (brief section 3): follow the system, or a persisted
+   choice. `:root` carries light, `[data-theme="dark"]` carries an explicit
+   choice, and the media query carries the system default for the case where no
+   choice has been made. CSS cannot share one declaration block across an at-rule
+   boundary, so the dark assignments appear twice.
+
+   That duplication is guarded rather than promised: `tests/tokens.test.ts` parses
+   this file and fails if the two dark blocks disagree, or if any token in `:root`
+   has no dark counterpart. A prose invariant would have rotted at the first
+   token added.
+
+   There is deliberately no `[data-theme="light"]` block. Picking light writes the
+   attribute, which stops `:root:not([data-theme])` matching, and `:root`'s own
+   values are already light. A fourth block would be a fourth thing to keep in
+   step for no behaviour. */
+
+/* --- light: the default, and the whole palette once ------------------------ */
+:root {
+  --page: #F4F4F4;
+  --surface: #FFFFFF;
+  --border: #E2E2E2;
+  --rule: #ECECEC;
+  --fg: #0E0E0E;
+  --fg-muted: #5E5E5E;
+  --fg-subtle: #9A9A9A;
+  --fg-up: #0E8A55;
+  --fg-down: #D0342C;
+  --fill-up: #DDF0E6;
+  --fill-down: #FBE2DF;
+  --fg-stale: #8A6A2E;
+  --fg-interactive: #2B5F87;
+}
+
+/* --- dark: an explicit choice ---------------------------------------------- */
+[data-theme="dark"] {
+  --page: #121212;
+  --surface: #191919;
+  --border: #2C2C2C;
+  --rule: #242424;
+  --fg: #EFEFEF;
+  --fg-muted: #A0A0A0;
+  --fg-subtle: #6E6E6E;
+  --fg-up: #3FCB89;
+  --fg-down: #FF6F61;
+  --fill-up: #14291F;
+  --fill-down: #2E1A18;
+  --fg-stale: #C79A55;
+  --fg-interactive: #7FB0DA;
+}
+
+/* --- dark: the system default, when no choice has been made ---------------- */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme]) {
+    --page: #121212;
+    --surface: #191919;
+    --border: #2C2C2C;
+    --rule: #242424;
+    --fg: #EFEFEF;
+    --fg-muted: #A0A0A0;
+    --fg-subtle: #6E6E6E;
+    --fg-up: #3FCB89;
+    --fg-down: #FF6F61;
+    --fill-up: #14291F;
+    --fill-down: #2E1A18;
+    --fg-stale: #C79A55;
+    --fg-interactive: #7FB0DA;
+  }
+}
+
+/* --- the Tailwind bridge --------------------------------------------------- */
+@theme inline {
+  --color-page: var(--page);
+  --color-surface: var(--surface);
+  --color-border: var(--border);
+  --color-rule: var(--rule);
+  --color-fg: var(--fg);
+  --color-fg-muted: var(--fg-muted);
+  --color-fg-subtle: var(--fg-subtle);
+  --color-fg-up: var(--fg-up);
+  --color-fg-down: var(--fg-down);
+  --color-fill-up: var(--fill-up);
+  --color-fill-down: var(--fill-down);
+  --color-fg-stale: var(--fg-stale);
+  --color-fg-interactive: var(--fg-interactive);
+}
+
+/* Radii keep the brief's own names, which already sit in Tailwind's `--radius-*`
+   namespace, so `rounded-card` needs no aliasing. Not themed: a radius is a
+   shape and shapes do not change with the light. */
+@theme {
+  --radius-card: 12px;
+  --radius-control: 6px;
+  --radius-chip: 3px;
+}
+
+/* The faces are registered by `next/font/local` in `app/fonts.ts`, which exposes
+   them as these two custom properties on `<html>`. Overriding Tailwind's
+   `--font-sans` / `--font-mono` also sets the document default, because Preflight
+   reads them through `--default-font-family` and `--default-mono-font-family`.
+
+   The `zh` fallback matters and is not decoration: Plex Mono has no CJK coverage,
+   so a mixed run falls back to a system face. Naming the fallback keeps that
+   choice here rather than leaving it to the browser. */
+@theme {
+  --font-sans: var(--font-plex-sans), ui-sans-serif, system-ui, "Noto Sans SC",
+    "Microsoft YaHei", sans-serif;
+  --font-mono: var(--font-plex-mono), ui-monospace, SFMono-Regular, Menlo,
+    monospace;
+}

@@ -1,0 +1,85 @@
+import Link from "next/link";
+
+import type { Account } from "../../lib/board";
+import type { Translate } from "../../lib/i18n";
+
+/**
+ * Which account the page is about. FRONTEND_BRIEF.md section 7's scope switcher.
+ *
+ * ## Links, not a select
+ *
+ * The scope is a URL parameter, so every scope is a shareable address and the back
+ * button means what it looks like it means. A `<select>` would need client JavaScript to
+ * navigate and would put the current scope somewhere a screen reader announces as a form
+ * control rather than as where you are.
+ *
+ * It also means this component ships no JavaScript at all, which matters because the
+ * page it sits on is a Server Component that renders differently per scope: a client
+ * switcher would have to refetch and re-render what the server can just send.
+ *
+ * ## `All accounts` is first and is the default
+ *
+ * The brief calls it the primary state rather than an edge case. It is also the scope
+ * whose numbers are the least like a broker statement -- it folds each account
+ * separately and sums, so the average cost on a row is a blend across accounts while
+ * each account's own view shows the average that account actually has. Nothing on
+ * screen can convey that, and it is why the per-account scopes exist.
+ *
+ * ## Flat, not nested routes
+ *
+ * `?account=` rather than `/accounts/[id]/holdings`. Nesting multiplies every page by
+ * every account and leaves nowhere to stand for the combined view -- which is the
+ * default. The parameter also lets the Ask panel read the scope a question was asked
+ * under without owning a route.
+ */
+export function ScopeSwitcher({
+  accounts,
+  current,
+  t,
+}: {
+  accounts: readonly Account[];
+  /** The `?account=` value as it arrived, or null for the combined view. */
+  current: number | null;
+  t: Translate;
+}) {
+  // One account is not a choice. Rendering a switcher over it would imply a dimension
+  // the data does not have, which is the reason this control did not exist until there
+  // was an `account` table to read.
+  if (accounts.length < 2) return null;
+
+  return (
+    <nav aria-label={t("scope.label")} className="flex flex-wrap items-center gap-1">
+      <Scope href="/" active={current === null} label={t("scope.all")} />
+      {accounts.map((account) => (
+        <Scope
+          key={account.account_id}
+          href={`/?account=${account.account_id}`}
+          active={current === account.account_id}
+          label={account.name}
+        />
+      ))}
+    </nav>
+  );
+}
+
+function Scope({ href, active, label }: { href: string; active: boolean; label: string }) {
+  return (
+    <Link
+      href={href}
+      // `aria-current="page"` rather than colour alone, and the active scope is the
+      // filled one -- the same ink inversion the segmented control uses, so a reader who
+      // has learned one control has learned this one.
+      aria-current={active ? "page" : undefined}
+      className={
+        "rounded-control border px-2 py-0.5 text-xs " +
+        "focus-visible:outline-2 focus-visible:outline-offset-2 " +
+        "focus-visible:outline-fg-interactive " +
+        (active
+          ? "border-fg bg-fg text-page"
+          : "border-border text-fg-muted hover:border-fg-muted hover:text-fg")
+      }
+    >
+      {label}
+    </Link>
+  );
+}

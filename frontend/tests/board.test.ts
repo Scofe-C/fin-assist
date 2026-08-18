@@ -6,8 +6,13 @@ import {
   bannerKey,
   dateOnlyUtc,
   hasLastKnownPrice,
+  asOfKind,
+  compareRows,
+  pnlCell,
   priceAsOfLabel,
-  rowTier,
+  rowIsGreyed,
+  rowIsValued,
+  rowState,
   timeOfDayUtc,
   timestampUtc,
   staleLabelKey,
@@ -15,16 +20,16 @@ import {
   unvaluedSymbols,
   weightsWithheld,
 } from "../lib/board";
-import { MISSING, barWidth } from "../lib/money";
+import { MISSING, ageParts, barWidth, compareAmounts } from "../lib/money";
 
 /**
- * The tier decision is the only logic on the board, so it is the only thing here
+ * The state decision is the only logic on the board, so it is the only thing here
  * worth a test. Everything else on that page is a string the backend produced.
  *
  * The case these tests exist for is the one that reads as impossible: a row whose
  * price is **fresh** and whose market value is nevertheless absent. That happens when
  * the instrument prices in a currency with no FX rate, and valuation refuses instead
- * of converting at 1.0. A tier function that read `freshness` alone would render a
+ * of converting at 1.0. A state function that read `freshness` alone would render a
  * price, a null market value, and no explanation.
  */
 function row(overrides: Partial<PositionRow> = {}): PositionRow {
@@ -42,6 +47,7 @@ function row(overrides: Partial<PositionRow> = {}): PositionRow {
     price: "190.5",
     price_as_of: "2026-08-17T12:00:00+00:00",
     price_source: "live",
+    price_age_seconds: 12,
     freshness: "fresh",
     market_value: "1905",
     unrealized: "905",
@@ -52,30 +58,84 @@ function row(overrides: Partial<PositionRow> = {}): PositionRow {
   };
 }
 
-describe("rowTier", () => {
-  it("is priced when the price is fresh and the value is there", () => {
-    expect(rowTier(row())).toBe("priced");
+describe("rowState", () => {
+  it("is fresh when the price is inside its threshold and the value is there", () => {
+    expect(rowState(row())).toBe("fresh");
   });
 
   it("is stale when the value came from a price past its threshold", () => {
-    expect(rowTier(row({ freshness: "stale", unavailable_reason: "1847s old" }))).toBe("stale");
+    expect(rowState(row({ freshness: "stale", unavailable_reason: "1847s old" }))).toBe("stale");
   });
 
-  it("is unvalued whenever there is no market value, whatever the freshness", () => {
-    // The three shapes the backend can send, and the third is the one a
-    // freshness-only rule would get wrong.
-    expect(rowTier(row({ freshness: "missing", price: null, market_value: null }))).toBe("unvalued");
-    expect(rowTier(row({ freshness: "unavailable", market_value: null }))).toBe("unvalued");
+  it("tells a dead feed from an instrument nobody streams", () => {
+    // The distinction the whole state system exists for. `unavailable` had a price
+    // and can print it; `missing` never had one and cannot. Collapsing them makes a
+    // broken streamer look like an unstreamed symbol, and the fixes differ.
     expect(
-      rowTier(
+      rowState(row({ freshness: "unavailable", market_value: null, price_age_seconds: 7200 })),
+    ).toBe("unavailable");
+    expect(
+      rowState(
         row({
-          freshness: "fresh",
-          currency: "HKD",
+          freshness: "missing",
+          price: null,
+          price_as_of: null,
+          price_source: null,
+          price_age_seconds: null,
           market_value: null,
-          unavailable_reason: "no HKD/USD rate",
         }),
       ),
-    ).toBe("unvalued");
+    ).toBe("missing");
+  });
+
+  it("names the rate as the cause when a usable price still yields no value", () => {
+    // Reachable at two freshnesses, and both must land on the same state: the cause
+    // is the missing rate, not the age. A branch keyed on `freshness` would call the
+    // second of these `stale` and render a figure that does not exist.
+    for (const freshness of ["fresh", "stale"]) {
+      expect(
+        rowState(
+          row({
+            freshness,
+            currency: "HKD",
+            market_value: null,
+            unrealized: null,
+            unavailable_reason: "no HKD/USD rate",
+          }),
+        ),
+      ).toBe("no_fx_rate");
+    }
+  });
+
+  it("never reads unavailable_reason, which a valued stale row also carries", () => {
+    // `domain/valuation` sets that field on a successfully valued stale row, so it
+    // is not an "unpriced" flag. A row with a reason AND a value is `stale`.
+    const valuedButStale = row({
+      freshness: "stale",
+      unavailable_reason: "2847s old, past the 600s threshold for XNAS",
+    });
+    expect(rowState(valuedButStale)).toBe("stale");
+    expect(rowIsValued(valuedButStale)).toBe(true);
+  });
+});
+
+describe("rowIsGreyed", () => {
+  it("greys for age and not for a missing rate", () => {
+    // The two decisions are separate: a `no_fx_rate` row whose price arrived a second
+    // ago is not old, and greying it would say it was.
+    const freshNoRate = row({ freshness: "fresh", market_value: null, currency: "HKD" });
+    expect(rowState(freshNoRate)).toBe("no_fx_rate");
+    expect(rowIsGreyed(freshNoRate)).toBe(false);
+
+    // ...but the same refusal on top of an old price is still old.
+    expect(rowIsGreyed(row({ freshness: "stale", market_value: null, currency: "HKD" }))).toBe(true);
+  });
+
+  it("greys every state that is not fresh", () => {
+    expect(rowIsGreyed(row())).toBe(false);
+    expect(rowIsGreyed(row({ freshness: "stale" }))).toBe(true);
+    expect(rowIsGreyed(row({ freshness: "unavailable", market_value: null }))).toBe(true);
+    expect(rowIsGreyed(row({ freshness: "missing", price: null, market_value: null }))).toBe(true);
   });
 });
 
@@ -278,3 +338,190 @@ describe("timestampUtc", () => {
   });
 });
 
+
+describe("ageParts", () => {
+  it("keeps absence distinct from an age of zero", () => {
+    // Zero is a real answer -- the price arrived this instant. Absence means there
+    // was never a price to be the age of, which is a different row entirely.
+    expect(ageParts(null)).toBeNull();
+    expect(ageParts(undefined)).toBeNull();
+    expect(ageParts(0)).toEqual({ n: "0", unit: "s" });
+  });
+
+  it("never rounds up across a unit boundary", () => {
+    // 3599 is "59m", not "1h". A reader comparing an age against the 3600s
+    // unavailable mark needs the printed number on the same side of that boundary as
+    // the verdict, or the row appears to contradict its own state.
+    expect(ageParts(59)).toEqual({ n: "59", unit: "s" });
+    expect(ageParts(60)).toEqual({ n: "1", unit: "m" });
+    expect(ageParts(3599)).toEqual({ n: "59", unit: "m" });
+    expect(ageParts(3600)).toEqual({ n: "1", unit: "h" });
+    expect(ageParts(86399)).toEqual({ n: "23", unit: "h" });
+    expect(ageParts(86400)).toEqual({ n: "1", unit: "d" });
+  });
+
+  it("refuses a negative age rather than printing one", () => {
+    // Clock skew between the provider and us. "-3s old" is not a thing to show a
+    // reader, and null falls back to the em dash the rest of the row already uses.
+    expect(ageParts(-3)).toBeNull();
+  });
+});
+
+describe("compareAmounts", () => {
+  it("orders amounts a float would call equal", () => {
+    // The reason sorting may not go through Number(): these two differ, and as
+    // doubles they do not. A column sorted on floats would settle into an order
+    // that is not an order, and nothing on screen would look wrong.
+    expect(compareAmounts("0.1", "0.2")).toBe(-1);
+    expect(compareAmounts("9007199254740993", "9007199254740992")).toBe(1);
+    expect(compareAmounts("1.50", "1.5")).toBe(0);
+  });
+});
+
+describe("compareRows", () => {
+  const priced = (symbol: string, unrealized: string) =>
+    row({ symbol, unrealized, market_value: "1000" });
+  const noRate = row({ symbol: "BTCEUR", currency: "EUR", market_value: null, unrealized: null });
+  const dead = row({ symbol: "MSFT", freshness: "unavailable", market_value: null, unrealized: null });
+  const never = row({
+    symbol: "SOLUSDT",
+    freshness: "missing",
+    price: null,
+    price_as_of: null,
+    price_source: null,
+    price_age_seconds: null,
+    market_value: null,
+    unrealized: null,
+  });
+
+  const symbols = (rows: PositionRow[], direction: "asc" | "desc") =>
+    [...rows].sort(compareRows("unrealized", direction)).map((r) => r.symbol);
+
+  // **Deliberately in the reverse of the expected group order.** With the three
+  // token rows fed in as no-rate/dead/never, `Array.sort` is stable and every one of
+  // them compares equal on a null amount, so a comparator that did NO grouping at all
+  // would emit them in that same order and the tail assertion below would pass. It
+  // did: disabling `TAIL_ORDER` entirely left all 36 tests green, which is the
+  // "passes for a reason unrelated to what it checks" shape this project has paid for
+  // twice. Feeding them in backwards is what makes the grouping the only thing that
+  // could produce the expected order.
+  const all = [never, priced("AAPL", "-50"), dead, priced("NVDA", "900"), noRate];
+
+  it("puts every token row after every figure, in both directions", () => {
+    // Not "sorts as zero". An unpriced holding is not a flat one, and if it sorted
+    // by value it would sit among the break-even rows ascending -- which reads as a
+    // position that did nothing rather than one nobody could price.
+    expect(symbols(all, "asc").slice(0, 2)).toEqual(["AAPL", "NVDA"]);
+    expect(symbols(all, "desc").slice(0, 2)).toEqual(["NVDA", "AAPL"]);
+  });
+
+  it("keeps the tail grouped and in the same order whichever way the arrow points", () => {
+    // Three different problems -- no rate, dead feed, never streamed -- so they are
+    // three groups. Fixed order, so flipping the sort moves only the figures above;
+    // a tail that reshuffled would look like data changing.
+    const tail = ["BTCEUR", "MSFT", "SOLUSDT"];
+    expect(symbols(all, "asc").slice(2)).toEqual(tail);
+    expect(symbols(all, "desc").slice(2)).toEqual(tail);
+  });
+
+  it("sorts the figures themselves, which is the boring half", () => {
+    // The half that a grouping bug would leave passing: assert it explicitly rather
+    // than inferring it from the tail assertions above.
+    expect(symbols([priced("A", "1"), priced("B", "3"), priced("C", "2")], "asc")).toEqual([
+      "A",
+      "C",
+      "B",
+    ]);
+  });
+
+  it("breaks a symbol tie on the exchange, because the symbol is not an identity", () => {
+    // `instrument` is UNIQUE (exchange, display_symbol), so a dual-listed holding is
+    // two rows sharing a symbol. Without the tiebreak their order is whatever the
+    // sort happened to do.
+    const hk = row({ symbol: "0700", exchange: "XHKG" });
+    const sh = row({ symbol: "0700", exchange: "XSHG" });
+    expect([sh, hk].sort(compareRows("symbol", "asc")).map((r) => r.exchange)).toEqual([
+      "XHKG",
+      "XSHG",
+    ]);
+  });
+});
+
+describe("asOfKind", () => {
+  it("shows a time while the price is inside its threshold", () => {
+    expect(asOfKind(row())).toBe("time");
+  });
+
+  it("shows an age once it is past one", () => {
+    expect(asOfKind(row({ freshness: "stale", price_age_seconds: 2847 }))).toBe("age");
+    expect(asOfKind(row({ freshness: "unavailable", price_age_seconds: 7200 }))).toBe("age");
+  });
+
+  it("dates a settled close instead of ageing it", () => {
+    // A close is never `fresh`, so the age branch would catch it and print "62h old"
+    // for every equity row all weekend -- true, and silent about whether anything is
+    // wrong. The session is the information.
+    expect(
+      asOfKind(row({ freshness: "stale", price_source: "daily_close", price_age_seconds: 223200 })),
+    ).toBe("date");
+  });
+
+  it("says nothing when no price ever arrived", () => {
+    expect(
+      asOfKind(row({ freshness: "missing", price: null, price_as_of: null, price_age_seconds: null })),
+    ).toBe("none");
+  });
+
+  it("falls back to the timestamp rather than losing an old price's moment", () => {
+    // An old price with no age still has a time, and printing neither would discard
+    // something we were given.
+    expect(asOfKind(row({ freshness: "stale", price_age_seconds: null }))).toBe("time");
+  });
+});
+
+describe("pnlCell", () => {
+  it("shows a figure whenever the row is valued", () => {
+    expect(pnlCell(row())).toBe("figure");
+    expect(pnlCell(row({ freshness: "stale" }))).toBe("figure");
+  });
+
+  it("does not collapse missing into unavailable", () => {
+    // The one collapse the brief forbids by name, and the defect that shipped in the
+    // component before this decision was pulled out where a test could reach it. A
+    // dead feed and an instrument nobody streams are different problems.
+    const dead = row({ freshness: "unavailable", market_value: null, unrealized: null });
+    const never = row({
+      freshness: "missing",
+      price: null,
+      price_as_of: null,
+      price_source: null,
+      price_age_seconds: null,
+      market_value: null,
+      unrealized: null,
+    });
+
+    expect(pnlCell(dead)).toBe("unavailable");
+    // An em dash, not a token: the `no price` token in Last has already said it, and a
+    // second token would claim two facts where there is one.
+    expect(pnlCell(never)).toBe("none");
+    expect(pnlCell(dead)).not.toBe(pnlCell(never));
+  });
+
+  it("names the rate when that is the cause", () => {
+    expect(
+      pnlCell(row({ currency: "HKD", market_value: null, unrealized: null })),
+    ).toBe("no_fx_rate");
+  });
+
+  it("gives all four states a distinct answer", () => {
+    // The boring half: four inputs, four outputs, no two alike. A future edit that
+    // merged any pair would pass every assertion above except this one.
+    const answers = [
+      pnlCell(row()),
+      pnlCell(row({ freshness: "unavailable", market_value: null })),
+      pnlCell(row({ freshness: "missing", price: null, market_value: null })),
+      pnlCell(row({ currency: "HKD", market_value: null })),
+    ];
+    expect(new Set(answers).size).toBe(4);
+  });
+});

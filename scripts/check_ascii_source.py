@@ -41,9 +41,15 @@ SOURCE_ROOTS = (
     "frontend/app",
     "frontend/lib",
     "frontend/components",
+    "frontend/styles",
     "frontend/tests",
 )
 
+# These roots are enumerated rather than globbed, so a NEW top-level directory under
+# `frontend/` is unscanned until somebody adds it here -- which is how the exemption
+# below came to exist by omission before it was written down. `frontend/styles` was
+# added with `tokens.css`; anything after it needs the same line.
+#
 # Deliberately NOT scanned: `frontend/messages/`, which holds the UI message
 # catalogues. That is this gate's own position rather than a loophole -- the
 # docstring above says bilingual UI copy is a Block 06 i18n feature with nothing to

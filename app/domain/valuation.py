@@ -178,6 +178,17 @@ class PositionValuation:
     Every value field is `Decimal | None` and `None` never means zero. A row with
     `quantity` of zero is a different thing again: its `market_value` really is
     zero, because nothing times a price is nothing.
+
+    `price_age_seconds` is the age that **decided** `freshness`, carried out rather
+    than recomputed. `display_freshness` and `age_phrase` are already both given
+    this integer, so exposing it adds a consumer and not a second definition -- a
+    caller rendering "47m old" beside a reason string reading "2847s old, past the
+    600s threshold for XNAS" would otherwise be two descriptions of one price, which
+    is the shape this codebase has been bitten by four times.
+
+    It is `None` exactly when there is no price to be the age of: no instrument row,
+    or nothing ever cached. That is the missing-versus-zero rule -- an age of 0 would
+    say the price arrived this instant.
     """
 
     instrument_id: int
@@ -194,6 +205,7 @@ class PositionValuation:
     price: Decimal | None
     price_as_of: datetime | None
     price_source: str | None
+    price_age_seconds: int | None
     freshness: str
     market_value: Decimal | None
     unrealized: Decimal | None
@@ -396,6 +408,7 @@ def _replace_weight(row: PositionValuation, weight: Decimal) -> PositionValuatio
         price=row.price,
         price_as_of=row.price_as_of,
         price_source=row.price_source,
+        price_age_seconds=row.price_age_seconds,
         freshness=row.freshness,
         market_value=row.market_value,
         unrealized=row.unrealized,
@@ -454,12 +467,14 @@ def _price_for(
         price: Decimal | None = None,
         price_as_of: datetime | None = None,
         price_source: str | None = None,
+        price_age_seconds: int | None = None,
     ) -> PositionValuation:
         return PositionValuation(
             **base,
             price=price,
             price_as_of=price_as_of,
             price_source=price_source,
+            price_age_seconds=price_age_seconds,
             freshness=freshness,
             market_value=None,
             unrealized=None,
@@ -506,6 +521,7 @@ def _price_for(
             price=point.price,
             price_as_of=point.as_of,
             price_source=point.source,
+            price_age_seconds=age_seconds,
         )
 
     is_stale = verdict != staleness.FRESH
@@ -517,6 +533,7 @@ def _price_for(
             price=point.price,
             price_as_of=point.as_of,
             price_source=point.source,
+            price_age_seconds=age_seconds,
         )
 
     rate = fx.rate(currency, base_currency)
@@ -528,6 +545,7 @@ def _price_for(
             price=point.price,
             price_as_of=point.as_of,
             price_source=point.source,
+            price_age_seconds=age_seconds,
         )
 
     market_value = position.quantity * point.price * rate
@@ -538,6 +556,7 @@ def _price_for(
         price=point.price,
         price_as_of=point.as_of,
         price_source=point.source,
+        price_age_seconds=age_seconds,
         freshness=freshness,
         market_value=market_value,
         unrealized=unrealized,

@@ -25,8 +25,12 @@ export function CoverageBanner({ portfolio, t }: { portfolio: Portfolio; t: Tran
   if (symbols.length === 0) return null;
 
   return (
-    <div className="border-serious bg-surface border-l-2 px-3 py-2">
-      <p className="text-secondary text-sm">
+    // An accounting footnote, not an error: a left rule and NO fill, per
+    // FRONTEND_BRIEF.md section 6. A filled panel reads as an alert, and this is the
+    // ledger stating a limit of its own arithmetic. `--fg-stale` because incomplete
+    // coverage is a data-quality fact, which is the channel that token owns.
+    <div className="border-l-2 border-fg-stale px-3 py-2">
+      <p className="text-fg-muted text-sm">
         {t(bannerKey(portfolio), {
           symbols: symbols.join(", "),
           coverage: fmtPct(portfolio.coverage_by_cost, 1),

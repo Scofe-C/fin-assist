@@ -79,9 +79,16 @@ async def test_real_table_column_also_returns_decimal(conn: psycopg.AsyncConnect
 
     await conn.execute(
         """
-        INSERT INTO txn (user_id, instrument_id, kind, trade_date,
+        INSERT INTO txn (user_id, account_id, instrument_id, kind, trade_date,
                          quantity, price, fee, currency)
-        VALUES (1, %s, 'buy', DATE '2026-08-05', %s, %s, %s, 'USD')
+        VALUES (
+          1,
+          -- `account_id` is NOT NULL since migration 020. Resolved from the table rather
+          -- than hard-coded, because this test is about the DOMAIN types the columns
+          -- carry and an id literal would make it fail for an unrelated reason the day
+          -- the seeded accounts change.
+          (SELECT id FROM account WHERE user_id = 1 ORDER BY id LIMIT 1),
+          %s, 'buy', DATE '2026-08-05', %s, %s, %s, 'USD')
         """,
         (instrument["id"], Decimal("1.5"), Decimal("123.4567"), Decimal("0.9900")),
     )

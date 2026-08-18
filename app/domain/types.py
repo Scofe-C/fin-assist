@@ -142,6 +142,25 @@ class PricePoint:
 
 
 @dataclass(frozen=True, slots=True)
+class Account:
+    """One account a transaction can belong to.
+
+    Here rather than in `store/` for the reason `InstrumentRef` is: `domain` may not
+    import `app.store`, import-linter enforces it, and a pure function that groups a
+    fold by account needs a name for the thing it is grouping by.
+
+    `base_currency` is what the account is *denominated* in and is not the currency the
+    portfolio is reported in -- that is the user's. The two are separate columns in the
+    schema on purpose and this type keeps them separate too.
+    """
+
+    account_id: int
+    name: str
+    kind: str
+    base_currency: str
+
+
+@dataclass(frozen=True, slots=True)
 class Position:
     """A net holding folded out of the ledger. Block 03's shape, unchanged.
 

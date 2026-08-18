@@ -96,3 +96,73 @@ export function fmtSignedMoney(s: string | null | undefined, currency: string): 
   const sign = d.isNegative() ? "" : "+";
   return `${sign}${fmtMoney(s, currency)}`;
 }
+
+/**
+ * The classes that carry tabular alignment.
+ *
+ * Brief section 4 puts these here because formatting and alignment are one
+ * decision: a figure formatted by this module and aligned by whatever class a
+ * component happened to type is two decisions that can disagree, and the symptom
+ * is a column whose decimal points do not line up -- which is the entire reason
+ * the figures are monospace.
+ *
+ * `NUM` right-aligns and `MONO` does not. A money column takes `NUM`; a symbol, a
+ * state or a timestamp takes `MONO`, because those are data that reads left to
+ * right. Both are defined in `app/globals.css` as Tailwind utilities.
+ */
+export const NUM = "num";
+export const MONO = "mono";
+
+/**
+ * How old a price is, split into a magnitude and a unit.
+ *
+ * Returns the parts rather than a finished string, because the finished string is
+ * different in every locale -- "47m old" against a Chinese form that puts the unit
+ * and the tense elsewhere -- and copy lives in the catalogue. The caller reads
+ * `token.age.{unit}` and interpolates `n`.
+ *
+ * The input is `price_age_seconds` from the wire: already an integer, so nothing is
+ * parsed here. It is the same integer the backend's freshness verdict was made
+ * from, which is what stops a cell reading "47m old" beside a reason string that
+ * says something else.
+ *
+ * `null` in, `null` out. An age of zero is a price that arrived this instant and is
+ * a real answer; absence means there was never a price to be the age of, and the
+ * two must not collapse.
+ *
+ * The unit is chosen by magnitude and never rounds up into the next one: 3599
+ * seconds is "59m", not "1h", because a reader comparing it against a 3600s
+ * threshold needs the number on the same side of the boundary as the verdict.
+ */
+export type Age = { n: string; unit: "s" | "m" | "h" | "d" };
+
+export function ageParts(seconds: number | null | undefined): Age | null {
+  if (seconds === null || seconds === undefined) return null;
+  const d = new Decimal(seconds);
+  if (!d.isFinite() || d.isNegative()) return null;
+  if (d.lessThan(60)) return { n: d.toFixed(0), unit: "s" };
+  if (d.lessThan(3600)) return { n: d.dividedBy(60).floor().toFixed(0), unit: "m" };
+  if (d.lessThan(86400)) return { n: d.dividedBy(3600).floor().toFixed(0), unit: "h" };
+  return { n: d.dividedBy(86400).floor().toFixed(0), unit: "d" };
+}
+
+/**
+ * Order two decimal strings, for a client-side sort.
+ *
+ * The only legal way to sort a money column: `Number(a) - Number(b)` is what both
+ * the eslint rule and the CI grep exist to stop, and it is wrong as well as
+ * banned -- two amounts that differ below the double's precision would compare
+ * equal and the column would settle into an order that is not an order.
+ *
+ * `comparedTo` is decimal.js's own three-way answer, so no float is created at any
+ * point. It returns `-1 | 0 | 1`, which is exactly what `Array.prototype.sort`
+ * wants, and never `NaN`.
+ *
+ * Absence is not handled here on purpose. "Which of these two amounts is larger"
+ * has no answer when one of them does not exist, and a comparator that quietly put
+ * nulls first or last would be making a display decision inside an arithmetic
+ * function. `lib/board.ts` owns that decision, where it is visible and tested.
+ */
+export function compareAmounts(a: string, b: string): number {
+  return new Decimal(a).comparedTo(new Decimal(b));
+}
