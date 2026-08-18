@@ -1,0 +1,233 @@
+import Link from "next/link";
+
+import { CoverageBanner } from "../../components/board/CoverageBanner";
+import { FoldFailure } from "../../components/board/FoldFailure";
+import { HoldingCards } from "../../components/board/HoldingCards";
+import { HoldingsTable } from "../../components/board/HoldingsTable";
+import { Kpis } from "../../components/board/Kpis";
+import { SimulatedBanner } from "../../components/board/SimulatedBanner";
+import { SegmentedControl, type Segment } from "../../components/primitives/SegmentedControl";
+import { AppShell } from "../../components/shell/AppShell";
+import { ChatRail } from "../../components/shell/ChatRail";
+import { ScopeSwitcher } from "../../components/shell/ScopeSwitcher";
+import { Panel } from "../../components/ui/Panel";
+import { scopeName, timestampUtc } from "../../lib/board";
+import {
+  DEFAULT_VIEW,
+  FILTERS,
+  applyView,
+  filterHref,
+  parseView,
+  sortHref,
+  viewHref,
+} from "../../lib/holdings-view";
+import { translator } from "../../lib/i18n";
+import { currentLocale } from "../../lib/locale";
+import { collapsedPanels } from "../../lib/panels-server";
+import { readPortfolio } from "../../lib/server/portfolio";
+
+/**
+ * `/holdings` -- the full position list. `page-holdings.md`.
+ *
+ * "This is the page where the data-state system is most visible, and the only page that can
+ * be built completely today." It reads the endpoint `/` already reads, so it needs no new
+ * backend work; what it adds is the sort, the freshness filter, and the fact that the table
+ * now has a page of its own rather than sitting under a portfolio summary.
+ *
+ * ## The table moved here, and `/` is not missing it
+ *
+ * `page-portfolio.md`'s layout is fixed and contains no holdings table: KPI row, coverage
+ * banner, then charts. The table was on `/` because `/` was the only page. Two pages is also
+ * what finally lets the nav rail carry links -- a chooser with one option lies about the
+ * shape of what is behind it, which is why it carried none until now.
+ *
+ * ## Sort and filter are in the URL
+ *
+ * So a view is shareable, and so this page and its table ship no client JavaScript at all.
+ * The decision, and why the spec's "client-side" line does not conflict with it, is in
+ * `lib/holdings-view.ts`.
+ *
+ * ## What the footer is, and what it deliberately is not
+ *
+ * `page-holdings.md` asks the footer for cost basis, realised P&L and fees, with market
+ * value and unrealised P&L reading `unavailable` when they are withheld. Those are the five
+ * figures `Kpis` already renders, including the dashed-border treatment of the two that can
+ * fail -- so this renders `Kpis` rather than a second implementation of the same five
+ * states. It reports the **whole scope** and never the filtered subset: a total that
+ * silently followed the filter would be a different number under the same label, and the
+ * count beside the filter is what says how many rows are showing.
+ *
+ * `force-dynamic` because `next build` runs with no API reachable, and a page that tries to
+ * prerender a fetch fails the Docker build instead of the request.
+ */
+export const dynamic = "force-dynamic";
+
+const PATH = "/holdings";
+
+export default async function Holdings({
+  searchParams,
+}: {
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}) {
+  const locale = await currentLocale();
+  const t = translator(locale);
+  const collapsed = await collapsedPanels();
+  const params = await searchParams;
+  const { accounts, scope, result } = await readPortfolio(params.account);
+  const view = parseView(params);
+
+  const switcher = <ScopeSwitcher accounts={accounts} current={scope} t={t} basePath={PATH} />;
+  const shell = (content: React.ReactNode) => (
+    <AppShell
+      accounts={accounts}
+      scope={scope}
+      active="holdings"
+      collapsed={collapsed}
+      chat={<ChatRail scope={scope} accounts={accounts} locale={locale} />}
+      t={t}
+    >
+      {content}
+    </AppShell>
+  );
+
+  if (!result.ok) {
+    if (result.status === 422) {
+      return shell(<FoldFailure detail={result.detail} switcher={switcher} t={t} />);
+    }
+    // An API that answered and declined is not an unreachable API, and telling somebody to
+    // check a container instead of reading the sentence underneath sends them the wrong way.
+    return shell(
+      <Panel title={t("holdings.title")} meta={switcher}>
+        <p className="text-sm text-fg-muted">
+          {t(result.status === 0 ? "common.unreachable" : "common.api_error")}
+        </p>
+        <p className="mono mt-1 text-xs text-fg-subtle">
+          {result.status === 0 ? result.detail : `${result.status} ${result.detail}`}
+        </p>
+      </Panel>
+    );
+  }
+
+  const portfolio = result.data;
+
+  if (portfolio.positions.length === 0) {
+    return shell(
+      <Panel title={t("holdings.title")} meta={switcher}>
+        {/* An account with nothing in it is not an empty ledger, and sending somebody to the
+            seed script would be wrong -- their other accounts have holdings. */}
+        <p className="text-sm text-fg">
+          {t(scope === null ? "board.empty.title" : "board.empty.scope.title")}
+        </p>
+        <p className="mt-1 text-sm text-fg-muted">
+          {t(scope === null ? "board.empty.body" : "board.empty.scope.body")}
+        </p>
+      </Panel>
+    );
+  }
+
+  const rows = applyView(portfolio.positions, view);
+  const segments: readonly Segment[] = FILTERS.map((filter) => ({
+    value: filter,
+    labelKey: `holdings.filter.${filter}`,
+  }));
+
+  return shell(
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        {/* The rail carries the switcher on wide screens; this one is what a narrow viewport
+            has, since the rail is hidden below 1024. Not a duplicate control -- the same
+            links, rendered where they are reachable. */}
+        <div className="lg:hidden">{switcher}</div>
+        <span className="label">
+          {portfolio.as_of === null
+            ? null
+            : t("board.as_of", { at: timestampUtc(portfolio.as_of) })}
+        </span>
+      </div>
+
+      <CoverageBanner portfolio={portfolio} t={t} />
+      <SimulatedBanner portfolio={portfolio} t={t} />
+
+      <Panel
+        title={scopeName(scope, accounts) ?? t("holdings.title")}
+        meta={
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            {/* The count is beside the filter rather than under the table, because the
+                filter is what makes it differ from the position count: "8 of 10" is only
+                honest if it sits next to the control that removed the other two. */}
+            <span>
+              {rows.length === portfolio.positions.length
+                ? t("board.holdings.count", { count: portfolio.positions.length })
+                : t("holdings.count.filtered", {
+                    shown: rows.length,
+                    total: portfolio.positions.length,
+                  })}
+            </span>
+            <SegmentedControl
+              segments={segments}
+              value={view.filter}
+              hrefFor={(value) => filterHref(PATH, scope, view, value as (typeof FILTERS)[number])}
+              t={t}
+              label={t("holdings.filter.label")}
+            />
+          </div>
+        }
+      >
+        {rows.length === 0 ? (
+          // A filter that matches nothing is not an empty portfolio, and the two must not
+          // read alike: this one names the filter and offers the way back, because a reader
+          // who arrived on a shared link may not know one is applied.
+          <p className="text-sm text-fg-muted">
+            {t("holdings.filter.empty")}{" "}
+            <Link
+              className="underline hover:text-fg"
+              href={viewHref(PATH, scope, { ...view, filter: DEFAULT_VIEW.filter })}
+            >
+              {t("holdings.filter.clear")}
+            </Link>
+          </p>
+        ) : (
+          <>
+            {/* Cards below 768 and the table above it, per FRONTEND_BRIEF.md section 7. A
+                viewport query rather than the container query the table's own columns use,
+                and the difference is deliberate: how many columns fit is a question about
+                the space the table has, while table-versus-cards is a question about the
+                device -- the brief puts the second at 768 along with the single column.
+
+                Both are in the markup and one is hidden. At ten rows that is cheaper than
+                shipping JavaScript to measure the viewport and flashing the wrong layout
+                first; the row count at which it stops being cheaper is the reason this note
+                is here rather than deleted. */}
+            <div className="md:hidden">
+              <HoldingCards portfolio={portfolio} rows={rows} t={t} />
+            </div>
+            <div className="hidden md:block">
+              <HoldingsTable
+                portfolio={portfolio}
+                rows={rows}
+                view={view}
+                hrefFor={(column) => sortHref(PATH, scope, view, column)}
+                t={t}
+              />
+            </div>
+          </>
+        )}
+      </Panel>
+
+      {/* The five figures are the scope's, not the filter's, and under a filtered table
+          that has to be said rather than inferred: a reader seeing six rows above a market
+          value covering ten would otherwise read one label as describing the other. Only
+          shown when a filter is on, because an unfiltered page has nothing to disclaim. */}
+      <Panel
+        title={t("holdings.totals")}
+        meta={
+          view.filter === DEFAULT_VIEW.filter
+            ? undefined
+            : t("holdings.totals.unfiltered", { total: portfolio.positions.length })
+        }
+      >
+        <Kpis portfolio={portfolio} t={t} />
+      </Panel>
+    </div>
+  );
+}

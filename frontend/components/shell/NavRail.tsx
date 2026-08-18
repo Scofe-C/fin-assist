@@ -1,5 +1,9 @@
-import type { Account } from "../../lib/board";
+import Link from "next/link";
+
+import { scopeHref, type Account } from "../../lib/board";
 import type { Translate } from "../../lib/i18n";
+import { buttonClass } from "../primitives/Button";
+import { BoardIcon, RowsIcon } from "./Icons";
 import { ScopeSwitcher } from "./ScopeSwitcher";
 
 /**
@@ -45,6 +49,21 @@ import { ScopeSwitcher } from "./ScopeSwitcher";
  * borderless version was reported as having no way back from the expanded chat panel, and
  * the way back was there the whole time.
  */
+/**
+ * The pages, in the order the design authority lists them.
+ *
+ * A value rather than two blocks of JSX, because `active` has to match exactly one of them
+ * and a hard-coded list in the rail plus another in each page's `active` prop would be two
+ * definitions of one set. The remaining four pages of section 7 join this list as they are
+ * built; each one is blocked on an endpoint rather than on frontend work.
+ */
+const PAGES = [
+  { key: "board", href: "/", labelKey: "nav.board", Icon: BoardIcon },
+  { key: "holdings", href: "/holdings", labelKey: "nav.holdings", Icon: RowsIcon },
+] as const;
+
+export type ActivePage = (typeof PAGES)[number]["key"];
+
 export function NavRail({
   accounts,
   scope,
@@ -54,8 +73,8 @@ export function NavRail({
   accounts: readonly Account[];
   /** The `?account=` value in force, or null for the combined view. */
   scope: number | null;
-  /** Which route is showing, so the rail can mark it. */
-  active: "board" | "chat";
+  /** Which route is showing, so the rail can mark it. `chat` marks none of them. */
+  active: ActivePage | "chat";
   t: Translate;
 }) {
   return (
@@ -95,17 +114,67 @@ export function NavRail({
         />
       </div>
 
-      {/* No page links yet, and that is a decision rather than an omission.
-          `/chat` is **not** a page beside the board -- `page-ask.md` says the rail and
-          `/chat` are one component at two widths, so it is the chat panel expanded, and its
-          control belongs on the right beside the panel it grows. It was a nav item here,
-          which put the pair of controls that resize one panel on the opposite side of the
-          screen from it; the reported symptom was that the expansion could not be undone.
-          `ChatHeader` owns both directions now.
-          That leaves exactly one real page, and a chooser with one option is a control
-          that lies about the shape of what is behind it -- the same rule `ScopeSwitcher`
-          applies to itself when there is a single account. Links land here with the second
-          page, which is `/holdings`. */}
+      {/* The page links, which this rail carried none of until `/holdings` existed: a
+          chooser with one option is a control that lies about the shape of what is behind
+          it, the same rule `ScopeSwitcher` applies to itself when there is a single
+          account. `/chat` is deliberately **not** in this list -- `page-ask.md` says the
+          rail and `/chat` are one component at two widths, so it is the Ask panel expanded
+          rather than a page beside these, and its controls belong beside the panel they
+          resize. It was a nav item here once, which is how the expansion came to have no
+          visible way back. */}
+      <nav aria-label={t("nav.pages")}>
+        <ul className="space-y-1">
+          {PAGES.map((page) => (
+            <li key={page.href}>
+              <PageLink page={page} active={active === page.key} scope={scope} t={t} />
+            </li>
+          ))}
+        </ul>
+      </nav>
     </div>
+  );
+}
+
+/**
+ * One page, at both of the rail's widths.
+ *
+ * The label is hidden below 1280 and the icon is not, which is what makes section 7's 38px
+ * icon rail an icon rail. The accessible name comes from the visible text at both widths --
+ * `title` and `aria-label` carry it when the text is hidden, because an icon-only link with
+ * no name is announced as "link".
+ *
+ * `buttonClass` rather than hand-rolled classes: a `<Link>` that acts as a control has to
+ * read as one, and section 5's numbers have one home. The active page is `primary`, which is
+ * the one fill per view this page spends -- and `aria-current` carries the same fact for a
+ * reader who cannot see it.
+ */
+function PageLink({
+  page,
+  active,
+  scope,
+  t,
+}: {
+  page: (typeof PAGES)[number];
+  active: boolean;
+  scope: number | null;
+  t: Translate;
+}) {
+  const label = t(page.labelKey);
+  return (
+    <Link
+      // The scope travels with the link, or moving between two pages would silently change
+      // what the figures on them are about. `scopeHref` is the one place that is decided.
+      href={scopeHref(page.href, scope)}
+      aria-current={active ? "page" : undefined}
+      aria-label={label}
+      title={label}
+      className={buttonClass(
+        active ? "primary" : "secondary",
+        "w-full justify-start gap-2 px-2 xl:px-3",
+      )}
+    >
+      <page.Icon />
+      <span className="hidden xl:inline">{label}</span>
+    </Link>
   );
 }

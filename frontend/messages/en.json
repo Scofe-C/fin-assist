@@ -92,5 +92,18 @@
   "panel.hide.rail": "Hide the sidebar",
   "panel.show.rail": "Show the sidebar",
   "panel.hide.chat": "Hide chat",
-  "panel.show.chat": "Show chat"
+  "panel.show.chat": "Show chat",
+  "nav.pages": "Pages",
+  "nav.board": "Portfolio",
+  "nav.holdings": "Holdings",
+  "holdings.title": "Holdings",
+  "holdings.totals": "Totals",
+  "holdings.filter.label": "Freshness filter",
+  "holdings.filter.all": "All",
+  "holdings.filter.priced": "Priced",
+  "holdings.filter.attention": "Needs attention",
+  "holdings.filter.empty": "No holding matches this filter.",
+  "holdings.filter.clear": "Show all holdings",
+  "holdings.count.filtered": "showing {shown} of {total}",
+  "holdings.totals.unfiltered": "all {total} holdings, not the filtered rows"
 }

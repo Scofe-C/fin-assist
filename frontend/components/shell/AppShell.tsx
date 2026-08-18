@@ -2,7 +2,7 @@ import type { Account } from "../../lib/board";
 import type { Translate } from "../../lib/i18n";
 import type { Panel } from "../../lib/panels";
 import { AskButton } from "./AskButton";
-import { NavRail } from "./NavRail";
+import { NavRail, type ActivePage } from "./NavRail";
 
 /**
  * The three-column frame from FRONTEND_BRIEF.md section 7: nav rail, content, chat rail.
@@ -38,7 +38,7 @@ export function AppShell({
 }: {
   accounts: readonly Account[];
   scope: number | null;
-  active: "board" | "chat";
+  active: ActivePage | "chat";
   chat?: React.ReactNode;
   /**
    * Which rails the reader has put away. Read from cookies by the caller rather than here,

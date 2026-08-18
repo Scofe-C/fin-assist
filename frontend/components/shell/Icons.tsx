@@ -123,6 +123,31 @@ export function RailIcon(props: IconProps) {
 }
 
 /**
+ * The portfolio overview: the KPI row over a block. Not a pie chart, because the page
+ * deliberately does not have one -- `page-portfolio.md` asks for a composition **bar**, on
+ * the grounds that a pie with a typical holding count is a worse bar chart.
+ */
+export function BoardIcon(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <rect x="3" y="4" width="7" height="6" rx="1" />
+      <rect x="14" y="4" width="7" height="6" rx="1" />
+      <rect x="3" y="14" width="18" height="6" rx="1" />
+    </Svg>
+  );
+}
+
+/** The holdings list: rows of figures. */
+export function RowsIcon(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <path d="M4 7h16M4 12h16M4 17h16" />
+      <path d="M15 7v10" />
+    </Svg>
+  );
+}
+
+/**
  * The chat panel. Returns after `NavGroup`'s removal orphaned it, now naming the panel
  * rather than a route -- which is what it should have named all along.
  */

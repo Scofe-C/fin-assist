@@ -21,7 +21,7 @@ actually on top of what.
 
 ## What it reports
 
-`overlap`     pairs of text-bearing elements whose boxes intersect. Two in-flow boxes
+`overlap`     pairs of text-bearing elements whose **line boxes** intersect. Two in-flow
               should never intersect, so any pair is a defect. Positioned elements are
               excluded, because overlap is what position exists for.
 `unreachable` an element whose content is wider than its box while its own `overflow-x`
@@ -44,6 +44,7 @@ Usage:
 
     uv run python scripts/measure_layout.py
     uv run python scripts/measure_layout.py --url http://127.0.0.1:3000/ --widths 1280,1440
+    uv run python scripts/measure_layout.py --url http://127.0.0.1:3000/holdings --shots out/
     uv run python scripts/measure_layout.py --locale zh --theme dark
     uv run python scripts/measure_layout.py --cookie panel-chat=collapsed
     uv run python scripts/measure_layout.py --fit "table tbody td:first-child"
@@ -156,16 +157,61 @@ GEOMETRY_JS = r"""
     return s.display !== "none" && s.visibility !== "hidden" && s.position === "static";
   });
 
+  // What an ancestor clips away cannot paint over anything. `getClientRects()` reports
+  // document coordinates and knows nothing about a scroll container, so a table scrolled
+  // inside `overflow-x-auto` returns rects for cells that are not on screen -- and one of
+  // them intersected a button in the Ask rail 200px to the right. Measured at 1024px,
+  // where the shed tier genuinely does scroll by about a hundred pixels. So every rect is
+  // clipped to the intersection of its clipping ancestors first, and anything left with no
+  // area is dropped. `visible` does not clip, which keeps the overflow that this tool's
+  // `unreachable` half exists to catch.
+  const clipOf = (el) => {
+    let r = { left: -Infinity, top: -Infinity, right: Infinity, bottom: Infinity };
+    for (let p = el.parentElement; p; p = p.parentElement) {
+      const s = getComputedStyle(p);
+      if (s.overflowX === "visible" && s.overflowY === "visible") continue;
+      const pr = p.getBoundingClientRect();
+      r = { left: Math.max(r.left, pr.left), top: Math.max(r.top, pr.top),
+            right: Math.min(r.right, pr.right), bottom: Math.min(r.bottom, pr.bottom) };
+    }
+    return r;
+  };
+  const clipped = (el) => {
+    const c = clipOf(el);
+    const out = [];
+    for (const r of el.getClientRects()) {
+      const box = { left: Math.max(r.left, c.left), top: Math.max(r.top, c.top),
+                    right: Math.min(r.right, c.right), bottom: Math.min(r.bottom, c.bottom) };
+      if (box.right - box.left > 1 && box.bottom - box.top > 1) out.push(box);
+    }
+    return out;
+  };
+
+  // Per **line box**, not per element. An inline element that wraps has one bounding
+  // rect covering every line it touches, including the empty space to the left of its
+  // first fragment and to the right of its last -- so a wrapped `<span>` reports an
+  // intersection with a sibling that is merely on the same line. Measured: a stale
+  // holding's symbol cell reads `AAPL XNAS last minute bar simulated`, wraps onto two
+  // lines, and produced twelve findings against a page a screenshot shows to be clean.
+  // A tool that cries wolf is worse than no tool, because the next reader discounts the
+  // real finding too.
+  const rects = leaves.map(clipped);
+
   const overlap = [];
   for (let i = 0; i < leaves.length; i++) {
     for (let j = i + 1; j < leaves.length; j++) {
       const a = leaves[i], b = leaves[j];
       if (a.contains(b) || b.contains(a)) continue;
-      const ra = a.getBoundingClientRect(), rb = b.getBoundingClientRect();
-      const ox = Math.min(ra.right, rb.right) - Math.max(ra.left, rb.left);
-      const oy = Math.min(ra.bottom, rb.bottom) - Math.max(ra.top, rb.top);
-      // A 1px tolerance: adjacent boxes on fractional layout positions can report a
-      // hairline intersection no reader could see.
+      let ox = 0, oy = 0;
+      for (const ra of rects[i]) {
+        for (const rb of rects[j]) {
+          const x = Math.min(ra.right, rb.right) - Math.max(ra.left, rb.left);
+          const y = Math.min(ra.bottom, rb.bottom) - Math.max(ra.top, rb.top);
+          // A 1px tolerance: adjacent boxes on fractional layout positions can report a
+          // hairline intersection no reader could see.
+          if (x > 1 && y > 1 && x * y > ox * oy) { ox = x; oy = y; }
+        }
+      }
       if (ox > 1 && oy > 1) {
         overlap.push({ a: label(a), b: label(b),
                        overlapX: Math.round(ox), overlapY: Math.round(oy),

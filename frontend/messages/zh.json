@@ -92,5 +92,18 @@
   "panel.hide.rail": "隐藏侧边栏",
   "panel.show.rail": "显示侧边栏",
   "panel.hide.chat": "隐藏对话",
-  "panel.show.chat": "显示对话"
+  "panel.show.chat": "显示对话",
+  "nav.pages": "页面",
+  "nav.board": "总览",
+  "nav.holdings": "持仓",
+  "holdings.title": "持仓",
+  "holdings.totals": "合计",
+  "holdings.filter.label": "新鲜度筛选",
+  "holdings.filter.all": "全部",
+  "holdings.filter.priced": "已定价",
+  "holdings.filter.attention": "需关注",
+  "holdings.filter.empty": "没有持仓符合这个筛选。",
+  "holdings.filter.clear": "显示全部持仓",
+  "holdings.count.filtered": "显示 {shown} / {total}",
+  "holdings.totals.unfiltered": "全部 {total} 个持仓，不是筛选后的行"
 }

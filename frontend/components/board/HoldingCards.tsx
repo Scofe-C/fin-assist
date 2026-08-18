@@ -13,7 +13,7 @@ import {
   simulatedSymbols,
   timeOfDayUtc,
 } from "../../lib/board";
-import { type Messages, type Translate, makeTranslate } from "../../lib/i18n";
+import { type Translate } from "../../lib/i18n";
 import { Chip } from "../primitives/Chip";
 import { StatusToken } from "../primitives/StatusToken";
 
@@ -53,16 +53,18 @@ import { StatusToken } from "../primitives/StatusToken";
  */
 export function HoldingCards({
   portfolio,
-  messages,
+  rows,
+  t,
 }: {
   portfolio: Portfolio;
-  messages: Messages;
+  /** Already filtered and ordered, so the cards and the table agree on both. */
+  rows: readonly PositionRow[];
+  t: Translate;
 }) {
-  const t = makeTranslate(messages);
   const simulated = simulatedSymbols(portfolio);
   return (
     <ul className="divide-rule divide-y">
-      {portfolio.positions.map((row) => (
+      {rows.map((row) => (
         <Card
           // instrument is UNIQUE (exchange, display_symbol), so the symbol alone is not
           // an identity and a dual-listed one would collide.

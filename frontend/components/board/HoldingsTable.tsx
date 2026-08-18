@@ -1,6 +1,4 @@
-"use client";
-
-import { useState } from "react";
+import Link from "next/link";
 
 import {
   fxConversion,
@@ -8,9 +6,7 @@ import {
   type Portfolio,
   type PositionRow,
   type SortColumn,
-  type SortDirection,
   asOfKind,
-  compareRows,
   dateOnlyUtc,
   pnlCell,
   pnlToneClass,
@@ -20,7 +16,8 @@ import {
   staleLabelKey,
   timeOfDayUtc,
 } from "../../lib/board";
-import { type Messages, type Translate, makeTranslate } from "../../lib/i18n";
+import type { HoldingsView } from "../../lib/holdings-view";
+import { type Translate } from "../../lib/i18n";
 import {
   FIXED_COLUMNS,
   TIER_FULL_PX,
@@ -73,12 +70,19 @@ import { WeightBar } from "./WeightBar";
  * longer describes where the behaviour is decided, and this note is here so the next
  * reader does not add a third copy.
  *
- * ## Why this is a client component
+ * ## It is no longer a client component
  *
- * Only for the sort. A translator is a function and does not cross the server/client
- * boundary, so the page hands over the catalogue and this builds its own -- the
- * pattern ChatClient established. The comparator lives in lib/board.ts and parses
- * nothing.
+ * The sort was the only reason it was one, and the sort now lives in the URL: the headers
+ * are `<Link>`s and the page re-renders server-side from its own fetch. That is what
+ * `page-holdings.md` asks for -- "sort state and filter live in the URL so a view is
+ * shareable" -- and it costs nothing, since this table ships no other interaction. The
+ * ordering itself is `lib/holdings-view.applyView`, over `lib/board.compareRows`, which
+ * parses nothing.
+ *
+ * `rows` is passed rather than read from `portfolio.positions`, because a filter can remove
+ * some: the caller decides which rows a view shows and this renders them. `portfolio` is
+ * still needed whole, for the base currency and the simulated list, and those are facts
+ * about the portfolio rather than about the visible subset.
  */
 
 type Column = {
@@ -101,30 +105,22 @@ const SORTABLE_TRAILING: readonly Column[] = [
 
 export function HoldingsTable({
   portfolio,
-  messages,
+  rows,
+  view,
+  hrefFor,
+  t,
 }: {
   portfolio: Portfolio;
-  messages: Messages;
+  /** Already filtered and ordered, by `lib/holdings-view.applyView`. */
+  rows: readonly PositionRow[];
+  view: HoldingsView;
+  /** Where a column header points. The page owns it, because it knows its own path. */
+  hrefFor: (column: SortColumn) => string;
+  t: Translate;
 }) {
-  const t = makeTranslate(messages);
-  const [sort, setSort] = useState<{ column: SortColumn; direction: SortDirection }>({
-    column: "market_value",
-    direction: "desc",
-  });
-
-  const rows = [...portfolio.positions].sort(compareRows(sort.column, sort.direction));
   // Once per table rather than once per row: the backend already decided which symbols
   // these are, and this is a membership test over its answer.
   const simulated = simulatedSymbols(portfolio);
-
-  const toggle = (column: SortColumn) =>
-    setSort((current) =>
-      current.column === column
-        ? { column, direction: current.direction === "asc" ? "desc" : "asc" }
-        : // A new column starts descending for figures and ascending for the symbol,
-          // which is what each one is usually being asked.
-          { column, direction: column === "symbol" ? "asc" : "desc" },
-    );
 
   return (
     // The scroll container, and it is a floor rather than the answer. The tiers in
@@ -194,7 +190,13 @@ export function HoldingsTable({
         <thead>
           <tr className="border-b border-border">
             {SORTABLE_LEADING.map((column) => (
-              <SortableTh key={column.key} column={column} sort={sort} onSort={toggle} t={t} />
+              <SortableTh
+                key={column.key}
+                column={column}
+                view={view}
+                href={hrefFor(column.key)}
+                t={t}
+              />
             ))}
             {/* Not sortable: this cell holds a time, an age or a date depending on the
                 row, so there is no single ordering it could mean. Price is the column a
@@ -202,7 +204,13 @@ export function HoldingsTable({
                 the rows that have no price at all. */}
             <PlainTh labelKey="board.col.as_of" t={t} />
             {SORTABLE_TRAILING.map((column) => (
-              <SortableTh key={column.key} column={column} sort={sort} onSort={toggle} t={t} />
+              <SortableTh
+                key={column.key}
+                column={column}
+                view={view}
+                href={hrefFor(column.key)}
+                t={t}
+              />
             ))}
             <PlainTh labelKey="board.col.weight" columnKey="weight" t={t} />
           </tr>
@@ -388,16 +396,16 @@ function PlainTh({
 
 function SortableTh({
   column,
-  sort,
-  onSort,
+  view,
+  href,
   t,
 }: {
   column: Column;
-  sort: { column: SortColumn; direction: SortDirection };
-  onSort: (column: SortColumn) => void;
+  view: HoldingsView;
+  href: string;
   t: Translate;
 }) {
-  const active = sort.column === column.key;
+  const active = view.column === column.key;
   return (
     <th
       className={
@@ -405,11 +413,13 @@ function SortableTh({
         "label py-1 font-normal " +
         (column.numeric ? "pl-3 text-right" : "pr-3 text-left")
       }
-      aria-sort={active ? (sort.direction === "asc" ? "ascending" : "descending") : "none"}
+      aria-sort={active ? (view.direction === "asc" ? "ascending" : "descending") : "none"}
     >
-      <button
-        type="button"
-        onClick={() => onSort(column.key)}
+      {/* A link and not a button, because it navigates -- the sorted view is a URL a reader
+          can share, and giving a screen reader a button that is really a link is the mistake
+          `buttonClass` exists to prevent in the other direction. */}
+      <Link
+        href={href}
         // `shed-inner` goes on the button rather than on the `<th>`, because the `<th>`
         // has to keep its column: a header cell removed from the row shifts every later
         // header one column left, and then the labels no longer sit over their figures.
@@ -421,8 +431,8 @@ function SortableTh({
         {t(column.labelKey)}
         {/* A glyph rather than a colour, so the sorted column is identifiable with hue
             removed entirely. aria-sort on the th is what actually announces it. */}
-        <span className="ml-1">{active ? (sort.direction === "asc" ? "^" : "v") : ""}</span>
-      </button>
+        <span className="ml-1">{active ? (view.direction === "asc" ? "^" : "v") : ""}</span>
+      </Link>
     </th>
   );
 }

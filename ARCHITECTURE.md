@@ -254,17 +254,21 @@ frontend/
                        faces land in .next/static and not in public/            built
   app/actions.ts       the only writers of the theme and locale cookies         built
   app/layout.tsx       the top bar, and the tri-state `data-theme` attribute    built
-  app/page.tsx         the board: KPIs, banner, table, and the fold-failure
-                       full-page replacement                                    built
+  app/page.tsx         the portfolio overview: KPIs and both banners. No
+                       holdings table -- page-portfolio.md never had one        built
+  app/holdings/page.tsx  the full position list: five renderings, URL-held
+                       sort and freshness filter, cards below 768, and the
+                       Kpis footer over the whole scope                        built
   app/chat/page.tsx    the chat surface                                        built
   app/api/health/      BFF health route                                        built
   app/api/chat/        the SSE pipe; the only BFF route, because a read needs
                        none                                                     built
   components/primitives/  Button, Chip, SegmentedControl, StatusToken, Card --
                        the closed token set is a union type here               built
-  components/board/    the two display rules: CoverageBanner, Kpis,
-                       HoldingsTable, WeightBar, and HoldingCards -- the
-                       same five renderings below 768, one shape per state  built
+  components/board/    the two display rules: CoverageBanner, SimulatedBanner,
+                       Kpis, HoldingsTable, WeightBar, FoldFailure, and
+                       HoldingCards -- the same five renderings below 768,
+                       one shape per state                                  built
   components/chat/     the answer, the progress trail, the client              built
   components/shell/    section 7's three-column frame at all four widths:
                        the rail (132px, 38px icons from 1024), the Ask rail
@@ -282,6 +286,10 @@ frontend/
   lib/progress.ts      a turn's events as section 9's three fixed steps.
                        Pure, because the tool names it replaces were a
                        forbidden decision living in three lines of JSX     built
+  lib/holdings-view.ts the sort and the freshness filter as a value read from
+                       the URL, so the ordering rule is testable at all        built
+  lib/server/portfolio.ts  the two reads `/` and `/holdings` share, and the
+                       three rules they are made under                         built
   lib/table-widths.ts  the holdings column budget: measured `ch` allowances,
                        the symbol floor, and both tier thresholds as sums.
                        A value rather than seven literals in a className,
@@ -309,7 +317,7 @@ One line of responsibility each.
 | `numeric_verify` | Check every number in model output against the tool transcript | partial (L1-L3, the tolerance model, and both halves of the failure path -- one correction retry, then the prose is withheld; L4's async judge waits on Block 08) |
 | `evals` | Frozen, versioned evaluation across three regimes | planned |
 | `web_api` | Read-only REST plus chat SSE; runs no scheduled work | partial (chat SSE, the run-fetch endpoint and `GET /v1/positions`; watchlist, alerts and reports remain, so `FIRING -> ACKED` still has no trigger) |
-| `ui` | Six pages, two display rules, bilingual copy | partial (two of six pages, now inside section 7's three-column shell: a nav rail with the scope switcher at its top, and an Ask rail reusing `ChatClient` **unchanged** at 320px, which is the claim `page-ask.md` makes about one component at two widths. Both display rules exercised in all five renderings; design tokens, both modes, self-hosted faces, primitives. The palette is three icon buttons rather than a cycle, so follow-the-system is directly selectable, and the write path is measured by submitting the form -- including the transition that **deletes** the cookie. Still absent: the rail's status block, because streamer liveness and tick age have no HTTP surface; and `/holdings`, `/holdings/[symbol]`, `/alerts`, `/reports`, four of which are blocked on endpoints that do not exist rather than on frontend work) |
+| `ui` | Six pages, two display rules, bilingual copy | partial (three of six pages, now inside section 7's three-column shell: a nav rail with the scope switcher at its top, and an Ask rail reusing `ChatClient` **unchanged** at 320px, which is the claim `page-ask.md` makes about one component at two widths. Both display rules exercised in all five renderings; design tokens, both modes, self-hosted faces, primitives. The palette is three icon buttons rather than a cycle, so follow-the-system is directly selectable, and the write path is measured by submitting the form -- including the transition that **deletes** the cookie. Still absent: the rail's status block, because streamer liveness and tick age have no HTTP surface; and `/holdings`, `/holdings/[symbol]`, `/alerts`, `/reports`, four of which are blocked on endpoints that do not exist rather than on frontend work) |
 
 ## 6. Invariants
 
@@ -615,7 +623,70 @@ Unit 13   the account dimension, and the fold that has to run
           per account and sum                                   done
 Unit 14   the column budget nothing was computing, and three of
           the four breakpoints that were never built            done
+Unit 15   /holdings, the view state that had to leave a
+          component, and two false positives in the instrument  done
 ```
+
+**Unit 15: the second page, and what having two of them settled.** `/holdings` is
+`page-holdings.md` -- "the only page that can be built completely today" -- and it needed no
+backend work: it reads the `GET /v1/positions` the board already read. The table and the
+cards moved off `/`, which `page-portfolio.md`'s fixed layout never contained, and that is
+what finally lets the **nav rail carry page links**: a chooser with one option lies about the
+shape of what is behind it, so it carried none while there was one page.
+
+**The sort left the component, and that is the unit's real content.** `HoldingsTable` was a
+client component holding `{column, direction}` in `useState`, which made the ordering rule
+unreachable by any test -- `vitest.config.ts` is node-only. `page-holdings.md` asks for two
+things that cannot both be taken literally, "sorting and filtering are client-side" and "sort
+state and filter live in the URL so a view is shareable"; the URL is the half that survives,
+and it is how `?account=` already works. So `lib/holdings-view.ts` owns the view as a value,
+the headers are `<Link>`s, and the page ships **no client JavaScript at all**. Four mutations
+were checked and all four fail a test: reading `freshness` where `rowState` is meant, skipping
+the filter, writing default parameters into the URL, and dropping the unpriced grouping from
+the comparator.
+
+**The filter's edge case is a state the spec's own wording excludes.** `needs attention` is
+defined there as "every non-`fresh` row", and the no-FX row is `fresh` with no figure -- so a
+predicate over the wire field would omit the state most likely to be *causing* the withheld
+total that filter exists to explain. It asks `board.rowState`, the five-state answer. The
+opposite pairing is also not a complement: `priced` keeps rows that have a **figure**, which
+is not the set of rows that have a price.
+
+**The footer is `Kpis`, and it needed a second sentence.** `page-holdings.md` asks for cost
+basis, realised P&L and fees with the two market-dependent figures reading `unavailable` --
+which is exactly what `Kpis` already renders, dashed border included, so this reuses it
+rather than reimplementing five states. It reports the whole scope and never the filtered
+subset, and rendering it showed that saying so once was not enough: six rows above a market
+value covering ten reads as a total of the six. The row count says `showing 6 of 10` beside
+the filter, and the footer's own header names the count it covers whenever a filter is on.
+
+**Both false positives were in the instrument, and finding them is why it is committed.**
+`scripts/measure_layout.py` reported 12 overlapping text boxes on a page a screenshot shows
+to be clean, and then 1 more:
+
+- It compared **element** bounding rects. An inline element that wraps has one rect covering
+  every line it touches, including the empty space left of its first fragment -- and a stale
+  holding's symbol cell reads `AAPL XNAS last minute bar simulated` and wraps onto two lines.
+  It compares `getClientRects()`, one rect per line box, now.
+- Those rects are **not clipped by a scroll container**. The shed tier genuinely scrolls at
+  1024, so a header cell outside the visible area intersected a suggestion button in the Ask
+  rail 200px away. Every rect is now clipped to the intersection of its clipping ancestors,
+  and `overflow: visible` still does not clip -- which is what keeps the `unreachable` half of
+  this tool working.
+
+A tool that cries wolf is worse than no tool, because the next reader discounts the real
+finding with it. Both fixes were checked against the same page that produced them.
+
+Also here: `FoldFailure` and the provenance banner became components, because `/` and
+`/holdings` read one endpoint and therefore meet the same 422 and make the same statement --
+a second copy would have been the fifth instance of the shape this file tracks twice already.
+`lib/server/portfolio.readPortfolio` owns the two reads and their three rules. And
+`SegmentedControl` got its first consumer since it was written, as links rather than
+callbacks, so section 5's segment numbers still have one home.
+
+Deliberately not built: the row's navigation to `/holdings/[symbol]`, because the destination
+does not exist and a link to a 404 is worse than no link -- a reader cannot tell a missing
+page from a broken one. The row is not a single tab stop yet for the same reason.
 
 **Unit 14: the sum nothing computed, and a defect 67 passing tests could not see.** Two
 reports -- overlapping text in the holdings table, and a cramped left rail -- turned out to
@@ -1727,6 +1798,9 @@ in the Block 01 job list).
 | **A holdings column allowance, or either rail's width** | `frontend/lib/table-widths.ts`, and `frontend/tests/table-widths.test.ts` must pass. The allowances are `ch` values summed against a measured symbol-column floor, and the two tier thresholds **are** those sums -- the container query in `app/globals.css` carries the same figure and the test fails if they drift. This row exists because the defect it prevents had no owner: seven allowances grew by 2ch each, their total crossed the container, `table-fixed` gave the one undeclared column zero width, and its content painted over the column beside it, with nothing anywhere computing the sum and 67 passing tests silent. Set a new allowance from `scripts/measure_layout.py --fit "<selector>" --nowrap` in **both** locales rather than by adjusting the old number -- the symbol column is narrower in Chinese, so the wider locale is a per-column answer. Changing either rail's width changes the container and therefore which tier a viewport lands in, which is why the rails are named here too |
 | **Hiding a table column** | Never `display: none` on the cell. A cell removed from its row does not leave a gap: every later cell shifts one column left, which puts each figure under the previous heading -- plausible, mis-labelled, and much harder to notice than a collision. Take the `<col>`'s width to zero and hide the cell's *content*; the width is what `table-fixed` actually reclaims, and hiding content alone leaves the colgroup still holding the space |
 | **A rendering decision inside a component** | Move it to a pure function in `frontend/lib/` with a test before adding a second consumer. Three instances so far, each found by rendering rather than by testing: the `missing`-versus-`unavailable` collapse that shipped as three lines of JSX (`board.pnlCell`), the sort test that passed with the grouping disabled, and `signClass` -- which a second layout reproduced from memory and got backwards, putting every P&L figure in `--fg-stale` so a fresh gain and a stale loss looked identical (`board.pnlTone`). `vitest.config.ts` refuses DOM testing on purpose, so a decision in JSX is a decision with no possible test, and `scripts/measure_layout.py` sees geometry and cannot see this class at all |
+| **A holdings view parameter, or a new filter** | `frontend/lib/holdings-view.ts`, and `frontend/tests/holdings-view.test.ts` must pass. The sort and the freshness filter live in the URL rather than in a component, because the ordering rule was a `useState` that no test could reach -- `vitest.config.ts` is node-only, so a decision in JSX is a decision with no possible test. Two specifics: only non-default values are written, so a default view has a bare URL and the test asserts that boring half; and a filter predicate must ask `board.rowState` rather than the wire's `freshness`, or the no-FX row -- current price, no figure -- drops out of `needs attention`, which is the filter that exists to explain a withheld total |
+| **A page the nav rail lists** | `components/shell/NavRail.PAGES` is the one list, and `ActivePage` is derived from it, so a page cannot be linked without being markable or marked without being linked. The rail carried **no** links while there was one page, on the rule that a chooser with one option lies about the shape of what is behind it, and `/chat` is deliberately not in the list -- it is the Ask panel expanded, per `page-ask.md`, and listing it once is what left the expansion with no visible way back. A link must carry the scope through `scopeHref`, or moving between two pages silently changes what the figures are about |
+| **A row that navigates somewhere** | Only if the destination exists. A link to a route that is not built is worse than no link, because a reader cannot tell a missing page from a broken one -- and a single tab stop whose activation does nothing is the same lie for a screen reader. `page-holdings.md`'s row navigation and its accessible-name rule therefore land with `/holdings/[symbol]`, not before |
 | What counts as `stale` | One field, two producers. `data_quality.stale` is filled by `get_quotes` for every price that is not `fresh` and by `value_positions` for the same set -- and it listed only the `STALE` state until the board rendered a price aged past an hour, so a portfolio holding one reported `stale: []` while a quote for the same instrument listed it. `services/market.Quote.stale` is the definition to match: `freshness in (STALE, UNAVAILABLE)`. Fourth instance of the shape the row above describes |
 | The SSE event vocabulary | `Progress.kind` is the loop's own; `api/v1/chat._progress_json` maps it and the BFF renders it. Adding a kind is additive, renaming one is a break for every client, and no kind may carry a tool result |
 | `agent_run.outcome` values | `services/chat._status`, which decides whether a run reads as answered, withheld, failed or still running. A new outcome that is not `completed` reads as `failed` by default, which is right for a stop and wrong for anything else |
