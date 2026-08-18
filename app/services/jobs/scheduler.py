@@ -26,15 +26,24 @@ from datetime import UTC, date, datetime
 
 from app.logging_setup import get_logger
 
-# The day a run's data is *about*, which is not the day it runs: `daily_bucket` fires
-# at 00:00 UTC and both daily pollers fetch `through = yesterday`. Stamping today
-# would make `is_kind_done(kind, D)` answer true off a run that delivered D-1.
+# The day a run's data is *about*, which is not the day it runs. Stamping the wrong one
+# would make `is_kind_done(kind, D)` answer true off a run that delivered some other
+# day, so each kind takes the rule its own fetch actually uses.
+#
+# **Two rules, and they are deliberately not one.** `daily_bucket` fires at 00:00 UTC
+# and `poll_daily_bars` fetches `through = yesterday`, because a bar for today does not
+# exist until the session closes. `poll_daily_fx` fetches `through = today`, because a
+# daily reference rate is published mid-session and is final when it appears. They were
+# briefly conflated here -- `daily_fx` carried `bars_data_day` while fetching through
+# today, so a run that had delivered 08-18 was stamped 08-17 -- which is the exact
+# mistake this unit exists to fix, made one file away from the fix.
 #
 # Imported rather than restated, because two definitions of one date rule is the shape
 # this codebase has been bitten by four times -- and this direction is the only safe
 # one: `app.services.jobs.__init__` imports the handlers for their side effect, so
 # `ingest_poll` importing back would meet a half-initialised module.
-from app.services.ingest_poll import yesterday as data_day
+from app.services.ingest_poll import fx_through as fx_data_day
+from app.services.ingest_poll import yesterday as bars_data_day
 from app.services.jobs.registry import lookup
 from app.store import jobs as job_store
 from app.store.db import connection
@@ -60,6 +69,30 @@ def half_minute_bucket(now: datetime) -> str:
 
 def daily_bucket(now: datetime) -> str:
     return now.astimezone(UTC).strftime("%Y-%m-%d")
+
+
+def twice_daily_bucket(now: datetime) -> str:
+    """Two buckets a day, split at noon UTC: `2026-08-18/am` and `2026-08-18/pm`.
+
+    For `daily_fx`, and the cadence is not a preference. A daily reference rate is
+    published once per working day at a time this codebase does not model -- the ECB
+    fixes mid-afternoon CET -- so a single run at a fixed UTC hour either always
+    precedes the publication or always follows it, and which one it is depends on an
+    hour nobody chose deliberately. Two runs mean one of them is always after.
+
+    Noon rather than the publication hour on purpose: pinning the split to ~14:00 UTC
+    would encode a provider's schedule in a bucket function, and this module's whole
+    claim is that a bucket is a pure cadence and nothing else. The `pm` run is the one
+    that normally lands the day's rate; the `am` run is what makes a missed `pm` -- a
+    restart, a provider outage -- recover the next morning instead of a day later.
+
+    The cadence is only half the change and the smaller half. `poll_daily_fx` bounded
+    its window at `yesterday()`, so a second run a day would have re-fetched exactly
+    the same settled series and upserted nothing at all -- a schedule change that
+    provably does nothing. `ingest_poll.fx_through` is the other half.
+    """
+    utc = now.astimezone(UTC)
+    return f"{utc.strftime('%Y-%m-%d')}/{'pm' if utc.hour >= 12 else 'am'}"
 
 
 def monthly_bucket(now: datetime) -> str:
@@ -92,9 +125,14 @@ SCHEDULE: tuple[Periodic, ...] = (
         "daily_bars",
         daily_bucket,
         "yesterday's daily bar per bar-provider alias",
-        trading_day=data_day,
+        trading_day=bars_data_day,
     ),
-    Periodic("daily_fx", daily_bucket, "daily FX rates", trading_day=data_day),
+    Periodic(
+        "daily_fx",
+        twice_daily_bucket,
+        "daily FX rates, twice a day so one run is always after publication",
+        trading_day=fx_data_day,
+    ),
 )
 
 

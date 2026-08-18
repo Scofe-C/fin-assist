@@ -12,6 +12,7 @@ import {
   priceAsOfLabel,
   rowIsGreyed,
   rowIsValued,
+  fxConversion,
   rowState,
   timeOfDayUtc,
   timestampUtc,
@@ -20,7 +21,7 @@ import {
   unvaluedSymbols,
   weightsWithheld,
 } from "../lib/board";
-import { MISSING, ageParts, barWidth, compareAmounts } from "../lib/money";
+import { MISSING, ageParts, barWidth, compareAmounts, fmtRate } from "../lib/money";
 
 /**
  * The state decision is the only logic on the board, so it is the only thing here
@@ -54,6 +55,10 @@ function row(overrides: Partial<PositionRow> = {}): PositionRow {
     unrealized_pct: "0.905",
     weight: "0.5",
     unavailable_reason: null,
+    // A base-currency holding, so no conversion. The default row is USD in a USD
+    // portfolio and `fxConversion` must answer null for it.
+    fx_rate: null,
+    fx_rate_date: null,
     ...overrides,
   };
 }
@@ -523,5 +528,59 @@ describe("pnlCell", () => {
       pnlCell(row({ currency: "HKD", market_value: null })),
     ];
     expect(new Set(answers).size).toBe(4);
+  });
+});
+
+describe("fxConversion", () => {
+  it("reports the rate and its date for a converted row", () => {
+    const note = fxConversion(
+      row({ currency: "EUR", fx_rate: "1.1576", fx_rate_date: "2026-08-18" }),
+    );
+    expect(note).toEqual({ rate: "1.1576", date: "2026-08-18" });
+  });
+
+  it("answers null for a holding already in the base currency", () => {
+    // The identity is not a rate anybody published, so there is nothing to show. A
+    // `1` here would assert a conversion that did not happen.
+    expect(fxConversion(row())).toBeNull();
+  });
+
+  it("answers null when the row could not be valued", () => {
+    // Naming a rate beside a value that does not exist attaches a figure to nothing.
+    expect(
+      fxConversion(row({ freshness: "missing", market_value: null, price: null })),
+    ).toBeNull();
+  });
+
+  it("needs both fields, because one without the other cannot be rendered", () => {
+    // Neither half is useful alone: a rate with no date is undatable and a date with
+    // no rate describes nothing. This guards a half-done wire change.
+    expect(fxConversion(row({ fx_rate: "1.1576", fx_rate_date: null }))).toBeNull();
+    expect(fxConversion(row({ fx_rate: null, fx_rate_date: "2026-08-18" }))).toBeNull();
+  });
+});
+
+describe("fmtRate", () => {
+  it("drops the trailing zeros the ratio domain stores", () => {
+    expect(fmtRate("1.15760000")).toBe("1.1576");
+  });
+
+  it("keeps a small rate readable instead of rounding it to nothing", () => {
+    // toFixed(4) would print 0.0067 and a smaller rate 0.0000, which is a rate
+    // rounded into saying nothing. The plausible range spans four orders of
+    // magnitude, so significant digits are the right unit.
+    expect(fmtRate("0.00671234")).toBe("0.00671234");
+    expect(fmtRate("0.000012345")).toBe("0.000012345");
+  });
+
+  it("does not append a currency, because a rate is not an amount of anything", () => {
+    expect(fmtRate("1.1576")).not.toContain("USD");
+  });
+
+  it("answers null rather than a dash for an absent rate", () => {
+    // The caller decides whether to render anything at all; an em dash here would
+    // put a placeholder in a cell that should have no second line.
+    expect(fmtRate(null)).toBeNull();
+    expect(fmtRate(undefined)).toBeNull();
   });
 });

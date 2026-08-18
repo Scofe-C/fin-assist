@@ -49,6 +49,7 @@
   "board.col.avg_cost": "avg cost",
   "board.col.price": "price",
   "board.col.market_value": "market value",
+  "board.fx.at": "at {rate}, {date}",
   "board.col.unrealized": "unrealized",
   "board.col.weight": "weight",
   "board.banner": "{symbols} could not be priced. The totals above are withheld rather than partial, and {coverage} of the cost basis is covered.",

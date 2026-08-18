@@ -95,7 +95,12 @@ def test_the_scheduled_cadences_match_the_job_list():
     assert cadences["send_outbox"] == "half_minute_bucket"
     assert cadences["ensure_partitions"] == "monthly_bucket"
     assert cadences["daily_bars"] == "daily_bucket"
-    assert cadences["daily_fx"] == "daily_bucket"
+    # Twice a day since the FX window moved to today. A daily reference rate is
+    # published once per working day at an hour this codebase does not model, so a
+    # single fixed-hour run either always precedes the publication or always follows
+    # it. This assertion failing when the cadence moved is the gate working: the
+    # Block 01 job list has to move with it.
+    assert cadences["daily_fx"] == "twice_daily_bucket"
 
 
 def test_schedule_validation_catches_a_missing_handler(monkeypatch: pytest.MonkeyPatch):
@@ -117,12 +122,24 @@ def test_only_the_kinds_something_can_depend_on_carry_a_trading_day():
 
 
 def test_the_stamped_day_is_the_one_the_data_covers_not_the_one_it_runs_on():
-    """The stamp answers "which day's data is this", and `daily_bucket` fires at
-    00:00 UTC over `through = yesterday`. Stamping the run's own date made
-    `is_kind_done(kind, D)` answer true off a run that had delivered D-1. Tokyo
-    08:30 on the 18th is 23:30 UTC on the 17th, so the data day is the 16th."""
+    """The stamp answers "which day's data is this", and the answer differs by kind.
+
+    `daily_bucket` fires at 00:00 UTC and the bar poller works `through = yesterday`,
+    because a bar for today does not exist until the session closes. Stamping the
+    run's own date made `is_kind_done(kind, D)` answer true off a run that had
+    delivered D-1. Tokyo 08:30 on the 18th is 23:30 UTC on the 17th, so the bar data
+    day is the 16th.
+
+    The FX rule is **not** the same date, and asserting that here is the point. A
+    daily reference rate is published mid-session and is final when it appears, so
+    the FX poller works through today and a run that fetched the 17th must be stamped
+    the 17th. Both kinds were briefly stamped with the bars rule, so a run that had
+    delivered 08-18's rate was recorded as being about 08-17.
+    """
     late_in_tokyo = datetime(2026, 8, 18, 8, 30, tzinfo=timezone(timedelta(hours=9)))
-    assert scheduler.data_day(late_in_tokyo) == date(2026, 8, 16)
+    assert scheduler.bars_data_day(late_in_tokyo) == date(2026, 8, 16)
+    assert scheduler.fx_data_day(late_in_tokyo) == date(2026, 8, 17)
+    assert scheduler.bars_data_day(late_in_tokyo) != scheduler.fx_data_day(late_in_tokyo)
 
 
 @pytest.mark.asyncio
@@ -160,7 +177,54 @@ async def test_tick_passes_each_kind_its_own_trading_day(monkeypatch: pytest.Mon
 
     passed = dict(calls)
     assert passed["daily_bars"] == date(2026, 8, 17)
-    assert passed["daily_fx"] == date(2026, 8, 17)
+    # A day later than daily_bars from the same tick, because the FX poller reaches
+    # through today while the bar poller stops at yesterday. One tick carrying two
+    # different data days is the claim; one shared rule is what this guards against.
+    assert passed["daily_fx"] == date(2026, 8, 18)
+    assert passed["daily_bars"] != passed["daily_fx"], (
+        "a shared rule would stamp an FX run that fetched today as being about "
+        "yesterday, which is the conflation this unit exists to remove"
+    )
     assert passed["evaluate_alerts"] is None
     assert passed["send_outbox"] is None
     assert passed["ensure_partitions"] is None
+
+
+def test_twice_daily_bucket_splits_at_noon_utc():
+    """Two buckets a day and the boundary is exactly noon, so the `pm` run -- the one
+    that normally lands the day's published rate -- cannot be merged with the morning's
+    by a timezone conversion."""
+    from datetime import UTC, datetime
+
+    def bucket(hour: int, minute: int = 0) -> str:
+        return scheduler.twice_daily_bucket(
+            datetime(2026, 8, 18, hour, minute, tzinfo=UTC)
+        )
+
+    assert bucket(0) == "2026-08-18/am"
+    assert bucket(11, 59) == "2026-08-18/am"
+    assert bucket(12) == "2026-08-18/pm"
+    assert bucket(23, 59) == "2026-08-18/pm"
+
+
+def test_twice_daily_bucket_is_stable_across_timezones():
+    """A bucket is a UTC fact. The same instant expressed in two zones is one run, or
+    the unique constraint stops collapsing duplicates and the job fires twice."""
+    from datetime import UTC, datetime, timedelta, timezone
+
+    instant = datetime(2026, 8, 18, 15, 30, tzinfo=UTC)
+    shifted = instant.astimezone(timezone(timedelta(hours=8)))
+    assert scheduler.twice_daily_bucket(instant) == scheduler.twice_daily_bucket(shifted)
+
+
+def test_twice_daily_bucket_gives_two_distinct_keys_per_day():
+    """The boring half, and the one that would break silently: if both runs produced
+    the same key the unique constraint would collapse them and the cadence change
+    would be a no-op with nothing failing."""
+    from datetime import UTC, datetime
+
+    morning = scheduler.twice_daily_bucket(datetime(2026, 8, 18, 6, tzinfo=UTC))
+    evening = scheduler.twice_daily_bucket(datetime(2026, 8, 18, 18, tzinfo=UTC))
+    assert morning != evening
+    next_morning = scheduler.twice_daily_bucket(datetime(2026, 8, 19, 6, tzinfo=UTC))
+    assert next_morning not in (morning, evening)

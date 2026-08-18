@@ -209,10 +209,19 @@ async def test_fx_asks_for_the_foreign_currency_as_base(conn, monkeypatch):
     assert asked == [("EUR", ["USD"])]
     assert result.written == 1
 
-    from app.store.fx import latest
+    # `on_date(END)`, not `latest()`. This read `latest()` and started failing the
+    # moment the FX window moved to today: the real `daily_fx` job writes a genuinely
+    # newer row into this same development database, so the test was asserting against
+    # a figure another process owns. Fourth instance of the shape Unit 8 recorded --
+    # a contract test depending on state it cannot see -- and here it was a *newer*
+    # row rather than a missing one, which is the direction that is easy to miss.
+    from app.store.fx import on_date
 
-    table = await latest(conn)
-    assert table.rate("EUR", "USD") == Decimal("1.1567")
+    table = await on_date(conn, END)
+    conversion = table.rate("EUR", "USD")
+    assert conversion is not None
+    assert conversion.rate == Decimal("1.1567")
+    assert conversion.rate_date == END, "the date stored is the date the provider gave"
     assert table.rate("USD", "EUR") is None
 
 

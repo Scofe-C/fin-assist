@@ -95,6 +95,36 @@ def _divide(numerator: Decimal, denominator: Decimal) -> Decimal:
 
 
 @dataclass(frozen=True, slots=True)
+class FxConversion:
+    """One rate and the date it was published for.
+
+    The date is here rather than alongside because a rate without its date cannot
+    be shown to anybody. A row reading `55,690.50 EUR` in one column and
+    `1,291.24 USD` in another is not wrong, but it does not reconcile on its face,
+    and the only thing that makes it legible is the rate and when that rate was
+    true. Carrying them separately would mean a second lookup at the point of
+    display, and a second lookup can disagree with the one the arithmetic used.
+
+    `rate_date` is **None for the identity**, which is not a missing date: no
+    conversion happened, so there is nothing to date. That is why a caller must ask
+    `is_identity` rather than testing `rate == 1` -- a genuine EUR/USD rate of
+    exactly 1.0000 is a rate somebody published, and treating it as "no conversion"
+    would hide the one fact that explains the row.
+    """
+
+    rate: Decimal
+    rate_date: date | None
+
+    @property
+    def is_identity(self) -> bool:
+        return self.rate_date is None
+
+
+# The conversion from a currency to itself. Not a rate anybody published.
+IDENTITY = FxConversion(rate=Decimal(1), rate_date=None)
+
+
+@dataclass(frozen=True, slots=True)
 class FxTable:
     """Rates for one valuation, keyed `(base, quote)`.
 
@@ -108,11 +138,11 @@ class FxTable:
     caller that had to seed one would be storing a tautology.
     """
 
-    rates: Mapping[tuple[str, str], Decimal]
+    rates: Mapping[tuple[str, str], FxConversion]
 
-    def rate(self, base: str, quote: str) -> Decimal | None:
+    def rate(self, base: str, quote: str) -> FxConversion | None:
         if base == quote:
-            return Decimal(1)
+            return IDENTITY
         return self.rates.get((base, quote))
 
 
@@ -189,6 +219,19 @@ class PositionValuation:
     It is `None` exactly when there is no price to be the age of: no instrument row,
     or nothing ever cached. That is the missing-versus-zero rule -- an age of 0 would
     say the price arrived this instant.
+
+    `fx_rate` and `fx_rate_date` are the conversion this valuation **actually used**,
+    for the same reason and with the same discipline: they are read off the
+    `FxConversion` the arithmetic multiplied by, never looked up a second time. A row
+    whose price is in EUR and whose market value is in USD does not reconcile on its
+    face, and these two are what make it legible.
+
+    Both are `None` together, in three distinct situations that a reader must not
+    have to tell apart from these fields alone: the position is already in the base
+    currency (the identity -- no conversion happened), there was no rate so the row is
+    unvalued anyway, or there is no price at all. The first is why the identity
+    carries no date: a genuine published rate of exactly 1.0000 is still a rate, and
+    `is_identity` is the question rather than `rate == 1`.
     """
 
     instrument_id: int
@@ -212,6 +255,13 @@ class PositionValuation:
     unrealized_pct: Decimal | None
     weight: Decimal | None
     unavailable_reason: str | None
+    # Deliberately without defaults. Unit 12 added `price_age_seconds` and forgot it
+    # in `_replace_weight`, which raised `TypeError` at the first call -- loudly, and
+    # only because the field had no default. A default here would turn the same
+    # omission into every weighted row silently reporting no conversion, which is a
+    # wrong answer that looks like a base-currency holding.
+    fx_rate: Decimal | None
+    fx_rate_date: date | None
 
     @property
     def valued(self) -> bool:
@@ -415,6 +465,8 @@ def _replace_weight(row: PositionValuation, weight: Decimal) -> PositionValuatio
         unrealized_pct=row.unrealized_pct,
         weight=weight,
         unavailable_reason=row.unavailable_reason,
+        fx_rate=row.fx_rate,
+        fx_rate_date=row.fx_rate_date,
     )
 
 
@@ -426,10 +478,10 @@ def _cost_in_base(
 ) -> Decimal | None:
     if instrument is None:
         return None
-    rate = fx.rate(instrument.currency, base_currency)
-    if rate is None:
+    conversion = fx.rate(instrument.currency, base_currency)
+    if conversion is None:
         return None
-    return position.cost_basis * rate
+    return position.cost_basis * conversion.rate
 
 
 def _price_for(
@@ -469,6 +521,9 @@ def _price_for(
         price_source: str | None = None,
         price_age_seconds: int | None = None,
     ) -> PositionValuation:
+        # No conversion is reported for a row that was never converted. That covers
+        # the no-rate refusal too: naming the rate we did not have would be a figure
+        # attached to a value that does not exist.
         return PositionValuation(
             **base,
             price=price,
@@ -480,6 +535,8 @@ def _price_for(
             unrealized=None,
             unrealized_pct=None,
             unavailable_reason=reason,
+            fx_rate=None,
+            fx_rate_date=None,
         )
 
     if instrument is None:
@@ -536,8 +593,8 @@ def _price_for(
             price_age_seconds=age_seconds,
         )
 
-    rate = fx.rate(currency, base_currency)
-    if rate is None:
+    conversion = fx.rate(currency, base_currency)
+    if conversion is None:
         return unvalued(
             f"{symbol} prices in {currency} and there is no {currency}/{base_currency} "
             "rate, so its value cannot be stated in the base currency",
@@ -548,8 +605,11 @@ def _price_for(
             price_age_seconds=age_seconds,
         )
 
-    market_value = position.quantity * point.price * rate
-    cost_in_base = position.cost_basis * rate
+    market_value = position.quantity * point.price * conversion.rate
+    cost_in_base = position.cost_basis * conversion.rate
+    # Reported only when a conversion really happened. The identity is not a rate.
+    fx_rate = None if conversion.is_identity else conversion.rate
+    fx_rate_date = conversion.rate_date
     unrealized = market_value - cost_in_base
     return PositionValuation(
         **base,
@@ -562,4 +622,6 @@ def _price_for(
         unrealized=unrealized,
         unrealized_pct=(_divide(unrealized, cost_in_base) if cost_in_base != 0 else None),
         unavailable_reason=age if is_stale else None,
+        fx_rate=fx_rate,
+        fx_rate_date=fx_rate_date,
     )

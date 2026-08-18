@@ -166,3 +166,26 @@ export function ageParts(seconds: number | null | undefined): Age | null {
 export function compareAmounts(a: string, b: string): number {
   return new Decimal(a).comparedTo(new Decimal(b));
 }
+
+/**
+ * An exchange rate, as a bare figure with no currency suffix.
+ *
+ * Not `fmtMoney`: a rate is not an amount of anything, so appending a code would
+ * read as one. The pair it converts is already visible in the row -- the price
+ * carries the instrument's currency and the value carries the base -- so the
+ * figure alone is what is missing.
+ *
+ * Six significant digits rather than a fixed two or four, because the plausible
+ * range spans four orders of magnitude: EUR/USD is 1.1576 and a JPY or IDR rate is
+ * 0.00671. `toFixed(4)` would print the second as `0.0067` and a smaller one as
+ * `0.0000`, which is a rate rounded into saying nothing. Trailing zeros come off,
+ * so a rate stored as `1.15760000` by the `ratio` DOMAIN reads `1.1576`.
+ *
+ * `null` in, `null` out. A row in the base currency has no conversion, and a rate
+ * of `1` printed there would assert one that did not happen.
+ */
+export function fmtRate(s: string | null | undefined): string | null {
+  const d = parse(s);
+  if (d === null) return null;
+  return d.toSignificantDigits(6).toFixed();
+}

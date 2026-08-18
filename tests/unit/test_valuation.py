@@ -15,7 +15,7 @@ import pytest
 
 from app.domain import staleness
 from app.domain.types import DAILY_CLOSE, InstrumentRef, Position, PricePoint
-from app.domain.valuation import FxTable, StalePolicy, value_positions
+from app.domain.valuation import FxConversion, FxTable, StalePolicy, value_positions
 
 NOW = datetime(2026, 8, 17, 16, 0, tzinfo=UTC)
 
@@ -186,7 +186,7 @@ def test_a_rate_that_exists_is_used():
         {3: position(3, "100", "300")},
         {3: TENCENT},
         {3: price("320")},
-        fx=FxTable({("HKD", "USD"): Decimal("0.1275")}),
+        fx=FxTable({("HKD", "USD"): FxConversion(Decimal("0.1275"), date(2026, 8, 17))}),
     )
 
     assert result.rows[0].market_value == Decimal("4080.0000")  # 100 * 320 * 0.1275
@@ -254,7 +254,7 @@ def test_coverage_is_stated_once_every_currency_has_a_rate():
     present at all, which would withhold a figure the normal case can state.
     """
     positions = {1: position(1, "10", "100"), 3: position(3, "5", "300")}
-    rates = FxTable({("HKD", "USD"): Decimal("0.128")})
+    rates = FxTable({("HKD", "USD"): FxConversion(Decimal("0.128"), date(2026, 8, 17))})
     result = value(positions, {1: AAPL, 3: TENCENT}, {1: price("110"), 3: price("320")}, fx=rates)
 
     assert result.coverage_by_cost == Decimal("1")
@@ -506,3 +506,97 @@ def test_a_settled_close_reports_its_real_age_and_is_still_not_fresh():
     assert row.price_age_seconds == day
     assert row.freshness == staleness.STALE
     assert row.market_value is not None
+
+
+# -- the conversion a row reports is the conversion it used ----------------------
+
+def test_the_reported_fx_rate_is_the_one_the_arithmetic_used():
+    """The claim that keeps this from becoming a second derivation.
+
+    A row whose price is in HKD and whose market value is in USD does not reconcile
+    on its face, and the rate plus its date are what make it legible. If the wire
+    carried a rate looked up separately from the one the multiplication used, the two
+    could disagree -- and the row would then explain itself with a number that did not
+    produce it. Same rule `price_age_seconds` landed under in Unit 12.
+    """
+    rate = Decimal("0.1275")
+    result = value(
+        {3: position(3, "100", "300")},
+        {3: TENCENT},
+        {3: price("320")},
+        fx=FxTable({("HKD", "USD"): FxConversion(rate, date(2026, 8, 17))}),
+    )
+    row = result.rows[0]
+
+    assert row.fx_rate == rate
+    assert row.fx_rate_date == date(2026, 8, 17)
+    # Derived from the reported rate rather than from a literal, so this fails if the
+    # reported figure is ever anything other than the multiplier.
+    assert row.market_value == row.quantity * row.price * row.fx_rate
+
+
+def test_a_base_currency_position_reports_no_conversion_rather_than_a_rate_of_one():
+    """The identity is not a rate anybody published.
+
+    Printing `1.0000` beside a USD holding in a USD portfolio would be noise, and
+    worse, it would assert a conversion that did not happen. Both fields are null,
+    and `is_identity` is the question rather than `rate == 1` -- a genuine published
+    rate of exactly 1.0000 is still a rate.
+    """
+    result = value({1: position(1, "10", "150")}, {1: AAPL}, {1: price("190")})
+    row = result.rows[0]
+
+    assert row.market_value == Decimal("1900")
+    assert row.fx_rate is None
+    assert row.fx_rate_date is None
+
+
+def test_a_published_rate_of_exactly_one_is_still_reported():
+    """The case that makes `is_identity` necessary rather than tidy. A pegged pair can
+    genuinely fix at 1.0000, and testing `rate == 1` would silently reclassify it as
+    "no conversion" -- hiding the one fact that explains a row in a foreign currency."""
+    pegged = InstrumentRef(9, "PEG", "XHKG", "XXX")
+    result = value(
+        {9: position(9, "5", "100")},
+        {9: pegged},
+        {9: price("120")},
+        fx=FxTable({("XXX", "USD"): FxConversion(Decimal("1.0000"), date(2026, 8, 18))}),
+    )
+    row = result.rows[0]
+
+    assert row.market_value == Decimal("600.0000")
+    assert row.fx_rate == Decimal("1.0000")
+    assert row.fx_rate_date == date(2026, 8, 18)
+
+
+def test_an_unvalued_row_names_no_conversion():
+    """Naming a rate on a row that could not be valued would attach a figure to a
+    value that does not exist. Covers the no-rate refusal in particular: the reason
+    string says which pair was missing, and the rate fields stay empty."""
+    result = value(
+        {3: position(3, "100", "300")}, {3: TENCENT}, {3: price("320")}, fx=NO_RATES
+    )
+    row = result.rows[0]
+
+    assert row.market_value is None
+    assert row.fx_rate is None
+    assert row.fx_rate_date is None
+
+
+def test_the_conversion_survives_the_weighting_pass():
+    """`_replace_weight` rebuilds the row field by field, and Unit 12 shipped it
+    having forgotten `price_age_seconds` -- which raised `TypeError` only because that
+    field had no default. These two have no default for the same reason, and this
+    asserts the value actually arrives rather than merely that construction succeeds.
+    """
+    result = value(
+        {3: position(3, "100", "300")},
+        {3: TENCENT},
+        {3: price("320")},
+        fx=FxTable({("HKD", "USD"): FxConversion(Decimal("0.1275"), date(2026, 8, 17))}),
+    )
+    row = result.rows[0]
+
+    assert row.weight is not None, "precondition: this row went through the weighting pass"
+    assert row.fx_rate == Decimal("0.1275")
+    assert row.fx_rate_date == date(2026, 8, 17)

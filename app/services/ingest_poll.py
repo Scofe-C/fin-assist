@@ -6,11 +6,20 @@ the Unit 11 plan for why it stays that way).
 
 Two rules the whole module is built around.
 
-**`through` is always yesterday.** `daily_bucket` is UTC, so the day is enqueued
-at 00:00 UTC -- 20:00 ET, twenty-one hours before the US close. Never writing
-today's date drops Binance's in-progress candle and Alpaca's partial session bar
-by construction, and means "which market has closed?" needs no answer, which is
-the only honest posture in a codebase with no `market_clock`.
+**`through` is yesterday for bars and today for rates**, and the two must not be
+merged. For a *bar*, `daily_bucket` is UTC, so the day is enqueued at 00:00 UTC --
+20:00 ET, twenty-one hours before the US close. Never writing today's date drops
+Binance's in-progress candle and Alpaca's partial session bar by construction, and
+means "which market has closed?" needs no answer, which is the only honest posture
+in a codebase with no `market_clock`.
+
+A daily reference *rate* is not a candle and has no partial state: the ECB fixes
+once per working day and Frankfurter serves that fixing from the moment it appears.
+So `yesterday()` was not conservatism there, it was a day of latency for nothing --
+measured at 14:58 UTC on 2026-08-18, where today's EUR/USD was already published at
+1.1576 and every foreign holding was being valued at yesterday's 1.1593. `fx_through`
+is the separate rule, and `rate_observed_at` exists because end-of-day is an honest
+`as_of` for a settled date and a future timestamp for the current one.
 
 **A provider failing is a partial success.** One symbol 500ing must not discard
 the bars that arrived, and the job must not retry the half that worked. Failures
@@ -76,9 +85,49 @@ def yesterday(now: datetime | None = None) -> date:
     return (now or datetime.now(UTC)).astimezone(UTC).date() - timedelta(days=1)
 
 
+def fx_through(now: datetime | None = None) -> date:
+    """How far forward to ask an FX provider for rates: **today**, not yesterday.
+
+    A different day rule from `yesterday()` and deliberately not sharing it, because
+    the two answer different questions. A daily *bar* for today does not exist until
+    the session closes, so asking for it gets a partial candle or nothing. A daily
+    reference *rate* for today is published mid-session and is final when it appears:
+    the ECB fixes once per working day and Frankfurter serves it from that moment.
+
+    Measured rather than reasoned about, which is what settled it. At 14:58 UTC on
+    2026-08-18 `GET /v1/latest?base=EUR&symbols=USD` answered
+    `{"date":"2026-08-18","rate":1.1576}` while `fx_rate`'s newest row was
+    2026-08-17 at 1.1593 -- so `through = yesterday()` was refusing a published rate
+    that was already available, and every foreign-currency holding was valued one
+    publication late.
+
+    This is the third calendar stand-in for the absent `market_clock`, and it goes
+    with the other two when that module lands. It is listed separately in
+    ARCHITECTURE.md's cross-block table for the reason the others are: aliasing them
+    to one name would imply they move together, and this one is precisely the case
+    where they do not.
+    """
+    return (now or datetime.now(UTC)).astimezone(UTC).date()
+
+
 def bar_end_of_day(day: date) -> datetime:
     """The instant a bar for `day` covers up to, for a provider that gives none."""
     return datetime.combine(day, time(23, 59, 59), tzinfo=UTC)
+
+
+def rate_observed_at(day: date, now: datetime | None = None) -> datetime:
+    """When a rate for `day` was true, never later than the moment we asked.
+
+    `bar_end_of_day` alone was fine while `through` was always yesterday, and became
+    wrong the moment today entered the window: it would stamp a rate fetched at 15:20
+    with an `as_of` of 23:59:59 **today**, a timestamp that has not happened yet.
+
+    ARCHITECTURE's rule is that every price record carries the `as_of` the provider
+    gave. Frankfurter gives a date and no time, so end-of-day is the honest reading
+    for a settled past date and a lie for the current one. Clamping to now says "this
+    was the rate as of when we looked", which is the strongest true claim available.
+    """
+    return min(bar_end_of_day(day), (now or datetime.now(UTC)).astimezone(UTC))
 
 
 async def poll_daily_bars(
@@ -188,7 +237,7 @@ async def poll_daily_fx(
     the direction `store/fx` is keyed on and valuation asks for. Nothing is
     inverted anywhere.
     """
-    end = through or yesterday()
+    end = through or fx_through()
     start = end - timedelta(days=lookback_days)
     result = PollResult()
 
@@ -214,7 +263,7 @@ async def poll_daily_fx(
                         rate_date=rate.rate_date,
                         rate=rate.rate,
                         src=frankfurter.NAME,
-                        as_of=bar_end_of_day(rate.rate_date),
+                        as_of=rate_observed_at(rate.rate_date),
                     )
                     for rate in rates
                 ],

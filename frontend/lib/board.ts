@@ -41,7 +41,7 @@
  */
 
 import type { components } from "./api-types";
-import { compareAmounts } from "./money";
+import { compareAmounts, fmtRate } from "./money";
 
 export type Portfolio = components["schemas"]["PortfolioOut"];
 export type PositionRow = components["schemas"]["PositionRowOut"];
@@ -410,4 +410,37 @@ export function scopeName(
 ): string | null {
   if (scope === null) return null;
   return accounts.find((account) => account.account_id === scope)?.name ?? null;
+}
+
+/**
+ * The conversion a row's figures were computed with, or null when there was none.
+ *
+ * Exists as a pure function rather than a branch in the component for the reason
+ * `pnlCell` does: Unit 12 shipped the `missing`-versus-`unavailable` collapse as
+ * three lines of JSX that no test could reach, because `vitest.config.ts` is
+ * node-only. A decision the tests cannot see is a decision nobody checked.
+ *
+ * What it is for. A BTCEUR row rendered `55,690.50 EUR` in the price column and
+ * `1,291.24 USD` in the value column, and nothing on screen said the units changed
+ * mid-row -- so a reader multiplying quantity by price got 1,113.81 and the row said
+ * 1,291.24. The arithmetic was right and the row did not reconcile on its face. The
+ * rate and its date are the two things that make it legible.
+ *
+ * Both wire fields are null together, and this returns null for all three of those
+ * cases: a holding already in the base currency (no conversion happened), a row that
+ * could not be valued, and a row with no price at all. That is deliberate -- none of
+ * them has a conversion to describe, and distinguishing *why* is what `rowState` and
+ * `unavailable_reason` are for.
+ *
+ * The date is passed through as the wire's own `YYYY-MM-DD`. It is a published
+ * reference date, not a timestamp, so there is no time to read off it and
+ * `dateOnlyUtc` would have nothing to strip.
+ */
+export type FxNote = { rate: string; date: string };
+
+export function fxConversion(row: PositionRow): FxNote | null {
+  if (row.fx_rate === null || row.fx_rate_date === null) return null;
+  const rate = fmtRate(row.fx_rate);
+  if (rate === null) return null;
+  return { rate, date: row.fx_rate_date };
 }

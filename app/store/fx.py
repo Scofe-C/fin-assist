@@ -24,7 +24,7 @@ from decimal import Decimal
 
 from psycopg import AsyncConnection
 
-from app.domain.valuation import FxTable
+from app.domain.valuation import FxConversion, FxTable
 
 
 @dataclass(frozen=True, slots=True)
@@ -84,13 +84,18 @@ async def latest(conn: AsyncConnection) -> FxTable:
     """
     cur = await conn.execute(
         """
-        SELECT DISTINCT ON (base, quote) base, quote, rate
+        SELECT DISTINCT ON (base, quote) base, quote, rate, rate_date
         FROM fx_rate
         ORDER BY base, quote, rate_date DESC
         """
     )
     return FxTable(
-        {(row["base"], row["quote"]): row["rate"] for row in await cur.fetchall()}
+        {
+            (row["base"], row["quote"]): FxConversion(
+                rate=row["rate"], rate_date=row["rate_date"]
+            )
+            for row in await cur.fetchall()
+        }
     )
 
 
@@ -108,7 +113,7 @@ async def on_date(conn: AsyncConnection, rate_date: date) -> FxTable:
     """
     cur = await conn.execute(
         """
-        SELECT DISTINCT ON (base, quote) base, quote, rate
+        SELECT DISTINCT ON (base, quote) base, quote, rate, rate_date
         FROM fx_rate
         WHERE rate_date <= %s
         ORDER BY base, quote, rate_date DESC
@@ -116,5 +121,10 @@ async def on_date(conn: AsyncConnection, rate_date: date) -> FxTable:
         (rate_date,),
     )
     return FxTable(
-        {(row["base"], row["quote"]): row["rate"] for row in await cur.fetchall()}
+        {
+            (row["base"], row["quote"]): FxConversion(
+                rate=row["rate"], rate_date=row["rate_date"]
+            )
+            for row in await cur.fetchall()
+        }
     )

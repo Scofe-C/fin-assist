@@ -3,6 +3,7 @@
 import { useState } from "react";
 
 import {
+  fxConversion,
   type Portfolio,
   type PositionRow,
   type SortColumn,
@@ -164,6 +165,7 @@ function Row({ row, base, t }: { row: PositionRow; base: string; t: Translate })
   const state = rowState(row);
   const cell = pnlCell(row);
   const valued = cell === "figure";
+  const conversion = fxConversion(row);
   // unavailable_reason is backend prose and therefore English in a Chinese UI, so it
   // lives here and never in a cell. It is present on valued stale rows too, which is
   // why nothing branches on it.
@@ -199,7 +201,18 @@ function Row({ row, base, t }: { row: PositionRow; base: string; t: Translate })
         <AsOf row={row} t={t} reason={reason} />
       </td>
 
-      <td className="num py-1.5">{valued ? fmtMoney(row.market_value, base) : MISSING}</td>
+      <td className="num py-1.5">
+        {valued ? fmtMoney(row.market_value, base) : MISSING}
+        {/* The conversion that produced the figure above, on a second line and only
+            when there was one. A row priced in EUR and valued in USD does not
+            reconcile on its face without it: quantity times price gives the foreign
+            amount, not this one. `fxConversion` decides; this only renders. */}
+        {valued && conversion !== null ? (
+          <div className="label mt-0.5 whitespace-nowrap text-fg-stale">
+            {t("board.fx.at", { rate: conversion.rate, date: conversion.date })}
+          </div>
+        ) : null}
+      </td>
 
       <td className="num py-1.5">
         {/* Four answers, chosen in lib/board.ts rather than here. When this branch was

@@ -95,6 +95,13 @@ class PositionRowOut(TypedDict):
     unrealized_pct: str | None
     weight: str | None
     unavailable_reason: str | None
+    # The conversion this row's figures were computed with, and the date it was
+    # published for. Both null when the position is already in the base currency or
+    # when nothing was converted. `fx_rate` is a string like every other number
+    # here; `fx_rate_date` is a date, not a timestamp, because that is what a
+    # published reference rate has.
+    fx_rate: str | None
+    fx_rate_date: str | None
 
 
 class PortfolioOut(TypedDict):
@@ -163,6 +170,8 @@ class PositionRow:
     unrealized_pct: str | None
     weight: str | None
     unavailable_reason: str | None
+    fx_rate: str | None
+    fx_rate_date: date | None
 
     def as_json(self) -> PositionRowOut:
         return {
@@ -186,6 +195,8 @@ class PositionRow:
             "unrealized_pct": self.unrealized_pct,
             "weight": self.weight,
             "unavailable_reason": self.unavailable_reason,
+            "fx_rate": self.fx_rate,
+            "fx_rate_date": self.fx_rate_date.isoformat() if self.fx_rate_date else None,
         }
 
 
@@ -344,6 +355,8 @@ def _row(row: valuation.PositionValuation) -> PositionRow:
         unrealized_pct=_maybe(row.unrealized_pct),
         weight=_maybe(row.weight),
         unavailable_reason=row.unavailable_reason,
+        fx_rate=_maybe(row.fx_rate),
+        fx_rate_date=row.fx_rate_date,
     )
 
 

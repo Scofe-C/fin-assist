@@ -364,6 +364,28 @@
             "title": "Freshness",
             "type": "string"
           },
+          "fx_rate": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fx Rate"
+          },
+          "fx_rate_date": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fx Rate Date"
+          },
           "last_txn_date": {
             "anyOf": [
               {
@@ -511,7 +533,9 @@
           "unrealized",
           "unrealized_pct",
           "weight",
-          "unavailable_reason"
+          "unavailable_reason",
+          "fx_rate",
+          "fx_rate_date"
         ],
         "title": "PositionRowOut",
         "type": "object"

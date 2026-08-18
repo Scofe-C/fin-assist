@@ -65,3 +65,51 @@ def test_a_provider_bar_keeps_its_own_as_of_and_adjust_kind():
     assert row.as_of == bar.as_of, "the provider's close time, never ours"
     assert row.adjust_kind == RAW
     assert row.volume is None, "an absent volume stays absent rather than becoming 0"
+
+
+# -- the FX window, which is not the bar window --------------------------------
+
+def test_fx_asks_through_today_and_bars_through_yesterday():
+    """The two day rules must not be merged, and this is the assertion that says so.
+
+    A daily bar for today does not exist until the session closes. A daily reference
+    rate for today is published mid-session and is final when it appears -- measured:
+    at 14:58 UTC on 2026-08-18 Frankfurter answered `{"date":"2026-08-18"}` while
+    `fx_rate`'s newest row was 2026-08-17, so the old shared rule was refusing a
+    published rate and valuing every foreign holding one publication late.
+    """
+    from datetime import UTC, datetime
+
+    now = datetime(2026, 8, 18, 14, 58, tzinfo=UTC)
+    assert ingest_poll.fx_through(now) == date(2026, 8, 18)
+    assert ingest_poll.yesterday(now) == date(2026, 8, 17)
+    assert ingest_poll.fx_through(now) != ingest_poll.yesterday(now)
+
+
+def test_a_rate_for_a_settled_day_is_stamped_end_of_that_day():
+    """The behaviour that was already right and must not regress: a past date's rate
+    has no publication time from this provider, and end-of-day is the honest reading."""
+    from datetime import UTC, datetime
+
+    now = datetime(2026, 8, 18, 15, 20, tzinfo=UTC)
+    assert ingest_poll.rate_observed_at(date(2026, 8, 17), now) == datetime(
+        2026, 8, 17, 23, 59, 59, tzinfo=UTC
+    )
+
+
+def test_todays_rate_is_never_stamped_in_the_future():
+    """The bug that only appeared once today entered the window.
+
+    `bar_end_of_day` would stamp a rate fetched at 15:20 with an `as_of` of 23:59:59
+    **today** -- a timestamp that has not happened. ARCHITECTURE's rule is that a
+    price record carries the `as_of` the provider gave; Frankfurter gives a date and
+    no time, so clamping to now is the strongest true claim available.
+    """
+    from datetime import UTC, datetime
+
+    now = datetime(2026, 8, 18, 15, 20, tzinfo=UTC)
+    stamped = ingest_poll.rate_observed_at(date(2026, 8, 18), now)
+    assert stamped == now
+    assert stamped <= now, "an as_of in the future is a claim about an unobserved rate"
+    # And the boring half: the clamp must not drag a settled date forward to now.
+    assert ingest_poll.rate_observed_at(date(2026, 8, 17), now) < now

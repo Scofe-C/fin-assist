@@ -335,6 +335,10 @@ export interface components {
             first_acquired: string | null;
             /** Freshness */
             freshness: string;
+            /** Fx Rate */
+            fx_rate: string | null;
+            /** Fx Rate Date */
+            fx_rate_date: string | null;
             /** Last Txn Date */
             last_txn_date: string | null;
             /** Market Value */

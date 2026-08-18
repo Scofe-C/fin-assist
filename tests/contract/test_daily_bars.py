@@ -170,7 +170,7 @@ async def test_rates_round_trip_and_re_polling_is_free(conn):
     assert await upsert_rates(conn, [rate(DAY, "1.1567")]) == 1
 
     table = await latest(conn)
-    assert table.rate("XTS", "USD") == Decimal("1.1567")
+    assert table.rate("XTS", "USD").rate == Decimal("1.1567")
 
 
 async def test_on_date_walks_back_over_the_weekend_the_provider_skipped(conn):
@@ -180,7 +180,12 @@ async def test_on_date_walks_back_over_the_weekend_the_provider_skipped(conn):
     await upsert_rates(conn, [rate(date(2026, 8, 14), "1.1567")])  # a Friday
 
     saturday = await on_date(conn, date(2026, 8, 15))
-    assert saturday.rate("XTS", "USD") == Decimal("1.1567")
+    assert saturday.rate("XTS", "USD").rate == Decimal("1.1567")
+    # And the date carried back is **Friday's**, not the Saturday that was asked for.
+    # That distinction was invisible until the conversion started carrying its date:
+    # a page saying "at 1.1567, 15 Aug" would name a day on which nobody published
+    # that rate, which is the same class of claim as an `as_of` in the future.
+    assert saturday.rate("XTS", "USD").rate_date == date(2026, 8, 14)
 
     before_any = await on_date(conn, date(2026, 8, 13))
     assert before_any.rate("XTS", "USD") is None
@@ -193,8 +198,16 @@ async def test_the_direction_stored_is_the_one_valuation_asks_for(conn):
     await upsert_rates(conn, [rate(DAY, "1.1567")])
     table = await latest(conn)
 
-    assert table.rate("XTS", "USD") == Decimal("1.1567")
+    assert table.rate("XTS", "USD").rate == Decimal("1.1567")
+    assert table.rate("XTS", "USD").rate_date == DAY
     assert table.rate("USD", "XTS") is None
+
+    # The identity is answered without a row and carries no date, because no
+    # conversion happened. `is_identity` rather than `rate == 1`, so a pegged pair
+    # that genuinely fixes at 1.0000 is still reported as the rate it is.
+    same = table.rate("USD", "USD")
+    assert same is not None and same.rate == Decimal(1)
+    assert same.is_identity and same.rate_date is None
 
 
 async def test_no_rates_makes_no_query(conn):
