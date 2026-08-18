@@ -1,0 +1,197 @@
+"""The two daily pollers against a real database, with the network stubbed.
+
+The fetchers are replaced rather than called: CI makes no network access, and the
+decoders already have captured fixtures. What is under test here is everything
+around them -- alias scoping, resume, partial failure, and the partition refusal.
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, date, datetime
+from decimal import Decimal
+
+import pytest
+import pytest_asyncio
+
+from app.providers import frankfurter
+from app.providers.base import RAW, ProviderBar
+from app.services import ingest_poll
+
+pytestmark = pytest.mark.asyncio
+
+TEST_SRC = "test_rest"
+END = date(2026, 8, 17)
+
+
+@pytest_asyncio.fixture
+async def two_aliased(conn) -> dict[str, int]:
+    """Two instruments of our own, aliased to a source only this test can fetch."""
+    aliases = {}
+    for symbol, currency in (("TESTA", "USD"), ("TESTB", "USD")):
+        cur = await conn.execute(
+            """
+            INSERT INTO instrument (asset_class, exchange, display_symbol, currency, name)
+            VALUES ('crypto', 'CRYPTO', %s, %s, 'contract test') RETURNING id
+            """,
+            (symbol, currency),
+        )
+        instrument_id = (await cur.fetchone())["id"]
+        await conn.execute(
+            "INSERT INTO instrument_alias (src, provider_symbol, instrument_id) VALUES (%s,%s,%s)",
+            (TEST_SRC, symbol, instrument_id),
+        )
+        aliases[symbol] = instrument_id
+    return aliases
+
+
+def bar(symbol: str, day: date, close: str) -> ProviderBar:
+    return ProviderBar(
+        provider_symbol=symbol,
+        bar_date=day,
+        open=Decimal("1"),
+        high=Decimal("2"),
+        low=Decimal("0.5"),
+        close=Decimal(close),
+        volume=Decimal("10"),
+        as_of=datetime(day.year, day.month, day.day, 23, 59, 59, tzinfo=UTC),
+        adjust_kind=RAW,
+    )
+
+
+def only_source(monkeypatch, fetch) -> None:
+    """Poll our source and nothing else, so the run cannot touch seeded data."""
+    monkeypatch.setattr(ingest_poll, "BAR_FETCHERS", {TEST_SRC: fetch})
+
+
+async def test_bars_land_against_the_aliased_instrument(conn, two_aliased, monkeypatch):
+    async def fetch(client, symbol, start, end):
+        return [bar(symbol, END, "100")]
+
+    only_source(monkeypatch, fetch)
+    result = await ingest_poll.poll_daily_bars(conn, through=END)
+
+    assert result.written == 2
+    assert result.ok
+    stored = await ingest_poll.latest_daily(
+        conn, sorted(two_aliased.values()), adjust_kind=RAW
+    )
+    assert set(stored.values()) == {(END, Decimal("100"))}
+
+
+async def test_a_second_run_writes_nothing(conn, two_aliased, monkeypatch):
+    """Idempotence is what makes at-least-once delivery safe. Yesterday is stored,
+    so resume lands on today, which is past `through`."""
+    calls: list[str] = []
+
+    async def fetch(client, symbol, start, end):
+        calls.append(symbol)
+        return [bar(symbol, END, "100")]
+
+    only_source(monkeypatch, fetch)
+    await ingest_poll.poll_daily_bars(conn, through=END)
+    again = await ingest_poll.poll_daily_bars(conn, through=END)
+
+    assert again.written == 0
+    assert len(calls) == 2, "the second run does not even call the provider"
+
+
+async def test_one_symbol_failing_is_a_partial_success(conn, two_aliased, monkeypatch):
+    """A named failure, not a discarded batch. Retrying the whole run would
+    re-fetch the half that worked."""
+
+    async def fetch(client, symbol, start, end):
+        if symbol == "TESTA":
+            raise RuntimeError("provider said 500")
+        return [bar(symbol, END, "100")]
+
+    only_source(monkeypatch, fetch)
+    result = await ingest_poll.poll_daily_bars(conn, through=END)
+
+    assert result.written == 1
+    assert not result.ok
+    assert result.failures == [f"{TEST_SRC}:TESTA: provider said 500"]
+    assert (
+        await ingest_poll.latest_daily(conn, [two_aliased["TESTB"]], adjust_kind=RAW)
+    )[two_aliased["TESTB"]] == (END, Decimal("100"))
+
+
+async def test_an_alias_with_no_fetcher_is_reported_rather_than_ignored(
+    conn, two_aliased, monkeypatch
+):
+    """Capability before data, the ordering services/alerts already uses: a
+    source this build cannot fetch is named in `skipped`, so nobody goes looking
+    for a dead feed. `binance_rest` is real and seeded, and is the one that shows
+    up here once the test replaces the fetcher table."""
+
+    async def fetch(client, symbol, start, end):
+        return []
+
+    only_source(monkeypatch, fetch)
+    result = await ingest_poll.poll_daily_bars(conn, through=END)
+
+    assert "binance_rest: no fetcher in this build" in result.skipped
+
+
+async def test_a_bar_whose_month_has_no_partition_is_refused(conn, two_aliased, monkeypatch):
+    """Not written into DEFAULT. Stranded rows make that month's real partition
+    uncreatable afterwards, so the cheap moment to fail is now."""
+    ancient = date(2019, 5, 2)
+
+    async def fetch(client, symbol, start, end):
+        return [bar(symbol, ancient, "100")]
+
+    only_source(monkeypatch, fetch)
+    with pytest.raises(ingest_poll.PartitionGapError, match="2019-05-01"):
+        await ingest_poll.poll_daily_bars(conn, through=ancient, catchup_days=1)
+
+    assert await ingest_poll.latest_daily(conn, sorted(two_aliased.values()), adjust_kind=RAW) == {}
+
+
+# -- fx -------------------------------------------------------------------------
+
+
+async def test_fx_asks_for_the_foreign_currency_as_base(conn, monkeypatch):
+    """The direction, which is the one thing about this provider that fails
+    silently: store/fx keys (base, quote) and valuation asks
+    (instrument currency, portfolio currency)."""
+    await conn.execute(
+        """
+        INSERT INTO instrument (asset_class, exchange, display_symbol, currency, name)
+        VALUES ('crypto', 'CRYPTO', 'TEST.EUR', 'EUR', 'contract test')
+        """
+    )
+    asked: list[tuple[str, list[str]]] = []
+
+    async def fetch_rates(client, base, quotes, start, end):
+        asked.append((base, list(quotes)))
+        return [
+            frankfurter.ProviderRate(
+                base=base, quote=quotes[0], rate_date=END, rate=Decimal("1.1567")
+            )
+        ]
+
+    monkeypatch.setattr(frankfurter, "fetch_rates", fetch_rates)
+    result = await ingest_poll.poll_daily_fx(conn, through=END)
+
+    assert asked == [("EUR", ["USD"])]
+    assert result.written == 1
+
+    from app.store.fx import latest
+
+    table = await latest(conn)
+    assert table.rate("EUR", "USD") == Decimal("1.1567")
+    assert table.rate("USD", "EUR") is None
+
+
+async def test_fx_skips_when_every_instrument_is_already_in_the_base_currency(conn, monkeypatch):
+    """The state the demo database is in before a EUR holding exists. Saying so
+    beats a silent zero-row success that reads like a provider outage."""
+
+    async def refuse(*_args, **_kwargs):
+        raise AssertionError("asked for rates with nothing to convert")
+
+    monkeypatch.setattr(frankfurter, "fetch_rates", refuse)
+    result = await ingest_poll.poll_daily_fx(conn, through=END)
+
+    assert result.written == 0
+    assert result.skipped == ["no foreign currency to convert"]

@@ -7,9 +7,17 @@ scheduler.validate_schedule() turns that into a startup failure.
 """
 
 from app.services.jobs.handlers import (  # noqa: F401
+    daily_bars,
+    daily_fx,
     ensure_partitions,
     evaluate_alerts,
     send_outbox,
 )
 
-__all__ = ["ensure_partitions", "evaluate_alerts", "send_outbox"]
+__all__ = [
+    "daily_bars",
+    "daily_fx",
+    "ensure_partitions",
+    "evaluate_alerts",
+    "send_outbox",
+]

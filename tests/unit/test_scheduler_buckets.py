@@ -9,7 +9,8 @@ often than intended, and nothing else in the system would notice.
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta, timezone
+from contextlib import asynccontextmanager
+from datetime import UTC, date, datetime, timedelta, timezone
 
 import pytest
 
@@ -93,6 +94,8 @@ def test_the_scheduled_cadences_match_the_job_list():
     assert cadences["evaluate_alerts"] == "minute_bucket"
     assert cadences["send_outbox"] == "half_minute_bucket"
     assert cadences["ensure_partitions"] == "monthly_bucket"
+    assert cadences["daily_bars"] == "daily_bucket"
+    assert cadences["daily_fx"] == "daily_bucket"
 
 
 def test_schedule_validation_catches_a_missing_handler(monkeypatch: pytest.MonkeyPatch):
@@ -101,3 +104,55 @@ def test_schedule_validation_catches_a_missing_handler(monkeypatch: pytest.Monke
     monkeypatch.setattr(scheduler, "SCHEDULE", (bogus,))
     with pytest.raises(scheduler.ScheduleError, match="no_such_kind"):
         scheduler.validate_schedule()
+
+
+def test_only_the_kinds_something_can_depend_on_carry_a_trading_day():
+    """`job.trading_day` is what `store/jobs.is_kind_done` filters on, so a kind
+    that leaves it NULL can never be a prerequisite -- which was true of every
+    scheduled kind until Unit 11. It stays None for the kinds nothing waits for,
+    because a column meaning "not applicable" should not be given a plausible
+    value."""
+    carried = {p.kind for p in scheduler.SCHEDULE if p.trading_day is not None}
+    assert carried == {"daily_bars", "daily_fx"}
+
+
+def test_utc_trading_day_is_the_utc_date_whatever_the_offset():
+    late_in_tokyo = datetime(2026, 8, 18, 8, 30, tzinfo=timezone(timedelta(hours=9)))
+    assert scheduler.utc_trading_day(late_in_tokyo) == date(2026, 8, 17)
+
+
+@pytest.mark.asyncio
+async def test_tick_passes_each_kind_its_own_trading_day(monkeypatch: pytest.MonkeyPatch):
+    """The regression guard for the defect itself.
+
+    `tick()` called enqueue without `trading_day`, so the column was NULL for
+    every scheduled job and the daily chain's prerequisite check could not match
+    anything. Asserting the boring half too -- that the per-minute kinds still
+    pass None -- because that is the half a careless fix would break.
+    """
+    calls: list[tuple[str, object]] = []
+
+    class FakeConn:
+        async def commit(self) -> None:
+            return None
+
+    @asynccontextmanager
+    async def fake_connection():
+        yield FakeConn()
+
+    async def fake_enqueue(conn, kind, payload, traceparent, **kwargs):
+        calls.append((kind, kwargs.get("trading_day")))
+        return None  # deduplicated, so tick counts nothing and logs nothing
+
+    monkeypatch.setattr(scheduler, "connection", fake_connection)
+    monkeypatch.setattr(scheduler.job_store, "enqueue", fake_enqueue)
+
+    moment = datetime(2026, 8, 18, 0, 0, 3, tzinfo=UTC)
+    assert await scheduler.tick(moment) == 0
+
+    passed = dict(calls)
+    assert passed["daily_bars"] == date(2026, 8, 18)
+    assert passed["daily_fx"] == date(2026, 8, 18)
+    assert passed["evaluate_alerts"] is None
+    assert passed["send_outbox"] is None
+    assert passed["ensure_partitions"] is None

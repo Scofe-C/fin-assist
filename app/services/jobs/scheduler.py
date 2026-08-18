@@ -22,7 +22,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 
 from app.logging_setup import get_logger
 from app.services.jobs.registry import lookup
@@ -33,6 +33,7 @@ from app.tracing import new_traceparent, set_current
 log = get_logger(__name__)
 
 BucketFn = Callable[[datetime], str]
+TradingDayFn = Callable[[datetime], date]
 
 
 # -- bucket functions: pure, and the only thing that defines a cadence --------
@@ -55,11 +56,28 @@ def monthly_bucket(now: datetime) -> str:
     return now.astimezone(UTC).strftime("%Y-%m")
 
 
+def utc_trading_day(now: datetime) -> date:
+    """The trading day, standing in for market_clock.
+
+    The UTC date, which is wrong for a US session after 20:00 ET and is the
+    fourth stand-in ARCHITECTURE tracks. Named rather than inlined so it is one
+    of the things that goes when the module lands.
+    """
+    return now.astimezone(UTC).date()
+
+
 @dataclass(frozen=True, slots=True)
 class Periodic:
     kind: str
     bucket: BucketFn
     note: str
+    # Which trading day this run belongs to, for the kinds that are a
+    # prerequisite for another. Without it `job.trading_day` stays NULL and
+    # `store/jobs.is_kind_done` -- which filters on it -- can never match, so no
+    # scheduled kind could be depended on at all. None for kinds nothing waits
+    # for, because a column that means "not applicable" should not be filled in
+    # with a plausible value.
+    trading_day: TradingDayFn | None = None
 
 
 # Only kinds whose handler exists belong here. Adding a kind before its handler
@@ -70,6 +88,13 @@ SCHEDULE: tuple[Periodic, ...] = (
     Periodic("evaluate_alerts", minute_bucket, "T1 alert state machine, zero external calls"),
     Periodic("send_outbox", half_minute_bucket, "drain the transactional outbox to SMTP"),
     Periodic("ensure_partitions", monthly_bucket, "pre-create timeseries partitions"),
+    Periodic(
+        "daily_bars",
+        daily_bucket,
+        "yesterday's daily bar per bar-provider alias",
+        trading_day=utc_trading_day,
+    ),
+    Periodic("daily_fx", daily_bucket, "daily FX rates", trading_day=utc_trading_day),
 )
 
 
@@ -104,7 +129,12 @@ async def tick(now: datetime | None = None) -> int:
             traceparent = new_traceparent()
             set_current(traceparent)
             job_id = await job_store.enqueue(
-                conn, spec.kind, {}, traceparent, idempotency_key=key
+                conn,
+                spec.kind,
+                {},
+                traceparent,
+                idempotency_key=key,
+                trading_day=spec.trading_day(moment) if spec.trading_day else None,
             )
             if job_id is not None:
                 inserted += 1

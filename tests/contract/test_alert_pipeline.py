@@ -7,6 +7,12 @@ the last price the streamer writes to Redis, and the transaction boundary that
 makes an `alert_event` and its `outbox` row commit together.
 
 Every test rolls back, so the seeded rule is read but never modified.
+
+The reference price is written by the fixture rather than read from migration
+016's seeded row. Unit 11's poller overwrites that row with the real close, so a
+test leaning on 61250.10 passed until the day daily bars landed and then reported
+a 10.78% drawdown where it expected 6%. Same lesson Unit 8 paid for: a contract
+test reading rows another process writes depends on state it cannot see.
 """
 
 from __future__ import annotations
@@ -27,7 +33,8 @@ from app.store import bars as bar_store
 from app.store import lastprice
 from app.tracing import new_traceparent
 
-# migration 016 seeds instrument 2 with this as its previous close.
+# The reference these tests measure against. Written by `clean_alerts`, not read
+# from the seed -- see the module docstring.
 REFERENCE = Decimal("61250.10")
 # 6% below it, comfortably past the seeded 5% threshold.
 BREACHED = Decimal("57575.09")
@@ -53,9 +60,33 @@ async def clean_alerts(conn: psycopg.AsyncConnection) -> psycopg.AsyncConnection
     implicit and got away with only because no worker was running.
 
     Order is the foreign-key order: outbox points at alert_event.
+
+    The reference price is pinned here for the same reason and by the same
+    mechanism. `daily_bar` now has a real writer, so whatever `close_before`
+    finds depends on when the poller last ran; deleting and re-inserting inside
+    this transaction makes the number the test measures against its own.
     """
     for table in ("outbox", "alert_event", "alert_state"):
         await conn.execute(f"DELETE FROM {table}")  # noqa: S608  fixed names
+
+    await conn.execute("DELETE FROM daily_bar WHERE instrument_id = %s", (INSTRUMENT_ID,))
+    yesterday = datetime.now(UTC).date() - timedelta(days=1)
+    await conn.execute(
+        """
+        INSERT INTO daily_bar
+            (instrument_id, bar_date, adjust_kind, open, high, low, close, src, as_of)
+        VALUES (%s, %s, 'raw', %s, %s, %s, %s, 'test', %s)
+        """,
+        (
+            INSTRUMENT_ID,
+            yesterday,
+            REFERENCE,
+            REFERENCE,
+            REFERENCE,
+            REFERENCE,
+            datetime.now(UTC),
+        ),
+    )
     return conn
 
 

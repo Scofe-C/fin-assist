@@ -57,6 +57,16 @@ async def aliases_for(conn: AsyncConnection, src: str) -> dict[str, int]:
     return {row["provider_symbol"]: row["instrument_id"] for row in await cur.fetchall()}
 
 
+async def active_currencies(conn: AsyncConnection) -> set[str]:
+    """Every currency an active instrument prices in.
+
+    What the FX poller needs: one call per foreign currency, and the set of
+    foreign currencies is a property of the instruments we hold, not a setting.
+    """
+    cur = await conn.execute("SELECT DISTINCT currency FROM instrument WHERE is_active")
+    return {row["currency"] for row in await cur.fetchall()}
+
+
 @dataclass(frozen=True, slots=True)
 class Instrument:
     """The identifying fields a tool result needs to name an instrument."""

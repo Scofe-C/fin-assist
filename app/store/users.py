@@ -20,3 +20,9 @@ async def fetch(conn: AsyncConnection, *, user_id: int) -> dict[str, Any] | None
         "SELECT id, base_currency, timezone FROM app_user WHERE id = %s", (user_id,)
     )
     return await cur.fetchone()
+
+
+async def base_currencies(conn: AsyncConnection) -> set[str]:
+    """Every currency a user reports in. The other half of the FX poller's pairs."""
+    cur = await conn.execute("SELECT DISTINCT base_currency FROM app_user")
+    return {row["base_currency"] for row in await cur.fetchall()}

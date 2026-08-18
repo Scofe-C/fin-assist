@@ -141,7 +141,8 @@ app/
       registry.py      handler + Pydantic payload model per job kind           built
       runner.py        dequeue, revalidate, split failures, back off           built
       scheduler.py     stateless bucket functions                              built
-      handlers/        ensure_partitions, evaluate_alerts, send_outbox          partial
+      handlers/        ensure_partitions, evaluate_alerts, send_outbox,
+                       daily_bars, daily_fx                                    partial
     partitions.py      the I/O half: create the months a write needs, report
                        DEFAULT. One owner, because three callers were growing
                        their own copy                                          built
@@ -155,7 +156,9 @@ app/
                        allowed to name both the loop and the driver            built
                        (`chat.py` names the loop too, for `TurnResult`, but
                         never a driver)
-    ingest_poll.py     REST polling with a fallback chain                      planned
+    ingest_poll.py     daily bars + FX, scoped by instrument_alias. `through`
+                       is always yesterday                                partial
+                       (no Alpaca, so no equity history)
     portfolio.py       get_portfolio. get_period_pnl and get_risk_metrics
                        wait on daily bars, not on domain code             partial
     report.py          deterministic facts + LLM narrative                     planned
@@ -251,7 +254,7 @@ One line of responsibility each.
 | `market_clock` | Sole owner of trading-day and session logic; supports multiple sessions per day (A-share and HK lunch breaks) | planned |
 | `providers/*` | Adapt each external feed to one internal shape; the only abstraction point in the codebase | partial (two websocket feeds; no REST provider yet) |
 | `ingest_stream` | WebSocket ticks to last price and minute bars | built |
-| `ingest_poll` | REST polling with an explicit fallback chain | planned |
+| `ingest_poll` | REST polling with an explicit fallback chain | partial (crypto dailies and FX, both keyless; the equity source waits on a credential, and one chain of two is not a fallback chain) |
 | `ledger` | Fold transactions into positions; average-cost method | partial (four of seven `txn` kinds; the other three and a reversal raise rather than skip) |
 | `valuation` | Value positions, period P&L, FX conversion at historical rates | partial (current valuation, with an explicit refusal where no rate exists; period P&L waits on daily bars) |
 | `risk_model` | Volatility, drawdown, anomaly scoring. Three components, zero prediction | planned |
@@ -1261,9 +1264,13 @@ runbook stays: it is what a person reads when the automated one fails.
 Three parts of it are weaker than they look, and saying so is cheaper than
 discovering it later:
 
-- **The reference price is seeded, not fetched.** `fetch_prev_close` needs
-  `ingest_poll`. Migration 016 writes one labelled `daily_bar` row so the
-  evaluator's query is the query the real poller will feed.
+- **The reference price was seeded, not fetched, until Unit 11.** Migration 016
+  wrote one labelled `daily_bar` row so the evaluator's query would be the query
+  the real poller feeds. The poller now feeds it, and the seeded row is
+  overwritten on the first run -- which armed the rule for real, because 61250.10
+  sat far enough below spot that a 5% drawdown was unreachable. It fired on a
+  5.02% move within two minutes of the backfill, one mail, which is the first
+  time that path has run end to end on data nobody hand-wrote.
 - **Only `drawdown_from_ref` is evaluated**, and of its four references only
   `prev_close` and `day_open`. Everything unimplemented is recognised and skipped
   with a log line rather than silently ignored, and the skip is decided before
@@ -1292,8 +1299,9 @@ Deliberately deferred, with reasons:
 - **A forced reconnect against a real endpoint.** The unit tests cover "the
   socket ended, redial", but no real drop has been provoked. Waiting for one is
   cheap; simulating one well is not.
-- **REST providers** (Alpaca, AkShare, Frankfurter) wait for `ingest_poll`.
-  Unit 4 built only the websocket half of `providers/`.
+- **Alpaca** waits on a free paper-trading credential; AkShare is unscheduled.
+  Frankfurter and Binance's REST klines landed with `ingest_poll` in Unit 11,
+  both keyless.
 - **The trading day is the UTC date**, as a named stand-in until `market_clock`
   exists. It is wrong for a US session after 20:00 ET, and the only thing that
   depends on it today is the daily notification cap, so the error is a cap that
@@ -1360,7 +1368,7 @@ in the Block 01 job list).
 | Any new "cannot compute" case | Confirm it uses a distinct representation, not `0` |
 | `txn.kind`, or a folding rule | `domain/ledger.FOLDABLE_KINDS`. Four of the seven kinds have a rule and the other three **raise**; adding a value to the CHECK constraint without adding a rule turns every portfolio read for a user who has one into an error, which is deliberate -- silently skipping it would understate a holding |
 | `coverage` anywhere | Two names, two meanings, and they must not be merged. `data_quality.coverage` is a count string (`"2/5"`) and the frontend compares it as a string on purpose; `coverage_by_cost` is a cost-weighted ratio serialized as a string. An unpriced position that is 1% of the money and one that is 70% read identically on the count. The board's banner derives which rows it is about by filtering `positions[]`, never by parsing the count -- that would put a number parse outside `lib/money.ts` |
-| **Adding any job** | It must be registered in the Block 01 job list |
+| **Adding any job** | It must be registered in the Block 01 job list, and it must decide whether it carries `trading_day`. `store/jobs.is_kind_done` filters on that column, so a kind leaving it NULL cannot be another kind's prerequisite -- which was true of every scheduled kind until Unit 11 gave `Periodic` a `trading_day` callable |
 | A new prompt purpose | Register the `prompt_version` namespace |
 | **A new `DOMAIN`** | Confirm the name does not collide with a `pg_catalog` type |
 | Health endpoint contract | Compose `healthcheck` and `depends_on`. If `/healthz` starts checking dependencies, one dependency failure becomes a cascading restart |
