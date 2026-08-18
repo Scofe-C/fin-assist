@@ -78,6 +78,38 @@ def test_a_recognised_market_feed_is_not_simulated():
         assert not is_simulated(name), f"{name} is a real feed"
 
 
+def test_every_provider_this_build_can_fetch_from_is_on_the_allowlist():
+    """The check that would have caught Unit 19's miss, and it is not a duplicate.
+
+    The test above iterates the allowlist and can only pass; this one iterates the
+    **providers** and fails when one is absent. Alpaca's three years of real
+    consolidated-tape closes came back marked `simulated` on the rendered page, because
+    adding a provider means touching two files and only one of them fails loudly.
+
+    Deliberately reads the registries rather than a literal list: a fourth bar source or a
+    second stream source has to appear in one of them to be reachable at all.
+    """
+    from app.providers import alpaca, binance, binance_rest, finnhub, frankfurter
+
+    reachable = {
+        # The two stream providers publish `name` on the class; the three REST modules
+        # publish `NAME` at module level. Both spellings are read here rather than
+        # normalised, because a normaliser would silently skip a provider that used
+        # neither.
+        finnhub.FinnhubQuoteProvider.name,
+        binance.BinanceQuoteProvider.name,
+        binance_rest.NAME,
+        frankfurter.NAME,
+        alpaca.NAME,
+    }
+    missing = sorted(reachable - MARKET_SOURCES)
+    assert not missing, (
+        f"{missing} can write prices and would be reported as simulated. Add the name to "
+        "MARKET_SOURCES -- over-warning is the safe half, and it still teaches a reader to "
+        "ignore the marker"
+    )
+
+
 def test_anything_not_on_the_allowlist_is_simulated():
     """An allowlist rather than a list of the fake ones, and this is the direction that
     makes it the right choice.

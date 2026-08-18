@@ -69,9 +69,15 @@ PRICE_SOURCES = frozenset({LIVE, LAST_BAR, DAILY_CLOSE})
 # not recognise, so neither mechanism has to be complete on its own.
 #
 # Every value here is a `name` on a provider or the `src` a poller writes:
-# `providers/finnhub.FinnhubQuoteProvider.name`, `providers/binance`, and the two REST
+# `providers/finnhub.FinnhubQuoteProvider.name`, `providers/binance`, and the three REST
 # modules' `NAME`. Adding a provider means adding it here -- see the cross-block table.
-MARKET_SOURCES = frozenset({"finnhub_ws", "binance", "binance_rest", "frankfurter"})
+#
+# `alpaca` was missed for exactly as long as it took to render a page. Unit 19 backfilled
+# three years of real consolidated-tape closes and every equity row still came back in
+# `data_quality.simulated`, because the allowlist had not been told the name. Over-warning
+# is the safe half of this design working, and it is still wrong: a reader told that a real
+# close is invented learns to ignore the marker.
+MARKET_SOURCES = frozenset({"finnhub_ws", "binance", "binance_rest", "frankfurter", "alpaca"})
 
 
 def is_simulated(provider: str | None) -> bool:
