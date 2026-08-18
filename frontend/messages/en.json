@@ -1,5 +1,6 @@
 {
   "app.title": "fin-assist",
+  "brand.toggle": "{title}: {action}",
   "nav.chat": "ask",
   "chat.heading": "Ask",
   "chat.placeholder": "Ask about a price, a reference level, or an alert",

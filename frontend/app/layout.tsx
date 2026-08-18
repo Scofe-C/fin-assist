@@ -6,7 +6,9 @@ import { translator } from "../lib/i18n";
 import { currentLocale } from "../lib/locale";
 import { collapsedPanels } from "../lib/panels-server";
 import { currentTheme } from "../lib/theme";
-import { PanelToggles } from "../components/shell/PanelToggles";
+import { BrandToggle } from "../components/shell/BrandToggle";
+import { ChatIcon } from "../components/shell/Icons";
+import { PanelToggle } from "../components/shell/PanelToggles";
 import { ThemeChoice } from "../components/shell/ThemeChoice";
 import { toggleLocale } from "./actions";
 import { plexMono, plexSans } from "./fonts";
@@ -18,19 +20,21 @@ export const metadata: Metadata = {
 };
 
 /**
- * One hairline header, now carrying the two display preferences.
+ * One hairline header: the wordmark, which is also the nav rail's toggle, and the three
+ * display preferences.
  *
- * Still no sidebar and no Ask rail. FRONTEND_BRIEF.md section 7 designs a 132px nav
- * rail and a 320px Ask rail, and both are deferred rather than forgotten: there are
- * two routes, a rail holding two links is the chrome-outweighing-content problem this
- * file has always warned about, and the rail's stated reason for existing -- the
- * system status block, with streamer liveness and last tick age -- has no HTTP surface
- * to read. Those are probed by `python -m app.health.probe`, and parsing `/metrics`
- * text in the frontend would be a number parse outside `lib/money.ts`.
+ * Both of section 7's rails exist now and live in `AppShell`; what is still absent from
+ * the nav rail is its **system status block**, because streamer liveness and last tick age
+ * have no HTTP surface -- they are probed by `python -m app.health.probe`, and parsing
+ * `/metrics` text in the frontend would be a number parse outside `lib/money.ts`.
  *
- * The scope switcher from the same section is deferred for a harder reason: there is
- * no `account` table and `txn` has no account column, so a switcher would offer one
- * option and imply a dimension the data does not have.
+ * ## The two toggles are in the two corners, and that is not symmetry for its own sake
+ *
+ * They were both on the right, which put the pair of controls that resize the left column
+ * on the opposite side of the screen from it. Each one now sits above or beside the panel
+ * it discloses: the wordmark on the left (`BrandToggle`), the Ask icon on the right. What
+ * has not changed is that neither lives *inside* its panel -- collapsing a panel would take
+ * its own control with it.
  *
  * ## The theme attribute is server-rendered, and its absence is meaningful
  *
@@ -63,7 +67,12 @@ export default async function RootLayout({
     >
       <body className="antialiased">
         <header className="flex flex-wrap items-baseline gap-x-6 gap-y-2 border-b border-border px-4 py-2">
-          <span className="mono text-sm font-semibold text-fg">{t("app.title")}</span>
+          {/* The wordmark is the nav rail's toggle -- leftmost corner, directly above the
+              column it discloses. It used to be inert text with the rail's control on the
+              far right, which is what the report "the sidebar button is still not on the
+              left" was about. `BrandToggle` owns both of its renderings, because below
+              1024 there is no rail to disclose and it is plain text there. */}
+          <BrandToggle collapsed={collapsed.rail} t={t} />
           {/* No nav here. It moved into `AppShell`, which knows which route is
               showing -- a layout receives neither the pathname nor `searchParams` without
               becoming a client component, so the current page could not be marked. These
@@ -85,11 +94,14 @@ export default async function RootLayout({
                 state you are *in* while a cycling button's label has to name what a press
                 will *do*, and those two conventions conflict -- see ThemeChoice. */}
             <ThemeChoice theme={theme} t={t} />
-            {/* The two rail toggles, here rather than inside the rails: a control that
-                hides a panel cannot live in the panel it hides, or collapsing it takes the
-                control with it and there is nothing left to press. This row is present at
-                every width and on every route. */}
-            <PanelToggles collapsed={collapsed} t={t} />
+            {/* The Ask rail's toggle, on the same side as the rail it discloses -- its
+                pair, the nav rail's, is the wordmark on the left. Outside the panel rather
+                than inside it, because a control that hides a panel cannot live in the
+                panel it hides: collapsing it would take the control with it and leave
+                nothing to press. */}
+            <PanelToggle panel="chat" collapsed={collapsed.chat} t={t}>
+              <ChatIcon />
+            </PanelToggle>
             <form action={toggleLocale}>
               <Button type="submit">
                 {/* Not translated: a language switch has to be legible to somebody who

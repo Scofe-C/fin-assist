@@ -1,5 +1,6 @@
 {
   "app.title": "fin-assist",
+  "brand.toggle": "{title}：{action}",
   "nav.chat": "提问",
   "chat.heading": "提问",
   "chat.placeholder": "问一个价格、参考价位，或者告警",
