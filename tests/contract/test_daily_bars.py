@@ -63,7 +63,8 @@ async def test_a_bar_round_trips_with_its_decimals_intact(conn, instrument_id):
     assert await upsert_daily_bars(conn, [bar(instrument_id)]) == 1
 
     stored = await latest_daily(conn, [instrument_id], adjust_kind="raw")
-    assert stored[instrument_id] == (DAY, Decimal("105"))
+    assert (stored[instrument_id].bar_date, stored[instrument_id].close) == (DAY, Decimal("105"))
+    assert stored[instrument_id].as_of.hour == 23
 
     cur = await conn.execute(
         "SELECT * FROM daily_bar WHERE instrument_id = %s", (instrument_id,)
@@ -109,12 +110,10 @@ async def test_raw_and_back_are_different_rows_and_do_not_leak(conn, instrument_
         ],
     )
 
-    assert (await latest_daily(conn, [instrument_id], adjust_kind="raw"))[instrument_id][1] == (
-        Decimal("105")
-    )
-    assert (await latest_daily(conn, [instrument_id], adjust_kind="back"))[instrument_id][1] == (
-        Decimal("26.25")
-    )
+    raw = await latest_daily(conn, [instrument_id], adjust_kind="raw")
+    back = await latest_daily(conn, [instrument_id], adjust_kind="back")
+    assert raw[instrument_id].close == Decimal("105")
+    assert back[instrument_id].close == Decimal("26.25")
 
 
 async def test_daily_closes_is_one_query_ordered_oldest_first(conn, instrument_id):

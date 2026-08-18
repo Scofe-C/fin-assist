@@ -6,6 +6,7 @@ import {
   hasLastKnownPrice,
   rowTier,
   timeOfDayUtc,
+  staleLabelKey,
   totalIsAvailable,
   unvaluedSymbols,
   weightsWithheld,
@@ -204,3 +205,25 @@ describe("barWidth", () => {
     expect(barWidth("-0.3")).toBe("0%");
   });
 });
+
+describe("staleLabelKey", () => {
+  it("says which kind of not-live a greyed row is", () => {
+    // Since the fourth pricing tier landed, most rows are close-priced whenever
+    // the market is shut. Labelling a settled close "stale" trains a reader to
+    // ignore the label, which is the one that matters on the rows that are late.
+    expect(staleLabelKey(row({ price_source: "daily_close", freshness: "stale" }))).toBe(
+      "board.source.daily_close",
+    );
+    expect(staleLabelKey(row({ price_source: "last_bar", freshness: "stale" }))).toBe(
+      "board.source.last_bar",
+    );
+  });
+
+  it("falls back to the generic label rather than a missing key", () => {
+    // A new entry in domain/types.PRICE_SOURCES should read unspecific here, not
+    // render the key itself into the page.
+    expect(staleLabelKey(row({ price_source: "something_new" }))).toBe("board.stale");
+    expect(staleLabelKey(row({ price_source: null }))).toBe("board.stale");
+  });
+});
+

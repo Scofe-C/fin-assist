@@ -120,13 +120,17 @@ app/
   domain/              pure, zero I/O, import-linter enforced
     money.py           the one Decimal -> string entry point                   built
     ticks.py           tick validation, ordering rule, minute-bar accumulator  built
-    staleness.py       both threshold tables, and the four display states     built
+    staleness.py       both threshold tables, the four display states, and one
+                       age rule the callers parameterise -- including the day
+                       rule a settled close is judged by                      built
     types.py           frozen dataclasses: Txn, Position, InstrumentRef,
                        PricePoint. Owned here because domain may import
                        neither store.Instrument nor services.Quote            built
     ledger.py          fold_positions: buy/sell/split/dividend, and a loud
                        refusal for the other three kinds and for a reversal   built
-    valuation.py       value_positions, StalePolicy, coverage_by_cost         partial
+    valuation.py       value_positions, StalePolicy, coverage_by_cost. The
+                       refusal branch reads the freshness verdict rather than
+                       recomputing from seconds                              partial
                        (current valuation; period P&L waits on daily bars)
     risk_model.py      volatility, drawdown, anomaly. The only float zone       planned
     alert_engine.py    the alert state machine                                 built
@@ -149,7 +153,8 @@ app/
     alerts.py          load, evaluate, persist, queue the mail                 built
     outbox.py          transactional outbox sender, the only SMTP caller       built
     market.py          quote + alert-status DTOs with the as_of envelope, and
-                       the shared price read both it and portfolio use       built
+                       the shared four-tier price read both it and portfolio
+                       use -- the tiers are not a strict order               built
     chat.py            one answer DTO, serialized by the stream and by the
                        run-fetch endpoint. Strips the annotation markers        built
     agent_runs.py      the TurnStore Protocol over Postgres; the only layer
@@ -1360,6 +1365,7 @@ in the Block 01 job list).
 | What counts as `stale` | One field, two producers. `data_quality.stale` is filled by `get_quotes` for every price that is not `fresh` and by `value_positions` for the same set -- and it listed only the `STALE` state until the board rendered a price aged past an hour, so a portfolio holding one reported `stale: []` while a quote for the same instrument listed it. `services/market.Quote.stale` is the definition to match: `freshness in (STALE, UNAVAILABLE)`. Fourth instance of the shape the row above describes |
 | The SSE event vocabulary | `Progress.kind` is the loop's own; `api/v1/chat._progress_json` maps it and the BFF renders it. Adding a kind is additive, renaming one is a break for every client, and no kind may carry a tool result |
 | `agent_run.outcome` values | `services/chat._status`, which decides whether a run reads as answered, withheld, failed or still running. A new outcome that is not `completed` reads as `failed` by default, which is right for a stop and wrong for anything else |
+| A price source | `domain/types.PRICE_SOURCES`, and how `domain/staleness.freshness` judges it. A tick's age in seconds is the right question and a settled close's is not: judged on the seconds table, yesterday's close is 24 hours old and every equity row would be refused whenever the market is shut. `daily_close` therefore has a **day** rule, reads `stale` and never `fresh`, and is valued under `for_display` while `for_alerting` still excludes it -- one price, opposite outcomes, and nothing special-cases the source to get that. `services/market.price_points` orders the tiers by which answer is *better*, not by tier number: an aged `minute_bar` is demoted below a close, because taking it would refuse a row the close would have valued. Reason strings go through `age_phrase` and `too_old_phrase`, so a page and a tool result cannot describe one price differently, and the frontend's `staleLabelKey` needs a label for it |
 | A display tier, or a `freshness` state | `frontend/lib/board.rowTier` and `components/board/HoldingsTable.tsx`. Four states map onto three renderings and **not** one-to-one: a row can be `fresh` with no `market_value` (a price in a currency with no FX rate), so the value columns branch on `market_value === null` and only the greying branches on `freshness`. The greying belongs to the whole `<tr>`, because everything in the row derives from that one price. A new state defaults to the greyed-but-shown branch, which fails open |
 | `portfolio_metric` metrics | The `metric` value set; `metric_threshold` rules; the `risk` section of facts |
 | Facts schema | Bump `facts_version`; assertion paths in evaluations; report rendering. Adding an optional field is minor; changing semantics or removing a field is major, and only a major break invalidates A/B comparability |

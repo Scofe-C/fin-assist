@@ -148,6 +148,22 @@ class StalePolicy:
     def threshold(self, exchange: str) -> int:
         return self.max_age.get(exchange, self.default_max_age)
 
+    def verdict(self, exchange: str, age_seconds: int | None, *, source: str) -> str:
+        """FRESH / STALE / UNAVAILABLE / MISSING under *this* policy's tolerance.
+
+        The same ladder `display_freshness` uses, with this policy's thresholds
+        substituted, so there is one age rule and one day rule in the codebase.
+        Alerting gets its stricter answer for free: `for_alerting`'s table gives
+        CRYPTO thirty seconds, and a daily close reads STALE whatever the clock
+        says, so `on_stale='exclude'` drops it.
+        """
+        return staleness.freshness(
+            age_seconds,
+            source=source,
+            stale_after=self.threshold(exchange),
+            unavailable_after=self.unavailable_after,
+        )
+
 
 @dataclass(frozen=True, slots=True)
 class PositionValuation:
@@ -444,25 +460,36 @@ def _price_for(
         )
 
     age_seconds = int((now - point.as_of).total_seconds())
-    freshness = staleness.display_freshness(exchange, age_seconds)
+    freshness = staleness.display_freshness(exchange, age_seconds, source=point.source)
     threshold = policy.threshold(exchange)
+    age = staleness.age_phrase(point.source, point.as_of, age_seconds, exchange, threshold)
 
-    if age_seconds > policy.unavailable_after:
+    # **The refusal reads the verdict rather than recomputing from seconds**, and
+    # that is what makes the fourth pricing tier work at all. A settled close is
+    # 24 hours old, so `age_seconds > policy.unavailable_after` would refuse every
+    # one of them -- while `freshness` called it STALE. The row would carry a label
+    # saying "shown, greyed" and no value, which is worse than the original
+    # problem: a lying label rather than a missing number.
+    verdict = policy.verdict(exchange, age_seconds, source=point.source)
+
+    if verdict == staleness.UNAVAILABLE:
+        too_old = staleness.too_old_phrase(
+            point.source, point.as_of, age_seconds, policy.unavailable_after
+        )
         return unvalued(
-            f"the last price for {symbol} is {age_seconds}s old, past the "
-            f"{policy.unavailable_after}s point where it stops being presentable as "
-            "current",
+            f"the last price for {symbol} is {too_old}, so it is no longer presentable "
+            "as current",
             freshness=staleness.UNAVAILABLE,
             price=point.price,
             price_as_of=point.as_of,
             price_source=point.source,
         )
 
-    is_stale = age_seconds > threshold
+    is_stale = verdict != staleness.FRESH
     if is_stale and policy.on_stale == "exclude":
         return unvalued(
-            f"the last price for {symbol} is {age_seconds}s old, past the {threshold}s "
-            f"threshold for {exchange}, and this valuation excludes stale prices",
+            f"the last price for {symbol} is {age}, and this valuation excludes "
+            "prices that are not current",
             freshness=staleness.STALE,
             price=point.price,
             price_as_of=point.as_of,
@@ -492,9 +519,5 @@ def _price_for(
         market_value=market_value,
         unrealized=unrealized,
         unrealized_pct=(_divide(unrealized, cost_in_base) if cost_in_base != 0 else None),
-        unavailable_reason=(
-            f"{age_seconds}s old, past the {threshold}s threshold for {exchange}"
-            if is_stale
-            else None
-        ),
+        unavailable_reason=age if is_stale else None,
     )

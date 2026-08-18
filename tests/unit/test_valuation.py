@@ -14,7 +14,7 @@ from decimal import Decimal
 import pytest
 
 from app.domain import staleness
-from app.domain.types import InstrumentRef, Position, PricePoint
+from app.domain.types import DAILY_CLOSE, InstrumentRef, Position, PricePoint
 from app.domain.valuation import FxTable, StalePolicy, value_positions
 
 NOW = datetime(2026, 8, 17, 16, 0, tzinfo=UTC)
@@ -295,3 +295,94 @@ def test_now_must_be_timezone_aware():
         value_positions(
             {}, {}, {}, NO_RATES, "USD", datetime(2026, 8, 17, 16, 0), StalePolicy.for_display()
         )
+
+
+# -- the fourth pricing tier ----------------------------------------------------
+#
+# Only two instruments have a live feed, so most of a diverse portfolio prices
+# from the last settled daily close. Age in seconds is the wrong axis for one:
+# yesterday's close is 24 hours old, and judged on the seconds table every equity
+# row would be refused whenever the market is shut.
+
+
+def close_price(value_: str, *, days_ago: int = 1) -> PricePoint:
+    """A daily close, stamped at the end of its own session like a real one."""
+    day = (NOW - timedelta(days=days_ago)).date()
+    return PricePoint(
+        price=Decimal(value_),
+        as_of=datetime(day.year, day.month, day.day, 23, 59, 59, tzinfo=UTC),
+        source=DAILY_CLOSE,
+    )
+
+
+def test_a_close_prices_the_row_and_the_row_is_greyed_not_withheld():
+    """The assertion the whole tier exists for, and the one that fails if the
+    refusal branch recomputes from seconds instead of reading the verdict."""
+    result = value({1: position(1, "10", "100")}, {1: AAPL}, {1: close_price("190")})
+    row = result.rows[0]
+
+    assert row.freshness == staleness.STALE
+    assert row.market_value == Decimal("1900")
+    assert row.unrealized == Decimal("900")
+    assert result.total_value == Decimal("1900")
+    assert row.weight == Decimal("1")
+
+
+def test_the_reason_names_the_session_rather_than_a_number_of_seconds():
+    """"86400s old, past the 600s threshold for XNAS" is true and useless: a close
+    is not late, it is settled."""
+    row = value({1: position(1, "10", "100")}, {1: AAPL}, {1: close_price("190")}).rows[0]
+
+    assert row.unavailable_reason == f"the close of {(NOW - timedelta(days=1)).date()}"
+    assert "s old" not in row.unavailable_reason
+
+
+def test_a_close_is_never_fresh_however_recent():
+    """Even a close stamped a second ago is a close. Reading `fresh` would make a
+    settled session price indistinguishable from a live tick."""
+    minutes_old = PricePoint(price=Decimal("190"), as_of=NOW, source=DAILY_CLOSE)
+    row = value({1: position(1, "10", "100")}, {1: AAPL}, {1: minutes_old}).rows[0]
+
+    assert row.freshness == staleness.STALE
+    assert row.market_value == Decimal("1900")
+
+
+def test_a_close_past_the_day_window_is_unavailable_and_still_prints_its_price():
+    """The third display tier: no value, but "last known X at T" needs an X."""
+    stale_close = close_price("190", days_ago=staleness.CLOSE_MAX_AGE_DAYS + 2)
+    row = value({1: position(1, "10", "100")}, {1: AAPL}, {1: stale_close}).rows[0]
+
+    assert row.freshness == staleness.UNAVAILABLE
+    assert row.market_value is None
+    assert row.price == Decimal("190"), "the page has nothing to print without this"
+    assert row.price_as_of is not None
+    assert "the close of" in row.unavailable_reason
+
+
+def test_the_same_close_values_a_portfolio_and_cannot_move_an_alert():
+    """The asymmetry `policy` exists for, asserted on one price rather than argued.
+
+    for_display flags and values; for_alerting excludes, so a 24-hour-old close
+    can never fire an email. Nothing special-cases the source to get this -- the
+    alert table's CRYPTO tolerance is thirty seconds and a close is never fresh.
+    """
+    point = {2: close_price("64532")}
+    holding = {2: position(2, "1", "60000")}
+    shown = value(holding, {2: BTC}, point)
+    alerted = value(holding, {2: BTC}, point, policy=StalePolicy.for_alerting())
+
+    assert shown.rows[0].market_value == Decimal("64532")
+    assert alerted.rows[0].market_value is None
+    assert alerted.rows[0].freshness == staleness.STALE
+    assert "excludes prices that are not current" in alerted.rows[0].unavailable_reason
+
+
+def test_a_close_in_a_currency_with_no_rate_is_still_refused_for_the_rate():
+    """The tier changes which prices are usable, not whether FX is required. A
+    fresh-looking row with no market value is exactly the case rowTier reads
+    `market_value === null` for."""
+    row = value({3: position(3, "100", "300")}, {3: TENCENT}, {3: close_price("320")}).rows[0]
+
+    assert row.price == Decimal("320")
+    assert row.market_value is None
+    assert "no HKD/USD rate" in row.unavailable_reason

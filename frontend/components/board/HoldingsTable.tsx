@@ -3,6 +3,7 @@ import {
   type PositionRow,
   hasLastKnownPrice,
   rowTier,
+  staleLabelKey,
   timeOfDayUtc,
 } from "../../lib/board";
 import type { Translate } from "../../lib/i18n";
@@ -77,7 +78,11 @@ function Row({ row, base, t }: { row: PositionRow; base: string; t: Translate })
       <td className="mono py-1.5">
         {row.symbol}
         <span className="label ml-2">{row.exchange}</span>
-        {tier === "stale" ? <span className="label ml-2">{t("board.stale")}</span> : null}
+        {tier === "stale" ? (
+          // Why it is greyed, not merely that it is: a settled close and a late
+          // tick are both "stale" and call for different reading.
+          <span className="label ml-2">{t(staleLabelKey(row))}</span>
+        ) : null}
       </td>
       <td className="num py-1.5">{fmtQty(row.quantity)}</td>
       <td className="num py-1.5">{fmtMoney(row.avg_cost, row.currency)}</td>

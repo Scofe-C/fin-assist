@@ -34,13 +34,26 @@ TXN_KINDS = frozenset(
     {"buy", "sell", "dividend", "split", "fee", "transfer_in", "transfer_out"}
 )
 
-# Where a price came from. `live` is a tick out of Redis; `last_bar` is the close
-# of the most recent `minute_bar`, which the display path degrades to when the
-# Redis key has aged out. The distinction is not cosmetic: a tick that arrived a
-# second ago and a bar that closed twenty minutes ago are different claims, and
-# the model reading a tool result is owed the difference as much as a person
-# reading a page is.
-PRICE_SOURCES = frozenset({"live", "last_bar"})
+# Where a price came from, in descending immediacy. `live` is a tick out of
+# Redis; `last_bar` is the close of the most recent `minute_bar`, which the
+# display path degrades to when the Redis key ages out; `daily_close` is the last
+# settled daily bar, which is what an instrument with no live feed prices from.
+#
+# The distinction is not cosmetic, and `daily_close` is the one that changes how a
+# price must be judged: a tick's age in seconds is the right question and a
+# session close's is not. See domain/staleness.freshness.
+LIVE = "live"
+LAST_BAR = "last_bar"
+DAILY_CLOSE = "daily_close"
+PRICE_SOURCES = frozenset({LIVE, LAST_BAR, DAILY_CLOSE})
+
+# `daily_bar.adjust_kind`'s CHECK (003_timeseries.py), and part of that table's
+# primary key. `raw` is the observed OHLC and is what valuation marks against;
+# `back` is the whole series re-adjusted for corporate actions and is what
+# returns, technical indicators and GARCH read. Every reader names one.
+RAW = "raw"
+BACK = "back"
+ADJUST_KINDS = frozenset({RAW, BACK})
 
 
 class InvalidTxnError(ValueError):

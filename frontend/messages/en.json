@@ -60,5 +60,6 @@
   "board.source.last_bar": "last minute bar",
   "common.unreachable": "The API is unreachable, so nothing is shown. No cached figure is displayed in its place.",
   "common.api_error": "The API could not answer this request. Nothing is shown, because a figure from a previous load would be presented as current.",
-  "board.kpi.no_weights": "Every position is closed, so there is no value for any of them to be a share of. The weight column is empty for that reason and not because a figure is missing."
+  "board.kpi.no_weights": "Every position is closed, so there is no value for any of them to be a share of. The weight column is empty for that reason and not because a figure is missing.",
+  "board.source.daily_close": "settled close"
 }

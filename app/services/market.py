@@ -60,7 +60,7 @@ from redis.asyncio import Redis
 
 from app.domain import staleness
 from app.domain.money import serialize
-from app.domain.types import PricePoint
+from app.domain.types import DAILY_CLOSE, LAST_BAR, LIVE, RAW, PricePoint
 from app.store import alerts as alert_store
 from app.store import bars as bar_store
 from app.store import instruments as instrument_store
@@ -177,12 +177,31 @@ async def price_points(
     conn: AsyncConnection,
     client: Redis,
     instrument_ids: Sequence[int],
+    *,
+    now: datetime | None = None,
 ) -> dict[int, PricePoint]:
     """The best price available per instrument, and where it came from.
 
-    Redis first; one batched `minute_bar` query for whatever Redis could not
-    answer. The batching matters because the portfolio caller values every holding
-    at once, and a per-instrument round trip would be a query per position.
+    Three tiers, in descending immediacy: Redis, then one batched `minute_bar`
+    query for whatever Redis could not answer, then one batched `daily_bar` query
+    for whatever still has nothing. The batching matters because the portfolio
+    caller values every holding at once, and a per-instrument round trip would be
+    a query per position.
+
+    The third tier is what makes a diverse portfolio work. Only two instruments
+    have a live feed, so without it every equity reads `missing` whenever the US
+    market is shut -- no total, no weights, nothing to chart. `daily_bar` is
+    `raw`: valuation marks positions at observed prices, and `back` is for return
+    series. It is never `fresh`; see domain/staleness.CLOSE_MAX_AGE_DAYS.
+
+    **The tiers are not a strict order, and that is the one subtle thing here.** A
+    `minute_bar` is a better price than a settled close only while it is recent
+    enough to show; past `DISPLAY_UNAVAILABLE_AFTER_SECONDS` it is refused outright
+    while the close would have been valued, so a two-hour-old bar left in the table
+    by a stopped streamer would shadow the tier that exists to survive exactly
+    that. An aged bar is therefore demoted below the close rather than dropped: it
+    is still better than nothing, because the third display tier has to print
+    *some* price to say "last known X at T".
 
     Shared by `get_quotes` and `services/portfolio` deliberately. The fallback is
     a judgement about what counts as a usable price, and two copies of it would
@@ -195,19 +214,34 @@ async def price_points(
     valuation needs to multiply these, and handing it strings would mean parsing
     them back.
     """
-    live: dict[int, PricePoint] = {}
+    moment = now or datetime.now(UTC)
+    points: dict[int, PricePoint] = {}
     for instrument_id in instrument_ids:
         stored = await lastprice.get(client, instrument_id)
         if stored is not None:
-            live[instrument_id] = PricePoint(
-                price=stored.price, as_of=stored.as_of, source="live"
+            points[instrument_id] = PricePoint(
+                price=stored.price, as_of=stored.as_of, source=LIVE
             )
 
-    cold = [i for i in instrument_ids if i not in live]
-    fallback = await bar_store.last_close(conn, cold)
-    for instrument_id, (bucket, close) in fallback.items():
-        live[instrument_id] = PricePoint(price=close, as_of=bucket, source="last_bar")
-    return live
+    cold = [i for i in instrument_ids if i not in points]
+    aged: dict[int, PricePoint] = {}
+    for instrument_id, (bucket, close) in (await bar_store.last_close(conn, cold)).items():
+        bar = PricePoint(price=close, as_of=bucket, source=LAST_BAR)
+        too_old = (moment - bucket).total_seconds() > staleness.DISPLAY_UNAVAILABLE_AFTER_SECONDS
+        (aged if too_old else points)[instrument_id] = bar
+
+    never_streamed = [i for i in instrument_ids if i not in points]
+    settled = await bar_store.latest_daily(conn, never_streamed, adjust_kind=RAW)
+    for instrument_id, close_bar in settled.items():
+        # `as_of` is the provider's own close time, not our clock, so the row can
+        # say which session it is the close of.
+        points[instrument_id] = PricePoint(
+            price=close_bar.close, as_of=close_bar.as_of, source=DAILY_CLOSE
+        )
+
+    for instrument_id, bar in aged.items():
+        points.setdefault(instrument_id, bar)
+    return points
 
 
 async def get_quotes(
@@ -227,7 +261,7 @@ async def get_quotes(
     """
     moment = now or datetime.now(UTC)
     resolved = await instrument_store.resolve_symbols(conn, symbols)
-    points = await price_points(conn, client, [i.id for i in resolved.values()])
+    points = await price_points(conn, client, [i.id for i in resolved.values()], now=moment)
 
     quotes: list[Quote] = []
     stale: list[str] = []
@@ -258,7 +292,9 @@ async def get_quotes(
             continue
 
         age_seconds = int((moment - point.as_of).total_seconds())
-        freshness = staleness.display_freshness(instrument.exchange, age_seconds)
+        freshness = staleness.display_freshness(
+            instrument.exchange, age_seconds, source=point.source
+        )
         threshold = staleness.display_max_age_seconds(instrument.exchange)
         if freshness != staleness.FRESH:
             stale.append(instrument.display_symbol)
@@ -274,8 +310,9 @@ async def get_quotes(
                 freshness=freshness,
                 source=point.source,
                 unavailable_reason=(
-                    f"{age_seconds}s old, past the {threshold}s threshold for "
-                    f"{instrument.exchange}"
+                    staleness.age_phrase(
+                        point.source, point.as_of, age_seconds, instrument.exchange, threshold
+                    )
                     if freshness != staleness.FRESH
                     else None
                 ),

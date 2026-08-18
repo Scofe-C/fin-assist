@@ -358,31 +358,48 @@ async def daily_closes(
     return out
 
 
+@dataclass(frozen=True, slots=True)
+class LatestClose:
+    """The newest stored bar for one instrument: which session, and when it closed.
+
+    Three fields rather than a pair because its two callers want different ones.
+    The poller resumes from `bar_date + 1 day`; the pricing path builds a
+    `PricePoint` from `close` and `as_of`, which is the provider's own close time
+    and not our clock.
+    """
+
+    bar_date: date
+    close: Decimal
+    as_of: datetime
+
+
 async def latest_daily(
     conn: AsyncConnection,
     instrument_ids: Sequence[int],
     *,
     adjust_kind: str,
-) -> dict[int, tuple[date, Decimal]]:
-    """The most recent daily close for each instrument, with its date.
+) -> dict[int, LatestClose]:
+    """The most recent daily close for each instrument.
 
-    The fourth pricing tier, after Redis and `minute_bar`. The date travels with
-    the price for the same reason it does in `close_before`: how old a close may
-    be before it stops being a usable mark is a display decision, and a number
-    on its own cannot be judged.
-
-    No age bound here either. A bar from March comes back, and
-    `domain/staleness` is what refuses it.
+    The fourth pricing tier, after Redis and `minute_bar`. No age bound here
+    either: a bar from March comes back, and `domain/staleness` is what refuses
+    it -- a store function withholding a row would make "no bar" and "an old bar"
+    arrive identically.
     """
     if not instrument_ids:
         return {}
     cur = await conn.execute(
         """
-        SELECT DISTINCT ON (instrument_id) instrument_id, bar_date, close
+        SELECT DISTINCT ON (instrument_id) instrument_id, bar_date, close, as_of
         FROM daily_bar
         WHERE instrument_id = ANY(%s) AND adjust_kind = %s
         ORDER BY instrument_id, bar_date DESC
         """,
         (list(instrument_ids), adjust_kind),
     )
-    return {row["instrument_id"]: (row["bar_date"], row["close"]) for row in await cur.fetchall()}
+    return {
+        row["instrument_id"]: LatestClose(
+            bar_date=row["bar_date"], close=row["close"], as_of=row["as_of"]
+        )
+        for row in await cur.fetchall()
+    }

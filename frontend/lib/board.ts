@@ -116,3 +116,25 @@ export function timeOfDayUtc(iso: string): string {
   const match = /^\d{4}-\d{2}-\d{2}T(\d{2}:\d{2}:\d{2})(?:\.\d+)?(?:Z|\+00:00)$/.exec(iso);
   return match === null ? iso : `${match[1]}Z`;
 }
+
+/**
+ * Why a greyed row is greyed, as a message key.
+ *
+ * "stale" is right for a tick that arrived too long ago and wrong for a settled
+ * daily close: a close is not late, it is the last price that session had. Since
+ * Unit 11 most rows are close-priced whenever the market is shut, so labelling
+ * them "stale" would train a reader to ignore the label that matters.
+ *
+ * An unrecognised source falls back to the generic label rather than producing a
+ * missing key. A new entry in domain/types.PRICE_SOURCES is then merely
+ * unspecific, not broken.
+ */
+const SOURCE_LABELS: Record<string, string> = {
+  live: "board.source.live",
+  last_bar: "board.source.last_bar",
+  daily_close: "board.source.daily_close",
+};
+
+export function staleLabelKey(row: PositionRow): string {
+  return (row.price_source && SOURCE_LABELS[row.price_source]) || "board.stale";
+}

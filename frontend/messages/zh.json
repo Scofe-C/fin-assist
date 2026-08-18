@@ -60,5 +60,6 @@
   "board.source.last_bar": "最后一根分钟线",
   "common.unreachable": "API 连不上，所以什么都不显示。不会拿缓存的数字顶上。",
   "common.api_error": "API 没能回答这个请求。这里什么都不显示 —— 上一次加载留下的数字会被当成现在的数字。",
-  "board.kpi.no_weights": "所有持仓都已平掉，所以没有任何市值可以让它们去占一个比例。占比这一列是空的，原因是这个，不是缺数据。"
+  "board.kpi.no_weights": "所有持仓都已平掉，所以没有任何市值可以让它们去占一个比例。占比这一列是空的，原因是这个，不是缺数据。",
+  "board.source.daily_close": "收盘价"
 }

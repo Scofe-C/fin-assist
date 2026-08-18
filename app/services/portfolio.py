@@ -254,7 +254,7 @@ async def get_portfolio(
 
     instrument_ids = sorted(positions)
     instruments = await instrument_store.by_ids(conn, instrument_ids)
-    prices = await market.price_points(conn, client, instrument_ids)
+    prices = await market.price_points(conn, client, instrument_ids, now=moment)
     rates = await fx_store.latest(conn)
 
     result = valuation.value_positions(

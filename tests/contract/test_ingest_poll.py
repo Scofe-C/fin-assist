@@ -75,7 +75,7 @@ async def test_bars_land_against_the_aliased_instrument(conn, two_aliased, monke
     stored = await ingest_poll.latest_daily(
         conn, sorted(two_aliased.values()), adjust_kind=RAW
     )
-    assert set(stored.values()) == {(END, Decimal("100"))}
+    assert {(b.bar_date, b.close) for b in stored.values()} == {(END, Decimal("100"))}
 
 
 async def test_a_second_run_writes_nothing(conn, two_aliased, monkeypatch):
@@ -110,9 +110,10 @@ async def test_one_symbol_failing_is_a_partial_success(conn, two_aliased, monkey
     assert result.written == 1
     assert not result.ok
     assert result.failures == [f"{TEST_SRC}:TESTA: provider said 500"]
-    assert (
-        await ingest_poll.latest_daily(conn, [two_aliased["TESTB"]], adjust_kind=RAW)
-    )[two_aliased["TESTB"]] == (END, Decimal("100"))
+    survived = (await ingest_poll.latest_daily(conn, [two_aliased["TESTB"]], adjust_kind=RAW))[
+        two_aliased["TESTB"]
+    ]
+    assert (survived.bar_date, survived.close) == (END, Decimal("100"))
 
 
 async def test_an_alias_with_no_fetcher_is_reported_rather_than_ignored(

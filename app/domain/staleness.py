@@ -20,6 +20,10 @@ mixing the design forbids, arrived at by refactoring rather than by decision.
 
 from __future__ import annotations
 
+from datetime import datetime
+
+from app.domain.types import DAILY_CLOSE, LIVE
+
 # Seconds. Beyond this the alert side treats the quote as absent -- meaning
 # INSUFFICIENT_DATA, never a fallback value.
 ALERT_MAX_AGE_SECONDS: dict[str, int] = {
@@ -91,23 +95,102 @@ def display_max_age_seconds(exchange: str) -> int:
     return DISPLAY_MAX_AGE_SECONDS.get(exchange, DEFAULT_DISPLAY_MAX_AGE_SECONDS)
 
 
-def display_freshness(exchange: str, age_seconds: int | None) -> str:
-    """Which of the four display states a price of this age is in.
+# Calendar days a settled daily close stays usable as a mark.
+#
+# **Age in seconds is the wrong axis for a close.** The seconds tables exist so a
+# stale *tick* is never presented as current; a session close is not a stale tick,
+# it is the last settled price, and marking a position to the last close is what
+# every broker statement does. Judged in seconds, yesterday's close is 24 hours
+# old and would be refused outright -- so a portfolio of instruments with no live
+# feed would have no total, no weights and nothing to draw.
+#
+# A close within this window reads STALE, never FRESH: it is shown, greyed,
+# labelled with its date, and -- under StalePolicy.for_display, whose `on_stale`
+# is 'flag' -- it is *valued*. Past the window it is UNAVAILABLE, so the row shows
+# "last known X at T" and the total is withheld.
+#
+# Fourteen is the same number as REFERENCE_MAX_AGE_DAYS below and for the same
+# reason: the real question is "has there been a trading session since", nothing
+# here can answer it, and the crude substitute is "how long can an exchange
+# legitimately be shut" -- about nine calendar days for the A-share Spring
+# Festival. Not an alias, because the two gate different actions and either may
+# move alone; both go when market_clock lands.
+CLOSE_MAX_AGE_DAYS = 14
 
-    `age_seconds is None` is how a caller says there is no price, and it returns
-    `MISSING` rather than raising -- absence is an ordinary answer here, not an
-    error. A negative age (a price stamped in the future) reads as `FRESH`: the
-    streamer already drops ticks more than 60 seconds ahead of now, and clock
-    skew inside that window is not something a display rule should editorialise
-    about.
+SECONDS_PER_DAY = 86_400
+
+
+def freshness(
+    age_seconds: int | None,
+    *,
+    source: str = LIVE,
+    stale_after: int,
+    unavailable_after: int,
+) -> str:
+    """The one age rule, parameterised by the caller's own thresholds.
+
+    Two callers with two tolerances -- the display tables and the alert tables --
+    but one ladder and, crucially, one day rule for a close. A second copy of the
+    day rule is the shape this codebase has been bitten by four times.
+
+    `age_seconds is None` means there is no price and returns MISSING rather than
+    raising: absence is an ordinary answer. A negative age reads FRESH; the
+    streamer already drops ticks more than 60 seconds ahead of now, and clock skew
+    inside that window is not something a display rule should editorialise about.
     """
     if age_seconds is None:
         return MISSING
-    if age_seconds > DISPLAY_UNAVAILABLE_AFTER_SECONDS:
+    if source == DAILY_CLOSE:
+        # A close is never FRESH, whatever the clock says.
+        return STALE if age_seconds // SECONDS_PER_DAY <= CLOSE_MAX_AGE_DAYS else UNAVAILABLE
+    if age_seconds > unavailable_after:
         return UNAVAILABLE
-    if age_seconds > display_max_age_seconds(exchange):
+    if age_seconds > stale_after:
         return STALE
     return FRESH
+
+
+def display_freshness(exchange: str, age_seconds: int | None, *, source: str = LIVE) -> str:
+    """Which of the four display states a price of this age is in.
+
+    The default source is LIVE, which is the strict tick answer, so a caller that
+    forgets to pass one fails safe.
+    """
+    return freshness(
+        age_seconds,
+        source=source,
+        stale_after=display_max_age_seconds(exchange),
+        unavailable_after=DISPLAY_UNAVAILABLE_AFTER_SECONDS,
+    )
+
+
+def age_phrase(
+    source: str, as_of: datetime, age_seconds: int, exchange: str, threshold: int
+) -> str:
+    """How old a price is, in the terms its own source makes meaningful.
+
+    "86400s old, past the 600s threshold for XNAS" is arithmetically true of
+    yesterday's close and tells a reader nothing: a close is not late, it is
+    settled. What they need is which session it is the close of. Both the
+    valuation reason strings and the quote reason strings read this, so a page
+    and a tool result cannot describe the same price differently.
+    """
+    if source == DAILY_CLOSE:
+        return f"the close of {as_of.date().isoformat()}"
+    return f"{age_seconds}s old, past the {threshold}s threshold for {exchange}"
+
+
+def too_old_phrase(source: str, as_of: datetime, age_seconds: int, unavailable_after: int) -> str:
+    """Why a price cannot be presented as current at all.
+
+    A separate sentence from `age_phrase` because it must quote a different number:
+    the threshold that *refused* the row, not the one that would merely have greyed
+    it. Naming the stale threshold in a refusal sends a reader to the wrong
+    constant.
+    """
+    if source == DAILY_CLOSE:
+        return f"the close of {as_of.date().isoformat()}, more than {CLOSE_MAX_AGE_DAYS} days ago"
+    return f"{age_seconds}s old, past the {unavailable_after}s mark"
 
 
 # Calendar days. A reference price older than this is treated as absent, so a

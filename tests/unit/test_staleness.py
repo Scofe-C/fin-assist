@@ -8,9 +8,12 @@ separation is asserted rather than only written down.
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
+
 import pytest
 
 from app.domain import staleness
+from app.domain.types import DAILY_CLOSE, LIVE
 
 CRYPTO_DISPLAY = 300
 NASDAQ_DISPLAY = 600
@@ -110,3 +113,78 @@ def test_every_freshness_value_is_in_the_published_vocabulary():
         staleness.UNAVAILABLE,
         staleness.MISSING,
     }
+
+
+# -- the day rule for a settled close -------------------------------------------
+
+
+def test_a_close_is_stale_rather_than_unavailable_or_fresh():
+    """Three states asserted on one source, because the middle one is the whole
+    point: a close within the window is shown, greyed, and *valued*."""
+    day = staleness.SECONDS_PER_DAY
+
+    assert staleness.display_freshness("XNAS", day, source=DAILY_CLOSE) == staleness.STALE
+    assert staleness.display_freshness("XNAS", 0, source=DAILY_CLOSE) == staleness.STALE
+    beyond = (staleness.CLOSE_MAX_AGE_DAYS + 1) * day
+    assert staleness.display_freshness("XNAS", beyond, source=DAILY_CLOSE) == (
+        staleness.UNAVAILABLE
+    )
+
+
+def test_both_sides_of_the_close_window(exchange="XNAS"):
+    """A threshold tested on one side is a constant."""
+    day = staleness.SECONDS_PER_DAY
+    inside = staleness.CLOSE_MAX_AGE_DAYS * day
+    outside = inside + day
+
+    assert staleness.display_freshness(exchange, inside, source=DAILY_CLOSE) == staleness.STALE
+    assert (
+        staleness.display_freshness(exchange, outside, source=DAILY_CLOSE)
+        == staleness.UNAVAILABLE
+    )
+
+
+def test_the_seconds_ladder_is_untouched_for_a_tick():
+    """The regression that matters: the day rule must not leak into the tick path.
+    A 24-hour-old tick is still unavailable."""
+    day = staleness.SECONDS_PER_DAY
+
+    assert staleness.display_freshness("XNAS", 0) == staleness.FRESH
+    assert staleness.display_freshness("XNAS", 700) == staleness.STALE
+    assert staleness.display_freshness("XNAS", day) == staleness.UNAVAILABLE
+
+
+def test_the_default_source_is_the_strict_tick_answer():
+    """A caller that forgets to pass a source gets the stricter reading, so the
+    omission fails safe rather than quietly valuing an old price."""
+    day = staleness.SECONDS_PER_DAY
+
+    assert staleness.display_freshness("XNAS", day) == staleness.UNAVAILABLE
+    assert staleness.display_freshness("XNAS", day, source=LIVE) == staleness.UNAVAILABLE
+
+
+def test_an_absent_price_is_missing_whatever_the_source():
+    assert staleness.display_freshness("XNAS", None, source=DAILY_CLOSE) == staleness.MISSING
+
+
+def test_age_phrase_never_describes_a_close_in_seconds():
+    at = datetime(2026, 8, 14, 23, 59, 59, tzinfo=UTC)
+
+    close = staleness.age_phrase(DAILY_CLOSE, at, 300_000, "XNAS", 600)
+    tick = staleness.age_phrase(LIVE, at, 700, "XNAS", 600)
+
+    assert close == "the close of 2026-08-14"
+    assert "s old" not in close
+    assert tick == "700s old, past the 600s threshold for XNAS"
+
+
+def test_a_refusal_quotes_the_threshold_that_refused_it():
+    """Not the one that would merely have greyed the row. "past the 600s threshold"
+    on a row refused at 3600s sends a reader to the wrong constant."""
+    at = datetime(2026, 8, 14, 23, 59, 59, tzinfo=UTC)
+
+    assert staleness.too_old_phrase(LIVE, at, 7315, 3600) == "7315s old, past the 3600s mark"
+    assert staleness.too_old_phrase(DAILY_CLOSE, at, 7315, 3600) == (
+        f"the close of 2026-08-14, more than {staleness.CLOSE_MAX_AGE_DAYS} days ago"
+    )
+

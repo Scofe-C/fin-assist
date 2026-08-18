@@ -9,7 +9,7 @@ actually came from somewhere.
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 
 import psycopg
@@ -331,3 +331,113 @@ async def test_the_tool_takes_no_user_id_argument(registry):
     definition = next(d for d in registry.definitions() if d["name"] == "get_alert_status")
     assert definition["input_schema"]["properties"] == {}
     assert definition["input_schema"]["additionalProperties"] is False
+
+
+# -- the fourth pricing tier, and the ordering it needs -------------------------
+
+
+async def insert_close(
+    conn: psycopg.AsyncConnection, instrument_id: int, *, days_ago: int, close: str
+) -> date:
+    day = datetime.now(UTC).date() - timedelta(days=days_ago)
+    await conn.execute(
+        """
+        INSERT INTO daily_bar (instrument_id, bar_date, adjust_kind, open, high, low,
+                               close, volume, src, as_of)
+        VALUES (%s, %s, 'raw', %s, %s, %s, %s, 100, 'test', %s)
+        """,
+        (
+            instrument_id,
+            day,
+            close,
+            close,
+            close,
+            close,
+            datetime(day.year, day.month, day.day, 23, 59, 59, tzinfo=UTC),
+        ),
+    )
+    return day
+
+
+async def insert_bar(
+    conn: psycopg.AsyncConnection, instrument_id: int, *, minutes_ago: int, close: str
+) -> datetime:
+    bucket = datetime.now(UTC).replace(second=0, microsecond=0) - timedelta(minutes=minutes_ago)
+    await conn.execute(
+        """
+        INSERT INTO minute_bar (instrument_id, bucket, open, high, low, close,
+                                volume, tick_count, src)
+        VALUES (%s, %s, %s, %s, %s, %s, 1, 1, 'test')
+        """,
+        (instrument_id, bucket, close, close, close, close),
+    )
+    return bucket
+
+
+async def test_an_instrument_with_only_a_daily_bar_prices_from_the_settled_close(
+    registry, conn: psycopg.AsyncConnection
+):
+    """Most of a diverse portfolio is in this state whenever the market is shut.
+    Before the fourth tier it read `missing` and nothing could be valued."""
+    symbol, instrument_id = await private_instrument(conn)
+    day = await insert_close(conn, instrument_id, days_ago=1, close="190.25")
+
+    quote = (await registry.invoke("get_quote", {"symbols": [symbol]})).payload["quotes"][0]
+
+    assert quote["price"] == "190.25"
+    assert quote["source"] == "daily_close"
+    assert quote["freshness"] == "stale", "never fresh; a close is settled, not current"
+    assert quote["unavailable_reason"] == f"the close of {day.isoformat()}"
+
+
+async def test_an_aged_minute_bar_does_not_shadow_the_settled_close(
+    registry, conn: psycopg.AsyncConnection
+):
+    """The tiers are not a strict order, and this is the case that proves it.
+
+    A three-hour-old minute bar is past the hour after which no price is presented
+    as current, so taking it would refuse the row -- while the close beside it would
+    have been valued. A stopped streamer leaves exactly this state behind, which is
+    the state the fourth tier exists for, so an aged bar must not win.
+    """
+    symbol, instrument_id = await private_instrument(conn)
+    await insert_bar(conn, instrument_id, minutes_ago=180, close="61000")
+    day = await insert_close(conn, instrument_id, days_ago=1, close="64532.10")
+
+    quote = (await registry.invoke("get_quote", {"symbols": [symbol]})).payload["quotes"][0]
+
+    assert quote["source"] == "daily_close"
+    assert quote["price"] == "64532.1"
+    assert quote["unavailable_reason"] == f"the close of {day.isoformat()}"
+
+
+async def test_a_recent_minute_bar_still_beats_the_close(
+    registry, conn: psycopg.AsyncConnection
+):
+    """The other side of the same rule. Twenty minutes old is stale and shown; a bar
+    from today is a better answer than yesterday's close, and demoting every bar
+    would throw away the fresher number."""
+    symbol, instrument_id = await private_instrument(conn)
+    await insert_bar(conn, instrument_id, minutes_ago=20, close="61234.56")
+    await insert_close(conn, instrument_id, days_ago=1, close="64532.10")
+
+    quote = (await registry.invoke("get_quote", {"symbols": [symbol]})).payload["quotes"][0]
+
+    assert quote["source"] == "last_bar"
+    assert quote["price"] == "61234.56"
+
+
+async def test_an_aged_bar_is_still_used_when_there_is_no_close(
+    registry, conn: psycopg.AsyncConnection
+):
+    """Demoted, not dropped. The third display tier prints "last known X at T", so
+    it needs an X -- and an instrument with no daily source has only this."""
+    symbol, instrument_id = await private_instrument(conn)
+    bucket = await insert_bar(conn, instrument_id, minutes_ago=180, close="61000")
+
+    quote = (await registry.invoke("get_quote", {"symbols": [symbol]})).payload["quotes"][0]
+
+    assert quote["source"] == "last_bar"
+    assert quote["price"] == "61000"
+    assert quote["freshness"] == "unavailable"
+    assert quote["as_of"] == bucket.isoformat()

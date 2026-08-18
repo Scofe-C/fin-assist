@@ -32,7 +32,7 @@ from app.services.partitions import uncovered_months
 from app.store import fx as fx_store
 from app.store import instruments as instrument_store
 from app.store import users as user_store
-from app.store.bars import DailyBar, latest_daily, upsert_daily_bars
+from app.store.bars import DailyBar, LatestClose, latest_daily, upsert_daily_bars
 
 log = get_logger(__name__)
 
@@ -129,9 +129,7 @@ async def _poll_one_source(
         result.written += await write_bars(conn, bars_to_rows(bars, instrument_id, src))
 
 
-def _resume_from(
-    last: tuple[date, object] | None, end: date, catchup_days: int
-) -> date:
+def _resume_from(last: LatestClose | None, end: date, catchup_days: int) -> date:
     """Where to start: the day after the last stored bar, or a bounded catch-up.
 
     An instrument with no history gets `catchup_days`, not everything the
@@ -141,7 +139,7 @@ def _resume_from(
     floor = end - timedelta(days=catchup_days)
     if last is None:
         return floor
-    return max(last[0] + timedelta(days=1), floor)
+    return max(last.bar_date + timedelta(days=1), floor)
 
 
 def bars_to_rows(bars: Sequence[ProviderBar], instrument_id: int, src: str) -> list[DailyBar]:

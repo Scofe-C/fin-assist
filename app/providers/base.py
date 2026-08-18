@@ -35,6 +35,7 @@ from typing import Any, Protocol, runtime_checkable
 
 from app.domain import money
 from app.domain.ticks import NO_SEQ
+from app.domain.types import BACK, RAW  # noqa: F401  re-exported for the decoders
 from app.logging_setup import get_logger
 
 log = get_logger(__name__)
@@ -182,9 +183,6 @@ def load_frame(provider: str, raw: str) -> Any:
 # implementations, and the equity bar source is gated on a credential nobody has
 # entered yet. `ProviderBar` is a data shape rather than an interface, so it can
 # land now; the Protocol lands with the second implementation.
-
-RAW = "raw"
-BACK = "back"
 
 # Generous, because these are batch calls inside a job rather than a request a
 # person is waiting on: three years of klines is one 1000-row page.
