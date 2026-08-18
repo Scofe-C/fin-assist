@@ -4,11 +4,12 @@ import { Kpis } from "../components/board/Kpis";
 import { ScopeSwitcher } from "../components/shell/ScopeSwitcher";
 import { Panel } from "../components/ui/Panel";
 import {
-  type Account,
-  type Portfolio,
+  anySimulated,
   scopeFromParam,
   scopeName,
   timestampUtc,
+  type Account,
+  type Portfolio,
 } from "../lib/board";
 import { catalogue, translator } from "../lib/i18n";
 import { currentLocale } from "../lib/locale";
@@ -124,6 +125,22 @@ export default async function Board({
       </Panel>
 
       <CoverageBanner portfolio={portfolio} t={t} />
+
+      {/* A page-level statement, because the per-row chips are not enough on their own:
+          a reader scanning nine of them does not conclude "every figure here is a
+          fixture", which is what was true of this page for its whole existence until
+          the provenance unit. `STREAM_SOURCE` defaults to `replay`, so this is the
+          state a fresh clone is in -- the normal case, not an edge one.
+
+          Same shape as CoverageBanner: a left rule and no fill. It is not an error and
+          hue is reserved for the direction of money. */}
+      {anySimulated(portfolio) ? (
+        <p className="border-l-2 border-fg-stale py-1 pl-3 text-sm text-fg-muted">
+          {t("board.simulated.banner", {
+            symbols: portfolio.data_quality.simulated.join(", "),
+          })}
+        </p>
+      ) : null}
 
       <Panel
         title={t("board.holdings")}

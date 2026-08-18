@@ -345,3 +345,56 @@ def test_finnhub_without_a_key_names_the_environment_variable():
         with pytest.raises(MissingSecretError, match="FINNHUB_API_KEY"):
             build_source("finnhub", "", "once", stopping=asyncio.Event())
     settings_module.get_settings.cache_clear()
+
+
+# -- what a replayed tick claims about where it came from ----------------------
+
+
+@pytest.mark.asyncio
+async def test_a_replayed_capture_is_not_emitted_under_the_real_providers_name(
+    tmp_path: Path,
+):
+    """The wiring test, and it exists because mutation testing found it missing.
+
+    `replayed_src` had its own tests and nothing asserted that the replay path *calls*
+    it -- so reverting the one line in `_at` passed all twelve provenance tests. That
+    is Unit 6b's lesson exactly: a pure tested function nothing calls gates nothing.
+
+    A fixture states its own `src`, and one captured from a live endpoint states the
+    real provider's name. Emitting it unchanged puts `finnhub_ws` into Redis for a
+    price rebased onto a clock it never saw -- the original provenance defect, and a
+    worse version of it, because `MARKET_SOURCES` would pass the name.
+    """
+    async def sleeper(millis: int) -> None:
+        return None
+
+    path = write(tmp_path, [record(src="finnhub_ws", as_of="2026-08-05T14:23:00+00:00")])
+    started = datetime(2030, 1, 1, tzinfo=UTC)
+    source = ReplayTickSource(path, mode="live", sleeper=sleeper, now=lambda: started)
+
+    # `live` loops internally and never returns, so the iteration has to be bounded.
+    ticks = []
+    async for tick in source:
+        ticks.append(tick)
+        break
+
+    assert ticks, "precondition: the fixture produced a tick"
+    assert ticks[0].src == "replay:finnhub_ws"
+    assert ticks[0].src != "finnhub_ws", (
+        "a replayed capture must not reach Redis under the name of a live feed"
+    )
+
+
+@pytest.mark.asyncio
+async def test_once_mode_marks_the_source_too(tmp_path: Path):
+    """`once` mode keeps the recorded timestamps, so it is the mode where a reader is
+    least likely to be misled about *when* -- and still must not be misled about
+    *where*. Both modes go through `_at`, and asserting the quieter one is what stops a
+    later refactor marking only the rebasing path.
+    """
+    path = write(tmp_path, [record(src="binance", as_of="2026-08-05T14:23:00+00:00")])
+    source = ReplayTickSource(path, mode="once")
+
+    ticks = [t async for t in source]
+
+    assert [t.src for t in ticks] == ["replay:binance"]

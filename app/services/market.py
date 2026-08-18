@@ -60,7 +60,7 @@ from redis.asyncio import Redis
 
 from app.domain import staleness
 from app.domain.money import serialize
-from app.domain.types import DAILY_CLOSE, LAST_BAR, LIVE, RAW, PricePoint
+from app.domain.types import DAILY_CLOSE, LAST_BAR, LIVE, RAW, PricePoint, is_simulated
 from app.store import alerts as alert_store
 from app.store import bars as bar_store
 from app.store import instruments as instrument_store
@@ -89,6 +89,7 @@ class DataQualityOut(TypedDict):
     coverage: str
     stale: list[str]
     unresolved: list[str]
+    simulated: list[str]
 
 
 @dataclass(frozen=True, slots=True)
@@ -106,12 +107,24 @@ class DataQuality:
     answered: int
     stale: tuple[str, ...] = ()
     unresolved: tuple[str, ...] = ()
+    # Symbols whose price did not come from a market this codebase recognises -- a
+    # replayed fixture, a seeded row, a test writer. Named symbols rather than a
+    # boolean for the reason `stale` is: a flag tells a model something is wrong
+    # without telling it what to say, and half a portfolio being simulated while the
+    # other half is live is the case that actually occurs.
+    #
+    # This is the field that makes the free-tier and verification story hold. A tool
+    # result carrying fixture prices stamped `as_of: now` is internally consistent, so
+    # `numeric_verify` passes it: the check stops a model inventing figures and cannot
+    # see figures the data layer invented. So the data layer has to say so itself.
+    simulated: tuple[str, ...] = ()
 
     def as_json(self) -> DataQualityOut:
         return {
             "coverage": f"{self.answered}/{self.requested}",
             "stale": list(self.stale),
             "unresolved": list(self.unresolved),
+            "simulated": list(self.simulated),
         }
 
 
@@ -136,11 +149,27 @@ class Quote:
     as_of: datetime | None
     freshness: str
     source: str | None = None
+    provider: str | None = None
     unavailable_reason: str | None = None
 
     @property
     def stale(self) -> bool:
         return self.freshness in (staleness.STALE, staleness.UNAVAILABLE)
+
+    @property
+    def simulated(self) -> bool:
+        """Whether this price came from something other than a market.
+
+        Derived rather than stored, for the reason `stale` is derived from
+        `freshness`: two fields that can disagree eventually do, and a quote coming
+        back `simulated: false` beside a `provider` of `replay:dev.jsonl` is a
+        contradiction a model reading the result cannot resolve.
+
+        A quote with no price at all is `simulated: true`, because `provider` is None
+        and `is_simulated(None)` is True. That is the right answer: there is no
+        observed price here, so nothing about a market is being asserted.
+        """
+        return is_simulated(self.provider)
 
     def as_json(self) -> dict[str, object]:
         return {
@@ -154,7 +183,9 @@ class Quote:
             "as_of": self.as_of.isoformat() if self.as_of else None,
             "freshness": self.freshness,
             "source": self.source,
+            "provider": self.provider,
             "stale": self.stale,
+            "simulated": self.simulated,
             "unavailable_reason": self.unavailable_reason,
         }
 
@@ -220,13 +251,19 @@ async def price_points(
         stored = await lastprice.get(client, instrument_id)
         if stored is not None:
             points[instrument_id] = PricePoint(
-                price=stored.price, as_of=stored.as_of, source=LIVE
+                # `stored.src` is the one line that used to be dropped. Redis has always
+                # carried it beside the price; building the point with the tier alone
+                # made a replayed fixture and a real exchange tick arrive identically.
+                price=stored.price,
+                as_of=stored.as_of,
+                source=LIVE,
+                provider=stored.src,
             )
 
     cold = [i for i in instrument_ids if i not in points]
     aged: dict[int, PricePoint] = {}
-    for instrument_id, (bucket, close) in (await bar_store.last_close(conn, cold)).items():
-        bar = PricePoint(price=close, as_of=bucket, source=LAST_BAR)
+    for instrument_id, (bucket, close, src) in (await bar_store.last_close(conn, cold)).items():
+        bar = PricePoint(price=close, as_of=bucket, source=LAST_BAR, provider=src)
         too_old = (moment - bucket).total_seconds() > staleness.DISPLAY_UNAVAILABLE_AFTER_SECONDS
         (aged if too_old else points)[instrument_id] = bar
 
@@ -236,7 +273,10 @@ async def price_points(
         # `as_of` is the provider's own close time, not our clock, so the row can
         # say which session it is the close of.
         points[instrument_id] = PricePoint(
-            price=close_bar.close, as_of=close_bar.as_of, source=DAILY_CLOSE
+            price=close_bar.close,
+            as_of=close_bar.as_of,
+            source=DAILY_CLOSE,
+            provider=close_bar.src,
         )
 
     for instrument_id, bar in aged.items():
@@ -278,6 +318,7 @@ async def get_quotes(
 
     quotes: list[Quote] = []
     stale: list[str] = []
+    simulated: list[str] = []
     ages: list[datetime] = []
 
     for requested in symbols:
@@ -311,6 +352,8 @@ async def get_quotes(
         threshold = staleness.display_max_age_seconds(instrument.exchange)
         if freshness != staleness.FRESH:
             stale.append(instrument.display_symbol)
+        if point.simulated:
+            simulated.append(instrument.display_symbol)
         ages.append(point.as_of)
 
         quotes.append(
@@ -322,6 +365,7 @@ async def get_quotes(
                 as_of=point.as_of,
                 freshness=freshness,
                 source=point.source,
+                provider=point.provider,
                 # Two sentences, the same split `valuation._price_for` makes. A
                 # refusal has to quote the threshold that refused it: naming the
                 # 600s stale threshold on a row dropped at 3600s sends a reader to
@@ -341,6 +385,7 @@ async def get_quotes(
             answered=sum(1 for q in quotes if q.price is not None),
             stale=tuple(stale),
             unresolved=unresolved,
+            simulated=tuple(simulated),
         ),
         as_of=min(ages) if ages else None,
     )

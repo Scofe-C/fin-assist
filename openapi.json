@@ -177,6 +177,13 @@
             "title": "Coverage",
             "type": "string"
           },
+          "simulated": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Simulated",
+            "type": "array"
+          },
           "stale": {
             "items": {
               "type": "string"
@@ -195,7 +202,8 @@
         "required": [
           "coverage",
           "stale",
-          "unresolved"
+          "unresolved",
+          "simulated"
         ],
         "title": "DataQualityOut",
         "type": "object"
@@ -441,6 +449,17 @@
             ],
             "title": "Price As Of"
           },
+          "price_provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Price Provider"
+          },
           "price_source": {
             "anyOf": [
               {
@@ -527,6 +546,7 @@
           "price",
           "price_as_of",
           "price_source",
+          "price_provider",
           "price_age_seconds",
           "freshness",
           "market_value",

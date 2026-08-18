@@ -444,3 +444,33 @@ export function fxConversion(row: PositionRow): FxNote | null {
   if (rate === null) return null;
   return { rate, date: row.fx_rate_date };
 }
+
+/**
+ * The symbols whose price did not come from a market, as the backend reported them.
+ *
+ * Reads `data_quality.simulated` rather than re-deriving from each row's
+ * `price_provider`. That is deliberate and it is the whole design of this field: the
+ * judgement is an allowlist in `domain/types.MARKET_SOURCES`, and a second copy of it
+ * here would be a second producer of one fact. `data_quality.stale` already had two
+ * producers that disagreed -- a portfolio holding a two-hour-old price reported
+ * `stale: []` while a quote for the same instrument listed it -- and that is the defect
+ * this shape exists to avoid repeating.
+ *
+ * A `Set` because `HoldingsTable` asks once per row. Keyed on `symbol`, which is not a
+ * unique identity for a dual-listed instrument; `stale` has the same limitation and the
+ * same reason, and the wire row carries no `instrument_id` yet.
+ */
+export function simulatedSymbols(portfolio: Portfolio): Set<string> {
+  return new Set(portfolio.data_quality.simulated);
+}
+
+/**
+ * Whether any figure on the page came from something other than a market.
+ *
+ * The page-level statement, and the reason it exists is that the per-row marker is not
+ * enough on its own: a reader scanning nine chips does not conclude "the whole board is
+ * a fixture", which is what was actually true for every previous look at this page.
+ */
+export function anySimulated(portfolio: Portfolio): boolean {
+  return portfolio.data_quality.simulated.length > 0;
+}

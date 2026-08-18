@@ -50,6 +50,8 @@
   "board.col.price": "price",
   "board.col.market_value": "market value",
   "board.fx.at": "at {rate}, {date}",
+  "board.simulated": "simulated",
+  "board.simulated.banner": "Prices for {symbols} did not come from a market. They are replayed fixture data, so every figure derived from them is illustrative.",
   "board.col.unrealized": "unrealized",
   "board.col.weight": "weight",
   "board.banner": "{symbols} could not be priced. The totals above are withheld rather than partial, and {coverage} of the cost basis is covered.",

@@ -255,7 +255,17 @@ async def test_the_envelope_carries_as_of_and_data_quality(registry):
     outcome = await registry.invoke("get_positions", {})
 
     assert "as_of" in outcome.payload
-    assert set(outcome.payload["data_quality"]) == {"coverage", "stale", "unresolved"}
+    # `simulated` joined the three in the provenance unit: symbols whose price did not
+    # come from a market this codebase recognises. It is asserted by name rather than
+    # loosened to a subset check, because the envelope's key set is the contract a model
+    # is prompted against and a field appearing or vanishing unnoticed is the drift this
+    # assertion exists to catch.
+    assert set(outcome.payload["data_quality"]) == {
+        "coverage",
+        "stale",
+        "unresolved",
+        "simulated",
+    }
 
 
 # -- what it refuses -----------------------------------------------------------

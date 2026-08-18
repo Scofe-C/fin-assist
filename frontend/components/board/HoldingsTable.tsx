@@ -4,6 +4,7 @@ import { useState } from "react";
 
 import {
   fxConversion,
+  simulatedSymbols,
   type Portfolio,
   type PositionRow,
   type SortColumn,
@@ -20,6 +21,7 @@ import {
 } from "../../lib/board";
 import { type Messages, type Translate, makeTranslate } from "../../lib/i18n";
 import { MISSING, ageParts, fmtMoney, fmtPct, fmtQty, fmtSignedMoney } from "../../lib/money";
+import { Chip } from "../primitives/Chip";
 import { StatusToken } from "../primitives/StatusToken";
 import { WeightBar } from "./WeightBar";
 
@@ -96,6 +98,9 @@ export function HoldingsTable({
   });
 
   const rows = [...portfolio.positions].sort(compareRows(sort.column, sort.direction));
+  // Once per table rather than once per row: the backend already decided which symbols
+  // these are, and this is a membership test over its answer.
+  const simulated = simulatedSymbols(portfolio);
 
   const toggle = (column: SortColumn) =>
     setSort((current) =>
@@ -153,6 +158,7 @@ export function HoldingsTable({
             key={row.exchange + ":" + row.symbol}
             row={row}
             base={portfolio.base_currency}
+            simulated={simulated.has(row.symbol)}
             t={t}
           />
         ))}
@@ -161,7 +167,18 @@ export function HoldingsTable({
   );
 }
 
-function Row({ row, base, t }: { row: PositionRow; base: string; t: Translate }) {
+function Row({
+  row,
+  base,
+  simulated,
+  t,
+}: {
+  row: PositionRow;
+  base: string;
+  /** From `data_quality.simulated`, so the allowlist has exactly one producer. */
+  simulated: boolean;
+  t: Translate;
+}) {
   const state = rowState(row);
   const cell = pnlCell(row);
   const valued = cell === "figure";
@@ -183,6 +200,15 @@ function Row({ row, base, t }: { row: PositionRow; base: string; t: Translate })
           // Why it is greyed, not merely that it is: a settled close and a late tick
           // are both stale and call for different reading.
           <span className="label ml-2">{t(staleLabelKey(row))}</span>
+        ) : null}
+        {simulated ? (
+          // A price that came from no market. A `Chip` rather than a colour, because
+          // hue is the direction of money and this is not a money fact -- and rather
+          // than a `StatusToken`, because a token replaces a value it cannot compute
+          // and this figure exists. It is simply not a real one.
+          <span className="ml-2">
+            <Chip>{t("board.simulated")}</Chip>
+          </span>
         ) : null}
       </td>
 

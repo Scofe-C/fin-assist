@@ -165,7 +165,18 @@ class ReplayTickSource:
         # Neither mode reconnects: `once` ending is the end, and `live` loops
         # internally and never returns at all. A file is not a connection.
         self.reconnects = False
-        self._ticks = load_records(path)
+        # Marked here rather than in `_at`, and the first attempt got that wrong.
+        #
+        # `_at` is where a `live` pass fabricates the timestamp, so restamping the
+        # origin there looked like the same act. But `once` mode deliberately keeps the
+        # recorded timestamps and never calls `_at` at all -- so a fixture captured from
+        # Finnhub replayed in `once` mode reached Redis as `finnhub_ws`, which
+        # `MARKET_SOURCES` would pass. Found by a test asserting the quieter mode.
+        #
+        # What is synthetic about these ticks is that they came out of a file, which is
+        # true in both modes and true at load. Doing it here makes it structural: a mode
+        # added later inherits it instead of having to remember.
+        self._ticks = [_from_recording(tick) for tick in load_records(path)]
         self._sleep = sleeper or _default_sleeper
         self._now = now or (lambda: datetime.now(UTC))
 
@@ -204,6 +215,49 @@ class ReplayTickSource:
                     await self._sleep(max(step_ms, 0))
                 previous = tick.as_of
                 yield _at(tick, emitted)
+
+
+# What a replayed tick's `src` becomes. A fixture states its own `src` and a recording
+# captured from a live endpoint states the real provider's name, so replaying one would
+# put `finnhub_ws` into Redis for a price being emitted onto a clock it never saw.
+#
+# Applied at load rather than at emit, so both replay modes are covered by
+# construction. See `ReplayTickSource.__init__` for why the emit-time placement was
+# wrong: `once` mode keeps the recorded timestamps and never reaches `_at`.
+REPLAYED_PREFIX = "replay:"
+
+
+def replayed_src(src: str) -> str:
+    """`src` as it should be recorded for a tick that came out of a file.
+
+    Idempotent, so a fixture already declaring `replay` or `replay:x` is not prefixed
+    twice. The original name is kept after the prefix rather than discarded: which
+    recording a price came from is worth having in the log, and
+    `domain/types.MARKET_SOURCES` is an allowlist, so the composed name is refused
+    without anyone having to enumerate it.
+    """
+    if src.startswith(REPLAYED_PREFIX) or src == "replay":
+        return src
+    return f"{REPLAYED_PREFIX}{src}"
+
+
+def _from_recording(tick: Tick) -> Tick:
+    """One recorded tick, re-labelled with where it actually came from.
+
+    A fixture declares its own `src` and a recording captured from a live endpoint
+    declares the real provider's name. That claim is true about the *data* and false
+    about this tick, which is being emitted by a file reader.
+    """
+    if tick.src == replayed_src(tick.src):
+        return tick
+    return Tick(
+        instrument_id=tick.instrument_id,
+        price=tick.price,
+        as_of=tick.as_of,
+        src=replayed_src(tick.src),
+        seq=tick.seq,
+        volume=tick.volume,
+    )
 
 
 def _at(tick: Tick, as_of: datetime) -> Tick:

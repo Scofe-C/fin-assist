@@ -80,7 +80,7 @@ from decimal import ROUND_HALF_EVEN, Decimal, localcontext
 from typing import Literal
 
 from app.domain import staleness
-from app.domain.types import InstrumentRef, Position, PricePoint
+from app.domain.types import InstrumentRef, Position, PricePoint, is_simulated
 
 _SCALE = Decimal("1E-18")
 _DIVISION_PRECISION = 60
@@ -248,6 +248,12 @@ class PositionValuation:
     price: Decimal | None
     price_as_of: datetime | None
     price_source: str | None
+    # Who wrote the price, as distinct from which tier it came out of. `price_source`
+    # is the tier and answers "how immediate"; this answers "from where", and a
+    # replayed fixture reaching the wire as `price_source: "live"` with nothing else
+    # said is how an entire board came to show prices wrong by up to 43 percent while
+    # looking exactly like a market.
+    price_provider: str | None
     price_age_seconds: int | None
     freshness: str
     market_value: Decimal | None
@@ -282,6 +288,11 @@ class ValuationResult:
     position_count: int
     excluded: tuple[int, ...]
     stale: tuple[str, ...]
+    # Symbols priced from something other than a market. Collected here rather than
+    # recomputed by `services/` so the list and the per-row `price_provider` cannot
+    # disagree -- `data_quality.stale` had two producers that did disagree, which is
+    # the defect Unit 7b-2 found by rendering a two-hour-old price.
+    simulated: tuple[str, ...]
     as_of: datetime | None
 
 
@@ -308,6 +319,7 @@ def value_positions(
     rows: list[PositionValuation] = []
     excluded: list[int] = []
     stale_symbols: list[str] = []
+    simulated_symbols: list[str] = []
     contributing: list[datetime] = []
 
     total_cost = Decimal(0)
@@ -359,6 +371,11 @@ def value_positions(
         # means is the shape this project has been bitten by three times already.
         if priced.freshness in (staleness.STALE, staleness.UNAVAILABLE) and instrument:
             stale_symbols.append(instrument.symbol)
+        # A price that exists but came from no market. Deliberately keyed off there
+        # being a price at all: a holding nothing has ever quoted is `missing`, which
+        # is a different statement from "we have a number and it is invented".
+        if priced.price is not None and is_simulated(priced.price_provider) and instrument:
+            simulated_symbols.append(instrument.symbol)
         if priced.price_as_of is not None and priced.market_value is not None:
             contributing.append(priced.price_as_of)
 
@@ -381,6 +398,7 @@ def value_positions(
         position_count=len(rows),
         excluded=tuple(excluded),
         stale=tuple(stale_symbols),
+        simulated=tuple(simulated_symbols),
         as_of=min(contributing) if contributing else None,
     )
 
@@ -458,6 +476,7 @@ def _replace_weight(row: PositionValuation, weight: Decimal) -> PositionValuatio
         price=row.price,
         price_as_of=row.price_as_of,
         price_source=row.price_source,
+        price_provider=row.price_provider,
         price_age_seconds=row.price_age_seconds,
         freshness=row.freshness,
         market_value=row.market_value,
@@ -519,6 +538,7 @@ def _price_for(
         price: Decimal | None = None,
         price_as_of: datetime | None = None,
         price_source: str | None = None,
+        price_provider: str | None = None,
         price_age_seconds: int | None = None,
     ) -> PositionValuation:
         # No conversion is reported for a row that was never converted. That covers
@@ -529,6 +549,7 @@ def _price_for(
             price=price,
             price_as_of=price_as_of,
             price_source=price_source,
+            price_provider=price_provider,
             price_age_seconds=price_age_seconds,
             freshness=freshness,
             market_value=None,
@@ -578,6 +599,7 @@ def _price_for(
             price=point.price,
             price_as_of=point.as_of,
             price_source=point.source,
+            price_provider=point.provider,
             price_age_seconds=age_seconds,
         )
 
@@ -590,6 +612,7 @@ def _price_for(
             price=point.price,
             price_as_of=point.as_of,
             price_source=point.source,
+            price_provider=point.provider,
             price_age_seconds=age_seconds,
         )
 
@@ -602,6 +625,7 @@ def _price_for(
             price=point.price,
             price_as_of=point.as_of,
             price_source=point.source,
+            price_provider=point.provider,
             price_age_seconds=age_seconds,
         )
 
@@ -616,6 +640,7 @@ def _price_for(
         price=point.price,
         price_as_of=point.as_of,
         price_source=point.source,
+        price_provider=point.provider,
         price_age_seconds=age_seconds,
         freshness=freshness,
         market_value=market_value,

@@ -47,6 +47,43 @@ LAST_BAR = "last_bar"
 DAILY_CLOSE = "daily_close"
 PRICE_SOURCES = frozenset({LIVE, LAST_BAR, DAILY_CLOSE})
 
+# Which *writers* got their data from an actual market. Distinct from the tier above
+# and deliberately not merged into it: the tier says how immediate a price is and the
+# writer says where it came from, so adding `replay` to `PRICE_SOURCES` would make a
+# closed set documented as "descending immediacy" carry an origin instead.
+#
+# ## An allowlist, not a list of the fake ones
+#
+# The failure this exists to prevent is a simulated price that is indistinguishable
+# from an observed one. A denylist of synthetic writers fails in the direction that
+# hides exactly that: a new test writer, a fixture, or a typo in a real provider's
+# name would all be absent from it and so read as real. An allowlist fails the other
+# way -- a genuinely new market feed reads as simulated until it is named here, which
+# over-warns and is the safe half. Same reasoning as `KNOWN_MODELS` being curated
+# rather than a prefix test.
+#
+# It also removes the need to enumerate synthetic names at all, which matters because
+# they are not enumerable: `ReplayTickSource` takes the `src` a fixture file *claims*,
+# so a recording captured from Finnhub replays carrying `finnhub_ws`. The replay path
+# marks its own output (see `stream_sources._at`) and this set refuses anything it does
+# not recognise, so neither mechanism has to be complete on its own.
+#
+# Every value here is a `name` on a provider or the `src` a poller writes:
+# `providers/finnhub.FinnhubQuoteProvider.name`, `providers/binance`, and the two REST
+# modules' `NAME`. Adding a provider means adding it here -- see the cross-block table.
+MARKET_SOURCES = frozenset({"finnhub_ws", "binance", "binance_rest", "frankfurter"})
+
+
+def is_simulated(provider: str | None) -> bool:
+    """Whether this price did not come from a market we recognise.
+
+    `None` answers **True**: not knowing where a price came from is not evidence that
+    it came from an exchange, and the whole point of this function is that the
+    dangerous state is a fabricated figure wearing a real one's clothes. Absence is
+    not zero here either.
+    """
+    return provider not in MARKET_SOURCES
+
 # `daily_bar.adjust_kind`'s CHECK (003_timeseries.py), and part of that table's
 # primary key. `raw` is the observed OHLC and is what valuation marks against;
 # `back` is the whole series re-adjusted for corporate actions and is what
@@ -126,11 +163,34 @@ class InstrumentRef:
 
 @dataclass(frozen=True, slots=True)
 class PricePoint:
-    """A price, when it was true, and where it came from."""
+    """A price, when it was true, which tier it came from, and who wrote it.
+
+    `source` is the tier -- one of `PRICE_SOURCES`, in descending immediacy.
+    `provider` is the writer: the `src` on the Redis last-price hash, the
+    `minute_bar` row or the `daily_bar` row. Two facts, deliberately two fields.
+
+    Before `provider` existed the tier was the only provenance that travelled, and
+    `services/market` built every live point as `source=LIVE` while dropping the
+    `src` Redis had stored beside the price. So a replayed fixture and a real
+    exchange tick arrived identically -- `price_source: "live"`, an age of four
+    seconds, no marker anywhere -- and the whole board was reading a hand-written
+    file while looking exactly like a market. Measured: every equity was wrong by
+    14 to 43 percent against the live feed.
+
+    That matters most at the LLM boundary. A tool result carrying fixture prices
+    stamped `as_of: now` is internally consistent, so `numeric_verify` passes it:
+    the check exists to stop a model inventing figures and cannot see figures the
+    data layer invented.
+
+    `provider` is optional because a caller constructing a point by hand -- a test,
+    a fixture -- may not have one, and `is_simulated(None)` is True, so the absence
+    is treated as the unsafe case rather than waved through.
+    """
 
     price: Decimal
     as_of: datetime
     source: str
+    provider: str | None = None
 
     def __post_init__(self) -> None:
         if self.as_of.tzinfo is None:
@@ -139,6 +199,10 @@ class PricePoint:
             raise InvalidTxnError(
                 f"unknown price source {self.source!r}; expected one of {sorted(PRICE_SOURCES)}"
             )
+
+    @property
+    def simulated(self) -> bool:
+        return is_simulated(self.provider)
 
 
 @dataclass(frozen=True, slots=True)

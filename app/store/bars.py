@@ -165,14 +165,21 @@ async def last_close(
         return {}
     cur = await conn.execute(
         """
-        SELECT DISTINCT ON (instrument_id) instrument_id, bucket, close
+        SELECT DISTINCT ON (instrument_id) instrument_id, bucket, close, src
         FROM minute_bar
         WHERE instrument_id = ANY(%s)
         ORDER BY instrument_id, bucket DESC
         """,
         (list(instrument_ids),),
     )
-    return {row["instrument_id"]: (row["bucket"], row["close"]) for row in await cur.fetchall()}
+    # `src` names the provider of the most recent tick folded into this row and says
+    # nothing about where `open` or `tick_count` came from -- the column-wise merge
+    # documented on the table. That is exactly the right scope here: this reader
+    # quotes `close`, which is that same most-recent tick.
+    return {
+        row["instrument_id"]: (row["bucket"], row["close"], row["src"])
+        for row in await cur.fetchall()
+    }
 
 
 def utc_day_start(day: date) -> datetime:
@@ -371,6 +378,10 @@ class LatestClose:
     bar_date: date
     close: Decimal
     as_of: datetime
+    # Who wrote the bar. The pricing path needs it to say whether a settled close came
+    # from a market or from a seed, and `latest_daily` is already scoped by `src` for
+    # the poller's benefit -- so the value was in the query and simply not returned.
+    src: str = ""
 
 
 async def latest_daily(
@@ -399,7 +410,7 @@ async def latest_daily(
         return {}
     cur = await conn.execute(
         """
-        SELECT DISTINCT ON (instrument_id) instrument_id, bar_date, close, as_of
+        SELECT DISTINCT ON (instrument_id) instrument_id, bar_date, close, as_of, src
         FROM daily_bar
         WHERE instrument_id = ANY(%s) AND adjust_kind = %s
           AND (%s::text IS NULL OR src = %s)
@@ -409,7 +420,10 @@ async def latest_daily(
     )
     return {
         row["instrument_id"]: LatestClose(
-            bar_date=row["bar_date"], close=row["close"], as_of=row["as_of"]
+            bar_date=row["bar_date"],
+            close=row["close"],
+            as_of=row["as_of"],
+            src=row["src"],
         )
         for row in await cur.fetchall()
     }

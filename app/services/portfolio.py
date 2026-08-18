@@ -88,6 +88,11 @@ class PositionRowOut(TypedDict):
     price: str | None
     price_as_of: str | None
     price_source: str | None
+    # Who wrote the price, not which tier it came from. Null only when there is no
+    # price. A value not in `domain/types.MARKET_SOURCES` means this figure did not
+    # come from a market, and `data_quality.simulated` lists the symbols so a consumer
+    # does not have to know that set.
+    price_provider: str | None
     price_age_seconds: int | None
     freshness: str
     market_value: str | None
@@ -163,6 +168,7 @@ class PositionRow:
     price: str | None
     price_as_of: datetime | None
     price_source: str | None
+    price_provider: str | None
     price_age_seconds: int | None
     freshness: str
     market_value: str | None
@@ -188,6 +194,7 @@ class PositionRow:
             "price": self.price,
             "price_as_of": self.price_as_of.isoformat() if self.price_as_of else None,
             "price_source": self.price_source,
+            "price_provider": self.price_provider,
             "price_age_seconds": self.price_age_seconds,
             "freshness": self.freshness,
             "market_value": self.market_value,
@@ -322,6 +329,11 @@ def _as_dto(result: valuation.ValuationResult) -> PortfolioResult:
             requested=result.position_count,
             answered=result.valued_count,
             stale=result.stale,
+            # Passed through from the valuation rather than recomputed here.
+            # `data_quality.stale` had two producers that disagreed -- a portfolio
+            # holding a two-hour-old price reported `stale: []` while a quote for the
+            # same instrument listed it -- and one producer is the fix that generalises.
+            simulated=result.simulated,
         ),
         coverage_by_cost=_maybe(result.coverage_by_cost),
         total_value=_maybe(result.total_value),
@@ -348,6 +360,7 @@ def _row(row: valuation.PositionValuation) -> PositionRow:
         price=_maybe(row.price),
         price_as_of=row.price_as_of,
         price_source=row.price_source,
+        price_provider=row.price_provider,
         price_age_seconds=row.price_age_seconds,
         freshness=row.freshness,
         market_value=_maybe(row.market_value),

@@ -50,6 +50,8 @@
   "board.col.price": "现价",
   "board.col.market_value": "市值",
   "board.fx.at": "汇率 {rate}，{date} 更新",
+  "board.simulated": "模拟",
+  "board.simulated.banner": "{symbols} 的价格并非来自市场，而是回放的测试数据，由其计算出的所有数字仅供示意。",
   "board.col.unrealized": "未实现盈亏",
   "board.col.weight": "占比",
   "board.banner": "{symbols} 无法定价。上方的总值因此被扣下而不是取部分，成本口径的覆盖率是 {coverage}。",

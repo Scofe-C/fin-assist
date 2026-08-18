@@ -253,6 +253,8 @@ export interface components {
         DataQualityOut: {
             /** Coverage */
             coverage: string;
+            /** Simulated */
+            simulated: string[];
             /** Stale */
             stale: string[];
             /** Unresolved */
@@ -349,6 +351,8 @@ export interface components {
             price_age_seconds: number | null;
             /** Price As Of */
             price_as_of: string | null;
+            /** Price Provider */
+            price_provider: string | null;
             /** Price Source */
             price_source: string | null;
             /** Quantity */

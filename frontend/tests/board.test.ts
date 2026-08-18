@@ -12,7 +12,9 @@ import {
   priceAsOfLabel,
   rowIsGreyed,
   rowIsValued,
+  anySimulated,
   fxConversion,
+  simulatedSymbols,
   rowState,
   timeOfDayUtc,
   timestampUtc,
@@ -48,6 +50,8 @@ function row(overrides: Partial<PositionRow> = {}): PositionRow {
     price: "190.5",
     price_as_of: "2026-08-17T12:00:00+00:00",
     price_source: "live",
+    // A real feed, so this row is not in `data_quality.simulated`.
+    price_provider: "finnhub_ws",
     price_age_seconds: 12,
     freshness: "fresh",
     market_value: "1905",
@@ -158,7 +162,12 @@ describe("hasLastKnownPrice", () => {
 function portfolioOf(rows: PositionRow[], overrides: Partial<Portfolio> = {}): Portfolio {
   return {
     as_of: null,
-    data_quality: { coverage: `${rows.length}/${rows.length}`, stale: [], unresolved: [] },
+    data_quality: {
+      coverage: `${rows.length}/${rows.length}`,
+      stale: [],
+      unresolved: [],
+      simulated: [],
+    },
     base_currency: "USD",
     coverage_by_cost: "1",
     total_value: "1000",
@@ -214,7 +223,7 @@ describe("unvaluedSymbols", () => {
   it("names the rows the banner is about, without parsing the count string", () => {
     const portfolio = {
       as_of: null,
-      data_quality: { coverage: "1/2", stale: [], unresolved: [] },
+      data_quality: { coverage: "1/2", stale: [], unresolved: [], simulated: [] },
       base_currency: "USD",
       coverage_by_cost: "0.77",
       total_value: null,
@@ -582,5 +591,44 @@ describe("fmtRate", () => {
     // put a placeholder in a cell that should have no second line.
     expect(fmtRate(null)).toBeNull();
     expect(fmtRate(undefined)).toBeNull();
+  });
+});
+
+describe("simulated provenance", () => {
+  const fake = (symbols: string[], rows = [row({ symbol: "AAPL" })]) =>
+    portfolioOf(rows, {
+      data_quality: {
+        coverage: `${rows.length}/${rows.length}`,
+        stale: [],
+        unresolved: [],
+        simulated: symbols,
+      },
+    });
+
+  it("reads the backend's list rather than re-deriving the allowlist", () => {
+    // The judgement is `domain/types.MARKET_SOURCES`. A second copy here would be a
+    // second producer of one fact, which is exactly how `data_quality.stale` came to
+    // disagree with itself.
+    expect(simulatedSymbols(fake(["AAPL", "BTCUSDT"]))).toEqual(new Set(["AAPL", "BTCUSDT"]));
+  });
+
+  it("says nothing when every price came from a market", () => {
+    expect(anySimulated(fake([]))).toBe(false);
+    expect(simulatedSymbols(fake([])).size).toBe(0);
+  });
+
+  it("flags the page when any single row is simulated", () => {
+    // Half real and half fake is the case that actually occurs -- it is what the stack
+    // produced the moment one feed was live and the other was not.
+    expect(anySimulated(fake(["BTCUSDT"]))).toBe(true);
+  });
+
+  it("does not infer provenance from price_provider on the row", () => {
+    // A row whose provider is a fixture but which the backend did not list must not be
+    // flagged here, because that would mean this module had an opinion about the
+    // allowlist. The wire is the authority.
+    const p = fake([], [row({ symbol: "AAPL", price_provider: "replay" })]);
+    expect(anySimulated(p)).toBe(false);
+    expect(simulatedSymbols(p).has("AAPL")).toBe(false);
   });
 });
