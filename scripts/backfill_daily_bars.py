@@ -143,9 +143,13 @@ async def _summary(conn: AsyncConnection, instrument_ids: list[int]) -> None:
             f"  {row['display_symbol']:10} {row['adjust_kind']:5} {row['bars']:5} bars  "
             f"{row['first']} .. {row['last']}"
         )
+    # `latest_daily` returns LatestClose, not a (date, close) tuple -- it gained an
+    # `as_of` with the fourth pricing tier, and this caller is not a gate so nothing
+    # caught the change. It crashed *after* the commit, which is the same shape as
+    # try_agent_turn printing through a GBK console: a good run reported as a failure.
     latest = await latest_daily(conn, instrument_ids, adjust_kind=RAW)
-    for instrument_id, (day, close) in sorted(latest.items()):
-        print(f"  id {instrument_id}: last raw close {close} on {day}")
+    for instrument_id, close in sorted(latest.items()):
+        print(f"  id {instrument_id}: last raw close {close.close} on {close.bar_date}")
 
 
 def main(argv: list[str] | None = None) -> int:
