@@ -84,4 +84,10 @@ async def test_every_recorded_price_is_one_that_day_actually_traded_at(conn):
     # of sixteen prices is the shape this repo has paid for twice. This set is the list
     # of prices nobody has ever verified; it shrinks to empty when Alpaca lands, and
     # the failure that causes is the point.
-    assert no_source == UNVERIFIABLE_WITHOUT_A_DAILY_SOURCE
+    assert no_source == UNVERIFIABLE_WITHOUT_A_DAILY_SOURCE, (
+        "the set of holdings whose recorded prices nobody has ever checked changed. "
+        "If a bar source arrived for one of them, remove it here -- and expect the "
+        "check to start failing if those prices were invented. If a *new* holding is "
+        "in the set, add it only after confirming no provider in this build can fetch "
+        "its bars; otherwise backfill it instead of widening this set"
+    )
