@@ -325,6 +325,10 @@
             "title": "Range",
             "type": "string"
           },
+          "resolution": {
+            "title": "Resolution",
+            "type": "string"
+          },
           "start": {
             "anyOf": [
               {
@@ -377,6 +381,7 @@
         "required": [
           "range",
           "symbol",
+          "resolution",
           "available",
           "unavailable_kind",
           "unavailable_reason",
@@ -392,8 +397,19 @@
         "type": "object"
       },
       "PnlPointOut": {
-        "description": "One day of the series. Money is a string here like everywhere else.",
+        "description": "One point of the series. Money is a string here like everywhere else.\n\n`day` is always the session the point belongs to. `at` is the **instant**, and is\npopulated only at minute resolution -- a daily point has no instant, because the\nprovider gives a session start and no close time and a fabricated 20:00Z would be our\nclock wearing the provider's. Two fields rather than one that changes meaning: a name\nholding sometimes-a-date-and-sometimes-an-instant forces a branch at every read site\nforever, and the nullability here is the honest half of the same distinction.",
         "properties": {
+          "at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "At"
+          },
           "cost_basis": {
             "title": "Cost Basis",
             "type": "string"
@@ -413,6 +429,7 @@
         },
         "required": [
           "day",
+          "at",
           "market_value",
           "cost_basis",
           "unrealized"

@@ -30,6 +30,7 @@ document.
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
@@ -41,7 +42,7 @@ from redis.asyncio import Redis
 from app.domain import ledger, valuation
 from app.domain import series as series_domain
 from app.domain.money import serialize
-from app.domain.types import RAW, InstrumentRef
+from app.domain.types import RAW, InstrumentRef, Txn
 from app.services import ingest_poll, market
 from app.services.market import DataQuality, DataQualityOut
 from app.store import bars as bar_store
@@ -119,9 +120,18 @@ class PositionRowOut(TypedDict):
 
 
 class PnlPointOut(TypedDict):
-    """One day of the series. Money is a string here like everywhere else."""
+    """One point of the series. Money is a string here like everywhere else.
+
+    `day` is always the session the point belongs to. `at` is the **instant**, and is
+    populated only at minute resolution -- a daily point has no instant, because the
+    provider gives a session start and no close time and a fabricated 20:00Z would be our
+    clock wearing the provider's. Two fields rather than one that changes meaning: a name
+    holding sometimes-a-date-and-sometimes-an-instant forces a branch at every read site
+    forever, and the nullability here is the honest half of the same distinction.
+    """
 
     day: str
+    at: str | None
     market_value: str
     cost_basis: str
     unrealized: str
@@ -166,6 +176,7 @@ class PnlOut(TypedDict):
 
     range: str
     symbol: str | None
+    resolution: str
     available: bool
     unavailable_kind: str | None
     unavailable_reason: str | None
@@ -494,15 +505,28 @@ async def get_accounts(conn: AsyncConnection, *, user_id: int) -> list[AccountOu
 # Which windows this can answer, and what each one means. A range is a product decision
 # rather than arithmetic, which is why it lives here and not in `domain/series.py`.
 #
-# `1H` and `1D` are deliberately absent: they need `minute_bar`, which covers only the
-# instruments the streamer is pointed at -- four of ten today. A range that covers part of
-# the portfolio is a partial sum, and section 6 says a partial sum is withheld rather than
-# plotted. `SegmentedControl` renders an unavailable segment as a live control that answers
-# with the reason, which is what that primitive exists for.
-INTRADAY_RANGES = ("1H", "1D")
+# `1D` is answered from `minute_bar` as of Unit 22 and `1H` still is not, which is the
+# asymmetry Unit 21 put on the wire: one needed data and the other needs a market trading
+# in the hour asked about. `INTRADAY_RANGES` is what still refuses outright.
+SESSION_RANGE = "1D"
+INTRADAY_RANGES = ("1H",)
 DAILY_RANGE_DAYS = {"1W": 7, "1M": 30, "1Y": 365}
 SINCE_HOLD = "since"
-RANGES = (*INTRADAY_RANGES, *DAILY_RANGE_DAYS, SINCE_HOLD)
+RANGES = (*INTRADAY_RANGES, SESSION_RANGE, *DAILY_RANGE_DAYS, SINCE_HOLD)
+
+# What the points in an answer are. A client switches on this rather than on the range
+# name: `at` is populated for one of them and null for the other, and a renderer that
+# inferred the resolution from `range == "1D"` would be re-deriving a backend decision --
+# the mistake Unit 21 removed from the copy path.
+DAILY_RESOLUTION = "daily"
+MINUTE_RESOLUTION = "minute"
+RESOLUTIONS = (DAILY_RESOLUTION, MINUTE_RESOLUTION)
+
+# How many covered sessions back to look for one that can actually be stated. A session
+# holding a transaction is unstatable -- `txn` has no time of day -- so `1D` walks back to
+# the newest session that is both covered and statable rather than refusing outright. The
+# bound is what keeps that a lookup and not a scan of the whole history.
+SESSION_LOOKBACK = 10
 DEFAULT_RANGE = "1M"
 
 # Why a window could not be answered, as a closed set.
@@ -526,6 +550,7 @@ UNAVAILABLE_KINDS = (
     "unknown_range",
     "intraday_hour",
     "intraday_session",
+    "session_unstatable",
     "unknown_symbol",
     "not_held_in_scope",
     "no_transactions",
@@ -539,10 +564,12 @@ class PnlPoint:
     market_value: str
     cost_basis: str
     unrealized: str
+    at: datetime | None = None
 
     def as_json(self) -> PnlPointOut:
         return {
             "day": self.day.isoformat(),
+            "at": self.at.isoformat() if self.at else None,
             "market_value": self.market_value,
             "cost_basis": self.cost_basis,
             "unrealized": self.unrealized,
@@ -569,6 +596,7 @@ class Contribution:
 class PnlResult:
     range: str
     symbol: str | None
+    resolution: str
     available: bool
     unavailable_kind: str | None
     unavailable_reason: str | None
@@ -584,6 +612,7 @@ class PnlResult:
         return {
             "range": self.range,
             "symbol": self.symbol,
+            "resolution": self.resolution,
             "available": self.available,
             "unavailable_kind": self.unavailable_kind,
             "unavailable_reason": self.unavailable_reason,
@@ -615,6 +644,10 @@ def _unavailable(
     return PnlResult(
         range=range_name,
         symbol=symbol,
+        # A refusal still declares one, because a client picks its renderer from this
+        # before it knows whether there are points. The range decides it, since that is
+        # all a refused answer knows.
+        resolution=MINUTE_RESOLUTION if range_name == SESSION_RANGE else DAILY_RESOLUTION,
         available=False,
         unavailable_kind=kind,
         unavailable_reason=reason,
@@ -624,6 +657,190 @@ def _unavailable(
         withheld_days=0,
         incomplete=(),
         points=(),
+        contributions=(),
+    )
+
+
+async def _session_pnl(
+    conn: AsyncConnection,
+    *,
+    by_account: Mapping[object, Sequence[Txn]],
+    base_currency: str,
+    scope_symbol: str | None,
+    through: date,
+) -> PnlResult:
+    """`1D`: one UTC day of minutes, for the newest session that can actually be drawn.
+
+    **Which session is a data question, not a calendar one.** The answer is the newest day
+    on which *every* held instrument has minute bars -- a day the calendar calls a session
+    but nothing collected is not a day this can draw, and deriving it from a trading
+    calendar would need `market_clock`, which does not exist. It also cannot be "yesterday":
+    measured, the consolidated tape refuses a window whose end is yesterday once the day has
+    rolled over in UTC, so yesterday's equity minutes are routinely not collectable yet.
+
+    **And it walks back past a session it cannot state.** `txn` carries a trade date and no
+    time, so a session containing a transaction has an unknowable quantity at minute
+    granularity -- `domain.intraday_series` raises rather than guessing. Refusing outright
+    would be defensible; walking back to the newest statable session is more use, and the
+    session drawn is on the wire so nothing is silent about which day it is.
+
+    The FX rate is the session's, one per currency, because `fx_rate` publishes daily. Stated
+    in `intraday_series`' docstring rather than hidden: a foreign holding's intraday line
+    moves with its price and the currency is held flat.
+    """
+    held_ids = sorted({txn.instrument_id for txns in by_account.values() for txn in txns})
+    coverage = await bar_store.minute_bar_days(conn, held_ids)
+    instruments = await instrument_store.by_ids(conn, held_ids)
+    refs = {i: _ref(row) for i, row in instruments.items()}
+
+    # Only instruments actually *held* on a candidate day need a bar. A position sold to zero
+    # years ago must not veto every session, which is the same rule
+    # `domain/series._value` applies per day: zero quantity needs no price.
+    def gaps(session: date) -> set[str] | None:
+        """Which held instruments have no minute bars on `session`.
+
+        `None` means the day is **not a candidate at all**, because nothing was held on it.
+        That is a third answer rather than an empty set, and the distinction is not
+        theoretical: a day before the first purchase has no holdings, so every holding
+        trivially has a bar, so an empty set said "fully covered" and this drew 1,440 points
+        of zero for a portfolio that did not exist yet. A flat zero line is exactly what
+        "missing is not zero" forbids, and the test that caught it was checking something
+        else entirely.
+
+        Only instruments actually held count. A position sold to zero in 2024 must not veto
+        every session for want of a minute bar -- the same rule `domain/series` applies per
+        day, where zero quantity needs no price.
+        """
+        positions = series_domain.positions_on(by_account, session)
+        wanted = {i for i, p in positions.items() if p.quantity != 0}
+        if not wanted:
+            return None
+        have = coverage.get(session, set())
+        return {
+            refs[i].symbol if i in refs else f"instrument:{i}" for i in sorted(wanted - have)
+        }
+
+    candidates = [through - timedelta(days=back) for back in range(SESSION_LOOKBACK + 1)]
+    covered = [day for day in candidates if gaps(day) == set()]
+    if not covered:
+        # Name the newest candidate's gap rather than every candidate's: a list of ten days'
+        # missing symbols is noise, and the newest is the one a reader is asking about.
+        newest = gaps(through)
+        detail = (
+            f"nothing was held on {through}"
+            if newest is None
+            else f"on {through} these have no minute bars: {', '.join(sorted(newest))}"
+        )
+        return _unavailable(
+            SESSION_RANGE,
+            base_currency,
+            "intraday_session",
+            f"1D needs minute bars for every holding across one UTC day. In the "
+            f"{SESSION_LOOKBACK + 1} days to {through} no such day is stored -- {detail}. "
+            "They are obtainable; see scripts/backfill_minute_bars.py",
+            symbol=scope_symbol,
+        )
+
+    session = None
+    blocked: list[date] = []
+    for day in covered:
+        if any(txn.trade_date == day for txns in by_account.values() for txn in txns):
+            blocked.append(day)
+            continue
+        session = day
+        break
+
+    if session is None:
+        return _unavailable(
+            SESSION_RANGE,
+            base_currency,
+            "session_unstatable",
+            f"every stored session in this scope holds a transaction "
+            f"({', '.join(d.isoformat() for d in blocked)}), and txn carries no time of day, "
+            "so the quantity held during the session cannot be stated",
+            symbol=scope_symbol,
+        )
+
+    day_start = datetime(session.year, session.month, session.day, tzinfo=UTC)
+    minutes = await bar_store.minute_closes(
+        conn, held_ids, day_start, day_start + timedelta(days=1)
+    )
+
+    # Strictly *before* the session. The session's own daily close would value the minutes
+    # before an exchange opened at the price it ended the day at -- a figure from the future
+    # of the point being drawn.
+    prior_from = session - timedelta(days=series_domain.CARRY_FORWARD_DAYS)
+    prior = await bar_store.daily_closes(
+        conn, held_ids, prior_from, session - timedelta(days=1), adjust_kind=RAW
+    )
+    prior_closes = {i: points[-1][1] for i, points in prior.items() if points}
+
+    rate_rows = await fx_store.rates_between(conn, prior_from, session)
+    rates: dict[str, Decimal] = {}
+    for (currency, quote), by_day in rate_rows.items():
+        if quote != base_currency:
+            continue
+        published = [(day, rate) for day, rate in by_day.items() if day <= session]
+        if published:
+            rates[currency] = max(published)[1]
+
+    try:
+        result = series_domain.intraday_series(
+            by_account,
+            refs,
+            {i: dict(points) for i, points in minutes.items()},
+            prior_closes,
+            rates,
+            base_currency,
+            session,
+        )
+    except series_domain.IntradaySessionUnstatable as exc:
+        # Unreachable through the walk above, which already skipped these. Kept because the
+        # domain owns the rule and a second caller must not have to know that the check was
+        # duplicated out here -- and because a silent disagreement between the two would be
+        # the shape this codebase keeps paying for.
+        return _unavailable(
+            SESSION_RANGE, base_currency, "session_unstatable", str(exc), symbol=scope_symbol
+        )
+
+    if not result.points:
+        return _unavailable(
+            SESSION_RANGE,
+            base_currency,
+            "intraday_session",
+            f"no minute of {session} could be stated; missing: "
+            f"{', '.join(result.incomplete) or 'unknown'}",
+            symbol=scope_symbol,
+        )
+
+    return PnlResult(
+        range=SESSION_RANGE,
+        symbol=scope_symbol,
+        resolution=MINUTE_RESOLUTION,
+        available=True,
+        unavailable_kind=None,
+        unavailable_reason=None,
+        base_currency=base_currency,
+        # One session, so the window's ends are the same date. A client reading `start` and
+        # `end` to label the window gets the day, and `points[].at` carries the minutes.
+        start=session,
+        end=session,
+        withheld_days=result.withheld_minutes,
+        incomplete=result.incomplete,
+        points=tuple(
+            PnlPoint(
+                day=session,
+                at=point.at,
+                market_value=serialize(point.market_value),
+                cost_basis=serialize(point.cost_basis),
+                unrealized=serialize(point.unrealized),
+            )
+            for point in result.points
+        ),
+        # A single session decomposed by holding is a legitimate question and it is not this
+        # one: `Contribution` measures the change between the window's first and last stated
+        # points, and over one session that is the day's move rather than the period's. Left
+        # empty rather than filled with a figure the block above it does not describe.
         contributions=(),
     )
 
@@ -701,20 +918,13 @@ async def get_period_pnl(
         return _unavailable(
             range_name,
             base_currency,
-            "intraday_hour" if range_name == "1H" else "intraday_session",
-            (
-                "1H needs a market trading in the hour asked about. A portfolio holding "
-                "both a crypto pair and a US equity meets an open exchange and a shut one "
-                "in the same hour, so the sum would be one holding moving while the rest "
-                "sit frozen -- and for a US equity the trailing hour is the window the "
-                "consolidated tape refuses, which this deployment will not answer from a "
-                "single venue instead"
-                if range_name == "1H"
-                else "1D needs minute bars for the last settled session. They exist for the "
-                "instruments the streamer is pointed at and are obtainable for the rest, "
-                "but they are not collected yet, and a window covering part of the "
-                "portfolio is a partial sum"
-            ),
+            "intraday_hour",
+            "1H needs a market trading in the hour asked about. A portfolio holding both "
+            "a crypto pair and a US equity meets an open exchange and a shut one in the "
+            "same hour, so the sum would be one holding moving while the rest sit frozen "
+            "-- and for a US equity the trailing hour is the window the consolidated tape "
+            "refuses, which this deployment will not answer from a single venue instead. "
+            "Unlike 1D this is not a collection problem and no backfill lifts it",
             symbol=scope_symbol,
         )
 
@@ -751,6 +961,15 @@ async def get_period_pnl(
             "no_transactions",
             "there are no transactions in this scope, so there is no period to compute over",
             symbol=scope_symbol,
+        )
+
+    if range_name == SESSION_RANGE:
+        return await _session_pnl(
+            conn,
+            by_account=by_account,
+            base_currency=base_currency,
+            scope_symbol=scope_symbol,
+            through=end,
         )
 
     start = first_trade if range_name == SINCE_HOLD else end - timedelta(
@@ -796,6 +1015,7 @@ async def get_period_pnl(
     return PnlResult(
         range=range_name,
         symbol=scope_symbol,
+        resolution=DAILY_RESOLUTION,
         available=True,
         unavailable_kind=None,
         unavailable_reason=None,

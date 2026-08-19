@@ -132,7 +132,8 @@ app/
                        refusal branch reads the freshness verdict rather than
                        recomputing from seconds                              partial
                        (current valuation; period P&L waits on daily bars)
-    series.py          unrealised P&L per day, and each holding's contribution
+    series.py          unrealised P&L per day and per minute, and each holding's
+                       contribution
                        to its change. Re-folds per account per day, and
                        withholds a day it cannot state                          built
     risk_model.py      volatility, drawdown, anomaly. The only float zone       planned
@@ -645,7 +646,92 @@ Unit 20   the P&L series, the two charts it draws, and the
           fold that has to run once per day                     done
 Unit 21   the subject a series is about, and two refusals
           that had been sharing one sentence                    done
+Unit 22   minute bars, and the half of that pair that turned
+          out to be a collection problem                        done
 ```
+
+**Unit 22: `1D` from `minute_bar`, and the split from Unit 21 earning its keep.** One
+member of that pair was a data refusal and the other a design refusal; collecting the
+data moved exactly one of them, which a single shared sentence could not have
+expressed. `providers/{alpaca,binance_rest}.fetch_minute_bars`,
+`store/bars.minute_closes` and `minute_bar_days`, `domain/series.intraday_series`, and
+`scripts/backfill_minute_bars.py`. 29,215 bars across three sessions for all ten
+instruments; verified live, 1,440 points for 2026-08-17 running 37,874 to 38,861.
+
+**Which session is a data question, and it cannot be "yesterday".** The newest UTC
+day on which *every* holding has minute bars. Not a calendar answer, because
+`market_clock` does not exist and a session nothing collected is not a session this
+can draw -- and not yesterday, because the consolidated tape refuses a window ending
+yesterday once the day has rolled over in UTC. That embargo is the same one the
+nightly `daily_bars` job runs into; here it is a documented default rather than a
+discovery.
+
+**A session holding a transaction has no intraday series at all.** `txn` records a
+`trade_date` and **no time**, so the quantity held at 10:00 is unknowable -- folding
+as of the day's end shows a purchase from midnight and folding as of the day before
+hides it, and both are inventions. `intraday_series` raises rather than guessing, and
+`1D` walks back to the newest session that is both covered and statable. When there is
+none the kind is `session_unstatable` and not `intraday_session`: one says run the
+backfill, the other says the ledger cannot support the question, and sending somebody
+to run a backfill for the second wastes their time. **That branch can never fire on
+the demo ledger** -- its newest trade is months old -- so its tests *make* the state
+rather than asserting the happy path, which is the guard-with-a-vacuous-test shape
+this file tracks repeatedly.
+
+**Minute bars are sparse, and that is the finding the implementation turns on.**
+Measured: AAPL answers **865** bars for one session across sixteen hours of
+extended-hours trading, not 960; crypto answers 1,440. So a missing minute is a minute
+nothing printed in, not a minute without a price, and the last known price is carried
+forward -- unbounded within the session, seeded from the prior settled close. That
+carry is precisely what makes a **day** drawable where an **hour** is not: a holding
+whose exchange is shut is worth its last close all session, and every market has had
+its session inside a UTC day while an hour may contain none. The prior close is read
+**strictly before** the session, because the session's own daily close would value the
+pre-open minutes at a figure from the future of the point being drawn.
+
+The consequence is stated on the page rather than hidden: a flat stretch has two
+causes -- a shut exchange and a quiet minute -- and without `market_clock` nothing can
+tell them apart. Neither is a gap, because in both cases the price is known, so
+`withheld_minutes` correctly stays at zero and the ambiguity has nowhere else to live.
+
+**The bug a test found while checking something else.** A day *before* the first
+purchase holds nothing, so every holding trivially had a bar, so the coverage check
+said "fully covered" -- and `1D` answered `available` with 1,440 points of **zero**
+for a portfolio that did not exist yet. A flat zero line is exactly what
+missing-is-not-zero forbids. `gaps()` returns `None` for "not a candidate" as a third
+answer beside the empty set, and the regression is pinned.
+
+**Two fields on the wire rather than one that changes meaning.** `PnlOut.resolution` is
+`daily` or `minute` and `PnlPointOut.at` is the instant, null at daily resolution. A
+single field holding sometimes-a-date-and-sometimes-an-instant forces a branch at every
+read site forever, and the nullability is honest: a daily point genuinely has no
+instant, because Alpaca gives a session start, no close time, and a fabricated 20:00Z
+would be our clock wearing the provider's. A client switches on `resolution`, never on
+`range == "1D"` -- the same rule Unit 21 established for the refusal copy, and the
+reason `PERMANENTLY_UNAVAILABLE` in the frontend now holds `1H` alone: a range whose
+refusal is structural can be pre-marked dashed, and one whose refusal was only ever
+missing data cannot.
+
+**No scheduled minute poll, deliberately.** `1D` needs one settled session rather than
+a continuous feed, and a nightly job writing 8,000 rows for a chart nobody may open is
+a cost with no asked-for benefit. `MINUTE_FETCHERS` is registered beside `BAR_FETCHERS`
+so the backfill walks a registry rather than a hard-coded provider, and a scheduled
+version would lift the script.
+
+The backfill refuses **loudly** where another `src` already covered a window: the
+streamer writes `binance` and this writes `binance_rest`, and `upsert_minute_bars` is a
+column-wise merge that would sum two providers' volume under one `src`. Verified by
+pointing it at the day the streamer owns.
+
+**Left as a decision rather than taken: at this resolution `baseValue: 0` makes the
+chart useless.** 2026-08-17 ran 37,874 to 38,861 -- a 2.5% swing inside a 0..38,861
+domain, drawn as a flat band at the top. The compression was already recorded as an
+accepted trade for monthly windows; over one session it is not a trade, it is the
+block's whole content gone. The principled fix is that **over one session the
+meaningful reference is the session's opening P&L, not zero** -- zero matters on a
+multi-month window because P&L crosses it, and a one-day window does not, so the zero
+line spends the entire vertical axis carrying nothing. That is a change to brief
+section 8 and is recorded in `page-portfolio.md` rather than made in passing.
 
 **Unit 21: a question about a missing control, and the control was there.** *Why does the
 line chart have W M Y but no H and D.* Both segments were rendered, dashed and pressable,
@@ -2037,6 +2123,8 @@ in the Block 01 job list).
 | **A market-data provider's feed or tier** | Measure the boundary, do not read it. Alpaca's first `sip` probe was a 403 and the obvious conclusion -- "this key is IEX only" -- was wrong: the body says *recent*, and the same feed answers 200 for any window ending before today. Getting that wrong would have written 2.5% of the volume and a close a few cents off the tape into three years of history. A refusal on the better feed must stay **loud**: falling back would put two tapes under one `src` with nothing in the row saying which, which is the same class as a fixture price reaching the wire as `price_source: live`. Both the 200 and the 403 belong in `fixtures/providers/` |
 | **A provider that needs a credential** | `rest_client(headers=...)` -- on the client, because authentication belongs to a batch and not to a call, which keeps `get_json` the one HTTP entry point with one shape. `poll_daily_bars` builds one client per source for that reason. And `ingest_poll.source_headers` returns `None` rather than `{}` when the key is absent: `{}` would send an unauthenticated request, get a 403, and report a provider *failure*, which sends whoever reads the log to check the key's validity instead of its presence. `None` is a named skip, the same distinction `check_all.py` makes between SKIP and PASS |
 | **A price in the demo ledger** | `tests/contract/test_demo_fixture.py`, and it has now caught invented prices **twice** -- eight crypto prices in Unit 11 and all nineteen equity prices in Unit 19, the second batch self-consistent with an invented AAPL split that the same rewrite removed. Every dated amount must be a value that instrument actually traded at that session, read off `daily_bar`; the unverifiable set is empty and pinned, so widening it is a decision somebody writes down rather than a quiet skip. Two things the guard itself got wrong: a `dividend` row's `price` is a per-share cash amount and range-checking it reports every dividend as impossible, and a synthetic split contradicts the `raw` series the moment one exists -- if a fixture needs a split, use a real one (NVDA's 10:1 on 2024-06-10 is in a three-year window; AAPL's 4:1 is not) |
+| **An intraday series, or a second one** | `domain/series.intraday_series`, and four rules the daily path does not have. The ledger is folded **once**, not per point, because `txn` has a trade date and **no time** -- so a session containing a transaction is unstatable and raises rather than guessing, and `1D` walks back to the newest session that is both covered and statable. Which session is a **data** question (the newest UTC day every holding has bars for) and cannot be yesterday: the consolidated tape embargoes a window ending yesterday once UTC rolls over. Minute bars are **sparse** -- AAPL answers 865 for a session, not 960 -- so a missing minute is a quiet minute and prices carry forward unbounded within the session, seeded from the close strictly *before* it (the session's own close is a figure from the future of the point being drawn). And a day the portfolio did not exist on is **not a candidate**: every holding trivially has a bar, which once drew 1,440 points of zero -- `gaps()` returns `None` for that as a third answer beside the empty set |
+| **A minute-bar writer** | Two writers on one row is the hazard: `upsert_minute_bars` is a column-wise merge, so a second `src` covering a window somebody already wrote sums two providers' volume and `tick_count` under one provider's name. The streamer writes `binance` for today and `scripts/backfill_minute_bars.py` writes `binance_rest` for past days, and that script **refuses loudly** rather than merging. `tick_count` takes the venue's own trade count from a REST bar rather than 1, or every minute would claim to be a single print. There is deliberately **no scheduled minute poll** -- `MINUTE_FETCHERS` exists so the backfill walks a registry, and a scheduled version would lift the script and need its own `trading_day` |
 | **A series over time** | `domain/series.py`, and three rules that are each a defect somebody would otherwise ship. The ledger is re-folded **per account, as of every day** -- Unit 13's split defect is not a property of the final fold, and a flat fold's answer depends on the order two accounts' rows arrive in. The closes must be **`raw`**, because the ledger records quantities as traded and a back-adjusted series against a raw-quantity fold applies the corporate action twice. And a day that cannot be stated produces **no point** and is counted: plotted flat it reads as a quiet market, plotted zero as a crash. A weekend is not a gap and a closed position cannot withhold a day |
 | **A range, a scope, or any other reason a window is withheld** | `services/portfolio.UNAVAILABLE_KINDS` and `lib/pnl-view.UNAVAILABLE_KINDS`, which `tests/pnl-view.test.ts` pins against both catalogues -- a kind with no message ships as a vague sentence nobody wrote, because `unavailableKey` falls back rather than rendering the key on the page. Two collapses to avoid, both of which were live: `1H` and `1D` are **not** one refusal (`1D` needs minute bars Alpaca measurably serves, `1H` needs a market trading in the hour and a mixed portfolio cannot have one for both -- one says wait, the other has nothing to wait for), and `unknown_symbol` is **not** `not_held_in_scope` (a data defect versus the account switcher). The kind is the token a client switches on and `unavailable_reason` is the English diagnostic beside it for a `title`; neither is optional, and choosing copy from the *range* instead is what this replaced |
 | **A subject a figure is about** | It refuses where a *preference* falls back, and the two tolerances must not be unified. `parseRange` ignores an unknown value because a hand-edited URL is not worth a page; `parseSymbol` passes one through, because widening `?symbol=NVDA` to the whole portfolio relabels every number rather than losing a preference -- the rule `board.scopeHref` already applies to `account`. A control that changes one dimension must carry the others: `pnlHref` writes account, symbol and range in that fixed order and only when non-default. The options come from `positions[]` rather than an endpoint, so a control can never offer a symbol the portfolio does not hold, and it renders nothing below two -- a chooser with one option lies about what is behind it. And a per-subject series must be the **same fold over a smaller ledger**, never a second function: the parts summing to the whole at every point is asserted, on real data |

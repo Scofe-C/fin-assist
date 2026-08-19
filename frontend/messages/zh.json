@@ -138,5 +138,9 @@
   "pnl.unavailable.not_held_in_scope": "当前账户范围内没有持有 {symbol}。它可能在另一个账户里——试试「全部账户」。",
   "pnl.unavailable.no_transactions": "这个范围内没有任何交易，所以没有可以计算的区间。",
   "pnl.unavailable.window_before_first_trade": "这个范围内的第一笔交易晚于最近一个已结算交易日，两者之间还没有区间。",
-  "pnl.unavailable.unknown_range": "这不是本页可以请求的区间。"
+  "pnl.unavailable.unknown_range": "这不是本页可以请求的区间。",
+  "pnl.session": "{day} 当天，按分钟",
+  "pnl.withheld.minutes": "扣住 {days} 分钟：{symbols}",
+  "pnl.unavailable.session_unstatable": "这个范围内已存的每一个交易日里都有交易，而交易只记日期、不记时间——所以当天盘中持有多少无法给出。",
+  "pnl.minute.note": "一个 UTC 自然日，分钟级。休市的持仓按最后一个收盘价计，所以一段平的线可能是休市，也可能只是这分钟没有成交。"
 }

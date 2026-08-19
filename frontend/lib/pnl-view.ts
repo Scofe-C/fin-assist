@@ -16,11 +16,15 @@ type Pnl = components["schemas"]["PnlOut"];
 /**
  * Every range the control offers, in the order `page-portfolio.md` lists them.
  *
- * `1H` and `1D` are included on purpose. The backend answers them with
- * `available: false` and a reason, and section 5's segmented control renders an
- * unavailable segment as a **live** control that reports why: "a `disabled` segment says
- * nothing -- a user pressing `1M` and getting no response cannot tell an empty `daily_bar`
- * from a broken page". Hiding them would be the same silence with fewer pixels.
+ * `1H` is included even though the backend always refuses it. An unavailable segment is a
+ * **live** control that reports why: "a `disabled` segment says nothing -- a user pressing
+ * `1M` and getting no response cannot tell an empty `daily_bar` from a broken page".
+ * Hiding it would be the same silence with fewer pixels.
+ *
+ * `1D` is answered as of Unit 22, from `minute_bar`, and it can still refuse -- when no
+ * stored UTC day has bars for every holding, or when every stored one has a transaction in
+ * it. So availability here is per request rather than per range, which is why
+ * `PERMANENTLY_UNAVAILABLE` below holds one member and not two.
  */
 export const RANGES = ["1H", "1D", "1W", "1M", "1Y", "since"] as const;
 
@@ -39,15 +43,20 @@ export const SYMBOL_PARAM = "symbol";
  * This exists because the copy used to be chosen by testing `value === "1H" || value ===
  * "1D"` inside `PnlChart` -- backend knowledge re-derived in JSX, which is the fourth thing
  * this project has had to move into a pure function. It also collapsed two genuinely
- * different refusals into one sentence: `1D` needs minute bars that are obtainable and
+ * different refusals into one sentence: `1D` needed minute bars that were obtainable and
  * uncollected, while `1H` needs a market trading in the hour and is refused by design.
  * Telling a reader "not collected yet" about the second promises a backfill that cannot fix
  * it, which is the missing-versus-zero mistake applied to a refusal.
+ *
+ * Unit 22 then collected those bars and `1D` is answered, which is the proof the split was
+ * worth making: one member of the pair moved and the other did not, and a single shared
+ * sentence would now be wrong about both.
  */
 export const UNAVAILABLE_KINDS = [
   "unknown_range",
   "intraday_hour",
   "intraday_session",
+  "session_unstatable",
   "unknown_symbol",
   "not_held_in_scope",
   "no_transactions",
@@ -129,6 +138,46 @@ export function pnlHref(
  */
 export function showsContribution(pnl: Pnl): boolean {
   return pnl.available && pnl.symbol === null && pnl.contributions.length > 0;
+}
+
+/**
+ * Ranges this deployment can never answer, and can therefore be marked dashed before asking.
+ *
+ * **Only `1H`.** `1D` used to be here and was removed in Unit 22, when it started being
+ * answerable: its refusal was ever only "the minute bars are not collected", so a frontend
+ * that kept it permanently dashed would be asserting a limitation that no longer holds. `1H`
+ * stays because its refusal is structural -- an hour only has meaning for a market trading in
+ * it -- and no backfill lifts it.
+ *
+ * A range absent from here renders as an ordinary segment and reports the real reason when
+ * pressed, which is the honest default: the frontend does not know until it asks.
+ */
+export const PERMANENTLY_UNAVAILABLE: Partial<Record<Range, string>> = {
+  "1H": "pnl.unavailable.intraday_hour",
+};
+
+/** Whether the points in this answer are minutes rather than days. */
+export function isMinuteResolution(pnl: Pnl): boolean {
+  // The backend's own word, not `range === "1D"`. Same rule as `unavailableKey`: a client
+  // re-deriving which resolution a range implies is a backend decision living in the UI, and
+  // it would be wrong the first time a second intraday range exists.
+  return pnl.resolution === "minute";
+}
+
+/**
+ * The label above the chart: a window for a daily range, a single session for a minute one.
+ *
+ * `1D` has `start === end`, so the window phrasing would read "2026-08-17 to 2026-08-17" --
+ * true, and it reads like a bug. The two forms are separate catalogue keys rather than a
+ * conditional inside the component, so both are translatable and both are testable.
+ */
+export function windowKey(pnl: Pnl): string {
+  return isMinuteResolution(pnl) ? "pnl.session" : "pnl.window";
+}
+
+/** The label for points that could not be stated -- days, or minutes. */
+export function withheldKey(pnl: Pnl): string {
+  return isMinuteResolution(pnl) ? "pnl.withheld.minutes" : "pnl.withheld";
 }
 
 /**

@@ -138,5 +138,9 @@
   "pnl.unavailable.not_held_in_scope": "{symbol} is not held under this account scope. It may be held in another account -- try All accounts.",
   "pnl.unavailable.no_transactions": "There are no transactions in this scope, so there is no period to compute over.",
   "pnl.unavailable.window_before_first_trade": "The first transaction in this scope is after the last settled session, so there is no window between them yet.",
-  "pnl.unavailable.unknown_range": "That is not a window this page can ask for."
+  "pnl.unavailable.unknown_range": "That is not a window this page can ask for.",
+  "pnl.session": "session {day}, minute by minute",
+  "pnl.withheld.minutes": "{days} minute(s) withheld: {symbols}",
+  "pnl.unavailable.session_unstatable": "Every stored session in this scope has a transaction dated inside it, and a transaction records a date and no time -- so the quantity held during the session cannot be stated.",
+  "pnl.minute.note": "One UTC day at minute resolution. A holding whose market was shut is carried at its last close, so a flat stretch may be a closed exchange or simply a minute nothing traded in."
 }

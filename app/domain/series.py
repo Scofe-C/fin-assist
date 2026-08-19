@@ -36,13 +36,35 @@ a series one point at a time.
 A weekend is not a gap. A close is carried forward, because the portfolio's value on a
 Sunday is real -- and a portfolio holding both AAPL and BTCEUR meets a closed exchange and
 an open one on the same date, so "only trading days" is not a property of the portfolio.
+
+## The intraday series is a separate function, and the ledger is why
+
+`intraday_series` walks the minutes of one UTC day. It folds the ledger **once** rather
+than per point, and that is not an optimisation: `txn` carries a `trade_date` and **no
+time**, so within a session the quantity is genuinely unknown at minute granularity. A
+session containing a transaction therefore cannot be stated at all and the caller is told
+so -- folding as of the day's end would show a purchase from midnight, folding as of the
+day before would hide it, and both are inventions.
+
+Everything else follows from minute bars being **sparse**. A minute with no bar is a
+minute nothing printed, not a minute without a price, so the last known price is carried
+forward across it -- unbounded within the session, seeded from the prior settled close.
+That is what values a holding whose exchange is shut: AAPL between 00:00 and 13:30 UTC is
+worth its last close, and saying so is the whole reason a full session can be drawn while
+`1H` cannot. An hour may contain no session at all for most of the money; a day contains
+one of each.
+
+The consequence to be honest about rather than hide: a flat stretch of the intraday line
+has two causes -- a shut market and a quiet minute -- and without `market_clock` this
+module cannot tell them apart. It reports neither as a gap, because in both cases the
+price is known; the copy above the chart is where that ambiguity is named.
 """
 
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 
 from app.domain.ledger import fold_positions, merge_positions
@@ -56,6 +78,16 @@ from app.domain.types import InstrumentRef, Position, Txn
 CARRY_FORWARD_DAYS = 7
 
 
+class IntradaySessionUnstatable(Exception):
+    """A session whose intraday quantities cannot be known, so no series exists for it.
+
+    Raised rather than returned as an empty series, for the reason the ledger raises on a
+    `transfer_in`: an empty series and a series that must not be drawn are different
+    things, and the caller has to say which one it met. The one cause today is a
+    transaction dated inside the session -- `txn.trade_date` has no time of day.
+    """
+
+
 @dataclass(frozen=True, slots=True)
 class SeriesPoint:
     """One day's totals, in the base currency. Every field is stated or the day is absent."""
@@ -64,6 +96,34 @@ class SeriesPoint:
     market_value: Decimal
     cost_basis: Decimal
     unrealized: Decimal
+
+
+@dataclass(frozen=True, slots=True)
+class IntradayPoint:
+    """One minute's totals, in the base currency.
+
+    `at` is the minute, and unlike `SeriesPoint.day` it genuinely is an instant. A daily
+    point is a date because the provider gives no close time and inventing one would be our
+    clock wearing the provider's -- a minute bar's key *is* its instant, so there is nothing
+    to invent here.
+    """
+
+    at: datetime
+    market_value: Decimal
+    cost_basis: Decimal
+    unrealized: Decimal
+
+
+@dataclass(frozen=True, slots=True)
+class IntradaySeries:
+    points: tuple[IntradayPoint, ...]
+    base_currency: str
+    session: date
+    # Minutes inside the session that could not be stated. Same reasoning as
+    # `PnlSeries.withheld_days`: one is a history that starts mid-session, six hundred is a
+    # holding with no price at all, and the number is the difference.
+    withheld_minutes: int
+    incomplete: tuple[str, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -134,10 +194,14 @@ def _rate(
     return _as_of(published, day)
 
 
-def _positions_on(
+def positions_on(
     txns_by_account: Mapping[object, Sequence[Txn]], day: date
 ) -> dict[int, Position]:
     """The whole portfolio as of `day`: folded per account, then summed.
+
+    Public because `services/portfolio` asks it which instruments were actually held on a
+    candidate session -- a holding sold to zero in 2024 must not veto a session for want of a
+    minute bar, which is the same rule this module already applies per day.
 
     See the module docstring. The cost of re-folding per day is deliberate and bounded by
     the window: it is O(days * transactions), which for a three-year window over a few
@@ -217,7 +281,7 @@ def unrealized_series(
     last_positions: Mapping[int, Position] = {}
 
     for day in days:
-        positions = _positions_on(txns_by_account, day)
+        positions = positions_on(txns_by_account, day)
         market, cost, per_instrument, missing = _value(
             positions, instruments, closes, fx, base_currency, day
         )
@@ -273,6 +337,110 @@ def _contributions(
         )
     out.sort(key=lambda item: (-abs(item.amount), item.symbol))
     return tuple(out)
+
+
+def session_minutes(session: date) -> list[datetime]:
+    """Every minute of one UTC day, 1,440 of them, oldest first.
+
+    Every minute rather than only the minutes something traded, so the x axis is uniform in
+    time. A axis built from the minutes that have bars would compress a quiet hour into a few
+    pixels and stretch a busy one, which makes the shape of the line a function of trading
+    volume rather than of value.
+    """
+    start = datetime(session.year, session.month, session.day, tzinfo=UTC)
+    return [start + timedelta(minutes=i) for i in range(1440)]
+
+
+def intraday_series(
+    txns_by_account: Mapping[object, Sequence[Txn]],
+    instruments: Mapping[int, InstrumentRef],
+    minute_closes: Mapping[int, Mapping[datetime, Decimal]],
+    prior_closes: Mapping[int, Decimal],
+    rates: Mapping[str, Decimal],
+    base_currency: str,
+    session: date,
+) -> IntradaySeries:
+    """Unrealised P&L minute by minute across one UTC day.
+
+    `prior_closes` is the settled close each instrument entered the session with, and it is a
+    **required input rather than an optional fallback**: without it a holding whose exchange
+    opens at 13:30 has no value for the first 810 minutes, and a series that started
+    two-thirds of the way through the day would be a different window from the one asked for.
+
+    `rates` is one rate per currency for the whole session, because `fx_rate` publishes daily
+    and an intraday rate does not exist in this system. That is a real limitation and not a
+    rounding: a foreign holding's intraday line moves with its price only, and the currency
+    is held at the session's rate. The daily series converts each day at *that day's* rate,
+    which is the same rule applied at the resolution the data has.
+
+    Raises `UnfoldableTxnError` through `fold_positions` for a kind with no rule, same as the
+    daily path -- a portfolio that cannot be folded has no series at either resolution.
+    """
+    for txns in txns_by_account.values():
+        for txn in txns:
+            if txn.trade_date == session:
+                # Not a conservatism. `txn` has no time of day, so the quantity held at
+                # 10:00 is unknowable; the honest answer is that this session has no
+                # intraday series, and the caller turns it into a stated refusal.
+                raise IntradaySessionUnstatable(
+                    f"a transaction is dated {session}, and txn carries no time of day, so "
+                    "the quantity held during the session cannot be stated"
+                )
+
+    positions = positions_on(txns_by_account, session)
+    held = {i: p for i, p in positions.items() if p.quantity != 0}
+
+    # The running price per instrument, seeded from the close it entered the session with.
+    # `None` means it has neither a prior close nor a bar yet, which is the only way a minute
+    # goes unstated.
+    running: dict[int, Decimal | None] = {i: prior_closes.get(i) for i in held}
+
+    points: list[IntradayPoint] = []
+    withheld = 0
+    incomplete: set[str] = set()
+
+    for minute in session_minutes(session):
+        for instrument_id in held:
+            price = minute_closes.get(instrument_id, {}).get(minute)
+            if price is not None:
+                running[instrument_id] = price
+
+        market = Decimal(0)
+        cost = Decimal(0)
+        missing = False
+        for instrument_id, position in held.items():
+            instrument = instruments.get(instrument_id)
+            if instrument is None:
+                incomplete.add(f"instrument:{instrument_id}")
+                missing = True
+                continue
+            price = running[instrument_id]
+            rate = Decimal(1) if instrument.currency == base_currency else rates.get(
+                instrument.currency
+            )
+            if price is None or rate is None:
+                incomplete.add(instrument.symbol)
+                missing = True
+                continue
+            market += position.quantity * price * rate
+            cost += position.cost_basis * rate
+
+        if missing:
+            withheld += 1
+            continue
+        points.append(
+            IntradayPoint(
+                at=minute, market_value=market, cost_basis=cost, unrealized=market - cost
+            )
+        )
+
+    return IntradaySeries(
+        points=tuple(points),
+        base_currency=base_currency,
+        session=session,
+        withheld_minutes=withheld,
+        incomplete=tuple(sorted(incomplete)),
+    )
 
 
 def calendar_days(start: date, end: date) -> list[date]:

@@ -365,6 +365,76 @@ async def daily_closes(
     return out
 
 
+async def minute_closes(
+    conn: AsyncConnection,
+    instrument_ids: Sequence[int],
+    start: datetime,
+    end: datetime,
+) -> dict[int, list[tuple[datetime, Decimal]]]:
+    """Minute closes per instrument over `[start, end)`, oldest first.
+
+    `daily_closes`' shape, with two differences that are both properties of the data.
+
+    The interval is **half-open**, because a caller means one UTC day and an inclusive
+    `23:59` end is an off-by-one minute nothing would notice -- 1,439 points look exactly
+    like 1,440.
+
+    And the result is **sparse in a way the daily one is not**. A missing daily bar means a
+    market was shut; a missing minute bar means nothing printed in that minute, which
+    happens hundreds of times in a real session (AAPL answers 865 bars across sixteen hours,
+    not 960). So a consumer must carry forward *within* the window, and must not read a gap
+    as an absent price. An instrument with no rows at all is absent from the result rather
+    than present with an empty list, same as `daily_closes` and for the same reason.
+    """
+    if not instrument_ids:
+        return {}
+    cur = await conn.execute(
+        """
+        SELECT instrument_id, bucket, close
+        FROM minute_bar
+        WHERE instrument_id = ANY(%s) AND bucket >= %s AND bucket < %s
+        ORDER BY instrument_id, bucket
+        """,
+        (list(instrument_ids), start, end),
+    )
+    out: dict[int, list[tuple[datetime, Decimal]]] = {}
+    for row in await cur.fetchall():
+        out.setdefault(row["instrument_id"], []).append((row["bucket"], row["close"]))
+    return out
+
+
+async def minute_bar_days(
+    conn: AsyncConnection, instrument_ids: Sequence[int]
+) -> dict[date, set[int]]:
+    """Which instruments have minute bars on each UTC date.
+
+    The question this answers is "which session can an intraday series be drawn for", and
+    it is deliberately **data-driven** rather than calendar-driven: the answer is the newest
+    date whose set covers every holding. Deriving it from a trading calendar would need
+    `market_clock`, which does not exist, and would still be wrong -- a session the calendar
+    says exists but nothing collected is not a session this can draw.
+
+    The UTC date rather than a session date, which is the same named stand-in the rest of
+    this codebase uses while `market_clock` is absent. For a portfolio holding both a
+    24-hour pair and a US equity there is no single session anyway: the UTC day is the only
+    window that contains one of each.
+    """
+    if not instrument_ids:
+        return {}
+    cur = await conn.execute(
+        """
+        SELECT DISTINCT instrument_id, (bucket AT TIME ZONE 'UTC')::date AS day
+        FROM minute_bar
+        WHERE instrument_id = ANY(%s)
+        """,
+        (list(instrument_ids),),
+    )
+    out: dict[date, set[int]] = {}
+    for row in await cur.fetchall():
+        out.setdefault(row["day"], set()).add(row["instrument_id"])
+    return out
+
+
 @dataclass(frozen=True, slots=True)
 class LatestClose:
     """The newest stored bar for one instrument: which session, and when it closed.

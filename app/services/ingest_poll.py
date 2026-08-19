@@ -54,6 +54,21 @@ BAR_FETCHERS = {
     alpaca.NAME: alpaca.fetch_daily_bars,
 }
 
+# The same registry for minute bars, and a **separate** one rather than a second entry per
+# source: the two have different signatures on purpose. A daily fetcher takes dates and a
+# minute fetcher takes instants with a half-open end, because a caller of the second means
+# one UTC day and an inclusive 23:59 end is an off-by-one minute nothing would notice.
+#
+# Nothing scheduled reads this. `1D` needs one settled session rather than a continuous
+# feed, so the writer is `scripts/backfill_minute_bars.py`; a nightly job writing 8,000
+# rows for a chart nobody may open is a cost with no asked-for benefit. Registered here
+# anyway so the backfill walks a registry rather than a hard-coded provider -- the lesson
+# Unit 19 recorded when `backfill_daily_bars` had grown its own single-provider copy.
+MINUTE_FETCHERS = {
+    binance_rest.NAME: binance_rest.fetch_minute_bars,
+    alpaca.NAME: alpaca.fetch_minute_bars,
+}
+
 # How far back to reach for an instrument that has no bars yet, and for one whose
 # last bar is older than that. Not a backfill: three years is what
 # scripts/backfill_daily_bars.py is for. A week means a worker down over a long

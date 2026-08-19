@@ -52,6 +52,7 @@ from app.providers.base import (
     RAW,
     MalformedFrameError,
     ProviderBar,
+    ProviderMinuteBar,
     ProviderPagingError,
     bars_field,
     decimal_field,
@@ -88,6 +89,12 @@ _LOW = "l"
 _CLOSE = "c"
 _VOLUME = "v"
 _TIMESTAMP = "t"
+_TRADES = "n"
+
+MINUTE_TIMEFRAME = "1Min"
+# 1,440 minutes a day against a 10,000-row page, so one session is one page for one
+# symbol and the bound only ever catches a provider that keeps handing back a token.
+MINUTE_MAX_PAGES = 8
 
 
 def bar_params(
@@ -111,6 +118,135 @@ def bar_params(
     if page_token:
         params["page_token"] = page_token
     return params
+
+
+def minute_bar_params(
+    start: datetime, end: datetime, page_token: str | None, *, feed: str = FEED
+) -> dict[str, Any]:
+    """The query for one page of minute bars.
+
+    `end` is **exclusive** here, so it is sent one minute short: the parameter is inclusive
+    and a caller means one UTC day. The daily variant instead widens `end` to the last
+    instant of its day, because there a bare date would be read as midnight and exclude the
+    day asked for. Two opposite adjustments for one parameter, which is why neither is
+    inlined at a call site.
+
+    Same `feed=sip` decision as the daily path, and the same loud refusal: a window reaching
+    into today answers 403 and this module does not fall back to IEX. That matters more here
+    than for dailies -- an intraday series drawn from 2.5% of the volume would be visibly,
+    plausibly wrong rather than a few cents off.
+    """
+    params: dict[str, Any] = {
+        "timeframe": MINUTE_TIMEFRAME,
+        "start": start.isoformat().replace("+00:00", "Z"),
+        "end": (end - timedelta(minutes=1)).isoformat().replace("+00:00", "Z"),
+        "limit": PAGE_LIMIT,
+        "feed": feed,
+        "adjustment": "raw",
+    }
+    if page_token:
+        params["page_token"] = page_token
+    return params
+
+
+def _bucket(frame: str, value: object) -> datetime:
+    """A minute bar's own instant, which is its key.
+
+    Nothing is derived and nothing is invented: unlike `_session_date`, there is no missing
+    close time to reason about, because the bar *is* the minute. What this does check is
+    that the instant is minute-aligned -- `minute_bar`'s primary key is
+    `(instrument_id, bucket)`, so a stray second would store two rows for one minute rather
+    than merely look wrong.
+    """
+    if not isinstance(value, str):
+        raise MalformedFrameError(f"{frame}: {_TIMESTAMP}={value!r} is not a timestamp string")
+    try:
+        stamp = datetime.fromisoformat(value)
+    except ValueError as exc:
+        raise MalformedFrameError(f"{frame}: {_TIMESTAMP}={value!r} is not ISO 8601") from exc
+    if stamp.tzinfo is None:
+        raise MalformedFrameError(f"{frame}: {_TIMESTAMP}={value!r} carries no offset")
+    stamp = stamp.astimezone(UTC)
+    if stamp.second or stamp.microsecond:
+        raise MalformedFrameError(f"{frame}: minute bar at {stamp.isoformat()} is not on a minute")
+    return stamp
+
+
+def decode_minute_bars(
+    symbol: str, payload: Any
+) -> tuple[list[ProviderMinuteBar], str | None]:
+    """One page of minute bars, and the token for the next page.
+
+    A separate decoder from `decode_bars` rather than a mode of it: the two produce
+    different types, and this one has no `adjustment` to validate because `minute_bar` has
+    no `adjust_kind` column. `n` is the venue's trade count and fills `tick_count`, which is
+    NOT NULL -- see `ProviderMinuteBar`.
+
+    **Minute bars are sparse, and that is not an error.** AAPL on 2026-08-17 answers 865
+    bars across sixteen hours of extended-hours trading, not 960: a minute in which nothing
+    printed has no bar. So a consumer has to carry forward within the session, and absence
+    of a bar cannot be read as absence of a price.
+    """
+    if not isinstance(payload, dict):
+        raise MalformedFrameError(f"{NAME}: expected a bars object, got {type(payload).__name__}")
+
+    frame = f"{NAME}:{symbol}:{MINUTE_TIMEFRAME}"
+    raw_bars = payload.get("bars")
+    if raw_bars is None:
+        return [], None
+    if not isinstance(raw_bars, list):
+        raise MalformedFrameError(f"{frame}: bars is {type(raw_bars).__name__}, not a list")
+
+    bars: list[ProviderMinuteBar] = []
+    for row in raw_bars:
+        trades = bars_field(frame, row, _TRADES)
+        if not isinstance(trades, int):
+            raise MalformedFrameError(f"{frame}: {_TRADES}={trades!r} is not an int")
+        bars.append(
+            ProviderMinuteBar(
+                provider_symbol=symbol,
+                bucket=_bucket(frame, bars_field(frame, row, _TIMESTAMP)),
+                open=decimal_field(frame, _OPEN, bars_field(frame, row, _OPEN)),
+                high=decimal_field(frame, _HIGH, bars_field(frame, row, _HIGH)),
+                low=decimal_field(frame, _LOW, bars_field(frame, row, _LOW)),
+                close=decimal_field(frame, _CLOSE, bars_field(frame, row, _CLOSE)),
+                volume=decimal_field(frame, _VOLUME, bars_field(frame, row, _VOLUME)),
+                trades=trades,
+            )
+        )
+
+    token = payload.get("next_page_token")
+    if token is not None and not isinstance(token, str):
+        raise MalformedFrameError(f"{frame}: next_page_token is {type(token).__name__}")
+    return bars, token
+
+
+async def fetch_minute_bars(
+    client: Any,
+    symbol: str,
+    start: datetime,
+    end: datetime,
+    *,
+    max_pages: int = MINUTE_MAX_PAGES,
+) -> list[ProviderMinuteBar]:
+    """Every minute bar in `[start, end)` for one symbol, following page tokens."""
+    if end <= start:
+        raise ValueError(f"{NAME}: end {end.isoformat()} is not after {start.isoformat()}")
+
+    url = BARS_URL.format(symbol=symbol)
+    bars: list[ProviderMinuteBar] = []
+    token: str | None = None
+    pages = 0
+
+    while True:
+        pages += 1
+        if pages > max_pages:
+            raise ProviderPagingError(f"{NAME}: {symbol} took more than {max_pages} pages")
+        params = minute_bar_params(start, end, token)
+        page, token = decode_minute_bars(symbol, await get_json(client, NAME, url, params))
+        bars.extend(page)
+        if token is None:
+            return bars
 
 
 def _session_date(frame: str, value: object) -> tuple[date, datetime]:

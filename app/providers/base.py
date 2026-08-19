@@ -228,6 +228,40 @@ class ProviderBar:
     adjust_kind: str = RAW
 
 
+@dataclass(frozen=True, slots=True)
+class ProviderMinuteBar:
+    """One minute of OHLCV, in the provider's own symbol space.
+
+    Three differences from `ProviderBar`, all of them properties of the table this
+    lands in rather than of the provider.
+
+    `bucket` replaces `bar_date` **and** `as_of`. A minute bar's key *is* an instant,
+    so there is no second timestamp to carry and nothing to invent -- which is the
+    opposite of the daily case, where Alpaca gives a session start, no close, and
+    `as_of` therefore has to be stated separately and honestly.
+
+    There is no `adjust_kind`, because `minute_bar` has no such column. A minute bar
+    is always the observed print: a back-adjusted intraday series would be a
+    whole-series rewrite and no reader has asked for one.
+
+    `trades` is the provider's own count and feeds `minute_bar.tick_count`, which is
+    NOT NULL. It is **not** a tick count in the streamer's sense -- that column
+    normally means "ticks we folded" and here it means "prints the venue reported".
+    Both answer the question the column exists for, which is whether a bar rests on
+    one print or thousands, and a decoder that left it at zero would claim a bar
+    nobody traded.
+    """
+
+    provider_symbol: str
+    bucket: datetime
+    open: Decimal
+    high: Decimal
+    low: Decimal
+    close: Decimal
+    volume: Decimal | None
+    trades: int
+
+
 def rest_client(
     timeout: int = REST_TIMEOUT_SECONDS, headers: Mapping[str, str] | None = None
 ) -> Any:

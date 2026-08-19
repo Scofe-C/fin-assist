@@ -14,15 +14,16 @@ committed demo portfolio, so a test reading it depends on state it cannot see.
 
 from __future__ import annotations
 
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 
 import psycopg
 import pytest
 import pytest_asyncio
 
+from app.domain.ticks import MinuteBar as TickMinuteBar
 from app.services import portfolio
-from app.store.bars import DailyBar, upsert_daily_bars
+from app.store.bars import DailyBar, upsert_daily_bars, upsert_minute_bars
 
 pytestmark = pytest.mark.asyncio
 
@@ -292,3 +293,191 @@ async def test_a_scope_holding_nothing_at_all_is_not_a_missing_symbol(conn, user
     )
     assert result.unavailable_kind == "no_transactions"
     assert result.symbol is None
+
+
+# --------------------------------------------------------------------------- 1D
+#
+# `1D` is answered from `minute_bar` as of Unit 22. Which session it draws is a **data**
+# question -- the newest UTC day on which every held instrument has bars -- so these tests
+# make that state rather than assuming a backfill has run.
+
+
+async def minutes(
+    conn: psycopg.AsyncConnection,
+    instrument_id: int,
+    session: date,
+    prices: dict[int, str],
+    src: str = "binance_rest",
+) -> None:
+    """Minute bars at the given minutes-past-midnight, deliberately sparse.
+
+    Sparse because that is what a real session looks like: AAPL answers 865 bars across
+    sixteen hours, not 960, and a consumer that could not carry a price across a quiet minute
+    would withhold most of every real day.
+    """
+    await upsert_minute_bars(
+        conn,
+        [
+            TickMinuteBar(
+                instrument_id=instrument_id,
+                bucket=datetime(session.year, session.month, session.day, tzinfo=UTC)
+                + timedelta(minutes=offset),
+                open=Decimal(price),
+                high=Decimal(price),
+                low=Decimal(price),
+                close=Decimal(price),
+                volume=Decimal("1"),
+                tick_count=3,
+                src=src,
+            )
+            for offset, price in prices.items()
+        ],
+    )
+
+
+@pytest_asyncio.fixture
+async def one_session(conn: psycopg.AsyncConnection, two_holdings: dict[str, int]) -> date:
+    """Minute bars for both holdings on one day inside the window."""
+    session = date(2026, 3, 9)
+    await minutes(conn, two_holdings["AAPLX"], session, {0: "120", 600: "130"})
+    await minutes(conn, two_holdings["MSFTX"], session, {0: "180", 600: "190"})
+    return session
+
+
+async def test_1d_draws_the_newest_session_every_holding_has_bars_for(conn, one_session):
+    result = await portfolio.get_period_pnl(
+        conn, user_id=TEST_USER, range_name="1D", through=THROUGH
+    )
+    assert result.available, result.unavailable_reason
+    assert result.resolution == "minute"
+    # One session, so both ends of the window are that day and the minutes are on the points.
+    assert result.start == result.end == one_session
+    assert len(result.points) == 1440
+    assert result.points[0].at is not None
+    assert result.points[0].at.hour == 0
+    assert result.points[-1].at is not None
+    assert result.points[-1].at.hour == 23
+
+
+async def test_a_price_is_carried_across_the_minutes_that_did_not_print(conn, one_session):
+    result = await portfolio.get_period_pnl(
+        conn, user_id=TEST_USER, range_name="1D", through=THROUGH
+    )
+    by_minute = {p.at: p.unrealized for p in result.points}
+    first = min(m for m in by_minute if m is not None)
+    # 10 * (120 - 100) + 5 * (180 - 200) = 100, held until the 10:00 bars land.
+    assert by_minute[first] == "100"
+    assert by_minute[first + timedelta(minutes=599)] == "100"
+    # 10 * (130 - 100) + 5 * (190 - 200) = 250, then carried to the end of the day.
+    assert by_minute[first + timedelta(minutes=600)] == "250"
+    assert by_minute[first + timedelta(minutes=1439)] == "250"
+
+
+async def test_a_day_the_portfolio_did_not_exist_on_is_not_a_candidate(conn, two_holdings):
+    """The regression this exists for drew 1,440 points of zero.
+
+    A day before the first purchase holds nothing, so *every* holding trivially has a bar and
+    the coverage check said "fully covered". `1D` then answered `available` with a flat zero
+    line for a portfolio that did not exist yet -- exactly the reading "missing is not zero"
+    forbids, and it was found by a test that was checking something else.
+    """
+    # Bars only on a day before the ledger's first transaction (FIRST is 2026-03-02).
+    before = date(2026, 3, 1)
+    await minutes(conn, two_holdings["AAPLX"], before, {0: "120"})
+    await minutes(conn, two_holdings["MSFTX"], before, {0: "180"})
+
+    result = await portfolio.get_period_pnl(
+        conn, user_id=TEST_USER, range_name="1D", through=THROUGH
+    )
+    assert result.available is False
+    assert result.unavailable_kind == "intraday_session"
+
+
+async def test_1d_walks_back_past_a_session_holding_a_transaction(conn, two_holdings):
+    """`txn` has a trade date and no time, so a session with a trade in it is unstatable.
+
+    Refusing outright would be defensible; walking back to the newest session that *can* be
+    stated is more use, and the session drawn is on the wire so nothing is silent about which
+    day it is. This is the branch the demo ledger can never reach -- its newest trade is
+    months old -- so the state is made here rather than hoped for.
+    """
+    blocked, statable = date(2026, 3, 9), date(2026, 3, 6)
+    for day in (blocked, statable):
+        await minutes(conn, two_holdings["AAPLX"], day, {0: "120"})
+        await minutes(conn, two_holdings["MSFTX"], day, {0: "180"})
+    await buy(conn, two_holdings["AAPLX"], two_holdings["first"], "1", "300", day=blocked)
+
+    result = await portfolio.get_period_pnl(
+        conn, user_id=TEST_USER, range_name="1D", through=THROUGH
+    )
+    assert result.available, result.unavailable_reason
+    # The newest *statable* session, not the newest covered one.
+    assert result.start == statable
+
+
+async def test_every_session_holding_a_transaction_refuses_with_its_own_kind(
+    conn, two_holdings
+):
+    """And when there is nowhere to walk back to, the refusal names that cause specifically.
+
+    `session_unstatable` rather than `intraday_session`: one says the bars are missing and a
+    backfill fixes it, the other says the bars are there and the ledger cannot support the
+    question. Sending somebody to run a backfill for the second would waste their time.
+    """
+    session = date(2026, 3, 9)
+    await minutes(conn, two_holdings["AAPLX"], session, {0: "120"})
+    await minutes(conn, two_holdings["MSFTX"], session, {0: "180"})
+    await buy(conn, two_holdings["AAPLX"], two_holdings["first"], "1", "300", day=session)
+
+    result = await portfolio.get_period_pnl(
+        conn, user_id=TEST_USER, range_name="1D", through=THROUGH
+    )
+    assert result.available is False
+    assert result.unavailable_kind == "session_unstatable"
+    assert "no time of day" in (result.unavailable_reason or "")
+
+
+async def test_a_daily_range_carries_no_instant_and_1d_carries_one(conn, one_session):
+    """`at` is null for a daily point and set for a minute one, and `resolution` says which.
+
+    Two fields rather than one that changes meaning: a daily point genuinely has no instant,
+    because Alpaca gives a session start and no close time and inventing 20:00Z would be our
+    clock wearing the provider's.
+    """
+    daily = await portfolio.get_period_pnl(
+        conn, user_id=TEST_USER, range_name="1W", through=THROUGH
+    )
+    session = await portfolio.get_period_pnl(
+        conn, user_id=TEST_USER, range_name="1D", through=THROUGH
+    )
+    assert daily.resolution == "daily"
+    assert {p.at for p in daily.points} == {None}
+    assert session.resolution == "minute"
+    assert all(p.at is not None for p in session.points)
+    # Every minute point still names the session it belongs to.
+    assert {p.day for p in session.points} == {one_session}
+
+
+async def test_1d_scoped_to_one_holding(conn, one_session, two_holdings):
+    """The subject scope from Unit 21 works at this resolution too, with no extra code."""
+    result = await portfolio.get_period_pnl(
+        conn, user_id=TEST_USER, range_name="1D", symbol="AAPLX", through=THROUGH
+    )
+    assert result.available, result.unavailable_reason
+    assert result.symbol == "AAPLX"
+    # 10 * (120 - 100) with no MSFTX in it.
+    assert result.points[0].unrealized == "200"
+
+
+async def test_1h_is_still_refused_and_says_a_backfill_will_not_help(conn, one_session):
+    """The asymmetry Unit 21 put on the wire, now that its sibling is answered.
+
+    With minute bars stored, `1H` must still refuse -- and for its own reason. If it started
+    answering because the data arrived, the design refusal was never a design refusal.
+    """
+    result = await portfolio.get_period_pnl(
+        conn, user_id=TEST_USER, range_name="1H", through=THROUGH
+    )
+    assert result.available is False
+    assert result.unavailable_kind == "intraday_hour"
+    assert "no backfill" in (result.unavailable_reason or "")

@@ -3,7 +3,14 @@ import type { Translate } from "../../lib/i18n";
 import { fmtMoney } from "../../lib/money";
 import { baseline } from "../../lib/money";
 import type { Range } from "../../lib/pnl-view";
-import { RANGES, unavailableKey } from "../../lib/pnl-view";
+import {
+  PERMANENTLY_UNAVAILABLE,
+  RANGES,
+  isMinuteResolution,
+  unavailableKey,
+  windowKey,
+  withheldKey,
+} from "../../lib/pnl-view";
 import { SegmentedControl, type Segment } from "../primitives/SegmentedControl";
 
 export type Pnl = components["schemas"]["PnlOut"];
@@ -42,18 +49,6 @@ export type Pnl = components["schemas"]["PnlOut"];
 const WIDTH = 720;
 const HEIGHT = 160;
 
-/**
- * The two ranges this deployment cannot answer, and their **separate** reasons.
- *
- * Kept as a value rather than a condition so the pair is visible in one place, and
- * distinct per range because they are distinct refusals -- see `unavailableKey`. A range
- * absent from this map is one the backend is expected to answer, and if it does not, the
- * pressed segment reports the real kind rather than a guess made here.
- */
-const INTRADAY_REASONS: Partial<Record<Range, string>> = {
-  "1H": "pnl.unavailable.intraday_hour",
-  "1D": "pnl.unavailable.intraday_session",
-};
 
 export function PnlChart({
   pnl,
@@ -69,12 +64,12 @@ export function PnlChart({
   // Which segments are dashed, and why.
   //
   // The pressed one reads the backend's own answer, which is the only segment anything
-  // authoritative has been said about. The rest are marked from `INTRADAY_REASONS`, a
-  // constant beside the module that owns the vocabulary -- this used to be an inline
-  // `value === "1H" || value === "1D"` picking one shared sentence, which is both a
-  // rendering decision no test could see and a collapse of two different refusals: `1D`
-  // needs bars that are obtainable and uncollected, `1H` needs a market trading in the
-  // hour and cannot be fixed by collecting anything.
+  // authoritative has been said about. The rest are marked from
+  // `PERMANENTLY_UNAVAILABLE`, which holds `1H` alone -- a range whose refusal is
+  // structural can be pre-marked, and one whose refusal was only ever missing data
+  // cannot. `1D` was in that list until Unit 22 gave it minute bars to answer from,
+  // and the inline `value === "1H" || value === "1D"` this replaced would still be
+  // dashing it today.
   const segments: readonly Segment[] = RANGES.map((value) => ({
     value,
     labelKey: `pnl.range.${value}`,
@@ -83,7 +78,7 @@ export function PnlChart({
         ? pnl.available
           ? undefined
           : unavailableKey(pnl.unavailable_kind)
-        : INTRADAY_REASONS[value],
+        : PERMANENTLY_UNAVAILABLE[value],
   }));
 
   const control = (
@@ -104,7 +99,7 @@ export function PnlChart({
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <div className="label">
           {pnl.available && pnl.start !== null && pnl.end !== null
-            ? t("pnl.window", { start: pnl.start, end: pnl.end })
+            ? t(windowKey(pnl), { start: pnl.start, end: pnl.end, day: pnl.start })
             : null}
         </div>
         {control}
@@ -174,7 +169,7 @@ export function PnlChart({
                 symbols say which holding is responsible. */}
             {pnl.withheld_days > 0 ? (
               <span className="label text-fg-stale">
-                {t("pnl.withheld", {
+                {t(withheldKey(pnl), {
                   days: pnl.withheld_days,
                   symbols: pnl.incomplete.join(", "),
                 })}
@@ -184,6 +179,14 @@ export function PnlChart({
               {t("pnl.high", { amount: fmtMoney(geometry.high, pnl.base_currency) })}
             </span>
           </div>
+          {/* Said rather than implied. A flat stretch of an intraday line has two causes --
+              a shut exchange and a minute nothing traded in -- and without `market_clock`
+              nothing here can tell them apart. Neither is a gap, because in both cases the
+              price is known, so `withheld_minutes` correctly stays at zero and the
+              ambiguity has nowhere else to be stated. */}
+          {isMinuteResolution(pnl) ? (
+            <p className="label mt-1 text-fg-muted">{t("pnl.minute.note")}</p>
+          ) : null}
         </>
       )}
     </div>

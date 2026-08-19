@@ -367,6 +367,8 @@ export interface components {
             points: components["schemas"]["PnlPointOut"][];
             /** Range */
             range: string;
+            /** Resolution */
+            resolution: string;
             /** Start */
             start: string | null;
             /** Symbol */
@@ -380,9 +382,18 @@ export interface components {
         };
         /**
          * PnlPointOut
-         * @description One day of the series. Money is a string here like everywhere else.
+         * @description One point of the series. Money is a string here like everywhere else.
+         *
+         *     `day` is always the session the point belongs to. `at` is the **instant**, and is
+         *     populated only at minute resolution -- a daily point has no instant, because the
+         *     provider gives a session start and no close time and a fabricated 20:00Z would be our
+         *     clock wearing the provider's. Two fields rather than one that changes meaning: a name
+         *     holding sometimes-a-date-and-sometimes-an-instant forces a branch at every read site
+         *     forever, and the nullability here is the honest half of the same distinction.
          */
         PnlPointOut: {
+            /** At */
+            at: string | null;
             /** Cost Basis */
             cost_basis: string;
             /** Day */

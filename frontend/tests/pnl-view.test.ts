@@ -7,14 +7,18 @@ import type { components } from "../lib/api-types";
 import { baseline, divergingWidth, largestMagnitude } from "../lib/money";
 import {
   DEFAULT_RANGE,
+  PERMANENTLY_UNAVAILABLE,
   RANGES,
   UNAVAILABLE_KINDS,
+  isMinuteResolution,
   isRange,
   parseRange,
   parseSymbol,
   pnlHref,
   showsContribution,
   unavailableKey,
+  windowKey,
+  withheldKey,
 } from "../lib/pnl-view";
 
 /**
@@ -109,25 +113,27 @@ describe("parseSymbol", () => {
 
 type Pnl = components["schemas"]["PnlOut"];
 
-describe("showsContribution", () => {
-  // Typed against the generated wire shape rather than cast, so a field added to `PnlOut`
-  // fails this fixture instead of being silently absent from it.
-  const pnl = (over: Partial<Pnl>): Pnl => ({
-    range: "1M",
-    symbol: null,
-    available: true,
-    unavailable_kind: null,
-    unavailable_reason: null,
-    base_currency: "USD",
-    start: "2026-07-18",
-    end: "2026-08-17",
-    withheld_days: 0,
-    incomplete: [],
-    points: [],
-    contributions: [{ symbol: "AAPL", exchange: "XNAS", amount: "-10", held_at_start: true }],
-    ...over,
-  });
+// Typed against the generated wire shape rather than cast, so a field added to `PnlOut`
+// fails this fixture instead of being silently absent from it. Shared by the three describe
+// blocks below.
+const pnl = (over: Partial<Pnl>): Pnl => ({
+  range: "1M",
+  symbol: null,
+  resolution: "daily",
+  available: true,
+  unavailable_kind: null,
+  unavailable_reason: null,
+  base_currency: "USD",
+  start: "2026-07-18",
+  end: "2026-08-17",
+  withheld_days: 0,
+  incomplete: [],
+  points: [],
+  contributions: [{ symbol: "AAPL", exchange: "XNAS", amount: "-10", held_at_start: true }],
+  ...over,
+});
 
+describe("showsContribution", () => {
   it("renders for the portfolio", () => {
     expect(showsContribution(pnl({}))).toBe(true);
   });
@@ -142,6 +148,46 @@ describe("showsContribution", () => {
   it("is hidden when the window itself was withheld, or when nothing contributed", () => {
     expect(showsContribution(pnl({ available: false }))).toBe(false);
     expect(showsContribution(pnl({ contributions: [] }))).toBe(false);
+  });
+});
+
+describe("resolution", () => {
+  const daily = pnl({});
+  const minute = pnl({ resolution: "minute" });
+
+  it("reads the backend's word rather than inferring it from the range", () => {
+    // The same rule `unavailableKey` follows. A client deriving the resolution from
+    // `range === "1D"` would be re-deriving a backend decision in the UI, and would be wrong
+    // the first time a second intraday range exists.
+    expect(isMinuteResolution(minute)).toBe(true);
+    expect(isMinuteResolution(daily)).toBe(false);
+    expect(isMinuteResolution(pnl({ range: "1D" }))).toBe(false);
+  });
+
+  it("labels a single session differently from a window", () => {
+    // `1D` has start === end, so the window phrasing reads "2026-08-17 to 2026-08-17" --
+    // true, and it reads like a bug.
+    expect(windowKey(minute)).not.toBe(windowKey(daily));
+  });
+
+  it("counts withheld minutes as minutes, not as days", () => {
+    expect(withheldKey(minute)).not.toBe(withheldKey(daily));
+  });
+});
+
+describe("PERMANENTLY_UNAVAILABLE", () => {
+  it("holds 1H and NOT 1D, because only one of them is refused by design", () => {
+    // The assertion that would have caught the stale version of this list. `1D` was in it
+    // until Unit 22 gave it minute bars to answer from; leaving it there would dash a working
+    // control and assert a limitation that no longer holds.
+    expect(PERMANENTLY_UNAVAILABLE["1H"]).toBeTruthy();
+    expect(PERMANENTLY_UNAVAILABLE["1D"]).toBeUndefined();
+  });
+
+  it("names only ranges the control actually offers", () => {
+    for (const value of Object.keys(PERMANENTLY_UNAVAILABLE)) {
+      expect(isRange(value), value).toBe(true);
+    }
   });
 });
 
@@ -203,6 +249,10 @@ describe("the catalogue covers every range", () => {
       expect(catalogue["pnl.unavailable.body"], `${locale} fallback`).toBeTruthy();
       expect(catalogue["pnl.subject.label"], locale).toBeTruthy();
       expect(catalogue["pnl.subject.all"], locale).toBeTruthy();
+      // Both resolutions' labels, and the caveat only the minute one renders.
+      for (const key of ["pnl.window", "pnl.session", "pnl.withheld", "pnl.withheld.minutes", "pnl.minute.note"]) {
+        expect(catalogue[key], `${locale} ${key}`).toBeTruthy();
+      }
     }
   });
 
