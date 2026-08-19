@@ -373,7 +373,26 @@ _NON_FINANCIAL = (
     re.compile(f"{zh.CJK_TOP_N}\\s*\\d+\\s*[{zh.CJK_COUNTERS}\u5927]?"),  # qian 5 da
     re.compile(r"\b(?:past|last|next|previous)\s+\d+\s+\w+", re.IGNORECASE),
     re.compile(r"\btop\s+\d+", re.IGNORECASE),
-    re.compile(r"\b\d+\s*(?:days?|weeks?|months?|years?|quarters?|hours?|minutes?)\b", re.I),
+    # The hyphen is not decoration -- it is how the horizon of a risk figure is
+    # written. This pattern already admitted "1 day" and "1day", because `\s*`
+    # matches nothing, and refused "1-day" for no reason other than that a hyphen
+    # is neither a space nor absent. So "1-day 95% value-at-risk" had its 1 read
+    # out as a quantity the prose was taken to claim, and reported as fabricated.
+    # Same family as the two date defects below and the same cause: punctuation
+    # the pattern did not name.
+    #
+    # An en dash is admitted too, because it is a different codepoint and a model
+    # writing typographic prose produces it.
+    #
+    # Masking a duration that *is* a claim -- "over a 250-day window" -- is the
+    # cost, and it is the cost this pattern already paid for the same words
+    # unhyphenated. That is the permissive direction this module argues for: a
+    # missed hallucination, never a blocked correct answer.
+    re.compile(
+        r"\b\d+\s*[-\u2013]?\s*"
+        r"(?:days?|weeks?|months?|years?|quarters?|hours?|minutes?)\b",
+        re.I,
+    ),
     # The **day** of an English date written with a month name, in both orders.
     # Nothing above reached it: the ISO pattern needs the hyphens, and the
     # bare-year pattern below only ever took the year -- so in "Aug 18, 2026" the

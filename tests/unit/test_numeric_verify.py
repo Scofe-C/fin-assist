@@ -231,6 +231,17 @@ def test_a_chinese_percentage_point_is_read():
         "The window ends Aug 18, 2026.",
         "The window ends 2026-08-18.",
         "Rebalanced in 2026, then held.",
+        # A hyphenated duration, which is how the horizon of a risk figure is
+        # written. `\\s*` matches nothing, so "1 day" and "1day" were both already
+        # masked and only the hyphen spelling leaked -- and it is the spelling
+        # "1-day 95% value-at-risk" uses, so the 1 was checked as a claim.
+        "the 1-day horizon",
+        "a 10-day window",
+        "over a 250-day window",
+        "the 3-month return",
+        "a 5-year history",
+        # An en dash, a different codepoint that reads the same in prose.
+        "the 1\u2013day horizon",
     ],
 )
 def test_a_date_a_duration_or_a_rank_is_not_a_quantity(text: str):
