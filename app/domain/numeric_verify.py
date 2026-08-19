@@ -336,6 +336,13 @@ def split_annotations(text: str) -> tuple[str, list[Annotation]]:
     return "".join(out), annotations
 
 
+# English month names, abbreviated and full, for the two date patterns below.
+# `Sept` is listed beside `Sep` because both are written; `May` has no long form.
+_EN_MONTH = (
+    r"Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?"
+    r"|Aug(?:ust)?|Sept?(?:ember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?"
+)
+
 # Constructions whose digits are not quantities. Masked with a filler of equal
 # length so that every offset recorded above still points where it did.
 _NON_FINANCIAL = (
@@ -367,13 +374,43 @@ _NON_FINANCIAL = (
     re.compile(r"\b(?:past|last|next|previous)\s+\d+\s+\w+", re.IGNORECASE),
     re.compile(r"\btop\s+\d+", re.IGNORECASE),
     re.compile(r"\b\d+\s*(?:days?|weeks?|months?|years?|quarters?|hours?|minutes?)\b", re.I),
+    # The **day** of an English date written with a month name, in both orders.
+    # Nothing above reached it: the ISO pattern needs the hyphens, and the
+    # bare-year pattern below only ever took the year -- so in "Aug 18, 2026" the
+    # 18 was extracted as a quantity the prose was taken to claim, and checked
+    # against the transcript. A model picks whichever spelling it likes, so all of
+    # them are here.
+    #
+    # The year is deliberately *not* part of these patterns. It is masked by the
+    # bare-year pattern below, which handles it in every format, and folding it in
+    # here would be a second rule for the same thing that could drift.
+    #
+    # `\b` after the month name is load-bearing rather than tidy: without it
+    # `Mar(?:ch)?` matches the "Mar" inside "Market", and "Marked 5 rows" loses its
+    # 5. Worse, "Decreased 3.2%" masks "Decreased 3" and leaves ".2%" behind, so
+    # the claim silently becomes 0.2 rather than disappearing.
+    re.compile(rf"\b(?:{_EN_MONTH})\b\.?\s+\d{{1,2}}(?:st|nd|rd|th)?\b", re.IGNORECASE),
+    re.compile(rf"\b\d{{1,2}}(?:st|nd|rd|th)?\s+(?:{_EN_MONTH})\b", re.IGNORECASE),
     # A bare four-digit year. The guards either side are not decoration: `\b`
     # alone treats a decimal point as a boundary, so "1900.01" had its leading
     # four digits masked as a year and the verifier went on to check the
     # remaining "01" against the transcript. Every price and portfolio value
     # between 1900 and 2099 was affected. A property test found it; none of the
     # hand-written cases used a number in that range, and none would have.
-    re.compile(f"(?<![\\d.,{re.escape(CURRENCY)}])" + r"(?:19|20)\d{2}(?![\d.,])"),
+    #
+    # The trailing guard asks whether a **digit** follows the separator, not
+    # whether a separator follows at all, and that distinction is the whole defect
+    # it used to have. As `(?![\d.,])` it excluded a year followed by any "." or
+    # "," -- so "the window ends Aug 18, 2026." was never masked, its year was read
+    # as a quantity, and a correct answer was withheld because 2026 disagreed with
+    # the figure the nearest citation pointed at. A year ending a sentence or a
+    # clause is the ordinary way to write one, so this was not an exotic shape; it
+    # was punctuation deciding whether the rule applied at all.
+    #
+    # Both requirements are real and they stop conflicting once stated this way:
+    # "1900.01" and "1950,000" have a digit after the separator and are numbers,
+    # while "2026." and "2026," do not and are years.
+    re.compile(f"(?<![\\d.,{re.escape(CURRENCY)}])" + r"(?:19|20)\d{2}(?!\d)(?![.,]\d)"),
 )
 
 
@@ -893,12 +930,77 @@ def _bind(
     answer.
     """
     kept = [a for a in attached if a.kind != "est" and _cites_a_number(a, receipts)]
+    ambiguous = _ambiguous_offsets(kept, receipts)
+    if ambiguous:
+        kept = [a for a in kept if not (a.kind == "ref" and a.offset in ambiguous)]
+    # After the ambiguity filter, so `est`'s "already carries a citation" test asks
+    # about the citations that survive. A number whose only refs were ambiguous
+    # carries none, which is exactly the case that condition exists for.
     kept.extend(
         a
         for a in attached
         if a.kind == "est" and not (kept and _separated_by_a_word(text, number, a))
     )
     return tuple(kept)
+
+
+def _ambiguous_offsets(
+    kept: Sequence[Annotation], receipts: Sequence[ToolReceipt]
+) -> frozenset[int]:
+    """Offsets where several refs make *different* claims about one number.
+
+    `split_annotations` records an offset into the cleaned text, so two markers
+    written back to back get the identical offset and `_attach` hands both to the
+    same number -- there is no consumption rule, and none would help, because the
+    grammar genuinely does not say which number the earlier marker was for. A model
+    asked for a marker "immediately after" its number writes this when it cites two
+    figures in one clause:
+
+        About $30,000 of the $100,000 total[t1:...market_value][t1:total_value]
+
+    and the first ref was then checked against 100,000 and reported as a
+    disagreement. A correct answer, withheld -- the same shape as the currency
+    marker above, one grammatical level up.
+
+    The filter stays on **what the marker points at**, per `_bind`'s own rule, and
+    the observation is arithmetic rather than positional: two refs resolving to
+    *different* values cannot both be claims about one number, because a number has
+    one value. At most one is about it, and nothing says which, so the provenance is
+    ambiguous rather than wrong. The number reverts to the unannotated path where it
+    is still checked against the whitelist -- dropping a citation moves a number to
+    a different check, never past one, which is what makes this safe.
+
+    Two exemptions, both load-bearing:
+
+    - **Refs that agree are kept.** Two tools reporting one figure is a real shape
+      and there is nothing ambiguous about it.
+    - **If any ref in the group does not resolve, the whole group is kept and
+      fails.** A fabricated citation is the thing this layer exists to catch, and
+      standing beside a disagreement must never become a way to be excused --
+      skipping the unresolvable one while judging ambiguity would drop it with the
+      rest and send the number to a whitelist that finds it. This is the rule
+      `_bind` states for a lone ref, applied to a group.
+    """
+    by_offset: dict[int, list[Annotation]] = {}
+    for annotation in kept:
+        if annotation.kind == "ref":
+            by_offset.setdefault(annotation.offset, []).append(annotation)
+
+    ambiguous: set[int] = set()
+    for offset, group in by_offset.items():
+        if len(group) < 2:
+            continue
+        claimed: set[frozenset[Decimal]] = set()
+        for annotation in group:
+            try:
+                node = _resolve_node(annotation.payload, receipts)
+            except RefError:
+                claimed.clear()  # a fabricated citation: this group must still fail
+                break
+            claimed.add(frozenset(_numeric_forms(node)))
+        if len(claimed) > 1:
+            ambiguous.add(offset)
+    return frozenset(ambiguous)
 
 
 def _cites_a_number(annotation: Annotation, receipts: Sequence[ToolReceipt]) -> bool:

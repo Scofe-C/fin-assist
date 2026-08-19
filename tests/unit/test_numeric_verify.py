@@ -215,6 +215,22 @@ def test_a_chinese_percentage_point_is_read():
         "your top 5 holdings",
         "in the last 30 days",
         "09:30",
+        # An English date by month name, which no pattern reached: the ISO
+        # pattern needs the hyphens and the bare-year pattern only ever took the
+        # year, so the *day* was extracted as a quantity and checked. Every
+        # spelling, because a model picks whichever one it likes.
+        "through Aug 18, 2026",
+        "through August 18, 2026",
+        "as of 18 Aug 2026",
+        "as of 18 August 2026",
+        "on Sept 1",
+        "on Dec. 31, 2025",
+        # And the same date at the end of a sentence, which is the shape that
+        # actually withheld an answer: the year's trailing guard excluded a
+        # following ".", so a year ending a sentence was never masked at all.
+        "The window ends Aug 18, 2026.",
+        "The window ends 2026-08-18.",
+        "Rebalanced in 2026, then held.",
     ],
 )
 def test_a_date_a_duration_or_a_rank_is_not_a_quantity(text: str):
@@ -222,6 +238,52 @@ def test_a_date_a_duration_or_a_rank_is_not_a_quantity(text: str):
     flags the 3 in "the past 3 months" gets switched off, and a switched-off
     verifier checks nothing."""
     assert extract_numbers(text) == []
+
+
+@pytest.mark.parametrize(
+    ("text", "value"),
+    [
+        # `Dec`, and this is the one that would actually be met: the mask replaces
+        # "Decreased 3" and leaves ".2%" behind, so the claim becomes 0.2.
+        ("Decreased 3.2% since then", Decimal("3.2")),
+        ("Maybe 12 holdings", Decimal(12)),  # May, which has no long form
+        ("Marked 5 rows", Decimal(5)),  # Mar
+        ("Separate 8 accounts", Decimal(8)),  # Sep
+    ],
+)
+def test_a_word_beginning_with_a_month_abbreviation_is_not_a_date(text: str, value: Decimal):
+    """The word boundary after the month name, which mutation testing found untested.
+
+    `Mar(?:ch)?` without a following `\\b` matches the "Mar" inside "Market", so the
+    date pattern would reach across an ordinary English word and take the number
+    after it. Finance prose is full of these -- "Decreased", "Maybe", "Marked",
+    "Separate" -- and the comment in `_NON_FINANCIAL` asserted the boundary was
+    load-bearing while nothing checked that it was.
+    """
+    (number,) = extract_numbers(mask_non_financial(text))
+    assert number.value == value
+
+
+@pytest.mark.parametrize(
+    ("text", "value"),
+    [
+        ("1900.01", Decimal("1900.01")),
+        ("2026.50", Decimal("2026.50")),
+        ("$2,026.00", Decimal("2026.00")),
+    ],
+)
+def test_a_price_that_looks_like_a_year_is_still_a_price(text: str, value: Decimal):
+    """The other side of the year mask, and the reason its guards cannot simply go.
+
+    Without them `\\b` treats a decimal point as a boundary, so "1900.01" had its
+    leading four digits masked as a year and the verifier checked the remaining
+    "01" against the transcript -- every price between 1900 and 2099 affected, found
+    by a property test. Widening the mask to reach a year at a sentence end must not
+    reintroduce that: what separates the two is whether a **digit** follows the
+    separator, never the separator itself.
+    """
+    (number,) = extract_numbers(mask_non_financial(text))
+    assert number.value == value
 
 
 def test_masking_preserves_length_so_offsets_survive():
@@ -421,6 +483,105 @@ def test_a_currency_code_beside_a_price_is_not_an_attribution_error():
     )
 
     assert result.passed, [f.detail for f in result.failures]
+
+
+def test_two_markers_stacked_at_one_offset_are_not_two_claims_about_one_number():
+    """A correct answer this withheld, found by pointing DeepSeek at the risk question.
+
+    The prompt asks for the marker "immediately after" its number, and a model that
+    cites two figures in one clause instead stacks both refs at the end -- which is
+    how a person writes a citation. `split_annotations` records an offset into the
+    cleaned text, so two adjacent markers get the **identical** offset, and `_attach`
+    hands both to the nearest preceding number with nothing marking that number as
+    already claimed. The first ref then "disagrees" with a figure it was never about.
+
+    `_bind` already drops a ref that is not a claim about a number; two refs that
+    resolve to *different* values cannot both be claims about **one** number, so at
+    most one of them is about it and the grammar cannot say which. That is ambiguous
+    provenance rather than a fabricated citation, so the number reverts to the
+    whitelist -- which still checks it, per this module's own rule that dropping a
+    citation can only move a number to a different check and never past one.
+    """
+    text = "About $30,000 of the $100,000 total[t1:quotes.0.market_value][t1:total_value]."
+
+    result = verify(text, TRANSCRIPT)
+
+    assert result.passed, [f.detail for f in result.failures]
+
+
+def test_stacked_markers_do_not_excuse_a_number_that_is_in_no_result():
+    """The other direction, so the fix above cannot become a way to be excused.
+
+    Dropping the ambiguous refs must leave the number on the whitelist path, not
+    past every check. 55,555 is in no tool result, so it still fails.
+    """
+    text = "About $55,555 of the $100,000 total[t1:quotes.0.market_value][t1:total_value]."
+
+    result = verify(text, TRANSCRIPT)
+
+    # Exactly one failure, and it is the invented figure. Two would mean the
+    # stacked refs are still being checked against the total beside it.
+    assert [f.claim for f in result.failures] == ["$55,555"], [
+        f"{f.claim}: {f.detail}" for f in result.failures
+    ]
+
+
+def test_a_stacked_ref_that_does_not_resolve_is_still_kept_and_still_fails():
+    """A fabricated citation must never be excused by sitting beside another one.
+
+    `_bind`'s recorded rule is that a ref which does not resolve is kept and fails,
+    because "it did not resolve" cannot be a way out. Collision handling is about
+    refs that resolve to different values, so an unresolvable one is exempt from it.
+    """
+    text = "About $30,000 of the $100,000 total[t1:quotes.0.market_value][t1:no.such.path]."
+
+    result = verify(text, TRANSCRIPT)
+
+    assert not result.passed
+
+
+def test_an_unresolvable_ref_is_not_excused_by_an_ambiguous_group_around_it():
+    """The dangerous half, and mutation testing is what found this test missing.
+
+    The group here is genuinely ambiguous -- two refs resolving to 30,000 and to
+    100,000 -- *and* it carries a citation that resolves to nothing. Skipping the
+    unresolvable one while judging ambiguity would make the group ambiguous, drop
+    every ref in it including the fabricated one, and send the number to a whitelist
+    that happily finds it. A fabricated citation would be excused by standing next to
+    a disagreement, which is the one thing this layer must never allow.
+
+    So an unresolvable ref does not merely survive the filter: its presence stops the
+    filter applying to the group at all.
+    """
+    text = (
+        "About $30,000 of the $100,000 total"
+        "[t1:quotes.0.market_value][t1:total_value][t1:no.such.path]."
+    )
+
+    result = verify(text, TRANSCRIPT)
+
+    assert not result.passed
+    assert any("no.such.path" in f.detail for f in result.failures), [
+        f.detail for f in result.failures
+    ]
+
+
+def test_two_stacked_refs_that_agree_are_both_kept():
+    """Refs that agree are not ambiguous, so the number keeps its provenance.
+
+    Two tools reporting one figure is a real shape and there is nothing to
+    disambiguate: both refs are claims about the same value, so both stand. Asserted
+    on `numbers_annotated` rather than on `passed`, because dropping a citation sends
+    the number to the whitelist where it also passes -- the verdict cannot tell the
+    two apart, and annotation coverage is what the run records.
+    """
+    second = ToolReceipt(seq=2, name="get_positions", result={"total_value": "100000.00"})
+    text = "The total is $100,000[t1:total_value][t2:total_value]."
+
+    result = verify(text, [QUOTES, second])
+
+    assert result.passed, [f.detail for f in result.failures]
+    assert result.numbers_annotated == 1
 
 
 def test_the_next_records_heading_is_not_what_this_number_is_about():
