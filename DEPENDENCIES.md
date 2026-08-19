@@ -904,48 +904,81 @@ the first place, and `secondary` is the brief's stated default. A `<Link>` that
 acts as a control wears `buttonClass()` rather than hand-rolled classes, so
 section 5's numbers have one home
 
-## Which provider answers by default
+## Which provider answers, and for which trigger
 
-Three places state it and they must agree, because each overrides the next:
-`settings.llm_provider`'s Python default, `.env.example`'s `LLM_PROVIDER=` line, and
-`compose.dev.yml`'s `${LLM_PROVIDER:-...}`. The compose entry deliberately repeats the
-settings default rather than being left unset -- an `environment:` key beats `env_file`,
-so an empty value there would blank out a provider chosen in `.env`, which is the one
-place somebody would set it permanently.
+Two layers. `llm/factory.TRIGGER_PROVIDERS` says who answers a *kind* of turn when
+nothing is configured; `LLM_PROVIDER` and `LLM_MODEL` override it for every kind.
+`resolve(trigger, settings)` is the whole precedence, and it is pure so the decision
+is assertable with no credential and no socket -- the property `models_for` was split
+out for.
 
-**The default has to be a provider that can finish a turn.** That became a real
-constraint rather than a truism when the loop started enforcing the wall budget
-mid-request: `PRESETS["chat"].max_wall_ms` is 45,000, and a model that answers in 60
-seconds no longer answers late, it ends the turn as `budget_exceeded`. So a default
-chain whose first entry is slower than the budget is a default that cannot work, and
-"the default is unchanged so a deployment keeps working" stops being the safe assertion.
+**The key set must equal `budget.PRESETS`'.** That is the check this row exists for:
+`agent_run.trigger` has a CHECK for exactly three values, both tables are total over
+it by construction, and a new trigger needs a budget *and* a provider. Neither table
+can see the other, so a trigger added to one is exactly the drift section 8 catches.
+`tests/unit/test_llm_factory.py` asserts the set equality rather than two lengths,
+because a trigger present in both and misspelled in one is the failure.
 
-Measured, same client and payload and endpoint, "Say hi" with the five tool definitions
-attached: `gemini-3.7-flash` 43.74s (45.05 / 45.65 / 61.90 on repeats),
-`gemini-3.5-flash` 1.13s, `gemini-3.5-flash-lite` 0.66s, `deepseek-v4-flash` 0.94s. Not
-the payload -- the tool block is 5,932 bytes, and one of those 45-second runs carried no
-tools and 11 input tokens. The default is `deepseek` on that evidence.
+`eval` maps to `None`, which is an answer and not a gap: an evaluation whose model
+can move is not comparable with the run it is measured against, the same reason
+`PRESETS["eval"]` carries `max_compactions=0`. It names its provider or it is
+refused, naming the variable.
 
-Two things this does **not** mean. It is not a judgement about either provider's
-suitability: `LLM_PROVIDER=gemini` still resolves to its own three-model chain, and
-`LLM_MODEL=gemini-3.5-flash` puts Gemini comfortably inside the budget. And it changes
-nothing about the product boundary -- both remain development and demo surfaces, for the
-reasons under "no real portfolio goes to a model tier that may train on it", where paying
-is shown not to be the axis.
+**A trigger's chain head has to answer inside that trigger's own `max_wall_ms`**,
+which the loop has enforced *mid-request* since Unit 24 -- so a slow head does not
+answer late, it ends every turn `budget_exceeded`. This is why the head of a chain is
+not a free choice and why `gemini.DEFAULT_MODELS` is ordered by what can finish
+rather than by capability: `gemini-3.7-flash` measured 43.74s against chat's 45,000
+and sits last, reached only when both faster models return 429 or 5xx, where a slow
+answer beats none. The fallback chain does not solve this on its own -- it triggers on
+429 and 5xx, and a slow success is neither.
 
-**And a smoke test measures the connection, not the turn.** The figures above are
-`"Say hi"` with the tool block attached, and they are the wrong instrument for this
-decision. On one real three-tool risk question: `deepseek-v4-flash` took 115.0s and 16,824
-output tokens and fits neither ceiling, while `gemini-3.5-flash` took 8.9s and 21.9s for
-1,565-3,825 output tokens and verified inside both. Not verbosity -- the answers are
-2.6-3.6k characters either way -- but reasoning content, which for DeepSeek was roughly
-seven eighths of one round's output budget and which this client discards between rounds.
-Whichever provider ends up the default, the measurement that settles it has to be a turn.
+### A smoke test measures the connection, not the turn
 
-The fallback chain does not solve this on its own: it triggers on 429 and 5xx, and a slow
-success is neither. A test asserts the property (the default answers inside the budget)
-rather than the name, and a second one prices every provider's default chain, because a
-default is the one configuration nobody checks by hand.
+Unit 24 set a single global default from `"Say hi"` with the tool block attached:
+`gemini-3.7-flash` 43.74s (45.05 / 45.65 / 61.90 on repeats), `gemini-3.5-flash`
+1.13s, `gemini-3.5-flash-lite` 0.66s, `deepseek-v4-flash` 0.94s. On that evidence
+DeepSeek was the fastest thing available and became the default.
+
+One real three-tool risk question inverted it:
+
+| | wall | output tokens | inside chat's 45s / its ceiling |
+|---|---|---|---|
+| `deepseek-v4-flash` | 115.0s | 16,824 | no |
+| `gemini-3.5-flash` | 8.9s and 21.9s | 1,565-3,825 | yes, and verification passes |
+
+Not verbosity -- the answers are 2.6-3.6k characters either way. One DeepSeek round
+spent 8,285 output tokens to produce 3,641 characters, so about seven eighths of its
+output budget is reasoning content, which counts against `max_tokens` and the wall
+clock and which the client discards between rounds. A smoke test cannot see that,
+because a one-word answer needs no reasoning. **The measurement that settles a
+provider question has to be a turn.**
+
+That is also why `MAX_OUTPUT_TOKENS` is per client and DeepSeek's is 16,384 against
+Gemini's 4,096: the ceiling has to hold a round's thinking as well as its answer, and
+at 4,096 every such round truncated. Since Unit 24 a truncated round correctly ends
+the turn `budget_exceeded`, so that failed loudly rather than silently -- which is the
+only reason the `report` row could be added in the same unit as the ceiling.
+
+### The four places, and the one that stopped repeating itself
+
+`llm/factory.TRIGGER_PROVIDERS` is the default. `settings.llm_provider`,
+`.env.example` and `compose.dev.yml` are overrides, and all three now default to
+**empty** rather than naming a provider. Repeating a name is how they drifted apart
+before: three copies of one decision, and a measurement that invalidated it had to
+find all three.
+
+The compose entry is interpolated -- `${LLM_PROVIDER:-}` -- and the empty default is
+safe there for a non-obvious reason. An `environment:` key does take precedence over
+`env_file`, so a literal empty value would blank out a provider chosen in `.env`; but
+compose interpolation reads `.env` first, so a value set there survives and the shell
+still wins over both.
+
+Adding a provider does not change this row -- see "Adding an LLM provider" -- but
+pointing a *trigger* at one does, and the question to ask is whether its chain head
+can finish that trigger's turn. Neither of the two configured today is safe for real
+data, for the reasons under the product boundaries, and nothing here changes that:
+both remain development and demo surfaces.
 
 ## A holdings column allowance, or either rail's width
 

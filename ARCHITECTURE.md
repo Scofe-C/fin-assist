@@ -368,7 +368,7 @@ One line of responsibility each.
 | `outbox` | Transactional outbox; exactly-once-observable notification | built |
 | `report` | Deterministic facts plus regenerable narrative | planned |
 | `agent_tools` | Validate, call, serialize. No calculation | partial (four tools over data that exists, plus `context_retrieve`. `get_period_pnl` is served by `/v1/pnl` rather than by a tool of its own; `get_instrument_history`, `get_news`, `get_user_preferences` and `search_instruments` remain) |
-| `agent_runtime` | Tool loop, budget, context assembly, compaction, replay | partial (loop, budget, context, replay regime A, verification, run persistence, compaction layers 1 and 3, and two provider clients behind one unchanged seam. Layer 3 **is** `context_retrieve` -- that is Block 04 section 4's own numbering -- so the one absent layer is 2, the reversible summary, whose hard part is that a summary must restate no number) |
+| `agent_runtime` | Tool loop, budget, context assembly, compaction, replay | partial (loop, budget, context, replay regime A, verification, run persistence, compaction layers 1 and 3, and two provider clients behind one unchanged seam, chosen per `trigger` rather than per deployment -- `chat` gets the one that answers while somebody waits and `report` the one whose reasoning is worth 180 seconds, measured on a turn rather than on a smoke test. Layer 3 **is** `context_retrieve` -- that is Block 04 section 4's own numbering -- so the one absent layer is 2, the reversible summary, whose hard part is that a summary must restate no number) |
 | `numeric_verify` | Check every number in model output against the tool transcript | partial (L1-L3, the tolerance model, and both halves of the failure path -- one correction retry, then the prose is withheld; L4's async judge waits on Block 08) |
 | `evals` | Frozen, versioned evaluation across three regimes | planned |
 | `web_api` | REST plus chat SSE; runs no scheduled work | partial (chat SSE, the run-fetch endpoint, positions / accounts / pnl / holdings / txn / alerts, and the alert acknowledgement -- **the first write**, so `FIRING -> ACKED` has a trigger at last. Watchlist, reports and rule creation remain) |
@@ -699,6 +699,8 @@ Unit 23   volatility, the anomaly score, and an absence that
 Unit 24   two defects that withheld a correct answer, a
           budget that could not stop its own request, and a
           column budget that does not fit its container      done
+Unit 25   the trigger picks the provider, and a smoke test
+          that measured the connection instead of the turn   done
 ```
 
 Each unit's own record -- what it built, the defects it found, and what it
@@ -865,7 +867,7 @@ carries no link, because there is nothing further to say.
 | **Where a price came from** | `PricePoint.source` (the tier) **and** `.provider` (the writer), passed at **all three** tiers of `services/market.price_points`; `data_quality.simulated` has one producer; a replay source marks its ticks at load | [why](DEPENDENCIES.md#where-a-price-came-from) |
 | **A surface that expands, or a rail that collapses** | A panel's control belongs in its own corner and never inside the panel: `shell/BrandToggle` and `shell/AskHeader`. Both hidden below 1024, and both directions go through `board.scopeHref` | [why](DEPENDENCIES.md#a-surface-that-expands-or-a-rail-that-collapses) |
 | **Anything a reader can press** | `--control-edge`, never `--border`; `frontend/tests/tokens.test.ts` fails if either leaves 3.0 / 2.0; `ghost` is for table row actions only; a `<Link>` acting as a control wears `buttonClass()` | [why](DEPENDENCIES.md#anything-a-reader-can-press) |
-| **Which provider answers by default** | Three places state it and must agree: `settings.llm_provider`, `.env.example` and `compose.dev.yml`'s `${LLM_PROVIDER:-...}`. The default has to answer inside `PRESETS["chat"].max_wall_ms`, which the loop now enforces mid-request | [why](DEPENDENCIES.md#which-provider-answers-by-default) |
+| **Which provider answers, and for which trigger** | `llm/factory.TRIGGER_PROVIDERS`, whose key set must equal `budget.PRESETS`' -- a trigger needs both. `resolve` is the whole precedence and is pure; explicit settings win on every trigger. Each trigger's chain head must answer inside its own `max_wall_ms`, which the loop enforces mid-request | [why](DEPENDENCIES.md#which-provider-answers-and-for-which-trigger) |
 | **A holdings column allowance, or either rail's width** | `frontend/lib/table-widths.ts` and `frontend/tests/table-widths.test.ts`; the container query in `app/globals.css` carries the same figure; set a new allowance from `measure_layout.py --fit` in **both** locales | [why](DEPENDENCIES.md#a-holdings-column-allowance-or-either-rails-width) |
 | **Hiding a table column** | Never `display: none` on the cell -- every later cell shifts one column left. Take the `<col>` width to zero and hide the cell's *content* | [why](DEPENDENCIES.md#hiding-a-table-column) |
 | **A rendering decision inside a component** | Move it to a pure function in `frontend/lib/` with a test **before** adding a second consumer; `vitest.config.ts` is node-only on purpose, so a decision in JSX is a decision with no possible test | [why](DEPENDENCIES.md#a-rendering-decision-inside-a-component) |

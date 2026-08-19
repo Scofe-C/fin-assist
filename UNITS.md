@@ -28,6 +28,108 @@ per-change checks in its section 8; this file is why they say what they say.
 - [Unit 6e: the provider, and what only running it could tell us](#unit-6e-the-provider-and-what-only-running-it-could-tell-us)
 - [Unit 6d: the seam that keeps reappearing](#unit-6d-the-seam-that-keeps-reappearing)
 
+## Unit 25: the trigger picks the provider, and a smoke test that measured the wrong thing
+
+Unit 24 set one global default provider from a `"Say hi"` request with the tool block
+attached: `deepseek-v4-flash` 0.94s against `gemini-3.7-flash`'s 43.74s. That reading
+was correct about the request and wrong about the product, and the correction is the
+only thing in this unit worth remembering.
+
+**A smoke test measures the connection. It cannot measure a turn.**
+
+| | wall | output tokens | inside chat's 45s / its ceiling |
+|---|---|---|---|
+| `deepseek-v4-flash` | 115.0s | 16,824 | no |
+| `gemini-3.5-flash` | 8.9s and 21.9s | 1,565-3,825 | yes, verification passes |
+
+The cause is not verbosity: the answers are 2.6-3.6k characters either way. One
+DeepSeek round spent **8,285 output tokens to produce 3,641 characters**, so about
+seven eighths of its output budget went to reasoning content -- which counts against
+`max_tokens` and against the wall clock, and which the client discards between
+rounds. A one-word answer needs no reasoning, so the smoke test could not see any of
+it. The shipped default could not answer a multi-part risk question at all.
+
+### Why `trigger` was the axis, and what was rejected
+
+Asked to choose, the answer was to keep both providers and select per question. Two
+shapes were rejected before the third:
+
+- **Classifying the question text.** A keyword table is the general-purpose
+  expression evaluator this project refuses twice over, and a model call to decide
+  which model to call doubles the latency the change exists to cut.
+- **One default plus a hand-edited override.** That is what already existed, and the
+  measurement that invalidated it had to be chased through three files that each
+  repeated the provider name.
+
+`trigger` was already the axis. It reaches both drivers, `scripts/try_agent_turn.py`
+has always parsed `--trigger`, and `budget.PRESETS` is already a table keyed on it
+whose `report` and `eval` rows have no live driver either. So `TRIGGER_PROVIDERS` is a
+second dimension on an existing key rather than a new mechanism, which is what keeps
+it clear of the rule against speculative abstraction -- and the drift guard is that
+its key set must equal `PRESETS`', because a trigger needs a budget *and* a provider
+and neither table can see the other.
+
+`eval` maps to `None`, which is an answer rather than a gap: an evaluation whose model
+can move is not comparable with the run it is measured against, exactly why
+`PRESETS["eval"]` carries `max_compactions=0`.
+
+Three smaller decisions fell out of it. `resolve` is pure, so the whole precedence is
+assertable with no credential and no socket. `build_client` takes `trigger` as a
+required keyword, because a default of `chat` would let the report driver inherit
+chat's provider silently -- and `try_agent_turn.py` had been doing a version of that
+for two units, parsing `--trigger` and building a client that ignored it. And
+`LLM_PROVIDER` joins `LLM_MODEL` in defaulting to empty, so the three override
+surfaces stop repeating a name they can disagree about.
+
+`gemini.DEFAULT_MODELS` is now ordered by what can finish rather than by capability.
+The head is what `LLM_PROVIDER=gemini` alone resolves to, and 43.74s cannot serve
+45,000ms. `gemini-3.7-flash` sits last and stays priced: the fallback triggers on 429
+and 5xx only, so it is reached exactly when both faster models are refusing, and there
+a slow answer beats none.
+
+### Verified by running it, five ways
+
+Which is the only method that has found anything in these two units:
+
+- default chat turn -- `completed`, verified, 10.6s.
+- the three-part question that could not answer at all -- `completed`, verified,
+  25.4s.
+- `--trigger report` -- DeepSeek, `completed`, verified, **19,489 output tokens** and
+  137s. It would have truncated at every round against the old 4,096 ceiling, which is
+  what makes the ceiling raise part of this unit rather than a separate knob.
+- `--trigger eval` with nothing configured -- refused, naming `LLM_PROVIDER`.
+- `LLM_PROVIDER=deepseek` on a chat turn -- `completed`, verified. "Keep both" is a
+  real claim and this is the assertion of it.
+
+### The mutation that survived, and was my method rather than the code
+
+Six mutations, and one reported SURVIVED. It was stale bytecode. **A `.pyc` records
+the source mtime as an integer *second* plus the size**, and reordering three strings
+in a tuple preserves the size exactly -- so a mutate / run / restore cycle that fits
+inside one second leaves bytecode Python trusts forever. It poisoned `gemini.pyc`, and
+the poisoning was invisible in the obvious place: `inspect.getsource` read the fresh
+file off disk and printed the new order while the loaded module held the old one.
+
+The runner now sets `PYTHONDONTWRITEBYTECODE`, and all six are killed. Worth checking
+against the earlier record rather than assuming: every mutation in Unit 24 changed
+file size, so none of those results is affected. The general lesson is narrower than
+"clear your caches" -- it is that a *size-preserving* edit is the one that defeats
+timestamp invalidation, and reordering, renaming to the same length and swapping two
+literals are all size-preserving.
+
+### One measurement that revises Unit 24b
+
+Unit 24b recorded Gemini's cost as an upper bound because an 18,801-token prefix came
+back with `total_cached_tokens: 0`, and `gemini.py` records the underlying question --
+whether `total_input_tokens` already includes cached tokens -- as open, needing one
+recording with a cache hit. **A cache hit has now been observed**: run 1681 reports
+`tokens_cached: 2012`, and run 1683 on DeepSeek reports 22,144.
+
+That does not settle the arithmetic question, and it should not be written up as if it
+had. What it does is make it settleable: the field is populated, so a captured pair
+can now check whether the sum closes under one reading or the other. Until then
+Gemini's per-turn cost is still quoted as a bound rather than a figure.
+
 ## Unit 24: two defects that withheld a correct answer, and a budget that could not stop its own request
 
 **Unit 24: the sweep.** No features. Four defects, each its own commit, and every
