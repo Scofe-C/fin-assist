@@ -397,6 +397,93 @@ async def test_a_model_call_that_outlasts_the_wall_budget_is_not_a_model_error()
     assert client.cancelled, "the in-flight request was abandoned rather than cancelled"
 
 
+class PartThenHangClient:
+    """Answers once with text and a tool call, then never answers again.
+
+    The realistic shape of a turn that runs out: the model has said something
+    useful, asked for a tool, and the budget goes while it is composing the final
+    answer.
+    """
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    @property
+    def model(self) -> str:
+        return "claude-opus-5"
+
+    @property
+    def fallbacks(self) -> Sequence[str]:
+        return ()
+
+    async def complete(self, **_kw: Any) -> Any:
+        from app.agent.llm.base import Completion
+
+        self.calls += 1
+        if self.calls == 1:
+            return Completion(
+                text="AAPL looks concentrated.",
+                stop_reason="tool_use",
+                usage=Usage(input_tokens=10, output_tokens=5),
+                model="claude-opus-5",
+                tool_calls=(ToolCall("t1", "get_quote", {"symbols": ["AAPL"]}),),
+            )
+        await asyncio.sleep(5)
+        raise AssertionError("the deadline should have fired")  # pragma: no cover
+
+
+async def test_a_cancelled_round_still_returns_what_an_earlier_round_said():
+    """The half of the deadline trade that keeps an artifact.
+
+    Cancelling a round loses that request's tokens, but not the turn: text from an
+    earlier round is still returned, with `partial` set. This is the module
+    docstring's "a partial answer is a better artifact than a 500" surviving the one
+    limit that cannot wait for the checkpoint -- and it is why the wall clock being
+    enforced mid-request is a narrower change than it first looks.
+    """
+    client = PartThenHangClient()
+    registry = Registry([echo_tool()])
+    ctx = TurnContext(
+        thread=thread(tool_definitions=registry.definitions()),
+        llm=client,
+        tools=registry,
+        store=RecordingStore(),
+        budget_spec=scaled(preset_for("chat"), max_wall_ms=700),
+        trigger="chat",
+    )
+
+    result = await run_turn(ctx)
+
+    assert result.outcome == "budget_exceeded", result.reason
+    assert result.text == "AAPL looks concentrated."
+    assert result.partial
+    assert client.calls == 2, "the second round has to have been attempted"
+
+
+async def test_a_deadline_reason_carries_both_the_limit_and_the_elapsed_time():
+    """One number cannot tell a misconfigured budget from a slow provider.
+
+    A limit of 40ms reached "after 40ms" says one request took the lot; the same
+    limit reached after 39,000ms of a 45,000ms budget would say the turn was nearly
+    spent before this round began. Those go to different people.
+    """
+    ctx = TurnContext(
+        thread=thread(),
+        llm=SlowLLMClient(),
+        tools=Registry(),
+        store=RecordingStore(),
+        budget_spec=scaled(preset_for("chat"), max_wall_ms=40),
+        trigger="chat",
+    )
+
+    result = await run_turn(ctx)
+
+    assert result.outcome == "budget_exceeded"
+    assert "40ms limit" in (result.reason or ""), result.reason
+    assert "after" in (result.reason or ""), result.reason
+    assert "claude-opus-5" in (result.reason or ""), result.reason
+
+
 async def test_the_compactor_is_handed_the_thread_as_it_now_stands():
     """The regression that made this unit necessary. `ctx` is frozen and
     `ctx.thread` is the thread as it was before the turn started, so a hook given

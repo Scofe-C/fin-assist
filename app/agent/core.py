@@ -15,6 +15,32 @@ the turn returns a partial answer and says why it stopped. "Analysis incomplete
 (reached the cost limit); what I found so far is..." is a better artifact than a
 500, and it is the only version a user can act on.
 
+**The wall clock is the one limit that cannot wait for the checkpoint, and that
+is a deliberate exception to the paragraph above.** A checkpoint between rounds
+cannot stop the round it is inside, so before Unit 24 the only bound on a model
+call was the client's own HTTP timeout -- which is longer than the whole chat
+budget and is not even a total, since httpx applies a scalar separately to
+connect, read, write and pool. A 45s budget was measured letting a single request
+run 60,156ms. So the model call is wrapped in `asyncio.timeout(remaining)`, and a
+round can now be cancelled mid-flight.
+
+That trade is worth stating plainly rather than discovering. What it costs is the
+case where a round would have finished just over the line: the request is
+cancelled and its tokens are lost. A previous round's text still survives -- the
+turn ends `budget_exceeded` and returns it as a partial -- but if nothing had
+answered yet, the turn returns no text at all, which the paragraph above would
+otherwise have promised against. It is preferred anyway, because the alternative
+is a limit that a slow provider can overrun by a factor of two while a person
+waits, and because the honest report is what tells you the provider is slow. The
+reason string carries the elapsed time and the limit so that a misconfigured
+budget and a slow model can be told apart.
+
+Deliberately *not* solved with a floor below which a round is refused before it
+starts. A floor has to be an absolute duration, and there is no defensible value:
+1s would refuse turns that a 20ms model completes comfortably, and anything
+smaller does not prevent the cancellation it exists to prevent. `can_afford_round_trip`
+works because tool calls are counted, not timed.
+
 ## Every exit finishes the run row
 
 `agent_run.outcome` has a CHECK listing exactly six values, and `run_turn` reaches
@@ -344,8 +370,12 @@ async def run_turn(ctx: TurnContext) -> TurnResult:
             return await _finish(
                 ctx, run_id, budget, "budget_exceeded", last_text, transcript,
                 reason=(
+                    # Both figures, because they answer different questions. The
+                    # elapsed time says whether the budget was nearly spent before
+                    # this round started -- a misconfigured limit -- or whether one
+                    # request consumed the lot, which is a slow provider.
                     f"wall clock reached the {budget.spec.max_wall_ms}ms limit "
-                    f"while waiting for {budget.model}"
+                    f"after {budget.elapsed_ms}ms while waiting for {budget.model}"
                 ),
                 partial=bool(last_text),
             )

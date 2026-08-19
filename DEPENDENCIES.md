@@ -543,6 +543,29 @@ Three parts of that are deliberate:
 the in-flight request instead of leaving it running behind an abandoned await. A
 test asserts the cancellation reached the client, not merely that the turn ended.
 
+**It is a deliberate exception to the checkpoint rule, and the exception has to be
+written down where the rule is.** `core`'s docstring promises that when something
+runs out there is always a complete model response in hand, so the turn can return
+a partial answer -- and a cancellation breaks that for the round it kills. Text from
+an *earlier* round survives and is returned with `partial` set, which keeps the
+promise for the realistic shape (the model has said something, asked for a tool, and
+the clock goes while it composes the answer). What does not survive is a first round
+cancelled before anything answered: that turn returns no text at all. Both halves
+have a test, because the second one is a decision and not an oversight.
+
+**A floor below which a round is refused before it starts was considered and
+rejected.** It sounds like the safer design and it cannot be given a defensible
+value: the floor has to be an absolute duration, 1s would refuse turns that a 20ms
+model completes comfortably, and anything short enough to avoid that does not
+prevent the cancellation it exists to prevent. `can_afford_round_trip` is not a
+precedent for it -- tool calls are counted, and counting is exact where timing is a
+guess about a provider we do not control.
+
+The reason string therefore carries **both** the limit and the elapsed time. One
+number cannot distinguish a budget that was nearly spent before this round began -- a
+tuning problem -- from a single request that consumed the whole allowance, which is a
+slow provider, and those go to different people.
+
 One thing this does not do: make a slow model usable. Measured on one endpoint with
 one client and one payload, `gemini-3.7-flash` answers "Say hi" in 43-62s while
 `gemini-3.5-flash` takes 1.13s, `gemini-3.5-flash-lite` 0.66s and

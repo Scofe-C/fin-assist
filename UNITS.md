@@ -110,6 +110,34 @@ And `budget_exceeded`, never `model_error`: the provider did nothing wrong, and
 filing it under the model sends somebody to read a status page for a limit that is
 ours.
 
+**Review caught that this silently reversed a documented preference, and the tests
+written for it could not see the reversal.** `core`'s docstring promises a complete
+model response in hand whenever something runs out; a cancelled round breaks that
+promise for the round it kills. All 65 loop tests passed because none of them
+started a round with a small-but-nonzero budget. Probed directly: with
+`max_wall_ms` at 100 a 20ms client still completes, and at 10 the same client is
+cancelled and the turn returns nothing.
+
+The trade is kept, and it is now stated in the docstring instead of being
+discovered later. Text from an earlier round *does* survive a cancellation and is
+returned as a partial, which covers the realistic shape -- the model has said
+something, asked for a tool, and the clock goes while it composes the answer -- so
+the change is narrower than it first looks. What does not survive is a first round
+cancelled before anything answered, and that now has a test of its own so it reads
+as a decision.
+
+A floor below which a round is refused before starting was the obvious alternative
+and it does not survive contact with a number: it has to be an absolute duration,
+1s would refuse turns a 20ms model completes, and anything smaller does not prevent
+the cancellation. `can_afford_round_trip` works because tool calls are *counted*.
+The reason string carries the limit **and** the elapsed time instead, because one
+figure cannot separate a nearly-spent budget from one request eating the lot.
+
+One adjacent thing checked rather than assumed: neither provider client has a broad
+`except Exception` in its post path, and `CancelledError` is a `BaseException`, so
+the cancellation propagates instead of being converted into a `ModelError` that
+would read as `model_error` in production while the tests said `budget_exceeded`.
+
 The other wrong thing is one model, and the numbers are the finding. Same client,
 same payload, same endpoint, "Say hi" with the five tool definitions attached:
 `gemini-3.7-flash` 43.74s (45.05 / 45.65 / 61.90 on repeats), `gemini-3.5-flash`
