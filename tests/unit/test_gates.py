@@ -12,6 +12,8 @@ import re
 import sys
 from pathlib import Path
 
+import pytest
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
 
@@ -32,15 +34,14 @@ def hits(source: str) -> list[str]:
 
 # -- check_no_float_money -----------------------------------------------------
 
+
 def test_catches_float_call():
     assert hits("x = float('1.5')") == ["float() call"]
 
 
 def test_catches_float_annotations_everywhere():
     src = (
-        "def f(a: float, *, b: float = 0, **kw: float) -> float:\n"
-        "    c: float = 0\n"
-        "    return c\n"
+        "def f(a: float, *, b: float = 0, **kw: float) -> float:\n    c: float = 0\n    return c\n"
     )
     assert len(hits(src)) == 5
 
@@ -101,6 +102,7 @@ def test_ascii_gate_reports_at_most_one_hit_per_line(tmp_path: Path):
 
 # -- check_skills -------------------------------------------------------------
 
+
 def test_frontmatter_split():
     meta, body = split_frontmatter("---\nname: a-b\nx-loading: always\n---\nbody text\n")
     assert meta == {"name": "a-b", "x-loading": "always"}
@@ -119,6 +121,7 @@ def test_token_estimate_counts_cjk_heavier_than_ascii():
 
 
 # -- check_all: a skipped check must never be reported as a pass ---------------
+
 
 def test_skills_gate_skips_when_skills_dir_absent(tmp_path: Path):
     """The regression: check_skills.py exits 0 before Block 05, and check_all
@@ -183,8 +186,29 @@ def test_the_chat_endpoint_cannot_be_pointed_at_another_user():
     )
 
 
-def test_the_positions_endpoint_cannot_be_pointed_at_another_user():
-    """The same boundary on the endpoint that serves the holdings themselves.
+# Every `/v1` module that answers for one user, and the handlers each is allowed to have.
+#
+# A dict rather than two copies of one test, because the boundary is identical and the failure
+# mode of a copy is that only one of them gets updated. The handler set is asserted rather than
+# discovered so that adding an endpoint fails here first: the point is that somebody re-reads
+# the boundary deliberately rather than inheriting it.
+USER_SCOPED_ENDPOINTS = {
+    "positions.py": {"positions", "accounts", "pnl", "holding", "txns"},
+    # Unit 18. `alerts.py` carries the same `DEMO_USER` and the API's **first write**, and a
+    # `user_id` parameter is worse on a write than on a read: it would let one caller
+    # acknowledge another user's alert, which is a different class of thing from reading one.
+    "alerts.py": {"alerts", "alert_detail", "ack"},
+}
+
+
+@pytest.mark.parametrize("module", sorted(USER_SCOPED_ENDPOINTS))
+def test_no_v1_endpoint_can_be_pointed_at_another_user(module: str):
+    """The same boundary on every module that answers for one user.
+
+    It covered `positions.py` alone until Unit 18 added a second such module -- and a copy of
+    this test for the new one would have been the shape this file is otherwise about: two
+    guards, one of which gets updated. So it is parametrised over a declared map, and the map
+    is what a reviewer reads.
 
     Chat carries a portfolio into a prompt as tool results; this one returns it
     directly, so a `user_id` query parameter is one line, reads as an obvious
@@ -204,7 +228,7 @@ def test_the_positions_endpoint_cannot_be_pointed_at_another_user():
     would mean the *ledger* date while a reader would take it for the price date, which
     is why the tool layer refuses it rather than accepting it and meaning something else.
     """
-    source = (REPO_ROOT / "app" / "api" / "v1" / "positions.py").read_text(encoding="utf-8")
+    source = (REPO_ROOT / "app" / "api" / "v1" / module).read_text(encoding="utf-8")
 
     assert "DEMO_USER = 1" in source
     assert "user_id=DEMO_USER" in source
@@ -220,9 +244,10 @@ def test_the_positions_endpoint_cannot_be_pointed_at_another_user():
     # terminator -- so `pnl` went unfound and therefore unchecked. A gate that silently covers
     # four of five endpoints is the blunt-proxy failure this docstring is already about.
     handlers = re.findall(r"^async def (\w+)\((.*?)\) -> ", source, re.M | re.S)
-    assert {name for name, _ in handlers} == {"positions", "accounts", "pnl", "holding", "txns"}, (
-        f"the endpoint set changed: {sorted(name for name, _ in handlers)}. Add the new one to "
-        "this assertion deliberately, so the boundary is re-read rather than assumed"
+    assert {name for name, _ in handlers} == USER_SCOPED_ENDPOINTS[module], (
+        f"{module}'s endpoint set changed: {sorted(name for name, _ in handlers)}. Add the new "
+        "one to USER_SCOPED_ENDPOINTS deliberately, so the boundary is re-read rather than "
+        "assumed"
     )
     for name, signature in handlers:
         for forbidden in ("user_id", "as_of"):
@@ -236,11 +261,27 @@ def test_the_positions_endpoint_cannot_be_pointed_at_another_user():
     # `user_id=` reading anything but the constant.
     for call in re.findall(r"user_id=(\w+)", source):
         assert call == "DEMO_USER", (
-            f"a handler passes user_id={call}; the free-tier boundary requires the constant"
+            f"a handler in {module} passes user_id={call}; the free-tier boundary requires the "
+            "constant"
         )
+
+    # And no handler may take the pair as a body either. A write is where this is tempting:
+    # a JSON body naming the alert reads as tidier than two path segments, and one extra field
+    # in it is the whole boundary. `alerts.py` deliberately takes no body at all.
+    assert "BaseModel" not in source, (
+        f"{module} grew a request body; the pair belongs in the path, where a `user_id` cannot "
+        "be smuggled alongside it"
+    )
 
     # And the account scope may never widen past the one user. `get_portfolio` filters
     # on `user_id` in the same statement, so this is about the call site staying honest.
+    #
+    # Scoped to `positions.py`, because it is about a parameter only that module has. Applying
+    # it everywhere would fail `alerts.py` for not taking an `account` -- a gate firing on
+    # correct work, which is the blunt-proxy failure the docstring above is already about, and
+    # the direction whose cheapest fix is to delete the gate.
+    if module != "positions.py":
+        return
     assert "user_id=DEMO_USER, account_id=account" in " ".join(source.split()), (
         "the account scope must be passed beside the fixed user id, so an account "
         "belonging to somebody else selects nothing rather than leaking a holding"

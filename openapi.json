@@ -30,6 +30,490 @@
         "title": "AccountOut",
         "type": "object"
       },
+      "AckOut": {
+        "properties": {
+          "alert": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AlertRowOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "outcome": {
+            "title": "Outcome",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "outcome",
+          "reason",
+          "alert"
+        ],
+        "title": "AckOut",
+        "type": "object"
+      },
+      "AlertDetailOut": {
+        "properties": {
+          "alert": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AlertRowOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "as_of": {
+            "title": "As Of",
+            "type": "string"
+          },
+          "available": {
+            "title": "Available",
+            "type": "boolean"
+          },
+          "events": {
+            "items": {
+              "$ref": "#/components/schemas/AlertEventOut"
+            },
+            "title": "Events",
+            "type": "array"
+          },
+          "unavailable_kind": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unavailable Kind"
+          },
+          "unavailable_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unavailable Reason"
+          }
+        },
+        "required": [
+          "as_of",
+          "available",
+          "unavailable_kind",
+          "unavailable_reason",
+          "alert",
+          "events"
+        ],
+        "title": "AlertDetailOut",
+        "type": "object"
+      },
+      "AlertEventOut": {
+        "properties": {
+          "from_state": {
+            "title": "From State",
+            "type": "string"
+          },
+          "occurred_at": {
+            "title": "Occurred At",
+            "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "to_state": {
+            "title": "To State",
+            "type": "string"
+          },
+          "trace_id": {
+            "title": "Trace Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "from_state",
+          "to_state",
+          "reason",
+          "trace_id",
+          "occurred_at"
+        ],
+        "title": "AlertEventOut",
+        "type": "object"
+      },
+      "AlertRowOut": {
+        "description": "The wire shape of `AlertRow`, declared beside the serializer.\n\nSame convention and same reason as `PortfolioOut` and `ChatAnswerOut`: FastAPI\n**drops** keys a declared response type does not name, silently and with a 200,\nso the key-set test has to recurse and this declaration has to be complete.",
+        "properties": {
+          "capability": {
+            "title": "Capability",
+            "type": "string"
+          },
+          "condition_met_since": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Condition Met Since"
+          },
+          "cooldown_minutes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cooldown Minutes"
+          },
+          "currency": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Currency"
+          },
+          "exchange": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Exchange"
+          },
+          "fired_today": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fired Today"
+          },
+          "hysteresis": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hysteresis"
+          },
+          "last_fired_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Fired At"
+          },
+          "last_from_state": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last From State"
+          },
+          "last_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Reason"
+          },
+          "last_reason_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Reason At"
+          },
+          "max_per_trading_day": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Per Trading Day"
+          },
+          "notification": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Notification"
+          },
+          "notification_due_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Notification Due At"
+          },
+          "notification_queued_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Notification Queued At"
+          },
+          "notification_sent_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Notification Sent At"
+          },
+          "reference": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reference"
+          },
+          "rule_key": {
+            "title": "Rule Key",
+            "type": "string"
+          },
+          "rule_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rule Type"
+          },
+          "rule_version": {
+            "title": "Rule Version",
+            "type": "integer"
+          },
+          "state": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "State"
+          },
+          "state_before_insufficient": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "State Before Insufficient"
+          },
+          "state_updated_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "State Updated At"
+          },
+          "sustain_deadline": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sustain Deadline"
+          },
+          "sustain_seconds": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sustain Seconds"
+          },
+          "symbol": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Symbol"
+          },
+          "threshold": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Threshold"
+          },
+          "trading_day": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trading Day"
+          }
+        },
+        "required": [
+          "rule_key",
+          "rule_version",
+          "rule_type",
+          "reference",
+          "threshold",
+          "hysteresis",
+          "sustain_seconds",
+          "cooldown_minutes",
+          "max_per_trading_day",
+          "symbol",
+          "exchange",
+          "currency",
+          "capability",
+          "state",
+          "state_before_insufficient",
+          "condition_met_since",
+          "sustain_deadline",
+          "trading_day",
+          "fired_today",
+          "last_fired_at",
+          "state_updated_at",
+          "last_reason",
+          "last_reason_at",
+          "last_from_state",
+          "notification",
+          "notification_queued_at",
+          "notification_due_at",
+          "notification_sent_at"
+        ],
+        "title": "AlertRowOut",
+        "type": "object"
+      },
+      "AlertsOut": {
+        "properties": {
+          "alerts": {
+            "items": {
+              "$ref": "#/components/schemas/AlertRowOut"
+            },
+            "title": "Alerts",
+            "type": "array"
+          },
+          "as_of": {
+            "title": "As Of",
+            "type": "string"
+          },
+          "available": {
+            "title": "Available",
+            "type": "boolean"
+          },
+          "data_quality": {
+            "$ref": "#/components/schemas/DataQualityOut"
+          }
+        },
+        "required": [
+          "as_of",
+          "available",
+          "data_quality",
+          "alerts"
+        ],
+        "title": "AlertsOut",
+        "type": "object"
+      },
       "ChatAnswerOut": {
         "properties": {
           "cost_usd": {
@@ -1199,6 +1683,220 @@
         "summary": "The accounts a portfolio can be scoped to",
         "tags": [
           "portfolio"
+        ]
+      }
+    },
+    "/v1/alerts": {
+      "get": {
+        "description": "The list. Rule-first, so a rule with no evaluator is a row rather than a gap.\n\nThere is no `state` filter parameter. Ordering by attention is what\n`page-alerts.md` requires and it is unconditional, so it is a display decision\nthat belongs in `frontend/lib/alerts-view.ts` where a test can reach it -- and a\nserver-side filter would let a client ask for a subset and then read\n`data_quality.coverage`, which counts the whole set, as if it described the\nsubset. That is the defect Unit 15's footer had to grow a second sentence for.",
+        "operationId": "alerts_v1_alerts_get",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "X-Internal-Token",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Internal-Token"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AlertsOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Every alert rule, fanned out over the instruments it applies to",
+        "tags": [
+          "alerts"
+        ]
+      }
+    },
+    "/v1/alerts/{rule_key}/instruments/{symbol}": {
+      "get": {
+        "description": "The detail panel's read: the same row the list showed, plus its transitions.\n\nThe row is picked out of `get_alerts`' own output rather than computed for one\nalert, which is the rule Unit 17 established when `HoldingOut.position` became\nthe list's row: two computations of one figure can disagree, and a\nsingle-subject fixture cannot see it.",
+        "operationId": "alert_detail_v1_alerts__rule_key__instruments__symbol__get",
+        "parameters": [
+          {
+            "description": "The rule's key, as written. Unique per user among current versions.",
+            "in": "path",
+            "name": "rule_key",
+            "required": true,
+            "schema": {
+              "description": "The rule's key, as written. Unique per user among current versions.",
+              "maxLength": 200,
+              "minLength": 1,
+              "title": "Rule Key",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Display symbol, matched case-insensitively. The canonical spelling is echoed back.",
+            "in": "path",
+            "name": "symbol",
+            "required": true,
+            "schema": {
+              "description": "Display symbol, matched case-insensitively. The canonical spelling is echoed back.",
+              "maxLength": 32,
+              "minLength": 1,
+              "title": "Symbol",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 200,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Internal-Token",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Internal-Token"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AlertDetailOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "One alert and its event timeline",
+        "tags": [
+          "alerts"
+        ]
+      }
+    },
+    "/v1/alerts/{rule_key}/instruments/{symbol}/ack": {
+      "post": {
+        "description": "FIRING -> ACKED. Idempotent, scoped by the statement, traced from the request.\n\n`traceparent` comes off the request rather than being minted here, because\n`alert_event.trace_id` is NOT NULL so that one `X-Trace-Id` greps out the whole\nchain -- and an acknowledgement is a hop in the chain that starts with the tick\nthat caused the firing and passes through the mail the reader is answering. A\nfresh id would break that link at exactly the interesting hop. The middleware\nhas already set one; `new_traceparent()` is the fallback for a request that\nsomehow arrived without it, and it is a new chain rather than a NULL.\n\nThe state write and the `alert_event` append share one `async with`, so they\ncommit together or not at all -- the same property that makes Postgres the\noutbox, applied to the one write a person makes rather than to the one a job\nmakes. There is deliberately no second connection anywhere in this handler: the\nread-back below runs on the same one, so it sees the write even before the\ncommit, which is what lets the response describe committed state without a\nround trip that could observe a different one.",
+        "operationId": "ack_v1_alerts__rule_key__instruments__symbol__ack_post",
+        "parameters": [
+          {
+            "description": "The rule's key, as written. Unique per user among current versions.",
+            "in": "path",
+            "name": "rule_key",
+            "required": true,
+            "schema": {
+              "description": "The rule's key, as written. Unique per user among current versions.",
+              "maxLength": 200,
+              "minLength": 1,
+              "title": "Rule Key",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Display symbol, matched case-insensitively. The canonical spelling is echoed back.",
+            "in": "path",
+            "name": "symbol",
+            "required": true,
+            "schema": {
+              "description": "Display symbol, matched case-insensitively. The canonical spelling is echoed back.",
+              "maxLength": 32,
+              "minLength": 1,
+              "title": "Symbol",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Internal-Token",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Internal-Token"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AckOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Acknowledge a firing alert",
+        "tags": [
+          "alerts"
         ]
       }
     },

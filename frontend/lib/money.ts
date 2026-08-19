@@ -278,6 +278,41 @@ export function ageParts(seconds: number | null | undefined): Age | null {
 }
 
 /**
+ * Whole seconds from an ISO instant to a millisecond epoch, and back the other way.
+ *
+ * Here rather than in `lib/alerts-view.ts` because `Date.parse` produces a JS **number** and
+ * signals failure with `NaN`, so detecting that needs `Number.isNaN` -- which the eslint rule
+ * blocks everywhere except this file. That is not a rule to route around: this module is the
+ * one place a JS number is allowed and therefore the one place a number's failure mode gets
+ * reviewed. `ageParts` already sits here and already takes a `number`, so a duration is
+ * already this module's business.
+ *
+ * `null` for an instant that will not parse, never `0`. A zero would say "right now" for a
+ * timestamp the backend sent and this code could not read -- a countdown reading "0s left"
+ * for a malformed field, which is indistinguishable from a window that has genuinely elapsed.
+ *
+ * **Not clamped, and deliberately signed.** A negative answer is real information: a deadline
+ * in the past means the window elapsed and nothing has re-evaluated yet, which the caller has
+ * a sentence for. Clamping here would delete that distinction before anybody could decide
+ * what to do with it, and the decision belongs where a test can see it.
+ *
+ * `Math.round` rather than truncation, so a value 0.6s away reads as 1s rather than 0s. At
+ * this resolution the difference is only visible on the last tick of a countdown, which is
+ * precisely the tick a reader is watching.
+ */
+export function secondsUntil(iso: string, nowMs: number): number | null {
+  const target = Date.parse(iso);
+  if (Number.isNaN(target)) return null;
+  return Math.round((target - nowMs) / 1000);
+}
+
+export function secondsSince(iso: string, nowMs: number): number | null {
+  const past = Date.parse(iso);
+  if (Number.isNaN(past)) return null;
+  return Math.round((nowMs - past) / 1000);
+}
+
+/**
  * Order two decimal strings, for a client-side sort.
  *
  * The only legal way to sort a money column: `Number(a) - Number(b)` is what both

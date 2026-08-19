@@ -1,0 +1,83 @@
+import "server-only";
+
+import type { AlertDetail, Alerts } from "../alerts-view";
+import type { components } from "../api-types";
+import { type ApiResult, apiUrl, fetchJson, internalHeaders } from "./api";
+
+/**
+ * The three reads and one write `/alerts` needs, and the two rules they are made under.
+ *
+ * **The list and the detail are issued together, not in sequence.** Both are needed for one
+ * paint at 1024 and above, where the detail is a docked panel beside the list, and the list
+ * does not depend on the detail's answer -- so sequencing them would double the latency of a
+ * page that shows both. `Promise.all` is also what keeps the failure modes independent: a
+ * detail read that refuses with `unknown_rule` must not take the list down with it, which is
+ * the same property `lib/server/holding.ts` needed for a different reason.
+ *
+ * **A read never throws.** `fetchJson` returns a discriminated union, so an unreachable API
+ * is a value the page has to handle rather than an exception tempting a `catch` that renders
+ * a zero. On this page in particular an empty list is the reassuring answer to "is anything
+ * wrong", so a swallowed error would be the worst possible failure.
+ */
+
+export type AckResult = components["schemas"]["AckOut"];
+
+export async function readAlerts(): Promise<ApiResult<Alerts>> {
+  return fetchJson<Alerts>("/v1/alerts");
+}
+
+/**
+ * One alert and its timeline, or the token saying why not.
+ *
+ * The path is built with `encodeURIComponent` on both segments. `rule_key` is free text a
+ * user chose -- it is `text` in the database with no charset constraint -- so a key
+ * containing a slash would otherwise address a different route entirely, and one containing
+ * a `?` would turn the rest into a query string.
+ */
+export async function readAlertDetail(
+  rule: string,
+  symbol: string,
+): Promise<ApiResult<AlertDetail>> {
+  const path = `/v1/alerts/${encodeURIComponent(rule)}/instruments/${encodeURIComponent(symbol)}`;
+  return fetchJson<AlertDetail>(path);
+}
+
+/**
+ * The one write, and the only `POST` this frontend makes outside the chat pipe.
+ *
+ * `fetchJson` is a read helper and is deliberately not reused: it sends no method and no
+ * body, and widening it to take both would make every read site carry the shape of a write.
+ * What is shared is `internalHeaders`, so `INTERNAL_API_TOKEN` still has exactly one reader
+ * -- the property `import "server-only"` at the top of `api.ts` exists to keep.
+ *
+ * `cache: "no-store"` on a POST is redundant and stated anyway: Next caches `fetch` by
+ * default in some configurations, and a cached acknowledgement is an acknowledgement that
+ * did not happen the second time somebody pressed the button. The backend is idempotent, so
+ * the failure would be invisible rather than harmful -- which is precisely why it is worth
+ * being explicit about rather than trusting.
+ */
+export async function postAck(rule: string, symbol: string): Promise<ApiResult<AckResult>> {
+  const path = `/v1/alerts/${encodeURIComponent(rule)}/instruments/${encodeURIComponent(symbol)}/ack`;
+  let response: Response;
+  try {
+    response = await fetch(apiUrl(path), {
+      method: "POST",
+      headers: internalHeaders({ Accept: "application/json" }),
+      cache: "no-store",
+    });
+  } catch (cause) {
+    // 0 rather than a made-up 5xx: the request never got a status. Same reasoning as
+    // `fetchJson`, and it matters more here -- "the ack failed" and "the ack may have
+    // succeeded and we did not hear" are different things to tell somebody.
+    return {
+      ok: false,
+      status: 0,
+      detail: cause instanceof Error ? cause.message : String(cause),
+    };
+  }
+
+  if (!response.ok) {
+    return { ok: false, status: response.status, detail: response.statusText };
+  }
+  return { ok: true, data: (await response.json()) as AckResult };
+}

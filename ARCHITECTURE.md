@@ -227,7 +227,9 @@ app/
                        display rather than for the fold                        built
     fx.py              upsert_rates, latest, on_date. Had two readers and no
                        rows until Unit 11 gave it a writer                    built
-    alerts.py          rule fan-out, state upsert, event append                built
+    alerts.py          rule fan-out, **compare-and-set** state upsert, event
+                       append, and the rule-first reads a page needs: current
+                       rules, the T1 set, states, latest events, one timeline    built
     outbox.py          enqueue / claim / mark, and the dedup key               built
     partitions.py      pure DDL builders, shared with migration 003            built
     agent_runs.py      open a run, append tool calls, settle it                built
@@ -290,6 +292,9 @@ frontend/
                        Kpis, HoldingsTable, WeightBar, FoldFailure, and
                        HoldingCards -- the same five renderings below 768,
                        one shape per state, plus PositionFacts and TxnTable   built
+  components/alerts/   the eight chip treatments, the rule list, the detail
+                       panel with its event timeline, the copyable trace id, the
+                       ack form, and the page's one client island                built
   components/chat/     the answer, the progress trail, the client              built
   components/shell/    section 7's three-column frame at all four widths:
                        the rail (132px, 38px icons from 1024), the Ask rail
@@ -307,6 +312,10 @@ frontend/
   lib/progress.ts      a turn's events as section 9's three fixed steps.
                        Pure, because the tool names it replaces were a
                        forbidden decision living in three lines of JSX     built
+  lib/alerts-view.ts   every decision `/alerts` makes: the eight chip treatments
+                       as a value a test can assert over, the three no-evaluator
+                       labels, the attention ordering, the selection in the URL,
+                       and the two live durations' arithmetic                   built
   lib/holdings-view.ts the sort and the freshness filter as a value read from
                        the URL, so the ordering rule is testable at all        built
   lib/holding-view.ts  the detail page's four decisions: where a row navigates,
@@ -317,6 +326,8 @@ frontend/
                        whether a contribution block would be a tautology       built
   lib/server/portfolio.ts  the two reads `/` and `/holdings` share, and the
                        three rules they are made under                         built
+  lib/server/alerts.ts   the three reads and the one write, the reads issued
+                       together so a refused detail cannot take the list down   built
   lib/server/holding.ts  the detail page's two data reads, issued together so
                        the ledger answers while the fold refuses               built
   lib/table-widths.ts  the holdings column budget: measured `ch` allowances,
@@ -338,15 +349,15 @@ One line of responsibility each.
 | `ledger` | Fold transactions into positions; average-cost method | partial (four of seven `txn` kinds; the other three and a reversal raise rather than skip) |
 | `valuation` | Value positions, period P&L, FX conversion at historical rates | partial (current valuation with an explicit refusal where no rate exists, and period P&L in `domain/series.py` -- each day converted at **that day's** rate. What remains is realized P&L at each transaction's own rate) |
 | `risk_model` | Volatility, drawdown, anomaly scoring. Three components, zero prediction | planned |
-| `alert_engine` | The alert state machine and its rule evaluation | partial (the machine is complete; one of four rule types is evaluated, on two of its four references) |
+| `alert_engine` | The alert state machine, its rule evaluation, and what this build can evaluate at all | partial (the machine is complete and `ACKED` finally has a producer; one of four rule types is evaluated, on two of its four references -- and `capability` now says which of three reasons refuses the rest) |
 | `outbox` | Transactional outbox; exactly-once-observable notification | built |
 | `report` | Deterministic facts plus regenerable narrative | planned |
 | `agent_tools` | Validate, call, serialize. No calculation | partial (three tools over data that exists, plus `context_retrieve`; `get_period_pnl` and `get_risk_metrics` wait on daily bars) |
 | `agent_runtime` | Tool loop, budget, context assembly, compaction, replay | partial (loop, budget, context, replay regime A, verification, run persistence, compaction layer 1, and two provider clients behind one unchanged seam; compaction layers 2 and 3 are planned) |
 | `numeric_verify` | Check every number in model output against the tool transcript | partial (L1-L3, the tolerance model, and both halves of the failure path -- one correction retry, then the prose is withheld; L4's async judge waits on Block 08) |
 | `evals` | Frozen, versioned evaluation across three regimes | planned |
-| `web_api` | Read-only REST plus chat SSE; runs no scheduled work | partial (chat SSE, the run-fetch endpoint, and positions / accounts / pnl / holdings / txn; watchlist, alerts and reports remain, so `FIRING -> ACKED` still has no trigger) |
-| `ui` | Six pages, two display rules, bilingual copy | partial (three of six pages, now inside section 7's three-column shell: a nav rail with the scope switcher at its top, and an Ask rail reusing `ChatClient` **unchanged** at 320px, which is the claim `page-ask.md` makes about one component at two widths. Both display rules exercised in all five renderings; design tokens, both modes, self-hosted faces, primitives. The palette is three icon buttons rather than a cycle, so follow-the-system is directly selectable, and the write path is measured by submitting the form -- including the transition that **deletes** the cookie. Still absent: the rail's status block, because streamer liveness and tick age have no HTTP surface; and `/holdings`, `/holdings/[symbol]`, `/alerts`, `/reports`, four of which are blocked on endpoints that do not exist rather than on frontend work) |
+| `web_api` | REST plus chat SSE; runs no scheduled work | partial (chat SSE, the run-fetch endpoint, positions / accounts / pnl / holdings / txn / alerts, and the alert acknowledgement -- **the first write**, so `FIRING -> ACKED` has a trigger at last. Watchlist, reports and rule creation remain) |
+| `ui` | Six pages, two display rules, bilingual copy | partial (four of six pages, now inside section 7's three-column shell: a nav rail with the scope switcher at its top, and an Ask rail reusing `ChatClient` **unchanged** at 320px, which is the claim `page-ask.md` makes about one component at two widths. Both display rules exercised in all five renderings; design tokens, both modes, self-hosted faces, primitives. The palette is three icon buttons rather than a cycle, so follow-the-system is directly selectable, and the write path is measured by submitting the form -- including the transition that **deletes** the cookie. Still absent: the rail's status block, because streamer liveness and tick age have no HTTP surface; and `/holdings`, `/holdings/[symbol]`, `/alerts`, `/reports`, four of which are blocked on endpoints that do not exist rather than on frontend work) |
 
 ## 6. Invariants
 
@@ -666,7 +677,181 @@ Unit 22   minute bars, and the half of that pair that turned
           out to be a collection problem                        done
 Unit 17   the holding detail page, the ledger a person reads,
           and the effect column that had two causes             done
+Unit 18   the alerts page, the first write on this API, and the
+          read that could not see the rules it had no rows for  done
 ```
+
+**Unit 18: the read that could not see its own subject, and the first write.** `GET
+/v1/alerts`, `GET /v1/alerts/{rule_key}/instruments/{symbol}`, `POST .../ack`, and
+`/alerts`. `page-alerts.md` says outright that there is no read-only version of this page
+worth shipping -- a state machine you can watch but not answer is a monitoring dashboard --
+which is why `ARCHITECTURE`'s "read-only REST" claim ends here rather than being defended.
+
+**`user_alert_view` was state-first and therefore structurally blind to the rows that
+matter.** It read `FROM alert_state JOIN alert_rule`, and three of the four rule types have
+no evaluator at all: `_read` returns `None` before it touches Redis, so **no `alert_state`
+row is ever written for them** and they were invisible. Acceptance criterion 3 wants exactly
+those rules rendered, as *no evaluator yet*, and says rendering them as disabled would send
+somebody to re-enable a rule that was never off. The read is rule-first now -- current rules
+fanned out over the T1 watchlist, with the state and the newest event as lookups allowed to
+**miss**, because a `LEFT JOIN LATERAL` onto a row that does not exist is a different query
+from a dictionary lookup returning `None`, and only the second can say *never evaluated*.
+
+`services/market.get_alert_status` **narrows** that one result rather than keeping its own
+query, so the agent tool and the page cannot answer differently. That is the shape this file
+tracks four times already, most recently `data_quality.stale` reporting an empty list while a
+quote for the same instrument called the price stale. The tool's shape changed with it --
+`state` is nullable and `capability` is new -- so `TOOLSET_VERSION` is 4, which invalidates
+the prefix cache for any thread in flight. That is correct and intended: a model holding a
+cached contract that no longer describes the arriving results is the thing the version exists
+to prevent.
+
+**Never evaluated is not `OK`, and it is the eighth chip.** The spec specified seven
+treatments and the brief changed first. *Nothing is wrong* and *nothing has looked* are
+opposite answers to one question and the reassuring one is the wrong default -- and the pair
+it must also not merge with is *no evaluator yet*: two absences, two different **waits**, one
+for the next evaluation and one for somebody to write code. Dotted against dashed. Fourth
+time this project has made that split, after `no_rule`/`reversal` and `1H`/`1D`.
+
+**Capability is read before state, and only a code change makes that matter.** Reading state
+first is unreachable by *editing* a rule -- a new version is a new `alert_rule.id` and
+therefore a new state key -- but very reachable by shrinking `EVALUATED_REFERENCES`, or by
+`CONTINUOUS_EXCHANGES` losing an exchange when `market_clock` lands: the row survives with
+its id unchanged, and `FIRING` is the worst thing to show for a rule nothing evaluates any
+more. The first version of the test for that ordering **passed with the order reversed**,
+because it used a row with a non-null state and both orderings then reach the same branch.
+The case that discriminates is the ordinary one, no evaluator *and* no state row. **Fifth
+instance of a test passing for a reason unrelated to what it checks**, found by mutation.
+
+**`domain/alert_engine.capability` is a closed set of four because three independent things
+stop an evaluation.** `no_type_evaluator` is a type nobody has written; `no_reference_evaluator`
+is a type that works and a reference that does not; `reference_needs_clock` is a reference
+that works and refuses **this instrument**. Three different fixes -- and the third depends on
+the *instrument*, so the verdict is computed per (rule, instrument) pair: one `day_open` rule
+is evaluated on BTCUSDT and refused on AAPL in the same breath. It was three `return None`
+branches inside `services/alerts._read`, whose own docstring already argued the decision is
+pure ("capability does not depend on data"); it was right and the code was in the wrong place.
+The spec's list of these was wrong in both directions -- it omitted `limit_proximity`, a
+fourth type with no evaluator, and included `trailing_high_n`, which is a reference and not a
+type, so two things needing different work sat under one label.
+
+**The ack is addressed by its natural key, and the surrogate id was the worse option.**
+`page-alerts.md` asked for `POST /v1/alerts/{id}/ack` and there is no such id: `alert_state`
+has no surrogate key, because a rule carries no instrument and fans out, so one rule is many
+alerts. A `bigserial` was available and refused for a reason that is not REST aesthetics --
+`alert_rule` is `UNIQUE (user_id, rule_key) WHERE is_current`, so **resolving a rule key
+requires a user id**. The scope is in the statement or the statement does not run; `WHERE id =
+%s` looks complete while being unscoped, and the boundary would become something a reviewer
+has to notice rather than something the schema enforces. The symbol is **required** and there
+is no encoding for its absence: an omitted symbol meaning "the portfolio-scoped one" would
+make an absence carry a value, which is the dual this project has paid for twice.
+
+**The evaluation would have undone every acknowledgement, and that is the defect worth
+keeping.** `evaluate()` calls `load_states()` **once** and then writes whole rows per target,
+so an ack committing part-way through the loop is invisible to it -- and the branch that then
+runs is `_renotify`: it sends a mail and writes `FIRING` back over the acknowledgement. Press
+ack, get mailed anyway, watch the chip return to firing, in a window one evaluation interval
+wide that sits exactly where the button is. Guarding the *ack* does not fix it; the ack
+succeeds and is then overwritten. `store/alerts.upsert_state` takes an `expect` and returns
+whether it applied -- the same idiom as `store/lastprice.py`'s Lua compare-and-set, for the
+same reason. **The load-bearing half is the `continue`**: skipping only the state write leaves
+the `alert_event` append and the `outbox` insert to record a transition that did not happen
+and mail somebody about it, which is worse than the lost update because an append-only audit
+table has no correcting record.
+
+That test could not reach its own branch at first. Seeded against a rule capped at one mail a
+day and inside its cooldown, `_renotify` takes the cap branch and returns the status
+**unchanged**, so no write is attempted and the guard is never exercised; it passed having
+checked nothing. Asserting `stale >= 1` rather than `>= 0` is what caught it. Second instance
+in this one unit.
+
+**Acking twice writes one row, and the idempotency is a property of the domain rather than a
+check in the service.** `acknowledge` returns no `from_state` for a state that is already
+ACKED, and the caller appends an event only when it transitioned. `alert_event` is append-only
+and the runtime is at-least-once, so a second row would be an audit log asserting two
+acknowledgements where a reader pressed once. A third answer was added rather than refused:
+`INSUFFICIENT_DATA` whose snapshot is `FIRING` writes the acknowledgement to
+`state_before_insufficient` and leaves the visible state alone -- that is the state the seeded
+development rule spends most of its life in, and refusing there would take the button away
+from somebody who has just been mailed about a real firing and then mail them again.
+
+**Two distinct server/client boundary defects, and the fix for the first caused the second.**
+Neither was visible to the build, TypeScript, eslint or 276 unit tests, all of which stop at
+the module boundary. A `Translate` is a **function** and cannot be passed to a client
+component -- `ChatClient`'s own call site says so in as many words. The fix put each island's
+message-key list beside the island; a `"use client"` module's exports are **client
+references** on the server, so `for (const key of keys)` failed with "keys is not iterable".
+The rule is narrower than "pass data, not functions": a server component may import a
+*component* from a client module and nothing else. The lists live in `lib/alerts-view.ts` now,
+and only the keys an island reads cross, so the props say which copy it uses rather than
+handing over all 292 strings.
+
+**Criterion 1 needed an instrument that did not exist.** "The eight chip treatments are
+distinguishable with colour removed entirely" is not a question `measure_layout.py` can answer
+-- it reports geometry -- and a greyscale screenshot compared by eye is a judgement. So
+`CHIP_TREATMENTS` is a **value** and `tests/alerts-view.test.ts` asserts over it. The subtlety
+is that neither axis separates the eight alone: `FIRING` and `ACKED` share a glyph
+deliberately, `OK` and `RESOLVED` share a border, so the fingerprint has to be the whole
+treatment or the test would pass with two chips looking identical. It also asserts no
+treatment names a direction-of-money token, because hue is reserved and an alert state is not
+a direction of money.
+
+**One client island, decided rather than drifted into.** `/` and `/holdings` ship zero client
+JavaScript and this page cannot: the sustain countdown and criterion 4's elapsed queued count
+both change with nothing on the server changing, and a countdown frozen at 43 seconds reads as
+a stalled machine rather than a stale page. `LiveDuration.tsx` owns the clock and nothing else
+-- the arithmetic is pure functions taking `now` as a parameter, and the instant parsing is in
+`lib/money.ts`, because `Date.parse` returns a JS number and signals failure with `NaN`, so
+`Number.isNaN` belongs in the one module where a number's failure mode is reviewed.
+
+**The eight states were made rather than waited for, and that pass found four things.** Live,
+`/alerts` shows one row: BTCUSDT, evaluated, quiet -- one of eight treatments, because Unit 8
+deliberately does not promote holdings to T1 and an **equity** is required for
+`reference_needs_clock` to fire at all. Seeding rules of every kind plus temporary watchlist
+rows is what surfaced both boundary defects, a label built by stripping digits out of a
+sentence with a regular expression (which worked in English by accident and would have left
+the Chinese label mid-phrase), and the trace id overflowing a 360px viewport by 10px with
+`overflow-x: visible` -- unreachable, which is the worse half of that tool's remit.
+
+That last one is worth its own line, because the tell preceded the measurement. The trace id
+wore `buttonClass("ghost")`, and `buttonClass` puts `whitespace-nowrap` in its shared classes:
+right for a 13px sentence-case label, wrong for a 32-character hex identifier needing 299px on
+one line. **Every one of section 5's numbers was already being overridden** -- height, font,
+size -- which is what says it was never a section-5 control. It is its own style now with
+`break-all`, and the focus ring copied deliberately, since that is the one part that did apply.
+
+**A sentence that freezes, and a field to date it with.** Once a pair is in
+`INSUFFICIENT_DATA`, `decide` returns no transition for any later reading, so no event is
+written and `last_reason` stays at the cause of entry -- if a cold Redis recovers only for the
+reference bar to age out, the newer cause is nowhere on the wire. Criterion 6's three
+sentences are still satisfiable and the sentence is still not a live diagnosis, so
+`last_reason_at` travels beside it. The ~20 second silence criterion 4 exists for was measured
+rather than estimated: `NARRATIVE_WINDOW` is exactly 20 seconds and `enqueue` writes
+`next_attempt_at = now() + NARRATIVE_WINDOW`, on top of up to the half-minute bucket
+`send_outbox` runs on, so the observed silence is 20 to 50 seconds. `outbox.state` goes out
+**unmapped** -- four values, four renderings -- because `failed` and `abandoned` mean the mail
+will not arrive and a boolean would make that look exactly like waiting.
+
+Verified live end to end: all eight treatments rendered, all three no-evaluator labels, the
+portfolio-scoped row with no symbol, all four notification states, both `INSUFFICIENT_DATA`
+snapshots, and no untranslated key anywhere. The write path was exercised through the rendered
+form's **own action id with no `Next-Action` header** -- the no-JavaScript path, which is the
+one being claimed, and the mistake `docs/LESSONS.md` records is confirming mechanism A by
+exercising mechanism B. Two presses gave one `ACKED` event, the redirect carried `account`,
+`rule`, `symbol` and the outcome, and the chip flipped. Geometry clean at 360 to 1920 in both
+locales, on the list and on the detail.
+
+Deliberately not built, with reasons. **Rule creation and editing** is blocked on brief
+section 11's open question 2, rule ownership, which blocks the account picker, which blocks the
+form -- the spec says so. **Deleting** is blocked on something the spec does not mention:
+`alert_rule` versions are kept forever because `alert_event.rule_version` points at them, so
+"delete" cannot be a `DELETE` and the real operation is `is_current = false`, a second write
+with undecided semantics (what happens to the `alert_state` rows, and whether the timeline
+survives). So the `danger` variant still has no consumer on this page, and criterion 8's other
+two halves -- ack is `secondary`, no `primary` on the row -- hold. **`?account=` is carried and
+does not filter**: `alert_rule` has no `account_id`, so filtering by it would invent a
+dimension the data does not have, which is the mistake Unit 12 avoided by not shipping the
+switcher at all.
 
 **Unit 17: one holding, and the two reads that must fail independently.**
 `GET /v1/holdings/{symbol}`, `GET /v1/txn?symbol=` and `/holdings/[symbol]`. This is what
@@ -2264,6 +2449,15 @@ in the Block 01 job list).
 |---|---|
 | Tool arguments or return shape | `toolset_version`; tool and field names quoted in skills (CI-checked); frontend types |
 | `alert_rule` schema | The `evaluate_alerts` job; the alerts page; `services/alerts._rule_from_spec`, which maps each type's threshold and hysteresis field names onto the engine's one pair |
+| **A second writer on `alert_state`** | `store/alerts.upsert_state` takes an `expect` and **returns whether it applied**, and a caller that ignores the answer is the defect rather than the guard. That row is written whole from a snapshot `evaluate()` reads once at the top of its loop, so any other writer -- today only the acknowledgement -- is a lost update: the branch that then runs is `_renotify`, which sends a mail and writes `FIRING` back over an `ACKED`, in a window one evaluation interval wide sitting exactly where the button is. Guarding the *ack* does not help; the ack succeeds and is overwritten. **The `continue` is the load-bearing half**: skipping only the state write leaves the `alert_event` append and the `outbox` insert to record a transition that did not happen and mail somebody about it, which is worse than the lost update because an append-only audit table has no correcting record. `expect=None` means the caller read **no row**, and `alert_state.state = NULL` is never true, so a row that appeared meanwhile is left alone -- the one place in that file where NULL-not-matching is load-bearing. A test asserting the refusal must reach the branch: seeded inside its cooldown or past its daily cap, `_renotify` returns the status unchanged, no write is attempted, and the test passes having checked nothing |
+| **A rule type, a reference, or anything that changes what can be evaluated** | `domain/alert_engine.capability` and its closed set of four, plus `EVALUATED_RULE_TYPES`, `EVALUATED_REFERENCES` and `SESSION_SENSITIVE_REFERENCES`. Deliberately **not** `store/alerts.MINUTE_RULE_TYPES`, which answers a different question: that tuple says which rules the minute job *selects* and it contains `vol_normalized_drop`, which is selected and then skipped -- deriving the page's verdict from it reports a rule as evaluated that the worker declines every minute. Three refusals, three fixes, three sentences: a type nobody wrote, a reference nobody wrote, and a reference that refuses **this instrument** and needs `market_clock`. The third makes the verdict per **(rule, instrument)**, because one `day_open` rule is evaluated on BTCUSDT and refused on AAPL in the same breath. Adding a member needs copy in both catalogues or `capabilityLabelKey` falls back to a sentence nobody wrote, and `frontend/lib/alerts-view.chipKind` reads capability **before** state -- reachable not by editing a rule (a new version is a new `alert_rule.id`, so no state) but by a **code** change leaving a row with its id intact |
+| **A chip, a state, or any other thing `/alerts` renders** | `frontend/lib/alerts-view.ts`, and `frontend/tests/alerts-view.test.ts` must pass. `CHIP_TREATMENTS` is a **value** because acceptance criterion 1 -- "distinguishable with colour removed entirely" -- is not a question `scripts/measure_layout.py` can answer, and a greyscale screenshot compared by eye is a judgement rather than a check. The fingerprint is the **whole** treatment: `FIRING` and `ACKED` share a glyph deliberately and `OK` and `RESOLVED` share a border, so asserting on either axis alone passes while two chips look identical. No treatment may name a direction-of-money token. **Eight, not the spec's seven**: `never_evaluated` is its own treatment because a rule with no `alert_state` row is not `OK`, and it is *dotted* where `no_evaluator` is *dashed* -- two absences, two waits, one for the next evaluation and one for somebody to write code. Glyphs live in `frontend/messages/` rather than here, because `scripts/check_ascii_source.py` scans `frontend/lib` and a glyph on a screen is a UI string |
+| **A client island on a server-rendered page** | Two rules, and the second is narrower than it looks. A **function** cannot be passed to a client component, so an island takes `messages` and calls `makeTranslate` itself -- `ChatClient`'s call site has said so since Unit 7b-1 and three new islands took `t` anyway, which 500'd the whole page. And a server component may import a **component** from a `"use client"` module and *nothing else*: its other exports are client references, so a message-key list living beside its island came back as a proxy and `for (const key of keys)` threw "keys is not iterable". Shared values go in a module that is neither -- `lib/alerts-view.ts` here. Neither defect is visible to the build, TypeScript, eslint or the unit suite, all of which stop at the module boundary; only a render reaches the seam, which is why the render pass is part of a unit's middle rather than its end. `i18n.pick` exists so only the keys an island reads cross: `catalogue(locale)` sends all 292, which works and stops the props from saying which copy the component uses |
+| **A live figure on a page that otherwise ships no client JavaScript** | Decide it knowingly. `/` and `/holdings` ship none and that is a stated property; `/alerts` cannot, because the sustain countdown and the queued-notification counter both change with nothing on the server changing, and a countdown frozen at 43 seconds reads as a stalled machine rather than a stale page. The island owns the **clock and nothing else**: `sustainRemainingSeconds` and `queuedForSeconds` take `now` as a parameter and live in `lib/alerts-view.ts`, so the edge cases -- a deadline already passed, a notification already sent, a state with no window -- are testable, which they are not inside a component. The instant parsing is `money.secondsUntil`/`secondsSince`, because `Date.parse` returns a JS number and signals failure with `NaN`, and `Number.isNaN` is blocked everywhere but the one module where a number's failure mode is reviewed. It answers `null` rather than `0` for an unparseable instant, and is deliberately **signed** -- a negative countdown means the window elapsed and nothing has re-evaluated, which the caller has a sentence for |
+| **A write on this API, or a form in the frontend** | `web-api` is no longer read-only; sections 1 and 5 say so. A write is a **server action** in `app/actions.ts`, not a second BFF route: `app/api/chat/` exists because SSE has to stream to the browser, and nothing else does, so a form submission keeps the property both preference toggles have -- it works with **no client JavaScript** and the next paint is already correct because `revalidatePath` re-renders the server tree. Verify it by posting the rendered form's own action id **without** a `Next-Action` header: that header is the JavaScript path, and confirming mechanism A by exercising mechanism B is the mistake `docs/LESSONS.md` records. Idempotency belongs in `domain/`, not in a check in the service -- `acknowledge` returns no `from_state` for a state already ACKED and the caller appends an event only when it transitioned, which is the whole guarantee, because the runtime is at-least-once and `alert_event` is append-only. The redirect must carry the scope **and** the selection: this is a POST landing back on a filtered view, and losing `?account=` silently changes what every figure is about |
+| **An alert's identity, in a URL or anywhere else** | The (rule, instrument) **pair**, never a single id. `alert_state` has no surrogate key -- `UNIQUE NULLS NOT DISTINCT (alert_rule_id, instrument_id)` -- because a rule carries no instrument and fans out over the T1 watchlist, so one rule is many alerts and `page-alerts.md`'s `POST /v1/alerts/{id}/ack` named an id that does not exist. A `bigserial` is the worse fix and not for REST reasons: `alert_rule` is `UNIQUE (user_id, rule_key) WHERE is_current`, so resolving a rule key **requires** a user id, and `WHERE id = %s` looks complete while being unscoped. Prefer the key that cannot be used without its scope. The symbol is **required** with no encoding for its absence -- an omitted symbol meaning "the portfolio-scoped one" makes an absence carry a value, and a portfolio-scoped ack gets its own route when `metric_threshold` gains an evaluator. `parseSelection` needs both halves for the same reason, and `events_for` matches the NULL instrument with `IS NOT DISTINCT FROM`, because `NULL = NULL` returns nothing while looking like a query that ran |
+| **Which rules a user has, and what state they are in** | One producer. `services/alerts.get_alerts` is **rule-first** and `services/market.get_alert_status` narrows it -- a state-first read (`FROM alert_state JOIN alert_rule`, which is what `user_alert_view` was) is structurally blind to every rule that has never been evaluated, which is every rule with no evaluator, which is exactly the set `page-alerts.md`'s criterion 3 wants rendered. Ask what the user **declared**, then look up what the system **did**, with the state and the newest event as lookups allowed to **miss**: a `LEFT JOIN LATERAL` onto a row that does not exist is a different query from a dictionary lookup returning `None`, and only the second can say *never evaluated*. The fan-out is a **decision** and lives in the service, not in SQL -- a portfolio-scoped rule keeps one row with a NULL instrument rather than one per holding. Changing the tool's shape means bumping `TOOLSET_VERSION`, which invalidates the prefix cache for threads in flight, and that is the point |
+| **A count or a duration a renderer prints** | Absence and zero are different claims and JSX loses one of them: `{null}` renders nothing and `{0}` renders "0", so the distinction survives by accident one way and vanishes the other. `fired_today` is `int | null` -- "never evaluated, so nothing has fired" is not "fired 0 times" -- and `firedTodayLabel` owns the choice so it is not a `??` in a component. Same for a subject with no symbol: a blank cell reads as a lookup that failed and the rule key in the symbol column reads as a symbol, so `subjectKey` gives it a token of its own. And a derived **sentence** outlives its condition -- `last_reason` freezes once a pair enters `INSUFFICIENT_DATA`, because `decide` writes no further transition, so `last_reason_at` ships beside it or the page states a stale diagnosis as a live one |
 | `outbox.payload` fields | `services/outbox.build_message`; `enrich_alert_narrative`, which writes `narrative` and `narrative_status` into a row that is already complete without them |
 | Adding an `outbox` channel beyond email | That channel's own length cap and markup flavour. `services/outbox.build_message` renders one `EmailMessage` and assumes no practical size limit; the 32KB tool-result cap exists because a silently clipped document is the worst failure class here, and an outbound channel can clip too -- real limits range from about 1KB to about 39KB depending on the service |
 | `daily_bar` / `adjust_kind` | `risk_model` inputs; the `drawdown-diagnosis` skill. Every reader takes `adjust_kind` as a **required keyword** -- it is in the primary key, and an aggregate that forgets it doubles every figure. And a bulk write needs its months to exist first: a non-empty DEFAULT partition does not merely raise `fin_default_partition_rows`, it makes that month's real partition **uncreatable**, because attaching one revalidates DEFAULT's constraint. `services/partitions.ensure_months` runs in its own committed transaction and `uncovered_months` is what a writer asks before inserting |

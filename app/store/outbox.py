@@ -15,7 +15,7 @@ no-op -- and a constraint cannot be forgotten the way a check can.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 from psycopg import AsyncConnection
@@ -155,3 +155,65 @@ async def pending_depth(conn: AsyncConnection) -> int:
     cur = await conn.execute("SELECT count(*) AS n FROM outbox WHERE state = 'pending'")
     row = await cur.fetchone()
     return row["n"]
+
+
+@dataclass(frozen=True, slots=True)
+class Notification:
+    """One queued or delivered mail, as the alerts page needs to describe it.
+
+    Not `Mail`: that carries the payload and the traceparent because the sender
+    needs them, and a page needs neither. What a page needs is the four states
+    and three instants, which `Mail` does not carry at all.
+
+    The keys are deliberately absent -- they are the dictionary key `latest_by_alert`
+    returns, and carrying them twice invites the two copies to disagree.
+    """
+
+    state: str
+    created_at: datetime
+    next_attempt_at: datetime
+    sent_at: datetime | None
+    attempts: int
+
+
+async def latest_by_alert(
+    conn: AsyncConnection, user_id: int
+) -> dict[tuple[int, int | None], Notification]:
+    """The newest notification per alert, keyed (rule, instrument).
+
+    `page-alerts.md` names the behaviour this exists for: between a firing and
+    the mail leaving there is a silence, and the page must show `notification
+    queued` for the whole of it rather than *sent* or nothing. The silence is
+    real and it is 20 seconds -- `NARRATIVE_WINDOW` is added to `next_attempt_at`
+    at enqueue time, so the row is deliberately not due yet -- plus up to the
+    half-minute bucket the `send_outbox` job runs on.
+
+    Four states come back untouched rather than folded into a boolean. `failed`
+    and `abandoned` are the two a reader most needs and a boolean would lose: a
+    mail that will never arrive looks exactly like one that has not arrived yet,
+    which is this project's oldest invariant pointed at a queue.
+    """
+    cur = await conn.execute(
+        """
+        SELECT DISTINCT ON (e.alert_rule_id, e.instrument_id)
+               e.alert_rule_id, e.instrument_id,
+               o.state, o.created_at, o.next_attempt_at, o.sent_at, o.attempts
+        FROM outbox      o
+        JOIN alert_event e ON e.id = o.alert_event_id
+        JOIN alert_rule  r ON r.id = e.alert_rule_id
+        WHERE r.user_id = %s
+        ORDER BY e.alert_rule_id, e.instrument_id, o.created_at DESC, o.id DESC
+        """,
+        (user_id,),
+    )
+    out: dict[tuple[int, int | None], Notification] = {}
+    for row in await cur.fetchall():
+        key = (row["alert_rule_id"], row["instrument_id"])
+        out[key] = Notification(
+            state=row["state"],
+            created_at=row["created_at"],
+            next_attempt_at=row["next_attempt_at"],
+            sent_at=row["sent_at"],
+            attempts=row["attempts"],
+        )
+    return out

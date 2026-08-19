@@ -61,7 +61,6 @@ from redis.asyncio import Redis
 from app.domain import staleness
 from app.domain.money import serialize
 from app.domain.types import DAILY_CLOSE, LAST_BAR, LIVE, RAW, PricePoint, is_simulated
-from app.store import alerts as alert_store
 from app.store import bars as bar_store
 from app.store import instruments as instrument_store
 from app.store import lastprice
@@ -407,72 +406,3 @@ def _quote_reason(
             point.source, point.as_of, age_seconds, staleness.DISPLAY_UNAVAILABLE_AFTER_SECONDS
         )
     return staleness.age_phrase(point.source, point.as_of, age_seconds, exchange, threshold)
-
-
-@dataclass(frozen=True, slots=True)
-class AlertStatus:
-    display_symbol: str
-    rule_key: str
-    state: str
-    since: datetime | None
-    fired_today: int
-    last_reason: str | None
-
-    def as_json(self) -> dict[str, object]:
-        return {
-            "symbol": self.display_symbol,
-            "rule": self.rule_key,
-            "state": self.state,
-            "since": self.since.isoformat() if self.since else None,
-            "fired_today": self.fired_today,
-            "last_reason": self.last_reason,
-        }
-
-
-@dataclass(frozen=True, slots=True)
-class AlertStatusResult:
-    alerts: tuple[AlertStatus, ...]
-    available: bool
-    data_quality: DataQuality
-    as_of: datetime
-
-    def as_json(self) -> dict[str, object]:
-        return {
-            "as_of": self.as_of.isoformat(),
-            # `available` is not the same as `len(alerts) == 0`, and the pair is
-            # the whole reason this field exists: "no alert has ever been
-            # evaluated" and "every alert is quiet" are opposite answers to "is
-            # anything wrong", and a bare empty list reads as the reassuring one.
-            "available": self.available,
-            "data_quality": self.data_quality.as_json(),
-            "alerts": [a.as_json() for a in self.alerts],
-        }
-
-
-async def get_alert_status(
-    conn: AsyncConnection, user_id: int, *, now: datetime | None = None
-) -> AlertStatusResult:
-    """Every instrument-scoped alert this user has, with its current state."""
-    moment = now or datetime.now(UTC)
-    views = await alert_store.user_alert_view(conn, user_id)
-
-    alerts = tuple(
-        AlertStatus(
-            display_symbol=v.display_symbol,
-            rule_key=v.rule_key,
-            state=v.state,
-            since=v.condition_met_since,
-            fired_today=v.fire_count_today,
-            last_reason=v.last_reason,
-        )
-        for v in views
-    )
-    # An alert frozen in INSUFFICIENT_DATA is not a working alert, and counting it
-    # as answered would let a wholly blind system report full coverage.
-    usable = sum(1 for a in alerts if a.state != "INSUFFICIENT_DATA")
-    return AlertStatusResult(
-        alerts=alerts,
-        available=bool(views),
-        data_quality=DataQuality(requested=len(alerts), answered=usable),
-        as_of=moment,
-    )

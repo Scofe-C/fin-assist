@@ -43,6 +43,28 @@ export function catalogue(locale: Locale): Messages {
   return { ...CATALOGUES[DEFAULT_LOCALE], ...CATALOGUES[locale] };
 }
 
+/**
+ * A named subset of one locale's copy, for a client component that needs a handful of keys.
+ *
+ * `catalogue()` is right for `ChatClient`, which renders arbitrary prose. It is wrong for a
+ * countdown that reads six strings: 291 of them would cross the boundary and the props would
+ * stop saying which copy the component actually uses. So each island exports its own key list
+ * and the server picks it -- which also means a key it forgot renders as the key on the page
+ * rather than silently resolving because everything happened to be there.
+ *
+ * A missing key is simply absent from the result, and `makeTranslate` then renders it as
+ * itself. Throwing here would take a page down over a copy edit, which is the reasoning that
+ * module already documents.
+ */
+export function pick(locale: Locale, keys: readonly string[]): Messages {
+  const all = catalogue(locale);
+  const out: Messages = {};
+  for (const key of keys) {
+    if (key in all) out[key] = all[key];
+  }
+  return out;
+}
+
 /** A bound translator, so components take one function rather than a locale. */
 export type Translate = (key: string, vars?: Record<string, string | number>) => string;
 

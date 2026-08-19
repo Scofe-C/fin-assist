@@ -29,6 +29,7 @@ from redis.asyncio import Redis
 from app.agent.results import ResultSource, RetrievedCall, format_ref, parse_ref
 from app.agent.tools.registry import Registry, ToolError, ToolSpec
 from app.domain.ledger import UnfoldableTxnError
+from app.services import alerts as alert_service
 from app.services import market, portfolio
 
 # The cap is on the tool's own argument, not just on the result. A request for
@@ -47,7 +48,7 @@ MAX_SYMBOLS = 25
 # definitions render at the very front of the cached prefix, so a new tool
 # invalidates every prefix, and an evaluation run against toolset 2 is not
 # comparable with one against toolset 3.
-TOOLSET_VERSION = "3"
+TOOLSET_VERSION = "4"
 
 
 def _symbols_arg(args: Mapping[str, Any]) -> list[str]:
@@ -67,8 +68,7 @@ def _symbols_arg(args: Mapping[str, Any]) -> list[str]:
         raise ToolError("'symbols' was empty")
     if len(symbols) > MAX_SYMBOLS:
         raise ToolError(
-            f"{len(symbols)} symbols requested, at most {MAX_SYMBOLS} per call; "
-            f"split the request"
+            f"{len(symbols)} symbols requested, at most {MAX_SYMBOLS} per call; split the request"
         )
     return symbols
 
@@ -164,7 +164,7 @@ def positions_tool(conn: AsyncConnection, client: Redis, user_id: int) -> ToolSp
 
 def alert_status_tool(conn: AsyncConnection, user_id: int) -> ToolSpec:
     async def handler(_args: Mapping[str, Any]) -> Mapping[str, Any]:
-        result = await market.get_alert_status(conn, user_id)
+        result = await alert_service.get_alert_status(conn, user_id)
         return result.as_json()
 
     return ToolSpec(
@@ -220,8 +220,7 @@ def context_retrieve_tool(source: ResultSource) -> ToolSpec:
             known = await source.refs()
             available = ", ".join(known) if known else "none yet"
             raise ToolError(
-                f"no tool call {format_ref(seq)} in this conversation "
-                f"(available: {available})"
+                f"no tool call {format_ref(seq)} in this conversation (available: {available})"
             )
         return _retrieved(call)
 
@@ -243,9 +242,7 @@ def context_retrieve_tool(source: ResultSource) -> ToolSpec:
             "properties": {
                 "ref": {
                     "type": "string",
-                    "description": (
-                        "The `result_ref` of a cleared tool result, such as 't4'."
-                    ),
+                    "description": ("The `result_ref` of a cleared tool result, such as 't4'."),
                 }
             },
             "required": ["ref"],

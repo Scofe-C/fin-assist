@@ -248,19 +248,53 @@ async def test_a_missing_argument_names_it(registry):
 # -- get_alert_status ------------------------------------------------------
 
 
-async def test_no_evaluated_alert_is_reported_as_unavailable_not_as_calm(
+async def test_having_no_rules_at_all_is_reported_as_unavailable_not_as_calm(
     conn: psycopg.AsyncConnection, registry
 ):
     """`available: false` and an empty list are opposite answers to "is anything
-    wrong", and a bare empty list reads as the reassuring one."""
+    wrong", and a bare empty list reads as the reassuring one.
+
+    `alert_rule` is deleted here, which it did not used to be. Unit 18 made this read
+    rule-first, so `available` now means "this user has a rule" rather than "some rule
+    has been evaluated" -- and deleting only the state leaves a rule that has never run,
+    which is the case the test below covers and is emphatically not this one.
+    """
+    for table in ("outbox", "alert_event", "alert_state", "alert_rule"):
+        await conn.execute(f"DELETE FROM {table}")  # noqa: S608  fixed names
+
+    outcome = await registry.invoke("get_alert_status", {})
+
+    assert outcome.payload["available"] is False
+    assert outcome.payload["alerts"] == []
+
+
+async def test_a_rule_that_has_never_been_evaluated_is_a_row_with_no_state(
+    conn: psycopg.AsyncConnection, registry
+):
+    """The third answer the old two-way split could not give, and the one that matters.
+
+    Before Unit 18 this read was state-first, so deleting `alert_state` made the seeded
+    rule vanish from the result entirely and the tool reported `available: false` -- "you
+    have no alerts" for a user who has one. Now the rule is a row whose `state` is null,
+    which is **not** `OK`: "nothing is wrong" and "nothing has looked" are opposite
+    answers, and only one of them is reassuring.
+
+    `capability` is asserted alongside, because a null state with no reason beside it is
+    exactly the shape a model invents around -- the same hazard the 32KB truncation cap
+    exists for.
+    """
     await conn.execute("DELETE FROM outbox")
     await conn.execute("DELETE FROM alert_event")
     await conn.execute("DELETE FROM alert_state")
 
     outcome = await registry.invoke("get_alert_status", {})
 
-    assert outcome.payload["available"] is False
-    assert outcome.payload["alerts"] == []
+    assert outcome.payload["available"] is True
+    alert = outcome.payload["alerts"][0]
+    assert alert["state"] is None, "never evaluated, and that is not OK"
+    assert alert["state"] != "OK"
+    assert alert["capability"] == "evaluated", "the rule is evaluable; nothing has run yet"
+    assert outcome.payload["data_quality"]["coverage"] == "0/1"
 
 
 async def test_an_alert_state_reaches_the_tool_with_its_reason(

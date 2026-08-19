@@ -23,6 +23,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, PlainTextResponse
 
 from app.api import metrics as metrics_module
+from app.api.v1 import alerts as alerts_v1
 from app.api.v1 import chat as chat_v1
 from app.api.v1 import positions as positions_v1
 from app.health.readiness import run_all
@@ -176,3 +177,4 @@ async def metrics() -> Response:
 # requires the internal token; see `app/api/deps.py`.
 app.include_router(chat_v1.router)
 app.include_router(positions_v1.router)
+app.include_router(alerts_v1.router)

@@ -37,20 +37,32 @@ import json
 from dataclasses import asdict, dataclass
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
+from typing import TypedDict
 
 from psycopg import AsyncConnection
 from redis.asyncio import Redis
 
 from app.domain import staleness
 from app.domain.alert_engine import (
+    EVALUATED,
+    NO_REFERENCE_EVALUATOR,
+    NO_TYPE_EVALUATOR,
+    REFERENCE_NEEDS_CLOCK,
+    Acknowledgement,
     InvalidRuleError,
     Reading,
     Rule,
+    State,
     Status,
+    acknowledge,
+    capability,
     decide,
     drawdown_from,
+    fans_out_over_instruments,
 )
+from app.domain.money import serialize
 from app.logging_setup import get_logger
+from app.services.market import DataQuality, DataQualityOut
 from app.store import alerts as alert_store
 from app.store import bars as bar_store
 from app.store import lastprice, outbox
@@ -93,6 +105,16 @@ CONTINUOUS_EXCHANGES = frozenset({"CRYPTO"})
 # the safe direction everywhere else in this file too.
 DAY_OPEN_MAX_LATENESS = timedelta(minutes=5)
 
+# One line per verdict, because the three are three different fixes and an
+# operator reading the log wants to know which. `domain/alert_engine.capability`
+# owns the decision; this owns how it reads in a log, the same split as
+# `staleness.age_phrase` versus `staleness.freshness`.
+_SKIP_MESSAGES = {
+    NO_TYPE_EVALUATOR: "alert rule type not implemented, skipping",
+    NO_REFERENCE_EVALUATOR: "drawdown reference not implemented, skipping",
+    REFERENCE_NEEDS_CLOCK: "day_open needs market_clock on an exchange with sessions, skipping",
+}
+
 
 @dataclass(frozen=True, slots=True)
 class EvaluationResult:
@@ -103,6 +125,11 @@ class EvaluationResult:
     notifications: int = 0
     insufficient: int = 0
     unsupported: int = 0
+    # A target whose row was written by somebody else between `load_states` and
+    # the write. Counted rather than silent, because a number that is normally
+    # zero and suddenly is not is the only signal that the two writers are
+    # fighting over something more than the occasional ack.
+    stale: int = 0
 
 
 async def evaluate(
@@ -160,9 +187,9 @@ async def evaluate(
             result = _bump(result, unsupported=1)
             continue
 
-        current = states.get(
-            (target.alert_rule_id, target.instrument_id), Status(trading_day=trading_day)
-        )
+        key = (target.alert_rule_id, target.instrument_id)
+        stored = states.get(key)
+        current = stored if stored is not None else Status(trading_day=trading_day)
         decision = decide(rule, current, reading)
         result = _bump(
             result,
@@ -171,9 +198,35 @@ async def evaluate(
         )
 
         if decision.status != current:
-            await alert_store.upsert_state(
-                conn, target.alert_rule_id, target.instrument_id, decision.status
+            # `expect` is the state this decision was made from, and `stored is
+            # None` is passed through as None rather than as `current.state` --
+            # the default `Status` says OK, so expecting OK would let this write
+            # land on a row that appeared since `load_states` ran.
+            applied = await alert_store.upsert_state(
+                conn,
+                target.alert_rule_id,
+                target.instrument_id,
+                decision.status,
+                expect=stored.state if stored is not None else None,
             )
+            if not applied:
+                # Somebody else -- today, only an acknowledgement -- wrote this
+                # row after `load_states` read it. The `continue` is the load-
+                # bearing half: skipping only the state write would leave the
+                # `alert_event` and the `outbox` insert below to record a
+                # transition that did not happen and mail somebody about it.
+                # Next cycle re-reads the new state and `decide` handles it.
+                result = _bump(result, stale=1)
+                log.info(
+                    "alert state changed under the evaluation, skipping this target",
+                    extra={
+                        "alert_rule_id": target.alert_rule_id,
+                        "instrument_id": target.instrument_id,
+                        "symbol": target.display_symbol,
+                        "expected_state": stored.state.value if stored else None,
+                    },
+                )
+                continue
 
         if not decision.transitioned:
             continue
@@ -334,31 +387,23 @@ async def _read(
     problem. Ask what this code can do, then ask what the data supports.
     """
     kind = spec.get("type")
-    if kind != "drawdown_from_ref":
-        log.warning(
-            "alert rule type not implemented, skipping",
-            extra={"type": kind, "rule_key": target.rule_key},
-        )
-        return None
-
     ref = spec.get("ref")
-    if ref not in ("prev_close", "day_open"):
-        # cost_basis needs domain/ledger.py and a txn history; trailing_high_n
-        # needs N days of daily_bar. Neither exists, and guessing a reference
-        # would be worse than declining to alert.
+    # One call, and the three branches it replaces were the whole capability
+    # decision written out here in a function that also does I/O. `/alerts` has
+    # to render the same verdict, and a verdict a page cannot reach is a verdict
+    # the page has to re-derive -- which is how the worker and the UI end up
+    # disagreeing about whether a rule is being evaluated at all.
+    verdict = capability(kind, ref, exchange_is_continuous=target.exchange in CONTINUOUS_EXCHANGES)
+    if verdict != EVALUATED:
         log.warning(
-            "drawdown reference not implemented, skipping",
-            extra={"ref": ref, "rule_key": target.rule_key},
-        )
-        return None
-
-    if ref == "day_open" and target.exchange not in CONTINUOUS_EXCHANGES:
-        # On an exchange with sessions the first bar of the UTC day is not the
-        # session open, and no amount of data fixes that -- it needs
-        # market_clock.
-        log.warning(
-            "day_open needs market_clock on an exchange with sessions, skipping",
-            extra={"exchange": target.exchange, "rule_key": target.rule_key},
+            _SKIP_MESSAGES[verdict],
+            extra={
+                "capability": verdict,
+                "type": kind,
+                "ref": ref,
+                "exchange": target.exchange,
+                "rule_key": target.rule_key,
+            },
         )
         return None
 
@@ -465,10 +510,679 @@ def _mail_payload(target, decision, reading: Reading, rule: Rule) -> dict:
     }
 
 
-_COUNTERS = ("evaluated", "transitions", "notifications", "insufficient", "unsupported")
+_COUNTERS = (
+    "evaluated",
+    "transitions",
+    "notifications",
+    "insufficient",
+    "unsupported",
+    "stale",
+)
 
 
 def _bump(result: EvaluationResult, **deltas: int) -> EvaluationResult:
     return EvaluationResult(
         **{field: getattr(result, field) + deltas.get(field, 0) for field in _COUNTERS}
+    )
+
+
+async def acknowledge_alert(
+    conn: AsyncConnection,
+    *,
+    user_id: int,
+    alert_rule_id: int,
+    instrument_id: int | None,
+    rule_version: int,
+    traceparent: str,
+) -> Acknowledgement:
+    """FIRING -> ACKED for one alert. The first write on this API.
+
+    Three properties, and each of them is a decision rather than a detail.
+
+    **It is idempotent because the domain says so, not because this function
+    checks.** `acknowledge` returns `from_state=None` for a state that is already
+    ACKED, and this appends an `alert_event` only when it transitioned -- so
+    pressing the button twice produces one row. At-least-once delivery is a
+    project invariant and `alert_event` is append-only, so a second row would be
+    an audit log asserting two acknowledgements where a reader pressed once, and
+    there is no correcting record for an audit table.
+
+    **The state write is a compare-and-set against the state we just read.** The
+    evaluator is the other writer and it holds a snapshot from the top of its
+    loop; see `store/alerts.upsert_state`. Losing the race here is not an error:
+    the state moved under us, so the ack was aimed at something that is no longer
+    true, and the outcome is reported rather than retried.
+
+    **`trace_id` comes from the request.** `alert_event.trace_id` is NOT NULL so
+    that one `X-Trace-Id` greps out the whole chain, and an acknowledgement is a
+    hop in that chain like any other. Minting a fresh one here would break the
+    link between the mail a reader received and the button they pressed because of
+    it.
+    """
+    current = await alert_store.status_of(conn, alert_rule_id, instrument_id)
+    if current is None:
+        # Never evaluated, so there is no state to move and emphatically no
+        # `OK` to invent. `NOT_FIRING` is the honest answer and its reason says
+        # which of the two it is.
+        return Acknowledgement(
+            outcome="not_firing",
+            status=Status(trading_day=datetime.now(UTC).date()),
+            from_state=None,
+            reason="this alert has never been evaluated, so there is nothing to acknowledge",
+        )
+
+    result = acknowledge(current)
+    if not result.transitioned:
+        return result
+
+    applied = await alert_store.upsert_state(
+        conn,
+        alert_rule_id,
+        instrument_id,
+        result.status,
+        expect=current.state,
+    )
+    if not applied:
+        return Acknowledgement(
+            outcome="not_firing",
+            status=current,
+            from_state=None,
+            reason="the alert state changed while the acknowledgement was being written",
+        )
+
+    await alert_store.record_event(
+        conn,
+        alert_rule_id=alert_rule_id,
+        rule_version=rule_version,
+        instrument_id=instrument_id,
+        from_state=result.from_state,
+        to_state=result.status.state,
+        # No price and no metric. An acknowledgement observes nothing about the
+        # market, and putting the last known figures on the row would make the
+        # audit log say a reading happened here. Both columns are nullable, and
+        # NULL is the representation for "not observed" that the schema already
+        # has.
+        observed_price=None,
+        observed_metric=None,
+        reason=result.reason,
+        trace_id=trace_id_of(traceparent),
+    )
+    log.info(
+        "alert acknowledged",
+        extra={
+            "alert_rule_id": alert_rule_id,
+            "instrument_id": instrument_id,
+            "user_id": user_id,
+            "from_state": result.from_state.value,
+            "to_state": result.status.state.value,
+        },
+    )
+    return result
+
+
+# ---------------------------------------------------------------------------
+# The read: one producer, two consumers
+# ---------------------------------------------------------------------------
+#
+# `GET /v1/alerts` and the agent's `get_alert_status` tool read the same thing,
+# so they read the same function. `services/market.get_alert_status` narrows this
+# result rather than issuing its own query, because a rule-first page read beside
+# a state-first tool read would be two producers of "what are my alerts" -- the
+# shape ARCHITECTURE's cross-block table already tracks four times, most recently
+# with `data_quality.stale` reporting an empty list while a quote for the same
+# instrument called the price stale.
+
+# `outbox.state` is passed through unmapped: four values, four renderings. Folding
+# them into a boolean would lose the two a reader most needs, because a mail that
+# will never arrive looks exactly like one that has not arrived yet.
+NOTIFICATION_KINDS = ("pending", "sent", "failed", "abandoned")
+
+
+@dataclass(frozen=True, slots=True)
+class AlertRow:
+    """One (rule, instrument) pair, as a person reads it.
+
+    Every field that can be absent is absent for a stated reason, and three of
+    them are absences that must not be read as values:
+
+    * `symbol is None` means the rule is portfolio-scoped, not that the symbol
+      failed to load. Only `metric_threshold` reaches it today.
+    * `state is None` means **never evaluated**, which is not `OK`. That pair is
+      the oldest invariant in this codebase pointed at a page: "nothing is wrong"
+      and "nothing has looked" are opposite answers to the same question, and the
+      reassuring one is the wrong default.
+    * `last_reason is None` means no transition has ever been recorded, so there
+      is no sentence to date. `last_reason_at` exists because the sentence goes
+      **stale**: once a pair is in INSUFFICIENT_DATA, `decide` returns no
+      transition for any later reading, so the reason freezes at the cause of
+      entry. If the cause then changes from a cold Redis to a reference bar
+      ageing out, the newer cause is nowhere -- so the page dates the sentence
+      rather than presenting it as current.
+    """
+
+    rule_key: str
+    rule_version: int
+    rule_type: str | None
+    reference: str | None
+    threshold: Decimal | None
+    hysteresis: Decimal | None
+    sustain_seconds: int | None
+    cooldown_minutes: int | None
+    max_per_trading_day: int | None
+    symbol: str | None
+    exchange: str | None
+    currency: str | None
+    capability: str
+    state: str | None
+    state_before_insufficient: str | None
+    condition_met_since: datetime | None
+    sustain_deadline: datetime | None
+    trading_day: date | None
+    fired_today: int | None
+    last_fired_at: datetime | None
+    state_updated_at: datetime | None
+    last_reason: str | None
+    last_reason_at: datetime | None
+    last_from_state: str | None
+    notification: str | None
+    notification_queued_at: datetime | None
+    notification_due_at: datetime | None
+    notification_sent_at: datetime | None
+
+    def as_json(self) -> AlertRowOut:
+        return {
+            "rule_key": self.rule_key,
+            "rule_version": self.rule_version,
+            "rule_type": self.rule_type,
+            "reference": self.reference,
+            "threshold": serialize(self.threshold) if self.threshold is not None else None,
+            "hysteresis": serialize(self.hysteresis) if self.hysteresis is not None else None,
+            "sustain_seconds": self.sustain_seconds,
+            "cooldown_minutes": self.cooldown_minutes,
+            "max_per_trading_day": self.max_per_trading_day,
+            "symbol": self.symbol,
+            "exchange": self.exchange,
+            "currency": self.currency,
+            "capability": self.capability,
+            "state": self.state,
+            "state_before_insufficient": self.state_before_insufficient,
+            "condition_met_since": _iso(self.condition_met_since),
+            "sustain_deadline": _iso(self.sustain_deadline),
+            "trading_day": self.trading_day.isoformat() if self.trading_day else None,
+            "fired_today": self.fired_today,
+            "last_fired_at": _iso(self.last_fired_at),
+            "state_updated_at": _iso(self.state_updated_at),
+            "last_reason": self.last_reason,
+            "last_reason_at": _iso(self.last_reason_at),
+            "last_from_state": self.last_from_state,
+            "notification": self.notification,
+            "notification_queued_at": _iso(self.notification_queued_at),
+            "notification_due_at": _iso(self.notification_due_at),
+            "notification_sent_at": _iso(self.notification_sent_at),
+        }
+
+
+class AlertRowOut(TypedDict):
+    """The wire shape of `AlertRow`, declared beside the serializer.
+
+    Same convention and same reason as `PortfolioOut` and `ChatAnswerOut`: FastAPI
+    **drops** keys a declared response type does not name, silently and with a 200,
+    so the key-set test has to recurse and this declaration has to be complete.
+    """
+
+    rule_key: str
+    rule_version: int
+    rule_type: str | None
+    reference: str | None
+    threshold: str | None
+    hysteresis: str | None
+    sustain_seconds: int | None
+    cooldown_minutes: int | None
+    max_per_trading_day: int | None
+    symbol: str | None
+    exchange: str | None
+    currency: str | None
+    capability: str
+    state: str | None
+    state_before_insufficient: str | None
+    condition_met_since: str | None
+    sustain_deadline: str | None
+    trading_day: str | None
+    fired_today: int | None
+    last_fired_at: str | None
+    state_updated_at: str | None
+    last_reason: str | None
+    last_reason_at: str | None
+    last_from_state: str | None
+    notification: str | None
+    notification_queued_at: str | None
+    notification_due_at: str | None
+    notification_sent_at: str | None
+
+
+class AlertEventOut(TypedDict):
+    from_state: str
+    to_state: str
+    reason: str | None
+    trace_id: str
+    occurred_at: str
+
+
+class AlertsOut(TypedDict):
+    as_of: str
+    available: bool
+    # `DataQualityOut` and not `dict[str, object]`, which is what this shipped as for one
+    # commit. An untyped object puts no schema in `openapi.json`, so `openapi-typescript`
+    # emits `{[key: string]: unknown}` and a reader gets nothing -- the defect the
+    # cross-block table names for a handler annotated `-> dict`. Nothing reads it today,
+    # which is exactly why it would have stayed wrong.
+    data_quality: DataQualityOut
+    alerts: list[AlertRowOut]
+
+
+class AlertDetailOut(TypedDict):
+    as_of: str
+    available: bool
+    unavailable_kind: str | None
+    unavailable_reason: str | None
+    alert: AlertRowOut | None
+    events: list[AlertEventOut]
+
+
+class AckOut(TypedDict):
+    outcome: str
+    reason: str
+    alert: AlertRowOut | None
+
+
+@dataclass(frozen=True, slots=True)
+class AlertsResult:
+    alerts: tuple[AlertRow, ...]
+    available: bool
+    requested: int
+    answered: int
+    as_of: datetime
+
+    def as_json(self) -> AlertsOut:
+        return {
+            "as_of": self.as_of.isoformat(),
+            # `available` is whether the user has any **rule**, which is not
+            # `len(alerts) > 0` and not "any rule has been evaluated". A user with
+            # rules that have never run has alerts to show and nothing answered,
+            # and reporting that as unavailable would hide the rows whose whole
+            # point is to say so.
+            "available": self.available,
+            # Through `DataQuality`, so the count string is built in one place rather than
+            # spelled out here as well. The three lists are empty and not omitted: the shape
+            # is shared with every other tool result, and a missing key is a different claim
+            # from an empty one.
+            "data_quality": DataQuality(requested=self.requested, answered=self.answered).as_json(),
+            "alerts": [a.as_json() for a in self.alerts],
+        }
+
+
+def _iso(moment: datetime | None) -> str | None:
+    return moment.isoformat() if moment else None
+
+
+# The one reason a refusal here is a 200 with a token: `page-alerts.md` needs the
+# detail route to tell "no rule by that name" from "that rule is not evaluated on
+# that symbol", and `check_openapi_drift` guards what a handler *declares* -- so a
+# refusal living in a `problem+json` body is absent from `openapi.json` and arrives
+# at the BFF as `unknown`. Same decision, same reasons, as
+# `portfolio.SCOPE_UNAVAILABLE_KINDS`.
+ALERT_UNAVAILABLE_KINDS = ("unknown_rule", "not_paired_with_symbol")
+
+
+async def get_alerts(
+    conn: AsyncConnection, user_id: int, *, now: datetime | None = None
+) -> AlertsResult:
+    """Every rule this user has, fanned out over the instruments it applies to.
+
+    Rule-first, and that is the whole shape of this function. A state-first read
+    -- which is what `user_alert_view` was -- can only see a pair that has been
+    evaluated at least once, and three of the four rule types have no evaluator at
+    all, so `_read` returns None for them and no `alert_state` row is ever
+    written. `page-alerts.md`'s acceptance criterion 3 wants exactly those rules
+    rendered, as *no evaluator yet*, and says rendering them as disabled would
+    send somebody to re-enable a rule that was never off.
+
+    Four reads rather than one join, because two of the four are the fan-out's
+    inputs and the other two are lookups that must be allowed to **miss**. A
+    LATERAL subquery onto a row that does not exist is a different query from a
+    dictionary lookup that returns None, and the second is the one that can say
+    "never evaluated".
+    """
+    moment = now or datetime.now(UTC)
+    rules = await alert_store.current_rules(conn, user_id)
+    instruments = await alert_store.t1_instruments(conn, user_id)
+    states = await alert_store.states_for(conn, user_id)
+    events = await alert_store.latest_events(conn, user_id)
+    notifications = await outbox.latest_by_alert(conn, user_id)
+
+    rows: list[AlertRow] = []
+    for rule in rules:
+        spec = _spec_or_empty(rule)
+        rule_type = spec.get("type")
+        if fans_out_over_instruments(rule_type):
+            targets: list[alert_store.InstrumentRow | None] = list(instruments)
+        else:
+            # One row, no instrument. Not "an instrument we failed to resolve":
+            # `alert_state`'s UNIQUE NULLS NOT DISTINCT exists precisely so a
+            # portfolio-level rule keeps one row with NULL in the same table.
+            targets = [None]
+        for instrument in targets:
+            rows.append(_alert_row(rule, spec, instrument, states, events, notifications))
+
+    # Deterministic, because this same object is a tool result and an unordered
+    # one changes the growing region of a cached prompt for no reason. Portfolio
+    # rules last, since they have no symbol to sort on -- the *attention* ordering
+    # `page-alerts.md` requires is a display decision and lives in
+    # `frontend/lib/alerts-view.ts`, where a test can reach it.
+    rows.sort(key=lambda r: (r.symbol is None, r.symbol or "", r.rule_key))
+
+    # An alert with no state, or one frozen in INSUFFICIENT_DATA, is not an
+    # answered alert. Counting either as answered would let a wholly blind system
+    # report full coverage, which is what this field exists to prevent.
+    answered = sum(
+        1 for r in rows if r.state is not None and r.state != State.INSUFFICIENT_DATA.value
+    )
+    return AlertsResult(
+        alerts=tuple(rows),
+        available=bool(rules),
+        requested=len(rows),
+        answered=answered,
+        as_of=moment,
+    )
+
+
+async def get_alert_detail(
+    conn: AsyncConnection,
+    user_id: int,
+    *,
+    rule_key: str,
+    symbol: str | None,
+    limit: int = 50,
+    now: datetime | None = None,
+) -> AlertDetailOut:
+    """One alert and its event timeline.
+
+    Derived from `get_alerts` rather than from its own query, so the figures on
+    the detail panel cannot disagree with the figures on the row that led to it --
+    the rule Unit 17 established when `HoldingOut.position` became the list's own
+    row rather than a second per-holding valuation.
+
+    The symbol match is case-insensitive and the canonical spelling is echoed
+    back, the same as `/v1/holdings/{symbol}`.
+    """
+    listing = await get_alerts(conn, user_id, now=now)
+    wanted = symbol.upper() if symbol else None
+    by_rule = [a for a in listing.alerts if a.rule_key == rule_key]
+    if not by_rule:
+        return _detail_refusal(
+            listing.as_of,
+            "unknown_rule",
+            f"no current rule is called {rule_key!r}",
+        )
+
+    match = next((a for a in by_rule if (a.symbol.upper() if a.symbol else None) == wanted), None)
+    if match is None:
+        return _detail_refusal(
+            listing.as_of,
+            "not_paired_with_symbol",
+            f"rule {rule_key!r} is not evaluated on {symbol!r}; it may apply to other "
+            f"instruments, or be portfolio-scoped",
+        )
+
+    events = await _events_for_row(conn, user_id, match, limit)
+    return {
+        "as_of": listing.as_of.isoformat(),
+        "available": True,
+        "unavailable_kind": None,
+        "unavailable_reason": None,
+        "alert": match.as_json(),
+        "events": events,
+    }
+
+
+def _detail_refusal(as_of: datetime, kind: str, reason: str) -> AlertDetailOut:
+    return {
+        "as_of": as_of.isoformat(),
+        "available": False,
+        "unavailable_kind": kind,
+        "unavailable_reason": reason,
+        "alert": None,
+        # An empty list rather than a null, because "no events" is a real answer
+        # for a rule that has never been evaluated and the refusal above is the
+        # field that says the subject was not found.
+        "events": [],
+    }
+
+
+async def _events_for_row(
+    conn: AsyncConnection, user_id: int, row: AlertRow, limit: int
+) -> list[AlertEventOut]:
+    rule = await alert_store.current_rule(conn, user_id, row.rule_key)
+    if rule is None:  # pragma: no cover - the row came out of the same read
+        return []
+    instrument_id = (
+        await alert_store.t1_instrument_id(conn, user_id, row.symbol) if row.symbol else None
+    )
+    events = await alert_store.events_for(
+        conn,
+        user_id=user_id,
+        alert_rule_id=rule.alert_rule_id,
+        instrument_id=instrument_id,
+        limit=limit,
+    )
+    return [
+        {
+            "from_state": e.from_state,
+            "to_state": e.to_state,
+            "reason": e.reason,
+            "trace_id": e.trace_id,
+            "occurred_at": e.occurred_at.isoformat(),
+        }
+        for e in events
+    ]
+
+
+def _spec_or_empty(rule: alert_store.RuleRow) -> dict:
+    """A rule row whose spec will not parse is still a rule a reader must see.
+
+    The evaluator's answer to this is to skip the target and log an error, which
+    is right for the evaluator and wrong for the page: a rule that has become
+    unreadable is exactly the thing somebody needs to find, and hiding it leaves
+    them with a rule they wrote and cannot see. An empty spec makes `capability`
+    return `no_type_evaluator`, which is the honest answer -- there is no
+    evaluator for a rule whose type cannot be read.
+    """
+    try:
+        parsed = _load_spec(rule.spec_json)
+    except ValueError:
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def _alert_row(
+    rule: alert_store.RuleRow,
+    spec: dict,
+    instrument: alert_store.InstrumentRow | None,
+    states: dict[tuple[int, int | None], alert_store.StateRow],
+    events: dict[tuple[int, int | None], alert_store.EventRow],
+    notifications: dict[tuple[int, int | None], outbox.Notification],
+) -> AlertRow:
+    instrument_id = instrument.instrument_id if instrument else None
+    key = (rule.alert_rule_id, instrument_id)
+    state = states.get(key)
+    event = events.get(key)
+    mail = notifications.get(key)
+
+    rule_type = spec.get("type")
+    reference = spec.get("ref")
+    sustain = spec.get("sustain_seconds")
+    sustain_seconds = int(sustain) if sustain is not None else None
+    notify = spec.get("notify") if isinstance(spec.get("notify"), dict) else {}
+
+    # The deadline is computed here rather than in the browser for the reason
+    # `price_age_seconds` was: a figure a renderer needs must be the value the
+    # backend already decided from, not a second derivation. The browser still has
+    # to tick, but it ticks towards an instant this function chose.
+    deadline: datetime | None = None
+    if state is not None and state.condition_met_since is not None and sustain_seconds:
+        deadline = state.condition_met_since + timedelta(seconds=sustain_seconds)
+
+    return AlertRow(
+        rule_key=rule.rule_key,
+        rule_version=rule.version,
+        rule_type=rule_type if isinstance(rule_type, str) else None,
+        reference=reference if isinstance(reference, str) else None,
+        threshold=_optional_decimal(_first_present(spec, THRESHOLD_FIELDS)),
+        hysteresis=_optional_decimal(_first_present(spec, HYSTERESIS_FIELDS)),
+        sustain_seconds=sustain_seconds,
+        cooldown_minutes=_optional_int(notify.get("cooldown_minutes")),
+        max_per_trading_day=_optional_int(notify.get("max_per_trading_day")),
+        symbol=instrument.display_symbol if instrument else None,
+        exchange=instrument.exchange if instrument else None,
+        currency=instrument.currency if instrument else None,
+        capability=capability(
+            rule_type if isinstance(rule_type, str) else None,
+            reference if isinstance(reference, str) else None,
+            # A portfolio-scoped rule has no exchange, and False is the answer
+            # that refuses rather than the one that assumes -- though it can never
+            # decide anything today, since such a rule is refused on its type
+            # first. Stated so a later reader does not read the default as a claim
+            # that the portfolio trades continuously.
+            exchange_is_continuous=(
+                instrument.exchange in CONTINUOUS_EXCHANGES if instrument else False
+            ),
+        ),
+        state=state.state if state else None,
+        state_before_insufficient=state.state_before_insufficient if state else None,
+        condition_met_since=state.condition_met_since if state else None,
+        sustain_deadline=deadline,
+        trading_day=state.trading_day if state else None,
+        fired_today=state.fire_count_today if state else None,
+        last_fired_at=state.last_fired_at if state else None,
+        state_updated_at=state.updated_at if state else None,
+        last_reason=event.reason if event else None,
+        last_reason_at=event.occurred_at if event else None,
+        last_from_state=event.from_state if event else None,
+        notification=mail.state if mail else None,
+        notification_queued_at=mail.created_at if mail else None,
+        notification_due_at=mail.next_attempt_at if mail else None,
+        notification_sent_at=mail.sent_at if mail else None,
+    )
+
+
+def _optional_decimal(value: object) -> Decimal | None:
+    if value is None:
+        return None
+    try:
+        return _decimal(value)
+    except InvalidRuleError:
+        return None
+
+
+def _optional_int(value: object) -> int | None:
+    try:
+        return int(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
+
+
+@dataclass(frozen=True, slots=True)
+class AlertStatus:
+    """One alert, as a **model** reads it. Narrower than `alerts.AlertRow` on purpose.
+
+    Six fields out of that row's twenty-eight, because a tool result is charged
+    against a 32KB cap and a model has no use for a sustain deadline or an outbox
+    `next_attempt_at`. What it does need, and what this gained in Unit 18, is
+    `capability` -- a rule with no evaluator is not a quiet rule, and a result that
+    reported `state: null` with no reason would invite exactly the invention the
+    truncation cap exists to prevent.
+
+    `state` is nullable for the same reason it is nullable on the wire: a pair with
+    no `alert_state` row has never been evaluated, and `OK` is not that.
+    """
+
+    display_symbol: str | None
+    rule_key: str
+    state: str | None
+    capability: str
+    since: datetime | None
+    fired_today: int | None
+    last_reason: str | None
+
+    def as_json(self) -> dict[str, object]:
+        return {
+            # None means portfolio-scoped, which is a real answer and not a
+            # lookup that failed. See `alerts.AlertRow`.
+            "symbol": self.display_symbol,
+            "rule": self.rule_key,
+            "state": self.state,
+            "capability": self.capability,
+            "since": self.since.isoformat() if self.since else None,
+            "fired_today": self.fired_today,
+            "last_reason": self.last_reason,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class AlertStatusResult:
+    alerts: tuple[AlertStatus, ...]
+    available: bool
+    data_quality: DataQuality
+    as_of: datetime
+
+    def as_json(self) -> dict[str, object]:
+        return {
+            "as_of": self.as_of.isoformat(),
+            # `available` is not the same as `len(alerts) == 0`, and the pair is
+            # the whole reason this field exists: "no alert has ever been
+            # evaluated" and "every alert is quiet" are opposite answers to "is
+            # anything wrong", and a bare empty list reads as the reassuring one.
+            "available": self.available,
+            "data_quality": self.data_quality.as_json(),
+            "alerts": [a.as_json() for a in self.alerts],
+        }
+
+
+async def get_alert_status(
+    conn: AsyncConnection, user_id: int, *, now: datetime | None = None
+) -> AlertStatusResult:
+    """Every alert this user has, narrowed from the one read `/v1/alerts` serves.
+
+    It **narrows** `get_alerts` rather than issuing its own query,
+    and that is the whole point of the function now. Before Unit 18 it read
+    `user_alert_view`, which was state-first: `FROM alert_state JOIN alert_rule`,
+    so a rule that has never been evaluated -- which is every rule whose type has
+    no evaluator -- was invisible to it. The page needs those rows, so if this kept
+    its own query there would be two producers of "what are my alerts" answering
+    differently, which is the shape ARCHITECTURE's cross-block table already tracks
+    four times.
+
+    The counting rule is unchanged and is worth restating: an alert frozen in
+    INSUFFICIENT_DATA is not a working alert, and neither is one that has never
+    been evaluated. Counting either as answered would let a wholly blind system
+    report full coverage, which is the one thing `data_quality` exists to stop.
+    """
+    listing = await get_alerts(conn, user_id, now=now)
+    alerts = tuple(
+        AlertStatus(
+            display_symbol=row.symbol,
+            rule_key=row.rule_key,
+            state=row.state,
+            capability=row.capability,
+            since=row.condition_met_since,
+            fired_today=row.fired_today,
+            last_reason=row.last_reason,
+        )
+        for row in listing.alerts
+    )
+    return AlertStatusResult(
+        alerts=alerts,
+        available=listing.available,
+        data_quality=DataQuality(requested=listing.requested, answered=listing.answered),
+        as_of=listing.as_of,
     )

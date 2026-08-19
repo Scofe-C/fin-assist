@@ -14,6 +14,26 @@ The consequence worth knowing: adding a T1 position silently puts every existing
 rule to work on it. That is the intended behaviour -- "alert me on a 5% drawdown"
 means all of my positions, not the ones I owned when I wrote the rule.
 
+## Rule-first, not state-first
+
+`user_alert_view` used to read `FROM alert_state JOIN alert_rule`, which can only
+see a rule that has been evaluated at least once. Three of the four rule types
+have no evaluator, so `_read` returns `None` for them and **no `alert_state` row
+is ever written** -- they were invisible to that query. `page-alerts.md` requires
+exactly those rules to render, as *no evaluator yet*, and says rendering them as
+disabled would send somebody to re-enable a rule that was never off.
+
+So the reads here are rule-first: `current_rules` and `t1_instruments` come back
+separately and the caller fans one over the other. The fan-out is not in SQL
+because it is a **decision** -- a portfolio-scoped rule has one row with no
+instrument rather than one row per holding -- and a decision in SQL is a decision
+no pure test can reach.
+
+The consequence worth stating: a pair with no `alert_state` row now has a
+rendering, and it is not `OK`. "Never evaluated" and "evaluated, nothing wrong"
+are opposite answers to *is anything wrong*, and collapsing them is this
+project's oldest invariant pointed at a page.
+
 ## Why `spec::text`
 
 psycopg parses `jsonb` with `json.loads`, which turns every JSON number into a
@@ -114,16 +134,51 @@ async def load_states(conn: AsyncConnection) -> dict[tuple[int, int], Status]:
 
 
 async def upsert_state(
-    conn: AsyncConnection, alert_rule_id: int, instrument_id: int, status: Status
-) -> None:
+    conn: AsyncConnection,
+    alert_rule_id: int,
+    instrument_id: int,
+    status: Status,
+    *,
+    expect: State | None,
+) -> bool:
     """Write the state back. Whole-row, because the engine returns a whole row.
 
     Unlike `minute_bar`, there is no column-wise merge here and there must not
     be: the six fields are one consistent answer from one evaluation, and
     merging two of them from different evaluations would produce a state no
     reading ever produced.
+
+    ## Why it is a compare-and-set, and what it stops
+
+    Whole-row plus a read that happens once at the top of the evaluation is a
+    lost update waiting for a second writer, and Unit 18 added one: the ack.
+    `evaluate()` calls `load_states()` once and then works through every target,
+    so a `FIRING -> ACKED` committing part-way through that loop is invisible to
+    it -- and the branch that then runs is `_renotify`, which sends a mail and
+    writes `FIRING` back over the acknowledgement. The reader presses ack, is
+    mailed anyway, and watches the chip return to firing. The window is one
+    evaluation interval wide, 30 to 120 seconds, and it sits exactly where the
+    button is.
+
+    Guarding the *ack* does not fix it: the ack succeeds and is then overwritten.
+    So the guard is here, on the update, and it is the same idiom as
+    `store/lastprice.py`'s Lua compare-and-set -- for the same reason, which is
+    that two writers with no shared lock need the write itself to carry the
+    expectation.
+
+    `expect=None` says the caller read **no row**. `alert_state.state = NULL` is
+    NULL and therefore never true, so a row that appeared in the meantime is left
+    exactly as it is, which is the intended answer: our whole-row value was
+    computed from an absence that is no longer true. That is the one place in this
+    file where NULL-not-matching is load-bearing rather than a hazard, so it is
+    spelled out here instead of being noticed later.
+
+    Returns whether the write applied. A caller that ignores it writes the state
+    it wanted, skips it silently, and then appends the `alert_event` and the
+    `outbox` row anyway -- which is worse than the lost update, because the audit
+    log would record a transition that did not happen.
     """
-    await conn.execute(
+    cur = await conn.execute(
         """
         INSERT INTO alert_state (alert_rule_id, instrument_id, state,
                                  state_before_insufficient, condition_met_since,
@@ -139,6 +194,7 @@ async def upsert_state(
           last_fired_at = EXCLUDED.last_fired_at,
           last_notified_metric = EXCLUDED.last_notified_metric,
           updated_at = now()
+        WHERE alert_state.state = %s
         """,
         (
             alert_rule_id,
@@ -150,8 +206,10 @@ async def upsert_state(
             status.fire_count_today,
             status.last_fired_at,
             status.last_notified_metric,
+            expect.value if expect else None,
         ),
     )
+    return cur.rowcount == 1
 
 
 async def record_event(
@@ -197,66 +255,283 @@ async def record_event(
 
 
 @dataclass(frozen=True, slots=True)
-class AlertView:
-    """One alert as a reader sees it, rather than as the engine sees it.
+class RuleRow:
+    """One current rule, as written. The spec is still text -- see the module note."""
 
-    `Status` is what `decide()` needs; this is what a person needs, which is a
-    different set of fields: the symbol rather than the instrument id, the rule
-    key rather than its row id, and the reason the last transition gave. Keeping
-    them separate stops the engine's input shape from drifting to accommodate a
-    display concern.
-    """
-
+    alert_rule_id: int
     rule_key: str
-    display_symbol: str
-    state: str
-    trading_day: date
-    condition_met_since: datetime | None
-    fire_count_today: int
-    last_fired_at: datetime | None
-    last_reason: str | None
+    version: int
+    spec_json: str
+    created_at: datetime
 
 
-async def user_alert_view(conn: AsyncConnection, user_id: int) -> list[AlertView]:
-    """Current alert state for every one of a user's instrument-scoped rules.
+async def current_rules(conn: AsyncConnection, user_id: int) -> list[RuleRow]:
+    """Every live rule this user has, evaluated or not.
 
-    A LEFT JOIN onto the newest event supplies the reason. The alternative --
-    reading `alert_event` separately and stitching in Python -- would need a
-    second round trip per alert, and the reason is only ever wanted alongside the
-    state it explains.
+    `is_current` rather than the newest version: editing a rule inserts a new
+    version and keeps the old one forever, because `alert_event.rule_version`
+    points at it. The partial unique index guarantees one live row per rule_key.
 
-    Ordered so two calls in one thread produce byte-identical results; an
-    unordered tool result changes the growing region of a cached prompt for no
-    reason.
+    The `user_id` filter is what makes the boundary structural rather than
+    remembered. `alert_rule` is `UNIQUE (user_id, rule_key) WHERE is_current`, so
+    a caller holding only a rule key **cannot** resolve it without saying whose
+    it is -- which is why the ack endpoint addresses an alert by its natural key
+    and not by a surrogate id. A `WHERE id = %s` looks complete while being
+    unscoped, and the one thing `tests/unit/test_gates.py` guards about these
+    endpoints is that the user cannot come from the request.
     """
     cur = await conn.execute(
         """
-        SELECT r.rule_key, i.display_symbol, s.state, s.trading_day,
-               s.condition_met_since, s.fire_count_today, s.last_fired_at,
-               e.reason AS last_reason
-        FROM alert_state s
-        JOIN alert_rule r ON r.id = s.alert_rule_id
-        JOIN instrument  i ON i.id = s.instrument_id
-        LEFT JOIN LATERAL (
-            SELECT reason FROM alert_event
-            WHERE alert_rule_id = s.alert_rule_id AND instrument_id = s.instrument_id
-            ORDER BY id DESC LIMIT 1
-        ) e ON true
-        WHERE r.user_id = %s AND s.instrument_id IS NOT NULL
-        ORDER BY i.display_symbol, r.rule_key
+        SELECT id AS alert_rule_id, rule_key, version, spec::text AS spec_json, created_at
+        FROM alert_rule
+        WHERE user_id = %s AND is_current
+        ORDER BY rule_key
         """,
         (user_id,),
     )
-    return [
-        AlertView(
-            rule_key=row["rule_key"],
-            display_symbol=row["display_symbol"],
-            state=row["state"],
-            trading_day=row["trading_day"],
-            condition_met_since=row["condition_met_since"],
-            fire_count_today=row["fire_count_today"],
-            last_fired_at=row["last_fired_at"],
-            last_reason=row["last_reason"],
-        )
+    return [RuleRow(**row) for row in await cur.fetchall()]
+
+
+@dataclass(frozen=True, slots=True)
+class InstrumentRow:
+    """The instrument fields an alert row needs. Not `store.instruments.Instrument`.
+
+    Four of that type's fields and none of the rest: an alert row names a symbol,
+    says which venue decides its session, and quotes a currency. Reusing the
+    wider type would invite a page to read `is_active` off a row that was
+    filtered on it.
+    """
+
+    instrument_id: int
+    display_symbol: str
+    exchange: str
+    currency: str
+
+
+async def t1_instruments(conn: AsyncConnection, user_id: int) -> list[InstrumentRow]:
+    """The T1 watchlist, which is the set every instrument-scoped rule fans out over.
+
+    Same filter as `minute_rule_targets` and deliberately a separate read rather
+    than a join onto it: the fan-out itself is a decision (a portfolio-scoped rule
+    does **not** fan out) and it belongs where a test can see it, not in SQL.
+    """
+    cur = await conn.execute(
+        """
+        SELECT i.id AS instrument_id, i.display_symbol, i.exchange, i.currency
+        FROM watchlist  w
+        JOIN instrument i ON i.id = w.instrument_id AND i.is_active
+        WHERE w.user_id = %s AND w.tier = 'position'
+        ORDER BY i.display_symbol
+        """,
+        (user_id,),
+    )
+    return [InstrumentRow(**row) for row in await cur.fetchall()]
+
+
+@dataclass(frozen=True, slots=True)
+class StateRow:
+    """`alert_state` as a reader sees it: the keys kept, the engine's fields dropped.
+
+    `Status` is what `decide()` needs and this is what a person needs, which is a
+    different set -- `updated_at` matters to a reader and to nothing in the
+    machine, while `last_notified_metric` is the reverse. Keeping them apart is
+    what stops a display concern from drifting into the engine's input shape.
+    """
+
+    alert_rule_id: int
+    instrument_id: int | None
+    state: str
+    state_before_insufficient: str | None
+    condition_met_since: datetime | None
+    trading_day: date
+    fire_count_today: int
+    last_fired_at: datetime | None
+    updated_at: datetime
+
+
+async def states_for(conn: AsyncConnection, user_id: int) -> dict[tuple[int, int | None], StateRow]:
+    """Every persisted state for one user, keyed (rule, instrument).
+
+    `load_states` is the evaluator's read and reads every user's rows with
+    `instrument_id IS NOT NULL`; this one is scoped to a user and keeps the NULL,
+    because a portfolio-scoped rule's row is exactly the one with no instrument.
+    A missing key means the pair has never been evaluated, which is a state of its
+    own and emphatically not `OK`.
+    """
+    cur = await conn.execute(
+        """
+        SELECT s.alert_rule_id, s.instrument_id, s.state, s.state_before_insufficient,
+               s.condition_met_since, s.trading_day, s.fire_count_today,
+               s.last_fired_at, s.updated_at
+        FROM alert_state s
+        JOIN alert_rule r ON r.id = s.alert_rule_id
+        WHERE r.user_id = %s
+        """,
+        (user_id,),
+    )
+    return {
+        (row["alert_rule_id"], row["instrument_id"]): StateRow(**row)
         for row in await cur.fetchall()
-    ]
+    }
+
+
+@dataclass(frozen=True, slots=True)
+class EventRow:
+    """One `alert_event`, for the timeline. `trace_id` is the point of the block."""
+
+    from_state: str
+    to_state: str
+    reason: str | None
+    trace_id: str
+    occurred_at: datetime
+
+
+async def latest_events(
+    conn: AsyncConnection, user_id: int
+) -> dict[tuple[int, int | None], EventRow]:
+    """The newest transition per pair, for the reason line on a list row.
+
+    One statement rather than one per row: `DISTINCT ON` over the covering index
+    `(alert_rule_id, occurred_at DESC)`. The previous shape was a LATERAL
+    subquery inside the list read, which cannot survive that read becoming
+    rule-first -- there are now rows with no event at all, and a LATERAL onto a
+    row that does not exist is a different query from a lookup that misses.
+
+    The reason is dated by its own event and never by `now()`. Once a pair is in
+    `INSUFFICIENT_DATA`, `decide` returns `from_state=None` for every subsequent
+    reading, so no event is written and this sentence **freezes** at the cause of
+    the transition into that state. If the cause then changes from a cold Redis to
+    a reference bar ageing out, the newer cause is nowhere on the wire -- so the
+    page has to label the sentence as of the transition rather than as current,
+    or it states a stale diagnosis as a live one.
+    """
+    cur = await conn.execute(
+        """
+        SELECT DISTINCT ON (alert_rule_id, instrument_id)
+               alert_rule_id, instrument_id,
+               from_state, to_state, reason, trace_id, occurred_at
+        FROM alert_event e
+        WHERE e.alert_rule_id IN (SELECT id FROM alert_rule WHERE user_id = %s)
+        ORDER BY alert_rule_id, instrument_id, occurred_at DESC, id DESC
+        """,
+        (user_id,),
+    )
+    return {
+        (row.pop("alert_rule_id"), row.pop("instrument_id")): EventRow(**row)
+        for row in await cur.fetchall()
+    }
+
+
+async def events_for(
+    conn: AsyncConnection,
+    *,
+    user_id: int,
+    alert_rule_id: int,
+    instrument_id: int | None,
+    limit: int,
+) -> list[EventRow]:
+    """The timeline for one alert, newest first.
+
+    `user_id` is in the statement even though `alert_rule_id` already identifies
+    the row, for the reason `current_rules` gives: a scope that is enforced by the
+    query cannot be forgotten by a caller.
+
+    `instrument_id IS NULL` is matched with `IS NOT DISTINCT FROM` rather than
+    `=`, because `NULL = NULL` is NULL and the portfolio-scoped row would return
+    nothing while looking like a query that ran. That is the sentinel-compared-as-
+    a-value dual this project has already paid for twice, in Python and in Lua.
+    """
+    cur = await conn.execute(
+        """
+        SELECT e.from_state, e.to_state, e.reason, e.trace_id, e.occurred_at
+        FROM alert_event e
+        JOIN alert_rule r ON r.id = e.alert_rule_id
+        WHERE r.user_id = %s
+          AND e.alert_rule_id = %s
+          AND e.instrument_id IS NOT DISTINCT FROM %s
+        ORDER BY e.occurred_at DESC, e.id DESC
+        LIMIT %s
+        """,
+        (user_id, alert_rule_id, instrument_id, limit),
+    )
+    return [EventRow(**row) for row in await cur.fetchall()]
+
+
+async def status_of(
+    conn: AsyncConnection, alert_rule_id: int, instrument_id: int | None
+) -> Status | None:
+    """One pair's persisted state, or None if it has never been evaluated.
+
+    The ack needs this and `load_states` is the wrong shape for it: that read is
+    every user's instrument-scoped rows, which is right for a job iterating all of
+    them and absurd for a single button press.
+    """
+    cur = await conn.execute(
+        """
+        SELECT state, state_before_insufficient, condition_met_since, trading_day,
+               fire_count_today, last_fired_at, last_notified_metric
+        FROM alert_state
+        WHERE alert_rule_id = %s AND instrument_id IS NOT DISTINCT FROM %s
+        """,
+        (alert_rule_id, instrument_id),
+    )
+    row = await cur.fetchone()
+    if row is None:
+        return None
+    before = row["state_before_insufficient"]
+    return Status(
+        trading_day=row["trading_day"],
+        state=State(row["state"]),
+        state_before_insufficient=State(before) if before else None,
+        condition_met_since=row["condition_met_since"],
+        fire_count_today=row["fire_count_today"],
+        last_fired_at=row["last_fired_at"],
+        last_notified_metric=row["last_notified_metric"],
+    )
+
+
+async def current_rule(conn: AsyncConnection, user_id: int, rule_key: str) -> RuleRow | None:
+    """Resolve one live rule by its key. None means this user has no such rule.
+
+    Two reads rather than one that resolves the whole (rule, symbol) pair, because
+    the two misses are two different answers: a rule key nobody wrote and a symbol
+    that rule is not paired with need different sentences, and a single `None`
+    would force the caller to guess. Same split as `unknown_symbol` versus
+    `not_held_in_scope` on `/v1/holdings/{symbol}`.
+    """
+    cur = await conn.execute(
+        """
+        SELECT id AS alert_rule_id, rule_key, version, spec::text AS spec_json, created_at
+        FROM alert_rule
+        WHERE user_id = %s AND rule_key = %s AND is_current
+        """,
+        (user_id, rule_key),
+    )
+    row = await cur.fetchone()
+    return RuleRow(**row) if row else None
+
+
+async def t1_instrument_id(conn: AsyncConnection, user_id: int, symbol: str) -> int | None:
+    """The T1 instrument this symbol names, for this user. Case-insensitive.
+
+    Scoped to the watchlist rather than to `instrument` at large, and the scope is
+    the security property: an instrument the user does not hold at T1 is not a
+    thing they have an alert on, so resolving it would let a caller address a pair
+    that does not exist for them. `display_symbol` is `UNIQUE (exchange,
+    display_symbol)`, so a dual-listed symbol could match twice -- `ORDER BY` plus
+    `LIMIT 1` makes the answer deterministic rather than arbitrary, and the
+    ambiguity is recorded here rather than resolved by luck.
+    """
+    cur = await conn.execute(
+        """
+        SELECT i.id
+        FROM watchlist  w
+        JOIN instrument i ON i.id = w.instrument_id AND i.is_active
+        WHERE w.user_id = %s AND w.tier = 'position' AND upper(i.display_symbol) = upper(%s)
+        ORDER BY i.exchange, i.id
+        LIMIT 1
+        """,
+        (user_id, symbol),
+    )
+    row = await cur.fetchone()
+    return row["id"] if row else None

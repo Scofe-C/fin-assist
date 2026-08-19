@@ -315,9 +315,7 @@ def _fire(rule: Rule, status: Status, reading: Reading) -> Decision:
             state=State.FIRING,
             fire_count_today=status.fire_count_today + (1 if allowed else 0),
             last_fired_at=reading.at if allowed else status.last_fired_at,
-            last_notified_metric=(
-                reading.severity if allowed else status.last_notified_metric
-            ),
+            last_notified_metric=(reading.severity if allowed else status.last_notified_metric),
         ),
         from_state=State.PENDING,
         notify=allowed,
@@ -362,3 +360,205 @@ def _renotify(rule: Rule, status: Status, reading: Reading) -> Decision:
         notify=True,
         reason="still firing after the cooldown",
     )
+
+
+# ---------------------------------------------------------------------------
+# What this codebase can evaluate, as a closed set a reader can be shown
+# ---------------------------------------------------------------------------
+#
+# `services/alerts._read` has always decided this, in three `return None`
+# branches whose docstring already argues the decision is pure: "Every such
+# check happens first, before a single read. Capability does not depend on
+# data." It was right and the code was in the wrong place -- a verdict living
+# inside an impure function is a verdict no page can render and no pure test can
+# reach, which is the shape this project has now paid for four times.
+#
+# It matters here because `/alerts` has to distinguish three refusals that a
+# state chip alone collapses into one, and they are **three different fixes**:
+#
+#   * `no_type_evaluator`       nobody has written an evaluator for this rule
+#                               type. `vol_normalized_drop` needs `risk_model`;
+#                               `metric_threshold` needs `portfolio_metric`;
+#                               `limit_proximity` needs an A-share spot feed.
+#   * `no_reference_evaluator`  the type is evaluated, this *reference* is not.
+#                               `cost_basis` needs the ledger wired to the
+#                               engine, `trailing_high_n` needs N days of bars.
+#   * `reference_needs_clock`   the reference is implemented and refuses **this
+#                               instrument**: `day_open` on an exchange with
+#                               sessions, where the first bar of the UTC day is
+#                               not the session open. Needs `market_clock`, and
+#                               no amount of data fixes it.
+#
+# Sending somebody to collect data for the third, or to check a feed for the
+# first, is the same class of mistake as `1H` and `1D` sharing one sentence.
+#
+# The verdict is per **(rule, instrument)** and not per rule, which the third
+# member is what forces: one `day_open` rule is evaluated on BTCUSDT and refused
+# on AAPL in the same breath. A per-rule answer would have to pick one of them.
+EVALUATED = "evaluated"
+NO_TYPE_EVALUATOR = "no_type_evaluator"
+NO_REFERENCE_EVALUATOR = "no_reference_evaluator"
+REFERENCE_NEEDS_CLOCK = "reference_needs_clock"
+CAPABILITIES = (EVALUATED, NO_TYPE_EVALUATOR, NO_REFERENCE_EVALUATOR, REFERENCE_NEEDS_CLOCK)
+
+# The one rule type with an evaluator, and the references it can actually read.
+# Deliberately not `store.alerts.MINUTE_RULE_TYPES`, which is a different
+# question with a different answer: that tuple says which rules the minute job
+# **selects**, and it contains `vol_normalized_drop`, which is selected and then
+# skipped. Deriving the page's verdict from it would report a rule as evaluated
+# that the worker declines every minute.
+EVALUATED_RULE_TYPES = ("drawdown_from_ref",)
+EVALUATED_REFERENCES = ("prev_close", "day_open")
+
+# References whose meaning depends on the trading session, so they can only be
+# read on an exchange that has none.
+SESSION_SENSITIVE_REFERENCES = ("day_open",)
+
+# Rule types that are about the portfolio rather than about one holding, so they
+# keep exactly one `alert_state` row with a NULL instrument rather than fanning
+# out over the T1 watchlist.
+#
+# Here rather than in the SQL that fans out, and rather than in a `CASE` inside
+# it, because the alternative is ten identical rows on a page for a rule that is
+# evaluated once -- a fan-out is a decision about what a rule *means*, and this
+# project has been bitten four times by a decision that lived where no pure test
+# could reach it.
+PORTFOLIO_SCOPED_TYPES = ("metric_threshold",)
+
+
+def fans_out_over_instruments(rule_type: str | None) -> bool:
+    """Whether this rule is evaluated once per T1 instrument.
+
+    An unknown type fans out, which is the safe direction: an unrecognised rule
+    shown once per holding is noisy, and shown once with no symbol it would claim
+    to be portfolio-wide -- asserting a scope nobody wrote. Over-showing beats
+    mislabelling, the same reasoning as `MARKET_SOURCES` being an allowlist.
+    """
+    return rule_type not in PORTFOLIO_SCOPED_TYPES
+
+
+def capability(
+    rule_type: str | None,
+    reference: str | None,
+    *,
+    exchange_is_continuous: bool,
+) -> str:
+    """Whether this rule can be evaluated on this instrument, and if not, why.
+
+    The order of the three tests is load-bearing, the same way `fold_effect`'s
+    reversal test has to come first. Type before reference, because
+    `vol_normalized_drop` carries no `ref` at all and asking about one would
+    report a missing reference for a rule whose reference is not the problem.
+    Reference before exchange, because `cost_basis` is refused on every
+    exchange, so reaching the exchange test would blame the venue for a gap in
+    our code.
+
+    `exchange_is_continuous` is a bool rather than an exchange name because that
+    question belongs to `market_clock`, which does not exist -- the stand-in set
+    lives in `services/alerts.CONTINUOUS_EXCHANGES` and `domain/` may not grow a
+    second copy of it. Taking the answer rather than the input is also what keeps
+    this function pure.
+    """
+    if rule_type not in EVALUATED_RULE_TYPES:
+        return NO_TYPE_EVALUATOR
+    if reference not in EVALUATED_REFERENCES:
+        return NO_REFERENCE_EVALUATOR
+    if reference in SESSION_SENSITIVE_REFERENCES and not exchange_is_continuous:
+        return REFERENCE_NEEDS_CLOCK
+    return EVALUATED
+
+
+# ---------------------------------------------------------------------------
+# Acknowledgement: the one transition a person makes rather than a price
+# ---------------------------------------------------------------------------
+#
+# `decide` cannot serve this. Its input is a `Reading`, and an acknowledgement is
+# not a reading -- there is no price, no severity and no instant the market
+# produced. But *which* states may be acknowledged is transition-table
+# knowledge, and the transition table lives in this module, so the decision does
+# too rather than becoming an `if` in a service.
+#
+# `ACKED` had no producer at all before this: `decide` reads that state and never
+# writes it, so the branch suppressing renotification while acknowledged was
+# unreachable in production.
+ACKNOWLEDGED = "acknowledged"
+ALREADY_ACKNOWLEDGED = "already_acknowledged"
+NOT_FIRING = "not_firing"
+ACK_OUTCOMES = (ACKNOWLEDGED, ALREADY_ACKNOWLEDGED, NOT_FIRING)
+
+
+@dataclass(frozen=True, slots=True)
+class Acknowledgement:
+    """The shape of `Decision`, for the same reason: one write path, one shape.
+
+    `from_state is None` means nothing is to be appended to `alert_event`, which
+    is what makes acking twice indistinguishable from acking once. At-least-once
+    is a project invariant and `alert_event` is append-only, so a second ack must
+    not write a second row -- an audit log claiming two acknowledgements where a
+    reader pressed a button twice is a log that has to be explained.
+    """
+
+    outcome: str
+    status: Status
+    from_state: State | None
+    reason: str
+
+    @property
+    def transitioned(self) -> bool:
+        return self.from_state is not None
+
+
+def acknowledge(current: Status) -> Acknowledgement:
+    """FIRING -> ACKED, idempotently, plus the one case that is not that.
+
+    Three answers, and the third is a state the seeded development rule spends
+    most of its life in. `INSUFFICIENT_DATA` is absorbing and carries the state
+    it came from, so an alert that fired and then went blind is *displayed* as
+    insufficient while `state_before_insufficient` still says FIRING -- and on
+    recovery `decide` returns there and renotifies once the cooldown is past.
+    Refusing the ack in that state would take the button away exactly when the
+    reader has just been mailed about a real firing, and would then mail them
+    again. So the acknowledgement is written to the **snapshot**, which is what
+    that column is for, and the visible state is left alone because the data
+    really is still missing.
+
+    Everything else is `not_firing`, one answer rather than four, because the
+    remedy is identical: there is nothing to acknowledge. The reason names the
+    state, so the page never has to guess which of them it met.
+    """
+    if current.state is State.ACKED:
+        return Acknowledgement(ALREADY_ACKNOWLEDGED, current, None, "already acknowledged")
+
+    if current.state is State.FIRING:
+        return Acknowledgement(
+            ACKNOWLEDGED,
+            replace(current, state=State.ACKED),
+            State.FIRING,
+            "acknowledged by the user",
+        )
+
+    if (
+        current.state is State.INSUFFICIENT_DATA
+        and current.state_before_insufficient is State.FIRING
+    ):
+        return Acknowledgement(
+            ACKNOWLEDGED,
+            replace(current, state_before_insufficient=State.ACKED),
+            # from == to, which `_renotify` already establishes as legitimate:
+            # the event records that something happened, not that the visible
+            # state changed. Without the row there would be no audit trace of an
+            # acknowledgement at all on this path.
+            State.INSUFFICIENT_DATA,
+            "acknowledged while data is unavailable; recovery will return to ACKED",
+        )
+
+    if current.state is State.INSUFFICIENT_DATA:
+        return Acknowledgement(
+            NOT_FIRING,
+            current,
+            None,
+            "data is unavailable and the state before that was "
+            f"{(current.state_before_insufficient or State.OK).value}, not FIRING",
+        )
+
+    return Acknowledgement(NOT_FIRING, current, None, f"state is {current.state.value}, not FIRING")

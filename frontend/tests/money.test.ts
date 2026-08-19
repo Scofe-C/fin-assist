@@ -1,6 +1,14 @@
 import { describe, expect, it } from "vitest";
 
-import { MISSING, fmtMoney, fmtPct, fmtQty, fmtSignedMoney } from "../lib/money";
+import {
+  MISSING,
+  fmtMoney,
+  fmtPct,
+  fmtQty,
+  fmtSignedMoney,
+  secondsSince,
+  secondsUntil,
+} from "../lib/money";
 
 /**
  * `lib/money.ts` is the only file allowed to touch a JS number, and until now it
@@ -76,5 +84,36 @@ describe("fmtSignedMoney", () => {
 
   it("renders absent distinctly from zero", () => {
     expect(fmtSignedMoney(null, "USD")).toBe(MISSING);
+  });
+});
+
+describe("secondsUntil and secondsSince", () => {
+  const NOW = Date.parse("2026-08-18T12:00:00Z");
+
+  it("measures both directions from one instant", () => {
+    expect(secondsUntil("2026-08-18T12:00:43Z", NOW)).toBe(43);
+    expect(secondsSince("2026-08-18T11:59:45Z", NOW)).toBe(15);
+  });
+
+  it("is signed rather than clamped, because a passed deadline is information", () => {
+    // A deadline in the past means the sustain window elapsed and nothing has re-evaluated
+    // yet, which the caller has a sentence for. Clamping here would delete the distinction
+    // before anybody could decide what to do with it.
+    expect(secondsUntil("2026-08-18T11:59:00Z", NOW)).toBe(-60);
+    expect(secondsSince("2026-08-18T12:00:30Z", NOW)).toBe(-30);
+  });
+
+  it("answers null rather than zero for an instant it cannot read", () => {
+    // Zero would say "right now" for a timestamp the backend sent and this code could not
+    // parse -- indistinguishable from a window that has genuinely just elapsed, which is
+    // missing-treated-as-zero in the one place a reader is watching the last tick.
+    expect(secondsUntil("not a date", NOW)).toBeNull();
+    expect(secondsSince("", NOW)).toBeNull();
+  });
+
+  it("rounds rather than truncating", () => {
+    // Only visible on the final tick of a countdown, which is exactly the tick somebody is
+    // looking at: 0.6s away should read as 1s, not 0s.
+    expect(secondsUntil("2026-08-18T12:00:00.600Z", NOW)).toBe(1);
   });
 });

@@ -1,0 +1,496 @@
+import { readFileSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+
+import {
+  ACK_OUTCOMES,
+  CAPABILITY_KEYS,
+  CHIP_KINDS,
+  CHIP_TREATMENTS,
+  NOTIFICATION_KEYS,
+  REFERENCE_KEYS,
+  RULE_TYPE_KEYS,
+  type AlertRow,
+  ackOutcomeKey,
+  actionableCount,
+  alertHref,
+  attentionRank,
+  canAcknowledge,
+  capabilityLabelKey,
+  chipKind,
+  compareAlerts,
+  firedTodayLabel,
+  isSelected,
+  listHref,
+  notificationKey,
+  parseSelection,
+  pendingOverdue,
+  queuedForSeconds,
+  referenceKey,
+  ruleTypeKey,
+  saysNoFurtherEvaluation,
+  snapshotState,
+  sortedAlerts,
+  subjectKey,
+  sustainRemainingSeconds,
+} from "../lib/alerts-view";
+
+/**
+ * `/alerts` has the highest density of states in the product, and the most chances to make
+ * an absence look like a verdict. Every decision it makes is a value in `lib/alerts-view.ts`
+ * for the reason three earlier units paid for: `vitest.config.ts` is node-only, so a branch
+ * written in JSX is a branch no test can reach.
+ *
+ * Criterion 1 -- "the eight chip treatments are distinguishable with colour removed
+ * entirely" -- is checked here rather than by `scripts/measure_layout.py`, which reports
+ * geometry and cannot see this at all.
+ */
+
+const NOW = Date.parse("2026-08-18T12:00:00Z");
+
+function row(overrides: Partial<AlertRow> = {}): AlertRow {
+  return {
+    rule_key: "dd",
+    rule_version: 1,
+    rule_type: "drawdown_from_ref",
+    reference: "prev_close",
+    threshold: "0.05",
+    hysteresis: "0.01",
+    sustain_seconds: 60,
+    cooldown_minutes: 60,
+    max_per_trading_day: 1,
+    symbol: "BTCUSDT",
+    exchange: "CRYPTO",
+    currency: "USD",
+    capability: "evaluated",
+    state: "OK",
+    state_before_insufficient: null,
+    condition_met_since: null,
+    sustain_deadline: null,
+    trading_day: "2026-08-18",
+    fired_today: 0,
+    last_fired_at: null,
+    state_updated_at: "2026-08-18T11:59:00Z",
+    last_reason: "condition not met",
+    last_reason_at: "2026-08-18T11:00:00Z",
+    last_from_state: "PENDING",
+    notification: null,
+    notification_queued_at: null,
+    notification_due_at: null,
+    notification_sent_at: null,
+    ...overrides,
+  };
+}
+
+describe("the eight chip treatments", () => {
+  it("has exactly one treatment per chip and no orphans", () => {
+    expect(CHIP_KINDS).toHaveLength(8);
+    expect(Object.keys(CHIP_TREATMENTS).sort()).toEqual([...CHIP_KINDS].sort());
+  });
+
+  it("is pairwise distinguishable with colour removed entirely", () => {
+    // The whole treatment, not one axis of it. `FIRING` and `ACKED` share a glyph
+    // deliberately -- the spec calls ACKED "an outline of the same shape" -- and `OK` and
+    // `RESOLVED` share a border, distinguished by the glyph instead. So neither axis alone
+    // separates the eight, and asserting on either alone would pass while two chips looked
+    // identical.
+    const fingerprints = CHIP_KINDS.map((kind) => {
+      const treatment = CHIP_TREATMENTS[kind];
+      return `${treatment.className}|${treatment.glyphKey}`;
+    });
+    expect(new Set(fingerprints).size).toBe(8);
+  });
+
+  it("never carries a direction-of-money token", () => {
+    // Section 2 of the brief reserves hue for the direction of money. An alert state is a
+    // position in a state machine, not a gain or a loss, so every distinction above has to
+    // be structural -- and this is the assertion that stops somebody reaching for the one
+    // channel that would make FIRING obvious.
+    for (const kind of CHIP_KINDS) {
+      const className = CHIP_TREATMENTS[kind].className;
+      expect(className).not.toContain("fg-up");
+      expect(className).not.toContain("fg-down");
+      expect(className).not.toContain("text-up");
+      expect(className).not.toContain("text-down");
+    }
+  });
+
+  it("carries a label and a glyph key for every chip", () => {
+    for (const kind of CHIP_KINDS) {
+      expect(CHIP_TREATMENTS[kind].labelKey).toMatch(/^alerts\./);
+      expect(CHIP_TREATMENTS[kind].glyphKey).toBe(`alerts.glyph.${kind}`);
+    }
+  });
+
+  it("keeps every label and glyph in both catalogues", () => {
+    // The `tokens.test.ts` habit: read the value the component uses and check the
+    // catalogue actually has it, rather than trusting that both were edited together. A
+    // missing key renders as the key on the page, which no type can catch.
+    for (const locale of ["en", "zh"]) {
+      const catalogue = JSON.parse(
+        readFileSync(new URL(`../messages/${locale}.json`, import.meta.url), "utf8"),
+      ) as Record<string, string>;
+      for (const kind of CHIP_KINDS) {
+        expect(catalogue[CHIP_TREATMENTS[kind].labelKey], `${locale} ${kind} label`).toBeTruthy();
+        expect(catalogue[CHIP_TREATMENTS[kind].glyphKey], `${locale} ${kind} glyph`).toBeTruthy();
+      }
+      for (const key of Object.values(CAPABILITY_KEYS)) {
+        expect(catalogue[key], `${locale} ${key}`).toBeTruthy();
+      }
+      for (const key of Object.values(NOTIFICATION_KEYS)) {
+        expect(catalogue[key], `${locale} ${key}`).toBeTruthy();
+      }
+      for (const key of Object.values(RULE_TYPE_KEYS)) {
+        expect(catalogue[key], `${locale} ${key}`).toBeTruthy();
+      }
+      for (const key of Object.values(REFERENCE_KEYS)) {
+        expect(catalogue[key], `${locale} ${key}`).toBeTruthy();
+      }
+      for (const outcome of ACK_OUTCOMES) {
+        expect(catalogue[ackOutcomeKey(outcome)], `${locale} ${outcome}`).toBeTruthy();
+      }
+    }
+  });
+
+  it("gives the two absences different borders", () => {
+    // `never_evaluated` waits for the next evaluation; `no_evaluator` waits for somebody to
+    // write code. Dotted against dashed is what keeps a reader from being sent to implement
+    // a module for a rule that is simply new.
+    expect(CHIP_TREATMENTS.never_evaluated.className).toContain("border-dotted");
+    expect(CHIP_TREATMENTS.no_evaluator.className).toContain("border-dashed");
+  });
+});
+
+describe("chipKind", () => {
+  it("reads capability before state, on the case that discriminates", () => {
+    // The **common** case, and the only one that separates the two orderings: a rule with
+    // no evaluator has no state row, so `capability` and `state === null` are both true and
+    // whichever test runs first decides. Reversed, every unevaluated rule reads as *never
+    // evaluated* -- telling a reader to wait for the next evaluation for a rule nothing
+    // will ever evaluate.
+    //
+    // The first version of this test used a non-null state, so both orderings hit the
+    // capability branch and it passed with the order swapped. That is the
+    // passes-for-an-unrelated-reason shape this project has now paid for five times, and it
+    // was caught by mutation rather than by review.
+    const unevaluated = row({ capability: "no_type_evaluator", state: null });
+    expect(chipKind(unevaluated)).toBe("no_evaluator");
+    expect(chipKind(unevaluated)).not.toBe("never_evaluated");
+  });
+
+  it("also prefers capability over a state row left behind by a code change", () => {
+    // Not reachable by editing a rule -- a new version is a new `alert_rule.id`, so a new
+    // state key -- but very reachable by shrinking `EVALUATED_REFERENCES`, or by
+    // `CONTINUOUS_EXCHANGES` losing an exchange when market_clock lands. The row survives
+    // with its id unchanged, and `FIRING` is the worst thing to show for a rule nothing
+    // evaluates any more.
+    const stale = row({ capability: "reference_needs_clock", state: "FIRING" });
+    expect(chipKind(stale)).toBe("no_evaluator");
+  });
+
+  it("calls a rule with no state never_evaluated and never OK", () => {
+    expect(chipKind(row({ state: null }))).toBe("never_evaluated");
+    expect(chipKind(row({ state: null }))).not.toBe("OK");
+  });
+
+  it("passes the six engine states straight through", () => {
+    for (const state of [
+      "OK",
+      "PENDING",
+      "FIRING",
+      "ACKED",
+      "RESOLVED",
+      "INSUFFICIENT_DATA",
+    ]) {
+      expect(chipKind(row({ state }))).toBe(state);
+    }
+  });
+
+  it("does not invent a position for a state it cannot read", () => {
+    expect(chipKind(row({ state: "SOMETHING_NEW" }))).toBe("never_evaluated");
+  });
+});
+
+describe("the three no-evaluator labels", () => {
+  it("gives each token its own sentence", () => {
+    const keys = [
+      "no_type_evaluator",
+      "no_reference_evaluator",
+      "reference_needs_clock",
+    ].map((capability) => capabilityLabelKey(row({ capability })));
+    expect(new Set(keys).size).toBe(3);
+  });
+
+  it("says nothing when the rule is evaluated", () => {
+    expect(capabilityLabelKey(row())).toBeNull();
+  });
+
+  it("falls back rather than rendering an unknown token on the page", () => {
+    expect(capabilityLabelKey(row({ capability: "something_new" }))).toBe(
+      "alerts.capability.unknown",
+    );
+  });
+});
+
+describe("the insufficient-data snapshot", () => {
+  it("reports the state it came from", () => {
+    expect(
+      snapshotState(row({ state: "INSUFFICIENT_DATA", state_before_insufficient: "PENDING" })),
+    ).toBe("PENDING");
+  });
+
+  it("says nothing on any other state", () => {
+    // The boring half. A function returning the snapshot unconditionally would pass the
+    // assertion above and print "was PENDING" beside a chip that is firing.
+    expect(snapshotState(row({ state: "OK", state_before_insufficient: "PENDING" }))).toBeNull();
+    expect(snapshotState(row({ state: "FIRING" }))).toBeNull();
+  });
+});
+
+describe("canAcknowledge", () => {
+  it("offers the button while firing", () => {
+    expect(canAcknowledge(row({ state: "FIRING" }))).toBe(true);
+  });
+
+  it("offers it on a blind alert that was firing", () => {
+    // The state the seeded development rule spends most of its life in: it fired, the
+    // reference bar aged out, and on recovery it returns to FIRING and renotifies. Hiding
+    // the button would take it away from somebody who has just been mailed.
+    expect(
+      canAcknowledge(
+        row({ state: "INSUFFICIENT_DATA", state_before_insufficient: "FIRING" }),
+      ),
+    ).toBe(true);
+  });
+
+  it("withholds it on a blind alert that was not firing", () => {
+    expect(
+      canAcknowledge(row({ state: "INSUFFICIENT_DATA", state_before_insufficient: "OK" })),
+    ).toBe(false);
+  });
+
+  it("withholds it on every other state, and on a rule nothing evaluates", () => {
+    for (const state of ["OK", "PENDING", "RESOLVED", "ACKED", null]) {
+      expect(canAcknowledge(row({ state })), `state ${state}`).toBe(false);
+    }
+    expect(canAcknowledge(row({ capability: "no_type_evaluator", state: "FIRING" }))).toBe(false);
+  });
+});
+
+describe("the notification, criterion 4", () => {
+  it("maps the four outbox states to four different sentences", () => {
+    const keys = ["pending", "sent", "failed", "abandoned"].map((notification) =>
+      notificationKey(row({ notification })),
+    );
+    expect(new Set(keys).size).toBe(4);
+  });
+
+  it("says nothing when no mail was ever queued", () => {
+    expect(notificationKey(row())).toBeNull();
+  });
+
+  it("counts the queued window only while it is pending", () => {
+    const queued = row({
+      notification: "pending",
+      notification_queued_at: "2026-08-18T11:59:45Z",
+    });
+    expect(queuedForSeconds(queued, NOW)).toBe(15);
+    // Once sent, a rising counter would imply something is still trying.
+    expect(queuedForSeconds({ ...queued, notification: "sent" }, NOW)).toBeNull();
+    expect(queuedForSeconds({ ...queued, notification: "abandoned" }, NOW)).toBeNull();
+  });
+});
+
+describe("the sustain countdown", () => {
+  it("subtracts the deadline the backend computed", () => {
+    // The deadline is a wire field, so this only subtracts -- the `price_age_seconds` rule.
+    // A frontend that recomputed it from `condition_met_since` plus `sustain_seconds` would
+    // be a second derivation of a figure the backend already decided.
+    const pending = row({ state: "PENDING", sustain_deadline: "2026-08-18T12:00:43Z" });
+    expect(sustainRemainingSeconds(pending, NOW)).toBe(43);
+  });
+
+  it("is null on any state that has no window running", () => {
+    expect(
+      sustainRemainingSeconds(row({ state: "FIRING", sustain_deadline: "2026-08-18T12:00:43Z" }), NOW),
+    ).toBeNull();
+    expect(sustainRemainingSeconds(row({ state: "PENDING" }), NOW)).toBeNull();
+  });
+
+  it("clamps at zero and says the window has elapsed", () => {
+    // Not a stall: evaluation is discrete, so up to a minute of "0s left" is the design. A
+    // countdown sitting at zero with nothing said reads as broken.
+    const overdue = row({ state: "PENDING", sustain_deadline: "2026-08-18T11:59:00Z" });
+    expect(sustainRemainingSeconds(overdue, NOW)).toBe(0);
+    expect(pendingOverdue(overdue, NOW)).toBe(true);
+    const running = row({ state: "PENDING", sustain_deadline: "2026-08-18T12:00:43Z" });
+    expect(pendingOverdue(running, NOW)).toBe(false);
+  });
+});
+
+describe("attention ordering", () => {
+  it("puts firing first and quiet last", () => {
+    const alerts = [
+      row({ rule_key: "quiet", state: "OK" }),
+      row({ rule_key: "resolved", state: "RESOLVED" }),
+      row({ rule_key: "firing", state: "FIRING" }),
+      row({ rule_key: "pending", state: "PENDING" }),
+    ];
+    expect(sortedAlerts(alerts).map((a) => a.rule_key)).toEqual([
+      "firing",
+      "pending",
+      "resolved",
+      "quiet",
+    ]);
+  });
+
+  it("does not pin an acknowledged alert to the top", () => {
+    // Acknowledging has to change the page, or the button does nothing a reader can see.
+    // An ACKED row is still firing and the reader has already said so.
+    expect(attentionRank(row({ state: "ACKED" }))).toBeGreaterThan(
+      attentionRank(row({ state: "FIRING" })),
+    );
+    expect(attentionRank(row({ state: "ACKED" }))).toBeGreaterThan(
+      attentionRank(row({ state: "INSUFFICIENT_DATA" })),
+    );
+  });
+
+  it("is fed in reverse so the order is not the fixture's own", () => {
+    // `Array.prototype.sort` is stable, and Unit 12 shipped a sort test that passed with
+    // the grouping disabled entirely because the fixture's insertion order already matched
+    // the expected output. This one carries its own receipt.
+    const alerts = [
+      row({ rule_key: "quiet", state: "OK" }),
+      row({ rule_key: "firing", state: "FIRING" }),
+    ];
+    expect(alerts.map((a) => a.rule_key)).toEqual(["quiet", "firing"]);
+    expect(sortedAlerts(alerts).map((a) => a.rule_key)).toEqual(["firing", "quiet"]);
+  });
+
+  it("sorts a portfolio-scoped row after the instrument rows in its band", () => {
+    const alerts = [
+      row({ rule_key: "hhi", symbol: null, capability: "no_type_evaluator" }),
+      row({ rule_key: "vol", symbol: "AAPL", capability: "no_type_evaluator" }),
+    ];
+    expect(sortedAlerts(alerts).map((a) => a.symbol)).toEqual(["AAPL", null]);
+  });
+
+  it("counts only what a reader can act on", () => {
+    // A rule with no evaluator needs a developer. Counting it here would put a number in
+    // front of somebody who cannot do anything about it.
+    const alerts = [
+      row({ state: "FIRING" }),
+      row({ state: "PENDING" }),
+      row({ capability: "no_type_evaluator", state: null }),
+      row({ state: "INSUFFICIENT_DATA" }),
+      row({ state: "OK" }),
+    ];
+    expect(actionableCount(alerts)).toBe(2);
+  });
+
+  it("compares equal rows as equal, so the comparator is a total order", () => {
+    expect(compareAlerts(row(), row())).toBe(0);
+  });
+});
+
+describe("the selection in the URL", () => {
+  it("needs both halves", () => {
+    // The identity of an alert is the pair. A `rule` with no `symbol` would have to mean
+    // "the portfolio-scoped one", which makes an absence carry a value -- the sentinel
+    // hazard this project has paid for in Python and in Lua.
+    expect(parseSelection("dd", "BTCUSDT")).toEqual({ rule: "dd", symbol: "BTCUSDT" });
+    expect(parseSelection("dd", undefined)).toBeNull();
+    expect(parseSelection(undefined, "BTCUSDT")).toBeNull();
+    expect(parseSelection("dd", "")).toBeNull();
+  });
+
+  it("passes an unknown pair through rather than defaulting it", () => {
+    // A subject refuses where a preference falls back. The detail read answers
+    // `unknown_rule` or `not_paired_with_symbol`, which are sentences a reader who
+    // hand-edited a URL should actually see.
+    expect(parseSelection("nope", "NOSUCH")).toEqual({ rule: "nope", symbol: "NOSUCH" });
+  });
+
+  it("ignores a repeated parameter rather than picking one", () => {
+    expect(parseSelection(["a", "b"], "BTCUSDT")).toBeNull();
+  });
+
+  it("matches the selected row case-insensitively", () => {
+    const selection = { rule: "dd", symbol: "btcusdt" };
+    expect(isSelected(row(), selection)).toBe(true);
+    expect(isSelected(row({ rule_key: "other" }), selection)).toBe(false);
+    expect(isSelected(row({ symbol: "AAPL" }), selection)).toBe(false);
+  });
+
+  it("never selects a portfolio-scoped row, which has no address", () => {
+    expect(isSelected(row({ symbol: null }), { rule: "dd", symbol: "BTCUSDT" })).toBe(false);
+  });
+});
+
+describe("links carry the scope", () => {
+  it("writes the account, the rule and the symbol", () => {
+    expect(alertHref(row(), 2)).toBe("/alerts?account=2&rule=dd&symbol=BTCUSDT");
+  });
+
+  it("omits the account when it is the default", () => {
+    // The boring half, and the half `holdings-view` had to grow a test for: only non-default
+    // values are written, so a default view has a bare URL.
+    expect(alertHref(row(), null)).toBe("/alerts?rule=dd&symbol=BTCUSDT");
+    expect(listHref(null)).toBe("/alerts");
+    expect(listHref(3)).toBe("/alerts?account=3");
+  });
+
+  it("gives a portfolio-scoped row no selection to link to", () => {
+    expect(alertHref(row({ symbol: null }), 2)).toBe("/alerts?account=2");
+  });
+});
+
+describe("the absences that are not values", () => {
+  it("gives a portfolio-scoped row its own subject token", () => {
+    // Criterion 10. A blank cell reads as a lookup that failed and the rule key in the
+    // symbol column reads as a symbol; neither is what a NULL instrument means.
+    expect(subjectKey(row({ symbol: null }))).toBe("alerts.subject.portfolio");
+    expect(subjectKey(row())).toBeNull();
+  });
+
+  it("tells a fire count of zero from no count at all", () => {
+    // `{row.fired_today}` renders nothing for null and "0" for zero, so the distinction
+    // survives by accident one way and is lost the other. An em dash is not a zero.
+    expect(firedTodayLabel(row({ fired_today: 0 }))).toEqual({
+      key: "alerts.fired.count",
+      count: 0,
+    });
+    expect(firedTodayLabel(row({ fired_today: null }))).toEqual({ key: "alerts.fired.unknown" });
+  });
+});
+
+describe("criterion 5, and the two label tables", () => {
+  it("states that a resolved rule waits for the trading day", () => {
+    expect(saysNoFurtherEvaluation(row({ state: "RESOLVED" }))).toBe(true);
+    expect(saysNoFurtherEvaluation(row({ state: "OK" }))).toBe(false);
+  });
+
+  it("names the rule type and the reference, which are not implementation details", () => {
+    expect(ruleTypeKey(row())).toBe("alerts.type.drawdown_from_ref");
+    expect(referenceKey(row())).toBe("alerts.reference.prev_close");
+    expect(referenceKey(row({ reference: "day_open" }))).toBe("alerts.reference.day_open");
+  });
+
+  it("tells a rule with no reference concept from one whose reference failed to read", () => {
+    // `vol_normalized_drop` has no `ref` field at all, so nothing is missing and the cell is
+    // genuinely empty. An em dash for both would make the first look broken.
+    expect(referenceKey(row({ rule_type: "vol_normalized_drop", reference: null }))).toBeNull();
+    expect(referenceKey(row({ rule_type: "drawdown_from_ref", reference: null }))).toBe(
+      "alerts.reference.unreadable",
+    );
+  });
+
+  it("falls back rather than printing a wire token", () => {
+    expect(ruleTypeKey(row({ rule_type: "brand_new" }))).toBe("alerts.type.unknown");
+    expect(ruleTypeKey(row({ rule_type: null }))).toBe("alerts.type.unreadable");
+    expect(referenceKey(row({ reference: "brand_new" }))).toBe("alerts.reference.unknown");
+    expect(notificationKey(row({ notification: "brand_new" }))).toBe(
+      "alerts.notification.unknown",
+    );
+    expect(ackOutcomeKey("brand_new")).toBe("alerts.ack.unknown");
+  });
+});

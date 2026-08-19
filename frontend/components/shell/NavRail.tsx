@@ -3,7 +3,7 @@ import Link from "next/link";
 import { scopeHref, type Account } from "../../lib/board";
 import type { Translate } from "../../lib/i18n";
 import { buttonClass } from "../primitives/Button";
-import { BoardIcon, RowsIcon } from "./Icons";
+import { BellIcon, BoardIcon, RowsIcon } from "./Icons";
 import { ScopeSwitcher } from "./ScopeSwitcher";
 
 /**
@@ -60,6 +60,10 @@ import { ScopeSwitcher } from "./ScopeSwitcher";
 const PAGES = [
   { key: "board", href: "/", labelKey: "nav.board", Icon: BoardIcon },
   { key: "holdings", href: "/holdings", labelKey: "nav.holdings", Icon: RowsIcon },
+  // `/alerts` joins in Unit 18. `/chat` is still deliberately absent: it is the Ask panel
+  // expanded, per `page-ask.md`, and listing it once is what left the expansion with no
+  // visible way back.
+  { key: "alerts", href: "/alerts", labelKey: "nav.alerts", Icon: BellIcon },
 ] as const;
 
 export type ActivePage = (typeof PAGES)[number]["key"];

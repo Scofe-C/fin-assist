@@ -202,6 +202,14 @@ async def test_the_tool_is_in_the_default_set_and_the_version_names_that_set():
     was to edit the literal and ship a new toolset under the old version. Comparing
     both together means the only way through is to change both.
 
+    The version tracks the tool set **and every tool's shape**, which the
+    cross-block table already required and this docstring did not say. Unit 18
+    bumped it to 4 with the names unchanged: `get_alert_status` gained a
+    `capability` field and its `state` became nullable, because the read behind it
+    became rule-first and can now report a rule that has never been evaluated. A
+    model holding a cached prefix built against the old shape would be reading a
+    contract that no longer describes the results arriving.
+
     `None` for the connection and the Redis client is safe because nothing here
     invokes a handler; the tools only close over them.
     """
@@ -209,7 +217,7 @@ async def test_the_tool_is_in_the_default_set_and_the_version_names_that_set():
 
     assert (registry.names, TOOLSET_VERSION) == (
         ("context_retrieve", "get_alert_status", "get_positions", "get_quote"),
-        "3",
+        "4",
     )
     assert "context_retrieve" in registry.names, "registered before compaction fires"
 

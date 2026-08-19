@@ -83,6 +83,94 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/alerts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Every alert rule, fanned out over the instruments it applies to
+         * @description The list. Rule-first, so a rule with no evaluator is a row rather than a gap.
+         *
+         *     There is no `state` filter parameter. Ordering by attention is what
+         *     `page-alerts.md` requires and it is unconditional, so it is a display decision
+         *     that belongs in `frontend/lib/alerts-view.ts` where a test can reach it -- and a
+         *     server-side filter would let a client ask for a subset and then read
+         *     `data_quality.coverage`, which counts the whole set, as if it described the
+         *     subset. That is the defect Unit 15's footer had to grow a second sentence for.
+         */
+        get: operations["alerts_v1_alerts_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/alerts/{rule_key}/instruments/{symbol}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * One alert and its event timeline
+         * @description The detail panel's read: the same row the list showed, plus its transitions.
+         *
+         *     The row is picked out of `get_alerts`' own output rather than computed for one
+         *     alert, which is the rule Unit 17 established when `HoldingOut.position` became
+         *     the list's row: two computations of one figure can disagree, and a
+         *     single-subject fixture cannot see it.
+         */
+        get: operations["alert_detail_v1_alerts__rule_key__instruments__symbol__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/alerts/{rule_key}/instruments/{symbol}/ack": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Acknowledge a firing alert
+         * @description FIRING -> ACKED. Idempotent, scoped by the statement, traced from the request.
+         *
+         *     `traceparent` comes off the request rather than being minted here, because
+         *     `alert_event.trace_id` is NOT NULL so that one `X-Trace-Id` greps out the whole
+         *     chain -- and an acknowledgement is a hop in the chain that starts with the tick
+         *     that caused the firing and passes through the mail the reader is answering. A
+         *     fresh id would break that link at exactly the interesting hop. The middleware
+         *     has already set one; `new_traceparent()` is the fallback for a request that
+         *     somehow arrived without it, and it is a new chain rather than a NULL.
+         *
+         *     The state write and the `alert_event` append share one `async with`, so they
+         *     commit together or not at all -- the same property that makes Postgres the
+         *     outbox, applied to the one write a person makes rather than to the one a job
+         *     makes. There is deliberately no second connection anywhere in this handler: the
+         *     read-back below runs on the same one, so it sees the write even before the
+         *     commit, which is what lets the response describe committed state without a
+         *     round trip that could observe a different one.
+         */
+        post: operations["ack_v1_alerts__rule_key__instruments__symbol__ack_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/chat": {
         parameters: {
             query?: never;
@@ -310,6 +398,117 @@ export interface components {
             kind: string;
             /** Name */
             name: string;
+        };
+        /** AckOut */
+        AckOut: {
+            alert: components["schemas"]["AlertRowOut"] | null;
+            /** Outcome */
+            outcome: string;
+            /** Reason */
+            reason: string;
+        };
+        /** AlertDetailOut */
+        AlertDetailOut: {
+            alert: components["schemas"]["AlertRowOut"] | null;
+            /** As Of */
+            as_of: string;
+            /** Available */
+            available: boolean;
+            /** Events */
+            events: components["schemas"]["AlertEventOut"][];
+            /** Unavailable Kind */
+            unavailable_kind: string | null;
+            /** Unavailable Reason */
+            unavailable_reason: string | null;
+        };
+        /** AlertEventOut */
+        AlertEventOut: {
+            /** From State */
+            from_state: string;
+            /** Occurred At */
+            occurred_at: string;
+            /** Reason */
+            reason: string | null;
+            /** To State */
+            to_state: string;
+            /** Trace Id */
+            trace_id: string;
+        };
+        /**
+         * AlertRowOut
+         * @description The wire shape of `AlertRow`, declared beside the serializer.
+         *
+         *     Same convention and same reason as `PortfolioOut` and `ChatAnswerOut`: FastAPI
+         *     **drops** keys a declared response type does not name, silently and with a 200,
+         *     so the key-set test has to recurse and this declaration has to be complete.
+         */
+        AlertRowOut: {
+            /** Capability */
+            capability: string;
+            /** Condition Met Since */
+            condition_met_since: string | null;
+            /** Cooldown Minutes */
+            cooldown_minutes: number | null;
+            /** Currency */
+            currency: string | null;
+            /** Exchange */
+            exchange: string | null;
+            /** Fired Today */
+            fired_today: number | null;
+            /** Hysteresis */
+            hysteresis: string | null;
+            /** Last Fired At */
+            last_fired_at: string | null;
+            /** Last From State */
+            last_from_state: string | null;
+            /** Last Reason */
+            last_reason: string | null;
+            /** Last Reason At */
+            last_reason_at: string | null;
+            /** Max Per Trading Day */
+            max_per_trading_day: number | null;
+            /** Notification */
+            notification: string | null;
+            /** Notification Due At */
+            notification_due_at: string | null;
+            /** Notification Queued At */
+            notification_queued_at: string | null;
+            /** Notification Sent At */
+            notification_sent_at: string | null;
+            /** Reference */
+            reference: string | null;
+            /** Rule Key */
+            rule_key: string;
+            /** Rule Type */
+            rule_type: string | null;
+            /** Rule Version */
+            rule_version: number;
+            /** State */
+            state: string | null;
+            /** State Before Insufficient */
+            state_before_insufficient: string | null;
+            /** State Updated At */
+            state_updated_at: string | null;
+            /** Sustain Deadline */
+            sustain_deadline: string | null;
+            /** Sustain Seconds */
+            sustain_seconds: number | null;
+            /** Symbol */
+            symbol: string | null;
+            /** Threshold */
+            threshold: string | null;
+            /** Trading Day */
+            trading_day: string | null;
+        };
+        /** AlertsOut */
+        AlertsOut: {
+            /** Alerts */
+            alerts: components["schemas"]["AlertRowOut"][];
+            /** As Of */
+            as_of: string;
+            /** Available */
+            available: boolean;
+            data_quality: components["schemas"]["DataQualityOut"];
         };
         /** ChatAnswerOut */
         ChatAnswerOut: {
@@ -815,6 +1014,111 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AccountOut"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    alerts_v1_alerts_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Internal-Token"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AlertsOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    alert_detail_v1_alerts__rule_key__instruments__symbol__get: {
+        parameters: {
+            query?: {
+                limit?: number;
+            };
+            header?: {
+                "X-Internal-Token"?: string | null;
+            };
+            path: {
+                /** @description The rule's key, as written. Unique per user among current versions. */
+                rule_key: string;
+                /** @description Display symbol, matched case-insensitively. The canonical spelling is echoed back. */
+                symbol: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AlertDetailOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    ack_v1_alerts__rule_key__instruments__symbol__ack_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Internal-Token"?: string | null;
+            };
+            path: {
+                /** @description The rule's key, as written. Unique per user among current versions. */
+                rule_key: string;
+                /** @description Display symbol, matched case-insensitively. The canonical spelling is echoed back. */
+                symbol: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AckOut"];
                 };
             };
             /** @description Validation Error */

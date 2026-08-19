@@ -1,0 +1,203 @@
+import { AlertDetailPanel } from "../../components/alerts/AlertDetailPanel";
+import { AlertList } from "../../components/alerts/AlertList";
+import { AppShell } from "../../components/shell/AppShell";
+import { ChatRail } from "../../components/shell/ChatRail";
+import { ScopeSwitcher } from "../../components/shell/ScopeSwitcher";
+import { Panel } from "../../components/ui/Panel";
+import {
+  LIVE_DURATION_KEYS,
+  TRACE_KEYS,
+  ackOutcomeKey,
+  actionableCount,
+  parseSelection,
+} from "../../lib/alerts-view";
+import { scopeFromParam, timestampUtc } from "../../lib/board";
+import type { Account } from "../../lib/board";
+import { pick, translator } from "../../lib/i18n";
+import { currentLocale } from "../../lib/locale";
+import { collapsedPanels } from "../../lib/panels-server";
+import { fetchJson } from "../../lib/server/api";
+import { readAlertDetail, readAlerts } from "../../lib/server/alerts";
+
+/**
+ * `/alerts` -- what the state machine is doing, and the one way a person answers it.
+ * `page-alerts.md`.
+ *
+ * ## One route, and the selection is a query parameter
+ *
+ * The spec asks for a docked detail panel at 1024 and above and "the detail becomes a route"
+ * below it. Both are satisfied by `?rule=&symbol=`: the detail is already a distinct URL at
+ * every width, so it is shareable for the reason the holdings sort is, and there is one
+ * render rather than two routes with two copies of the same panel.
+ *
+ * What the width decides is which column is **visible**. Above 1024 both render side by side.
+ * Below it, a selection hides the list and the detail fills the column -- and with no
+ * selection the list renders rather than an empty panel. The back control inside the panel is
+ * what makes the narrow case survivable; it is not optional there, because the list is gone.
+ *
+ * ## Why this page has one client component and the other two have none
+ *
+ * `/` and `/holdings` ship zero client JavaScript, which is a stated property. This page
+ * cannot: the sustain countdown and criterion 4's elapsed queued count are both live figures,
+ * and a countdown frozen at 43 seconds reads as a stalled machine rather than a stale page.
+ * `components/alerts/LiveDuration.tsx` is the whole of it, it is progressive, and every
+ * decision it would otherwise make is a pure function in `lib/alerts-view.ts`.
+ *
+ * ## `?account=` is carried but does not filter
+ *
+ * Deliberately, and it is worth saying rather than leaving to be discovered. Alert rules
+ * belong to a **user**, not to an account -- `alert_rule` has no `account_id`, and whether it
+ * should is brief section 11's open question 2, which is what blocks rule creation. So the
+ * scope travels through every link so that moving between pages keeps it, and it changes
+ * nothing on this one. Filtering by it would invent a dimension the data does not have,
+ * which is the mistake Unit 12 avoided by not shipping the switcher at all.
+ *
+ * `force-dynamic` because `next build` runs with no API reachable.
+ */
+export const dynamic = "force-dynamic";
+
+export default async function Alerts({
+  searchParams,
+}: {
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}) {
+  const locale = await currentLocale();
+  const t = translator(locale);
+  const collapsed = await collapsedPanels();
+  const params = await searchParams;
+
+  const accountsResult = await fetchJson<Account[]>("/v1/accounts");
+  const accounts = accountsResult.ok ? accountsResult.data : [];
+  const scope = scopeFromParam(params.account, accounts);
+  const selection = parseSelection(params.rule, params.symbol);
+
+  // Issued together. The list does not depend on the detail's answer and both are needed for
+  // one paint above 1024, so sequencing them would double the latency -- and it keeps the
+  // failure modes independent, which matters because a detail read that refuses with
+  // `unknown_rule` must not take the list down with it.
+  const [listResult, detailResult] = await Promise.all([
+    readAlerts(),
+    selection === null ? Promise.resolve(null) : readAlertDetail(selection.rule, selection.symbol),
+  ]);
+
+  const switcher = <ScopeSwitcher accounts={accounts} current={scope} t={t} basePath="/alerts" />;
+  const shell = (content: React.ReactNode) => (
+    <AppShell
+      accounts={accounts}
+      scope={scope}
+      active="alerts"
+      collapsed={collapsed}
+      chat={<ChatRail scope={scope} accounts={accounts} locale={locale} />}
+      t={t}
+    >
+      {content}
+    </AppShell>
+  );
+
+  if (!listResult.ok) {
+    // An API that answered and declined is not an unreachable API. On this page in
+    // particular the distinction is load-bearing: an empty alert list is the reassuring
+    // answer to "is anything wrong", so a failure that rendered as one would be the worst
+    // available outcome.
+    return shell(
+      <Panel title={t("alerts.title")} meta={switcher}>
+        <p className="text-sm text-fg">{t("alerts.failed.title")}</p>
+        <p className="mt-1 text-sm text-fg-muted">
+          {t(listResult.status === 0 ? "alerts.failed.unreachable" : "common.api_error")}
+        </p>
+        <p className="mono mt-1 text-xs text-fg-subtle">
+          {listResult.status === 0
+            ? listResult.detail
+            : `${listResult.status} ${listResult.detail}`}
+        </p>
+      </Panel>
+    );
+  }
+
+  const alerts = listResult.data;
+  const outcome = typeof params.ack === "string" ? params.ack : null;
+
+  // `available: false` means this user has no rules at all, which is not the same as every
+  // rule being quiet -- and an empty list is what reads as calm. The empty state names the
+  // space rather than pretending to be a list of nothing.
+  if (!alerts.available || alerts.alerts.length === 0) {
+    return shell(
+      <Panel title={t("alerts.title")} meta={switcher}>
+        <p className="text-sm text-fg">{t("alerts.empty.title")}</p>
+        <p className="mt-1 text-sm text-fg-muted">{t("alerts.empty.body")}</p>
+      </Panel>
+    );
+  }
+
+  const needing = actionableCount(alerts.alerts);
+  const detail = detailResult !== null && detailResult.ok ? detailResult.data : null;
+  // Picked here and threaded down, because the three client islands cannot receive `t`: a
+  // translator is a function, and a function does not cross the server boundary. Each island
+  // exports the keys it reads, so the props say which copy it uses rather than handing over
+  // all 291 strings and hoping.
+  const live = pick(locale, LIVE_DURATION_KEYS);
+  const trace = pick(locale, TRACE_KEYS);
+
+  return shell(
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        {/* The rail carries the switcher above 1024; this one is what a narrow viewport has.
+            The same links, rendered where they are reachable. */}
+        <div className="lg:hidden">{switcher}</div>
+        <span className="label">
+          {alerts.as_of === null ? null : t("board.as_of", { at: timestampUtc(alerts.as_of) })}
+        </span>
+      </div>
+
+      {/* The outcome of the last acknowledgement, carried in the URL by the server action.
+          Three of the four outcomes are not "done" -- already acknowledged, not firing, and a
+          rule that no longer exists -- so a redirect that said nothing would leave a reader
+          pressing a button that appears to do nothing. `role="status"` so it is announced. */}
+      {outcome === null ? null : (
+        <p role="status" className="rounded-control border border-border bg-surface p-2 text-sm">
+          {t(ackOutcomeKey(outcome))}
+        </p>
+      )}
+
+      <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_380px]">
+        {/* Below 1024 a selection hides the list, because the detail fills the column there
+            and two stacked panels would bury the panel the reader just asked for. Above it
+            both are visible. The list is never hidden when nothing is selected. */}
+        <div className={selection === null ? "" : "hidden lg:block"}>
+          <Panel
+            title={t("alerts.title")}
+            meta={
+              <span>
+                {needing === 0
+                  ? t("alerts.count.none")
+                  : t("alerts.count.actionable", { n: needing })}
+              </span>
+            }
+          >
+            <p className="mb-3 text-sm text-fg-muted">{t("alerts.lead")}</p>
+            <AlertList
+              alerts={alerts.alerts}
+              selection={selection}
+              accountId={scope}
+              t={t}
+              live={live}
+            />
+          </Panel>
+        </div>
+
+        <div className={selection === null ? "hidden lg:block" : ""}>
+          <Panel title={t("alerts.timeline.heading")}>
+            {detail === null ? (
+              // Nothing selected above 1024, or the detail read failed. Both are a hint
+              // rather than an error: the list beside this panel is intact, and a reader who
+              // has not chosen a row has not met a problem.
+              <p className="text-sm text-fg-muted">{t("alerts.detail.hint")}</p>
+            ) : (
+              <AlertDetailPanel detail={detail} accountId={scope} t={t} trace={trace} />
+            )}
+          </Panel>
+        </div>
+      </div>
+    </div>
+  );
+}

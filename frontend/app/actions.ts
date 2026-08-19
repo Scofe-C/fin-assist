@@ -2,6 +2,9 @@
 
 import { revalidatePath } from "next/cache";
 import { cookies } from "next/headers";
+import { redirect } from "next/navigation";
+
+import { postAck } from "../lib/server/alerts";
 
 import { LOCALE_COOKIE } from "../lib/locale";
 import { currentLocale } from "../lib/locale";
@@ -15,7 +18,8 @@ import { nextLocale, themeChoice } from "../lib/prefs";
 import { THEME_COOKIE, THEME_FIELD } from "../lib/theme";
 
 /**
- * The only writers of the two preference cookies.
+ * The two preference cookies' only writers, and -- since Unit 18 -- the one action that
+ * writes to the API rather than to a cookie.
  *
  * Server actions rather than a client component with `document.cookie`, and the
  * reason is the same one that put the `data-theme` attribute on the server: the
@@ -102,4 +106,66 @@ export async function toggleLocale(): Promise<void> {
     sameSite: "lax",
   });
   refresh();
+}
+
+
+/**
+ * Acknowledge one firing alert, then land back on the page that asked.
+ *
+ * ## Why this is a server action rather than a route handler
+ *
+ * `app/api/chat/` is the frontend's only route handler and its docstring says why: SSE has
+ * to stream to the browser, so something must sit in the middle. Nothing here streams. A
+ * form submission is the pattern this file already uses for both preference toggles, and it
+ * brings the same property -- it works with **no client JavaScript**, and the next paint is
+ * already correct because `revalidatePath` re-renders the server tree rather than leaving
+ * the browser to reconcile.
+ *
+ * ## The three fields, and why none of them has a default
+ *
+ * An alert's identity is the (rule, instrument) pair: `alert_state` has no surrogate key,
+ * because a rule carries no instrument and fans out over the T1 watchlist. A missing symbol
+ * cannot mean "the portfolio-scoped one" -- that would make an absence carry a value, which
+ * is the sentinel hazard this project has paid for in Python and in Lua. So a submission
+ * missing either half changes nothing at all.
+ *
+ * `account` is carried because the redirect lands on a **filtered** view. Dropping it would
+ * silently change what every figure on the page is about, which is the rule `board.scopeHref`
+ * exists for -- and it is the one thing in this write path that no unit test can see.
+ *
+ * ## The outcome travels in the URL, not in a flash cookie
+ *
+ * The ack has four outcomes and three of them are not "done": already acknowledged, not
+ * firing, and a rule that no longer exists. A redirect that said nothing would leave a reader
+ * pressing a button that appears to do nothing, so `?ack=` carries the token and the page
+ * renders the sentence for it. A cookie would work and would then have to be cleared, which
+ * is a second write and a state that can be left behind.
+ *
+ * The token is passed through **unvalidated** on purpose: `ackOutcomeKey` falls back to one
+ * sentence for anything it does not recognise, so a hand-edited URL produces a vague message
+ * rather than a crash, and a new backend outcome shows up as unrecognised rather than as
+ * silence.
+ */
+export async function acknowledgeAlert(formData: FormData): Promise<void> {
+  const one = (name: string): string | null => {
+    const value = formData.get(name);
+    return typeof value === "string" && value.length > 0 ? value : null;
+  };
+  const rule = one("rule");
+  const symbol = one("symbol");
+  const account = one("account");
+  if (rule === null || symbol === null) return;
+
+  const result = await postAck(rule, symbol);
+  const query = new URLSearchParams();
+  if (account !== null) query.set("account", account);
+  query.set("rule", rule);
+  query.set("symbol", symbol);
+  // `ok: false` is a transport failure rather than an outcome the API reported, and the two
+  // must not read alike: the API answering "not firing" is an answer, and the API not
+  // answering is not. `fetchJson`'s discriminated union exists for exactly this reason.
+  query.set("ack", result.ok ? result.data.outcome : "unreachable");
+
+  refresh();
+  redirect(`/alerts?${query.toString()}`);
 }
