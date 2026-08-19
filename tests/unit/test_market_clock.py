@@ -206,3 +206,81 @@ def test_sessions_come_back_ordered_and_disjoint(
     found = market_clock.sessions(exchange, day)
     for earlier, later in zip(found, found[1:], strict=False):
         assert earlier.end < later.start, f"{exchange} {day}: sessions touch or overlap"
+
+
+# -- the trading day ---------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("label", "exchange", "moment", "expected"),
+    [
+        # 01:00Z is 21:00 the previous evening in New York, which
+        # `docs/blocks/02-database.md` says belongs to that session's day.
+        (
+            "after the close, before midnight ET",
+            "XNYS",
+            datetime(2026, 8, 19, 1, 0),
+            date(2026, 8, 18),
+        ),
+        ("the morning before the open", "XNYS", datetime(2026, 8, 19, 10, 0), date(2026, 8, 18)),
+        ("after the open", "XNYS", datetime(2026, 8, 19, 14, 0), date(2026, 8, 19)),
+        ("a Sunday walks back to Friday", "XNYS", datetime(2026, 8, 16, 12, 0), date(2026, 8, 14)),
+        # Eleven calendar days shut. Any guess at a maximum-closure bound would
+        # have been shorter than this, which is why the walk is bounded by the
+        # capture instead.
+        (
+            "across the Spring Festival closure",
+            "XSHG",
+            datetime(2026, 2, 23, 12, 0),
+            date(2026, 2, 13),
+        ),
+        (
+            "a continuous venue is just the UTC date",
+            "CRYPTO",
+            datetime(2026, 8, 19, 1, 0),
+            date(2026, 8, 19),
+        ),
+    ],
+    ids=lambda v: v if isinstance(v, str) else "",
+)
+def test_the_trading_day_is_the_last_one_whose_session_has_opened(
+    label: str, exchange: str, moment: datetime, expected: date
+):
+    assert market_clock.trading_day_of(exchange, moment.replace(tzinfo=UTC)) == expected
+
+
+def test_the_trading_day_never_goes_backwards():
+    """The property the daily mail cap depends on.
+
+    `alert_engine` rolls the day over on `reading.trading_day !=
+    status.trading_day` and zeroes `fire_count_today`, so a definition that ever
+    decreased would reset the cap twice in one day and let a second mail out.
+
+    Walked hour by hour across a fortnight that contains a weekend, a US
+    holiday, the DST transition and an ordinary session boundary -- the four
+    shapes that could each make it step back.
+    """
+    for exchange in ("XNYS", "XSHG", "CRYPTO"):
+        for start in (datetime(2026, 3, 1, tzinfo=UTC), datetime(2025, 12, 22, tzinfo=UTC)):
+            seen = None
+            for hour in range(24 * 14):
+                day = market_clock.trading_day_of(exchange, start + timedelta(hours=hour))
+                if seen is not None:
+                    assert day >= seen, f"{exchange} stepped back at hour {hour}"
+                seen = day
+
+
+def test_walking_off_the_start_of_the_capture_refuses_rather_than_guessing():
+    """The walk is bounded by `valid_from`, not by a maximum-closure constant --
+    the longest real gap in the captured data is 11 days, and any guess would
+    have been seven. Running past the start says so instead of returning the
+    oldest day it happened to touch."""
+    with pytest.raises(market_clock.CalendarUnavailable) as caught:
+        market_clock.trading_day_of("XNYS", datetime(2019, 1, 2, 12, 0, tzinfo=UTC))
+    assert caught.value.coverage == market_clock.BEFORE_VALID_FROM
+
+
+def test_the_trading_day_refuses_a_naive_datetime():
+    with pytest.raises(ValueError, match="aware"):
+        market_clock.trading_day_of("XNYS", datetime(2026, 8, 19, 14, 0))
+

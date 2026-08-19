@@ -138,6 +138,20 @@ def test_no_session_crosses_midnight_utc(exchange: str):
             assert 0 <= start < end <= MINUTES_PER_DAY, f"{exchange} {pattern}"
 
 
+def test_no_captured_calendar_has_a_gap_a_reader_could_not_walk():
+    """`market_clock.trading_day_of` walks back day by day to the last session
+    that opened, bounded by `valid_from` rather than by a maximum-closure
+    constant. This is the measurement that made that choice: the longest real gap
+    is **11 days** -- XSHG over Golden Week 2023 -- and the plausible guesses were
+    all seven. Pinned so a re-capture that produced a year-long hole shows up here
+    rather than as a slow walk somewhere else.
+    """
+    for exchange, sessions in cd.SESSIONS.items():
+        days = sorted(sessions)
+        gaps = [(later - earlier).days for earlier, later in zip(days, days[1:], strict=False)]
+        assert max(gaps) <= 14, f"{exchange} has a {max(gaps)}-day gap"
+
+
 def test_the_pseudo_exchange_and_the_missing_one_are_both_absent():
     """Two absences with different causes, and neither may be filled in.
 

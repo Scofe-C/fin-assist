@@ -205,6 +205,55 @@ def sessions(exchange: str, day: date) -> tuple[Session, ...]:
     )
 
 
+def trading_day_of(exchange: str, moment: datetime) -> date:
+    """The trading day this instant belongs to: the last one whose first session
+    has opened.
+
+    ## Why it needs a definition at all
+
+    The obvious reading -- the exchange-local date -- is right, and this cannot
+    compute it. `calendar_data` stores each session already resolved to UTC and
+    carries no timezone per venue, which is what makes daylight saving and
+    half-days data rather than logic. So the rule is session-anchored instead,
+    and it agrees with the exchange-local date exactly where the design document
+    cares: `docs/blocks/02-database.md` says a US job enqueued at 21:00 ET
+    "still belongs to that session's day", and 21:00 ET is 01:00Z the next
+    morning, after that session opened and before the next one does.
+
+    Where it differs from a local date is the small hours before an open, and
+    there the session answer is the more useful one: nothing has happened on the
+    new trading day yet.
+
+    ## The property everything downstream depends on
+
+    **Monotonic non-decreasing in `moment`.** `alert_engine` rolls the day over
+    on `reading.trading_day != status.trading_day`, zeroing `fire_count_today`,
+    so a definition that ever went backwards would reset the daily mail cap
+    twice in one day. Walking back to the last *opened* session gives that for
+    free; anchoring on the closing bell or on the containing session would not,
+    because both leave the hours between sessions to fall backwards into.
+
+    ## The walk terminates on the capture, not on a guess
+
+    Bounded by `valid_from` rather than by a maximum-closure constant, so there
+    is no number here to get wrong. There nearly was: the longest gap in the
+    captured data is **11 days** -- XSHG over Golden Week 2023 -- and any
+    plausible guess at "the longest a market can be shut" would have been seven.
+    Running off the start of the capture raises `before_valid_from` through
+    `sessions()`, which is the honest answer: we walked back as far as we can
+    see and found no session.
+    """
+    if moment.tzinfo is None:
+        raise ValueError("market_clock needs an aware datetime")
+    utc = moment.astimezone(UTC)
+    day = utc.date()
+    while True:
+        found = sessions(exchange, day)
+        if found and found[0].start <= utc:
+            return day
+        day -= timedelta(days=1)
+
+
 def session_containing(exchange: str, moment: datetime) -> Session | None:
     """The session this instant falls inside, or None if the venue is shut then.
 
