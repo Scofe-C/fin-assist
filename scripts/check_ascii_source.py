@@ -158,7 +158,16 @@ def offenders(path: Path) -> list[tuple[int, int, str]]:
     text = path.read_text(encoding="utf-8")
     for lineno, line in enumerate(text.splitlines(), start=1):
         for col, ch in enumerate(line, start=1):
-            if ord(ch) > 127:
+            # Two classes, and the second is not what this gate was written for.
+            # Above 127 is the language rule. Below 32 is corruption: a control
+            # character is ASCII, so it passed every check here while being
+            # invisible in a diff, in a terminal and in a review. Twice in one
+            # session a script writing documentation turned an intended `\b` into
+            # U+0008 -- Python's escape for backspace -- and silently deleted the
+            # thing the sentence was about. Tabs are excluded because `splitlines`
+            # keeps them and they are legitimate in a Makefile; newlines never
+            # reach here.
+            if ord(ch) > 127 or (ord(ch) < 32 and ch != "\t"):
                 hits.append((lineno, col, describe(ch)))
                 break  # one report per line is enough to locate it
     return hits

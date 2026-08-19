@@ -7,6 +7,7 @@ status; this is the record behind it. Newest first, in the order the units ran.
 Nothing here is a rule. The rules live in `ARCHITECTURE.md` section 6, and the
 per-change checks in its section 8; this file is why they say what they say.
 
+- [Unit 24: two defects that withheld a correct answer, and a budget that could not stop its own request](#unit-24-two-defects-that-withheld-a-correct-answer-and-a-budget-that-could-not-stop-its-own-request)
 - [Unit 23: volatility, the anomaly score, and an absence that must not borrow another's name](#unit-23-volatility-the-anomaly-score-and-an-absence-that-must-not-borrow-anothers-name)
 - [Unit 18: the read that could not see its own subject, and the first write](#unit-18-the-read-that-could-not-see-its-own-subject-and-the-first-write)
 - [Unit 17: one holding, and the two reads that must fail independently](#unit-17-one-holding-and-the-two-reads-that-must-fail-independently)
@@ -26,6 +27,154 @@ per-change checks in its section 8; this file is why they say what they say.
 - [Unit 7a: the surface, and what a real client changed](#unit-7a-the-surface-and-what-a-real-client-changed)
 - [Unit 6e: the provider, and what only running it could tell us](#unit-6e-the-provider-and-what-only-running-it-could-tell-us)
 - [Unit 6d: the seam that keeps reappearing](#unit-6d-the-seam-that-keeps-reappearing)
+
+## Unit 24: two defects that withheld a correct answer, and a budget that could not stop its own request
+
+**Unit 24: the sweep.** No features. Four defects, each its own commit, and every
+one of them invisible to the twelve gates -- which were green before the unit
+started and green after every commit in it.
+
+**Two false positives in `numeric_verify`, and both were punctuation.** Run 1091
+wrote a correct answer and it was withheld. That is the **fifth** time, and every
+previous time the cause was a prose shape nobody had seen yet; this time it was a
+prose shape nobody had *punctuated* yet, which is worse, because the same sentence
+passed or failed depending on whether it ended in a full stop.
+
+The date defect turned out to be two. `_NON_FINANCIAL` had no English month-name
+pattern at all -- the ISO pattern needs the hyphens -- so the **day** of
+"Aug 18, 2026" was extracted as a quantity in every spelling and both orders. And
+the bare-year guard was `(?![\d.,])`, which excluded a year followed by any "." or
+",", so a year ending a sentence or a clause was never masked at all. My own first
+account of this was wrong in an instructive way: I reported the year leaking and a
+second reading of the code reported the day leaking. Both were right, about
+different strings, and only probing the two side by side showed that the trailing
+full stop was the variable.
+
+That guard cannot simply go, and its own comment says why: without it `\b` treats a
+decimal point as a boundary, masks the leading four digits of "1900.01" as a year,
+and leaves "01" to be checked -- every price between 1900 and 2099, found by a
+property test. Two correct requirements in direct conflict, until the question is
+put the right way: ask whether a **digit** follows the separator, not whether a
+separator follows. "1900.01" has one and is a number; "2026." does not and is a
+year.
+
+**The second false positive is a shape the grammar genuinely cannot express.**
+
+    About $30,000 of the $100,000 total[t1:...market_value][t1:total_value]
+
+`split_annotations` records an offset into the cleaned text, so two adjacent
+markers get the identical offset, and `_attach` hands both to the nearest preceding
+number with nothing marking it as claimed. The prompt asks for the marker
+"immediately after" its number; a model citing two figures in one clause stacks
+both at the end, which is how a person writes a citation.
+
+The fix stays inside `_bind`'s own rule -- decided by what the marker points at,
+never by distance -- because the observation is arithmetic rather than positional:
+two refs resolving to **different** values cannot both be claims about one number.
+At most one is, nothing says which, so the provenance is ambiguous rather than
+wrong and the number reverts to the whitelist, which still checks it. Dropping a
+citation moves a number to a different check, never past one, which is the property
+that makes this safe rather than lenient.
+
+Mutation testing, 8/8, and it earned its keep three times: it found that **both**
+exemptions on that rule were untested (refs that agree must be kept; a group
+holding an unresolvable ref must be kept whole and fail, or a fabricated citation
+is excused by standing beside a disagreement), and it found a comment in this very
+change asserting a benefit nothing checked -- the `\b` after a month name, without
+which `Mar(?:ch)?` reaches the "Mar" in "Market" and "Decreased 3.2%" masks
+"Decreased 3" and leaves ".2%", so the claim silently becomes 0.2.
+
+Zero verdict change across the 88 pre-existing cases, and the proof is not the new
+tests: run 1091's recorded prose, replayed against its own recorded tool results,
+now verifies.
+
+**A 45-second budget that could not stop a 60-second request.** Reported as a
+Gemini ReadTimeout, and the network was ruled out by measurement first -- DNS and
+TCP in 0.02s, a plain GET returning 403 in 0.21s, no proxy. Two independent things
+were wrong, and the interesting one is ours.
+
+`budget.violated()` runs at the top of the loop, deliberately, so that a turn which
+runs out always has a complete response in hand. The direct consequence had gone
+unnoticed: nothing bounded the await in the middle, so the client's own HTTP timeout
+decided when a slow provider ended the turn -- and that timeout was not the number
+it looked like, because `httpx.AsyncClient(timeout=60)` applies 60 **separately** to
+connect, read, write and pool, and `_post` retries a 5xx once, so one `complete()`
+could spend 121s inside a 45s turn. The figure was known: the comment directly above
+`REQUEST_TIMEOUT_SECONDS = 60` says "the wall-clock budget is 45s".
+
+`Budget.remaining_ms` is the one figure in that class that looks forward -- every
+other limit bounds something already consumed -- and `core` wraps the model call in
+`asyncio.timeout` with it. In the loop rather than on the seam, because `LLMClient`
+is narrow on purpose and a provider client has no business knowing about budgets.
+And `budget_exceeded`, never `model_error`: the provider did nothing wrong, and
+filing it under the model sends somebody to read a status page for a limit that is
+ours.
+
+The other wrong thing is one model, and the numbers are the finding. Same client,
+same payload, same endpoint, "Say hi" with the five tool definitions attached:
+`gemini-3.7-flash` 43.74s (45.05 / 45.65 / 61.90 on repeats), `gemini-3.5-flash`
+1.13s, `gemini-3.5-flash-lite` 0.66s, `deepseek-v4-flash` 0.94s. Not the payload --
+the tool block is 5,932 bytes and one of those 45s runs carried no tools and 11
+input tokens. It is 40x slower than its own siblings and it is first in
+`DEFAULT_MODELS`, so it is what every chat turn uses. The fix makes the failure
+legible; it does not make that model usable, and reordering the chain is a
+configuration decision with a cross-block row of its own.
+
+**A host port that could not be bound, found by trying to look at the page.**
+`compose.dev.yml` declared `ports: ["3000:3000"]` and Windows reserves 2950-3049
+for Hyper-V and WSL2 dynamic allocation on this box, so the service fails with "an
+attempt was made to access a socket in a way forbidden by its access permissions"
+-- a message that reads as permissions and is really a range collision. The
+container had been up and healthy for an hour with **no published port at all**,
+because it predated the line, so `measure_layout.py`'s own documented URL was
+unreachable and would have looked like a tool fault. The host half is a variable
+now; the container port stays 3000 because every service-to-service address is
+internal.
+
+**A gate that could not see the corruption I twice introduced into it.** Writing
+this record, a script turned an intended `\b` into U+0008 and silently deleted the
+word the sentence was about -- twice. A backspace is ASCII, so
+`check_ascii_source.py` passed it, and it is invisible in a diff, in a terminal and
+in a review. The gate now flags anything below 32 as well as anything above 127,
+which are two different rules with one implementation: the first is corruption and
+the second is the language policy. Tabs are exempt and that exemption is tested,
+because failing on every tab would make the gate wrong about files it is right
+about.
+
+**Six places `ARCHITECTURE.md` had drifted from the code**, found by verifying the
+document against the tree rather than reading it -- which matters more here than in
+an ordinary file, because `CLAUDE.md` imports it and every session starts from it.
+The read-only surface was seven `/v1` GETs and not five; `api/v1/alerts.py` existed,
+was registered, and was listed nowhere in section 4 while section 4 still called the
+rest of `v1/` planned; `portfolio.py` had six public functions and six were named as
+five; AkShare was listed among `providers/` with no module, no dependency and no
+code; the tool count said "three so far" two hundred lines from a line that said
+five; and compaction "layers 2 and 3 are planned" while layer 3, by Block 04's own
+numbering, **is** `context_retrieve` and has been built since Unit 6d.
+
+**Deliberately not fixed, and this one is a review gate rather than a deferral.**
+The holdings symbol column. `MEMORY.md` recorded the fix as `SYMBOL_MIN_CH` 14 ->
+16; `table-widths.ts` records that the floor already **was** 16 and was cut to 14
+for causing a scroll at 1100px. Both notes are honest and both are describing a
+different defect, which is why measuring settled it and arguing would not have.
+
+Measured against a settled market: the symbol cell needs **132px = 15.71ch** in
+`en` against a floor of 14, so the chip overlaps the numeric cells and overflows
+with `overflow-x: visible` and nothing to scroll at 1023, 1024 and 1100. In `zh` the
+same cell is 112px = 13.33ch and there is no overlap at any width -- the defect is
+English-only, because the chip's widest English label is `last minute bar` (15
+characters) and the floor was set from `simulated` (9).
+
+But raising the floor cannot fix it, and this is the part that had no owner. Between
+1024 and roughly 1180 the Ask rail is docked, the content container is 608-684px, and
+the shed tier needs `(10 + 15 + 10 + 15 + 21 + 14) * 8.4 = 714px`. The table is
+30-106px too wide **at any floor value**, and the `min-width` that was supposed to
+turn that into a scrollbar is not producing one. So there are two independent
+defects sharing one set of symptoms, and every option for the second one -- shed a
+third column in that band, dock the Ask rail from 1280 instead of 1024, switch to
+cards on the container rather than the viewport -- changes
+`docs/blocks-frontend/FRONTEND_BRIEF.md`. A change that contradicts the brief
+changes the brief first, so this unit measures and reports and stops.
 
 ## Unit 23: volatility, the anomaly score, and an absence that must not borrow another's name
 

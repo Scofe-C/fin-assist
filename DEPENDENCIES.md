@@ -505,6 +505,52 @@ Over-warning is the safe half
 Two writers then share a `minute_bar` row, and `src`, `tick_count` and `volume`
 stop describing one feed. The seed keeps one feed per instrument for this reason
 
+## Anything a turn waits on
+
+A limit checked only *between* rounds cannot stop the round it is inside. That is
+not a subtlety about where to put an `if`: `run_turn`'s checkpoint is at the top of
+the loop on purpose, so that a turn which runs out always has a complete model
+response in hand and can return a partial answer -- and the direct consequence is
+that nothing was bounding the await in the middle.
+
+What filled the gap was the client's own HTTP timeout, which is the wrong owner and
+was also not the number it looked like.
+`httpx.AsyncClient(timeout=60)` expands to `Timeout(60)` applied **separately** to
+connect, read, write and pool, so 60 is not a total; with one retry on a 5xx a
+single `complete()` could spend 60 + 1 + 60 = 121s against `PRESETS["chat"]`'s
+45,000ms. A measured run spent 60,156ms and reported a model error. The figure was
+known -- the comment directly above `REQUEST_TIMEOUT_SECONDS = 60` says "the
+wall-clock budget is 45s" -- and simply not derived from.
+
+So `core` wraps the model call in `asyncio.timeout(budget.remaining_ms / 1000)`.
+Three parts of that are deliberate:
+
+- **The limit lives in the loop, not on the seam.** `LLMClient` is narrow on
+  purpose and a provider client has no business knowing about budgets. Adding a
+  parameter there would put the same figure in every implementation, including the
+  replay one, which has nothing to time.
+- **`remaining_ms` is clamped at zero.** It is passed to a timeout, and a negative
+  timeout either raises at once or errors on its argument at the moment the run is
+  already failing.
+- **The outcome is `budget_exceeded`, never `model_error`.** The provider did
+  nothing wrong and retrying fixes nothing; filing it under the model sends
+  somebody to read a status page for a limit that is ours. `ARCHITECTURE` section 6
+  is explicit that a run which ran out of budget is not a short successful run, and
+  section 5's `agent_runtime` note about outcomes having different audiences is the
+  same argument.
+
+`asyncio.timeout` rather than a bare `wait_for` result check, because it **cancels**
+the in-flight request instead of leaving it running behind an abandoned await. A
+test asserts the cancellation reached the client, not merely that the turn ended.
+
+One thing this does not do: make a slow model usable. Measured on one endpoint with
+one client and one payload, `gemini-3.7-flash` answers "Say hi" in 43-62s while
+`gemini-3.5-flash` takes 1.13s, `gemini-3.5-flash-lite` 0.66s and
+`deepseek-v4-flash` 0.94s. It is first in `DEFAULT_MODELS`, so it is what every chat
+turn uses, and against a 45s budget those turns now end honestly instead of timing
+out at 60. The fallback chain does not rescue it either: it triggers on 429 and 5xx,
+and a slow success is neither.
+
 ## The model or its fallback chain
 
 `budget.PRICING` must hold every entry, or a rate limit degrades into an
@@ -560,7 +606,32 @@ prose and must match the whole of an ISO string including the fractional second
 and the offset; `_looks_like_timestamp` reads a JSON leaf and only needs the
 prefix. They do not disagree today because a leaf with a fractional tail fails
 `Decimal()` anyway -- so the coupling is real but currently harmless, which is
-exactly when it is cheapest to write down
+exactly when it is cheapest to write down.
+
+A third member joined the same family, and it is the one that has actually cost
+an answer. Masking a date is **not** one rule but three, because a model writes
+dates three ways: the ISO pattern takes the whole string, two month-name patterns
+take the *day* of `Aug 18` and `18 Aug` in either order, and the bare-year pattern
+takes the year in every format. Splitting them that way is deliberate -- folding
+the year into the month-name patterns would be a second rule for the same thing,
+free to drift from the first.
+
+Two guards on those patterns are load-bearing, and both were learned the
+expensive way:
+
+- The bare-year guard asks whether a **digit** follows the separator
+  (`(?!\d)(?![.,]\d)`), not whether a separator follows at all. As `(?![\d.,])`
+  it excluded a year followed by any "." or ",", so a year ending a sentence or a
+  clause -- the ordinary way to write one -- was never masked, was read as a
+  quantity, and withheld a correct answer. It cannot simply be dropped either: it
+  is what stops `\b` treating a decimal point as a boundary and masking the
+  leading four digits of "1900.01", which affected every price between 1900 and
+  2099. The two requirements only stop conflicting once the question is the right
+  one.
+- The month-name patterns need `\b` **after** the name. Without it `Mar(?:ch)?`
+  reaches the "Mar" inside "Market", and the failure is worse than losing a
+  number: "Decreased 3.2%" masks "Decreased 3" and leaves ".2%", so the claim
+  silently becomes 0.2 rather than disappearing.
 
 ## The window around a number
 
@@ -582,7 +653,25 @@ failure or "unresolvable" becomes a way out, and a word-separated `est` is
 dropped only when the number is already cited -- unconditionally is what
 reintroduced the defect the unit removes. Anything added to `_NON_FINANCIAL`
 changes what counts as a number at all, which changes both `numbers_checked` and
-the coverage the badge shows
+the coverage the badge shows.
+
+**Markers can collide, and then no rule about pointing helps.**
+`split_annotations` records an offset into the *cleaned* text, so two markers
+written back to back get the identical offset and `_attach` hands both to the same
+number -- there is no consumption rule and none would help, because the grammar
+genuinely does not say which number the earlier marker was for. The prompt asks
+for a marker "immediately after" its number and a model citing two figures in one
+clause stacks both at the end instead, which is how a person writes a citation.
+
+`_ambiguous_offsets` resolves it without leaving the pointing rule, because the
+observation is arithmetic: two refs resolving to **different** values cannot both
+be claims about one number. At most one is, nothing says which, so the provenance
+is ambiguous rather than wrong and the number reverts to the whitelist -- dropping
+a citation moves a number to a different check, never past one. Two exemptions
+carry their own tests: refs that **agree** are kept, since two tools reporting one
+figure is a real shape; and a group containing an **unresolvable** ref is kept
+whole and fails, or a fabricated citation would be excused by standing beside a
+disagreement.
 
 ## Any endpoint's response shape
 
@@ -729,7 +818,33 @@ allowance from `scripts/measure_layout.py --fit "<selector>" --nowrap` in
 **both** locales rather than by adjusting the old number -- the symbol column is
 narrower in Chinese, so the wider locale is a per-column answer. Changing either
 rail's width changes the container and therefore which tier a viewport lands in,
-which is why the rails are named here too
+which is why the rails are named here too.
+
+**Measure the widest state, not the state the market happens to be in.** The floor
+is a function of whichever label in the cell is longest, and the symbol cell holds
+symbol + exchange + a freshness chip whose English label is one of five widths --
+`stale` (5), `simulated` (9), `live tick` (9), `settled close` (13) and
+`last minute bar` (15). It was set from `simulated`. Re-measured with a settled
+market it is **132px = 15.71ch in `en`** against `SYMBOL_MIN_CH = 14`, so the chip
+overlaps the numeric cells beside it and overflows with `overflow-x: visible` and
+nothing to scroll, at 1023, 1024 and 1100. In `zh` the same cell measures 112px =
+13.33ch and there is no overlap at any width: the defect is English-only, which is
+exactly why the instruction above says both locales.
+
+That also explains a measurement that was *correct and useless*: a later unit
+measured the same band as clean because the market was live and the chip read
+`live tick`. It measured one state rather than the layout -- the same shape as
+verifying a poller through the backfill script's path.
+
+**And do not treat a floor as the fix, because two defects share these symptoms.**
+Raising the floor to 16ch was tried once and reverted for causing a scroll at
+1100px, which read as the floor being too generous. It was not. Between 1024 and
+roughly 1180 the Ask rail is docked, the content container is 608-684px, and the
+shed tier needs `(10 + 15 + 10 + 15 + 21 + 14) * 8.4 = 714px` -- so the table is
+30-106px too wide for its container **at any floor value**, and the `min-width`
+that was supposed to turn that into a scrollbar is not producing one. The floor and
+the tier are independent, and a change to one must be measured without assuming the
+other is sound.
 
 ## Hiding a table column
 

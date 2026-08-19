@@ -94,6 +94,31 @@ def test_ascii_gate_passes_plain_ascii(tmp_path: Path):
     assert offenders(f) == []
 
 
+def test_ascii_gate_flags_a_control_character(tmp_path: Path):
+    """The corruption class, which is ASCII and so passed this gate for free.
+
+    A backspace is invisible in a diff, in a terminal and in a review. Twice in one
+    session a script writing documentation turned an intended `\\b` into U+0008 --
+    Python's own escape for backspace -- and silently deleted the word the sentence
+    was about. Nothing in the repo could see it: the character is under 128, so the
+    language rule did not apply, and `ruff` does not read prose.
+    """
+    f = tmp_path / "sample.md"
+    f.write_text("fine line\nthe pattern needs `\x08` here\n", encoding="utf-8")
+    found = offenders(f)
+    assert found, "the ASCII gate did not flag a control character"
+    assert found[0][0] == 2
+    assert "0008" in found[0][2], found
+
+
+def test_ascii_gate_allows_a_tab(tmp_path: Path):
+    """Under 32 but legitimate: `splitlines` keeps tabs and a Makefile needs them.
+    Flagging every tab would make this gate fail on files it is right about."""
+    f = tmp_path / "sample.py"
+    f.write_text("X = 1\n\tY = 2\n", encoding="utf-8")
+    assert offenders(f) == []
+
+
 def test_ascii_gate_reports_at_most_one_hit_per_line(tmp_path: Path):
     f = tmp_path / "sample.py"
     f.write_text(f'X = "{_CJK * 3}"\n', encoding="utf-8")

@@ -27,7 +27,7 @@ One command brings the whole thing up, identically on Windows and Linux.
 | `postgres` | System of record, job queue, transactional outbox | built |
 | `redis` | Last price and rate-limit token bucket only; `--save ""`, no persistence | built |
 | `migrate` | One-shot `alembic upgrade head`, runs before anything else | built |
-| `web-api` | FastAPI. Read-only REST plus chat SSE. Runs no scheduled work | partial (health, metrics, chat SSE, and five read-only resources: positions, accounts, pnl, holdings and txn) |
+| `web-api` | FastAPI. Read-only REST plus chat SSE. Runs no scheduled work | partial (health, metrics, chat SSE, seven read-only resources -- positions, accounts, pnl, holdings, txn and the two alert reads -- and one write) |
 | `web-ui` | Next.js App Router. Thin BFF, no business logic | partial (the board, `/holdings`, the holding detail page and the chat page; `/alerts` and `/reports` remain) |
 | `streamer` | WebSocket ingestion, last price, minute bars | partial (Binance and Finnhub trades; no reconnect proven against a real drop) |
 | `worker` | Poller, alert engine, outbox sender, agent runs | partial (job runtime, alert evaluation, outbox sender) |
@@ -124,6 +124,8 @@ app/
                        /v1/holdings/{symbol} + /v1/txn -- one module because they
                        are one resource read five ways. The reason `PortfolioOut`
                        exists                                                  built
+    v1/alerts.py       GET /v1/alerts, one alert's detail, and the ack --
+                       this API's first write of domain state                  built
     v1/                the rest of the read-only REST resources                planned
   domain/              pure, zero I/O, import-linter enforced
     money.py           the one Decimal -> string entry point                   built
@@ -183,13 +185,15 @@ app/
                        is always yesterday                                partial
                        (no Alpaca, so no equity history)
     portfolio.py       get_portfolio, get_period_pnl, get_holding,
-                       get_holding_txns and get_risk_metrics -- five of Block
+                       get_holding_txns, get_risk_metrics and get_accounts --
+                       six of Block
                        03's seven, each having arrived with the data it needed.
                        `get_bars` is the one left and has no reader       partial
     report.py          deterministic facts + LLM narrative                     planned
   providers/           the one abstraction point, because there are >=2 real
-                       implementations: Finnhub, Binance, Alpaca, AkShare,
-                       Frankfurter
+                       implementations: Finnhub, Binance, Alpaca, Frankfurter.
+                       AkShare is **not** among them -- no module, no
+                       dependency, no code -- and section 7 says so correctly
     base.py            QuoteProvider protocol, ProviderQuote, stream_quotes,
                        and the REST half: ProviderBar plus get_json, the one
                        place this package speaks HTTP                          built
@@ -214,7 +218,8 @@ app/
     llm/factory.py     which provider answers, and the chain check that keeps
                        a switched provider from meeting the old model list      built
     tools/registry.py  registration, sorted definitions, the 32KB cap          built
-    tools/impl.py      the tools themselves; three so far                      partial
+    tools/impl.py      the tools themselves, and `default_registry` which
+                       assembles them; five so far                            partial
     verification.py    numeric_verify adapted to the loop's hook               built
     prompts.py         the chat system prompt and its version namespace        built
     compaction.py      layer 1, tool-result clearing. Pure                     built
@@ -363,7 +368,7 @@ One line of responsibility each.
 | `outbox` | Transactional outbox; exactly-once-observable notification | built |
 | `report` | Deterministic facts plus regenerable narrative | planned |
 | `agent_tools` | Validate, call, serialize. No calculation | partial (four tools over data that exists, plus `context_retrieve`. `get_period_pnl` is served by `/v1/pnl` rather than by a tool of its own; `get_instrument_history`, `get_news`, `get_user_preferences` and `search_instruments` remain) |
-| `agent_runtime` | Tool loop, budget, context assembly, compaction, replay | partial (loop, budget, context, replay regime A, verification, run persistence, compaction layer 1, and two provider clients behind one unchanged seam; compaction layers 2 and 3 are planned) |
+| `agent_runtime` | Tool loop, budget, context assembly, compaction, replay | partial (loop, budget, context, replay regime A, verification, run persistence, compaction layers 1 and 3, and two provider clients behind one unchanged seam. Layer 3 **is** `context_retrieve` -- that is Block 04 section 4's own numbering -- so the one absent layer is 2, the reversible summary, whose hard part is that a summary must restate no number) |
 | `numeric_verify` | Check every number in model output against the tool transcript | partial (L1-L3, the tolerance model, and both halves of the failure path -- one correction retry, then the prose is withheld; L4's async judge waits on Block 08) |
 | `evals` | Frozen, versioned evaluation across three regimes | planned |
 | `web_api` | REST plus chat SSE; runs no scheduled work | partial (chat SSE, the run-fetch endpoint, positions / accounts / pnl / holdings / txn / alerts, and the alert acknowledgement -- **the first write**, so `FIRING -> ACKED` has a trigger at last. Watchlist, reports and rule creation remain) |
@@ -691,6 +696,9 @@ Unit 18   the alerts page, the first write on this API, and the
           read that could not see the rules it had no rows for  done
 Unit 23   volatility, the anomaly score, and an absence that
           must not borrow another absence's name              done
+Unit 24   two defects that withheld a correct answer, a
+          budget that could not stop its own request, and a
+          column budget that does not fit its container      done
 ```
 
 Each unit's own record -- what it built, the defects it found, and what it
@@ -839,6 +847,7 @@ carries no link, because there is nothing further to say.
 | Evaluation rhythm | **Nothing.** The state machine uses timestamps, not counters. If behaviour changes, that is a bug | -- |
 | Adding or removing a provider | The `instrument_alias.src`, `daily_bar.src` and `minute_bar.src` value sets; the fallback chain; and `domain/types.MARKET_SOURCES`, which is an **allowlist** on purpose | [why](DEPENDENCIES.md#adding-or-removing-a-provider) |
 | Aliasing one instrument to a second live feed | Two writers then share a `minute_bar` row, and `src`, `tick_count` and `volume` stop describing one feed. The seed keeps one feed per instrument | [why](DEPENDENCIES.md#aliasing-one-instrument-to-a-second-live-feed) |
+| **Anything a turn waits on** | The limit has to be enforced where the time is spent, not only between rounds: `core` wraps the model call in `asyncio.timeout(budget.remaining_ms / 1000)`, and a deadline reached mid-request is `budget_exceeded` and never `model_error` | [why](DEPENDENCIES.md#anything-a-turn-waits-on) |
 | The model or its fallback chain | `budget.PRICING` must hold every entry; `LLMClient.fallbacks` puts the rest of the chain on the seam so `Budget` prices it before the run opens; and whatever the client keeps **per round** has to survive the switch | [why](DEPENDENCIES.md#the-model-or-its-fallback-chain) |
 | Adding an LLM provider | `KNOWN_MODELS` and `DEFAULT_MODELS`, checked against `budget.PRICING` by `tests/unit/test_llm_factory.py`; a `PROVIDERS` entry naming its credential field; its data terms in writing in `.env.example`; and the per-round question answered by a **captured pair** | [why](DEPENDENCIES.md#adding-an-llm-provider) |
 | A provider's request or response shape | Capture before decoding, and capture the shape you are about to rely on rather than the one that is easy to get; `fixtures/providers/` | [why](DEPENDENCIES.md#a-providers-request-or-response-shape) |
