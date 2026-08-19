@@ -152,8 +152,16 @@ def test_the_chat_trigger_does_not_lead_with_the_model_that_cannot_finish_a_turn
 def test_the_report_trigger_takes_the_slower_reasoning_provider_on_purpose():
     """Not a leftover from the old default. `PRESETS["report"]` allows 180,000ms and
     nobody waits on a job, so the reasoning content that makes DeepSeek unusable for
-    chat is affordable here -- and it is the cheaper provider per token with a warm
-    prefix cache."""
+    chat is affordable here: the measured report turn spent 19,489 output tokens over
+    137s for $0.031, against a $0.20 cap.
+
+    That run also read **22,144 cached** input tokens, which is the part worth stating
+    carefully. It is evidence about *this* path, not a general claim that DeepSeek is
+    cheaper per token -- the Gemini chat turns measured beside it read 0 and 2,012
+    cached, and one of them cost $0.069. Whether Gemini's implicit cache is simply
+    intermittent or is being read wrong is `gemini.py`'s own open question, so no cost
+    ranking is asserted here.
+    """
     provider, chain = resolve("report", settings())
 
     assert (provider, chain) == ("deepseek", ("deepseek-v4-flash",))

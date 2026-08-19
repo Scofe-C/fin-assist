@@ -125,10 +125,27 @@ whether `total_input_tokens` already includes cached tokens -- as open, needing 
 recording with a cache hit. **A cache hit has now been observed**: run 1681 reports
 `tokens_cached: 2012`, and run 1683 on DeepSeek reports 22,144.
 
-That does not settle the arithmetic question, and it should not be written up as if it
-had. What it does is make it settleable: the field is populated, so a captured pair
-can now check whether the sum closes under one reading or the other. Until then
-Gemini's per-turn cost is still quoted as a bound rather than a figure.
+The per-round breakdown says more than the total did, and it points **towards** the
+reading already implemented rather than against it. Run 1681's hit was on round 3, not
+across turns: round 2 reported 4,287 input and 0 cached, round 3 reported 4,375 input
+and 2,012 cached. Round 3's prompt has to contain round 2's answer, which was 1,372
+output tokens, plus the repair instruction. Under "input excludes cached" round 3's
+prompt is 4,375 + 2,012 = 6,387, so it grew by 2,100 -- about right for that answer plus
+the repair. Under "input includes cached" it grew by 88, which cannot hold a
+1,372-token answer. So cached tokens really do look like a separate addend, which is
+what `cost_of` already assumes.
+
+Stated as evidence and not as a settled question, because it is an inference from one
+turn's token deltas and `gemini.py` asks for a captured recording. What it does remove
+is the worry in the other direction: if the reading were wrong the arithmetic would
+charge cached tokens at 1.1x instead of 0.1x and every Gemini cost would read high.
+It does not, so the measured figures stand -- $0.063 and $0.069 for those chat turns are
+real, and they are high because the cache mostly did **not** hit (run 1682 read 0 cached
+across all three rounds, on prompts over 8,000 tokens). Google's implicit cache is best
+effort, so intermittent is the expected behaviour rather than a fault.
+
+The consequence for this unit is narrow: no cost ranking between the two providers is
+asserted anywhere, including in the test docstring that used to imply one.
 
 ## Unit 24: two defects that withheld a correct answer, and a budget that could not stop its own request
 
