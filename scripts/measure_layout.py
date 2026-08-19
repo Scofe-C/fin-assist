@@ -379,6 +379,10 @@ async def open_page(port: int) -> Cdp:
 async def measure(args: argparse.Namespace) -> int:
     browser = find_browser()
     port = free_port()
+    # Removed in the `finally` below. Chrome writes a full user-data directory here --
+    # about 45MB per run -- and the first version of this tool never deleted it, which left
+    # 103 of them and 4.6GB in the user's TEMP after five units of layout work. A developer
+    # tool that grows the disk every time it runs is a tool people stop running.
     profile = tempfile.mkdtemp(prefix="measure-layout-")
     process = subprocess.Popen(
         [
@@ -438,6 +442,15 @@ async def measure(args: argparse.Namespace) -> int:
             process.wait(timeout=5)
         except subprocess.TimeoutExpired:
             process.kill()
+        # After the wait, so Chrome has released its handles -- on Windows a directory with
+        # an open handle cannot be removed at all, and deleting before the wait leaves the
+        # profile behind on exactly the runs that were slow enough to matter.
+        #
+        # `ignore_errors` rather than a bare `rmtree`: a leftover lock loses a temporary
+        # directory, which is a disk-space nuisance, while raising here would replace a
+        # completed measurement report with a traceback about a cache. The measurement is
+        # what the caller came for.
+        shutil.rmtree(profile, ignore_errors=True)
     return findings
 
 
