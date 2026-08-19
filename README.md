@@ -134,12 +134,11 @@ Everything below has been run, not just designed.
 - **Sends split two ways.** A refused connection backs off and retries; a
   rejected recipient fails immediately without burning the retry budget.
 - **Two of `drawdown_from_ref`'s four references.** `prev_close` reads the last
-  `daily_bar` before today; `day_open` reads the first minute bar of the UTC day,
-  and refuses any exchange whose day has sessions -- there the first bar is not
-  the open. `market_clock` can say what is as of Unit 26a, and the refusal is
-  still in place: teaching `day_open` to read the session window makes rules fire
-  on US equities that were refused before, which is a behaviour change owed its
-  own review rather than a rider on the module that enabled it. A first bar arriving more
+  `daily_bar` before the trading day; `day_open` reads the first minute bar of the
+  day's **first session**, which `market_clock` supplies. Both are refused on a
+  venue the captured calendar cannot answer for, and that refusal names which of
+  the two it is: no calendar for this exchange, or a capture that has reached its
+  horizon. A first bar arriving more
   than five minutes into the day is refused too: a streamer started at 06:00
   leaves a mid-session price sitting where an opening price belongs, and nothing
   in the row says so.

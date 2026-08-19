@@ -154,11 +154,13 @@ app/
                        (no GARCH: `arch` measured +221MB, and its absence is a
                         named reason rather than a fallback that never ran)
     alert_engine.py    the alert state machine                                 built
-    market_clock.py    sessions, resolved from a captured calendar: coverage,
-                       a day's sessions, continuity, and which session an
-                       instant is in                                        partial
-                       (no trading-day *counting* yet, so the four day-count
-                        stand-ins in section 8 are still standing)
+    market_clock.py    sessions and the trading day, resolved from a captured
+                       calendar: coverage, a day's sessions, continuity, which
+                       session an instant is in, and which trading day it
+                       belongs to                                           partial
+                       (no session *counting* yet -- `sessions_between` and
+                        `previous_trading_day` are what the four day-count
+                        stand-ins in section 8 are waiting on)
     calendar_data.py   the capture itself. Generated, literal, stdlib-only, and
                        carrying a per-exchange `valid_through` it refuses past  built
   services/            all I/O lives here
@@ -709,6 +711,8 @@ Unit 25   the trigger picks the provider, and a smoke test
           that measured the connection instead of the turn   done
 Unit 26a  sessions, captured once rather than depended on,
           and the lunch break a design doc left open         done
+Unit 26a-2 the calendar decides what can be evaluated, and
+          the trading day stops being the UTC date           done
 ```
 
 Each unit's own record -- what it built, the defects it found, and what it
@@ -754,7 +758,9 @@ discovering it later:
   wants the best close there is while a poller wants how far its own history
   reaches, and one read was answering both.
 - **Only `drawdown_from_ref` is evaluated**, and of its four references only
-  `prev_close` and `day_open`. Everything unimplemented is recognised and skipped
+  `prev_close` and `day_open` -- and as of Unit 26a-2 both are read on any venue
+  the captured calendar covers, rather than `day_open` being refused wherever the
+  day had sessions. Everything unimplemented is recognised and skipped
   with a log line rather than silently ignored, and the skip is decided before
   any read: capability does not depend on data, and a rule that came back
   `unsupported` or `INSUFFICIENT_DATA` depending on whether a price happened to
@@ -786,13 +792,16 @@ Deliberately deferred, with reasons:
   reaches the alerts page, and it reaches the agent's environment segment as
   `XSHG unknown (beyond_valid_through)` rather than as `closed`.
 
-  What 26a did **not** do, deliberately: it swapped
+  26a deliberately changed no verdict: it swapped
   `services/alerts.CONTINUOUS_EXCHANGES` for `market_clock.is_continuous` and
-  changed no verdict for any seeded instrument. Turning
-  `capability`'s third parameter into a coverage token is what makes `day_open`
-  evaluate on US equities, and that is a behaviour change on the only alert rule
-  this build actually runs -- it belongs in its own diff, not in the one that
-  introduces the module.
+  every seeded instrument resolved as before. **Unit 26a-2 is the behaviour
+  change**, and it landed differently from how this paragraph first described it.
+  Coverage did not become `capability`'s third parameter; it became a
+  precondition of the target, asked by the caller and composed with the rule
+  verdict by `evaluability`. Keeping the calendar out of `capability` is what
+  lets that function stay a decision table over what the codebase has written --
+  a verdict that moved with a captured artefact and today's date would not be
+  one.
 - **A forced reconnect against a real endpoint.** The unit tests cover "the
   socket ended, redial", but no real drop has been provoked. Waiting for one is
   cheap; simulating one well is not.
@@ -845,7 +854,7 @@ carries no link, because there is nothing further to say.
 |---|---|---|
 | `alert_rule` schema | The `evaluate_alerts` job; the alerts page; `services/alerts._rule_from_spec`, which maps each type's threshold and hysteresis field names onto the engine's one pair | -- |
 | **A second writer on `alert_state`** | `store/alerts.upsert_state` -- pass `expect` and act on the return; the `continue` must skip the `alert_event` append and the `outbox` insert too | [why](DEPENDENCIES.md#a-second-writer-on-alert_state) |
-| **A rule type, a reference, or anything that changes what can be evaluated** | `domain/alert_engine.capability` and its closed four; `EVALUATED_RULE_TYPES`, `EVALUATED_REFERENCES`, `SESSION_SENSITIVE_REFERENCES`; copy in both catalogues. Deliberately **not** `store/alerts.MINUTE_RULE_TYPES` | [why](DEPENDENCIES.md#a-rule-type-a-reference-or-anything-that-changes-what-can-be-evaluated) |
+| **A rule type, a reference, or anything that changes what can be evaluated** | `domain/alert_engine.capability` and `evaluability`, and the closed **five**; `EVALUATED_RULE_TYPES` and `EVALUATED_REFERENCES`; `CALENDAR_VERDICTS`, which must cover every `market_clock` coverage token; `services/alerts._SKIP_MESSAGES`, which is read inside a log call so a gap kills the job rather than the target; copy in both catalogues. Deliberately **not** `store/alerts.MINUTE_RULE_TYPES` | [why](DEPENDENCIES.md#a-rule-type-a-reference-or-anything-that-changes-what-can-be-evaluated) |
 | **A chip, a state, or any other thing `/alerts` renders** | `frontend/lib/alerts-view.CHIP_TREATMENTS` as a value, and `frontend/tests/alerts-view.test.ts`; glyphs live in `frontend/messages/` | [why](DEPENDENCIES.md#a-chip-a-state-or-any-other-thing-alerts-renders) |
 | **A client island on a server-rendered page** | Pass `messages`, never a `Translate` function; a server component may import a *component* from a client module and nothing else. Shared values go in `lib/` | [why](DEPENDENCIES.md#a-client-island-on-a-server-rendered-page) |
 | **A live figure on a page that otherwise ships no client JavaScript** | Decide it knowingly; the island owns the clock and nothing else. The arithmetic takes `now` in `lib/alerts-view.ts`; instant parsing is `money.secondsUntil` / `secondsSince` | [why](DEPENDENCIES.md#a-live-figure-on-a-page-that-otherwise-ships-no-client-javascript) |
@@ -920,7 +929,7 @@ carries no link, because there is nothing further to say.
 | Probe semantics | A streamer probe must use tick age, not just a heartbeat | -- |
 | **`metric_threshold` gaining an evaluator** | Three stand-ins expire together: a portfolio-scoped ack needs its **own** route, `alerts-view.parseSelection` a second shape, and `domain/alert_engine.PORTFOLIO_SCOPED_TYPES` stops being the reason such a rule refuses | [why](DEPENDENCIES.md#metric_threshold-gaining-an-evaluator) |
 | **An exchange, or the captured calendar's horizon** | `scripts/capture_exchange_calendar.py`'s `EXCHANGES`; both `staleness` threshold tables; `agent/context.MARKET_CLOCK_EXCHANGES`; and a case in `tests/session_cases.py`, which is the only thing exercising a two-session day at all | [why](DEPENDENCIES.md#an-exchange-or-the-captured-calendars-horizon) |
-| **`market_clock` landing** | One of five is gone -- `services/alerts.CONTINUOUS_EXCHANGES` is now `market_clock.is_continuous`. **Five remain**: `staleness.REFERENCE_MAX_AGE_DAYS` and `CLOSE_MAX_AGE_DAYS`; `ingest_poll.yesterday` and `ingest_poll.fx_through` -- different rules, never to be aliased; and `services/alerts.py`'s `trading_day = moment.date()`, which this row never named and which drives the FSM's day rollover as well as the mail cap | [why](DEPENDENCIES.md#market_clock-landing) |
+| **`market_clock` landing** | Two of six are gone: `CONTINUOUS_EXCHANGES` is `market_clock.is_continuous`, and `services/alerts.py`'s `trading_day = moment.date()` is `trading_day_of`, per exchange. **Four remain**, all of them day *counts*: `staleness.REFERENCE_MAX_AGE_DAYS` and `CLOSE_MAX_AGE_DAYS`; `ingest_poll.yesterday` and `ingest_poll.fx_through` -- different rules, never to be aliased | [why](DEPENDENCIES.md#market_clock-landing) |
 
 ## 9. Glossary
 

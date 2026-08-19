@@ -156,9 +156,12 @@ write is attempted, and the test passes having checked nothing
 
 ## A rule type, a reference, or anything that changes what can be evaluated
 
-`domain/alert_engine.capability` and its closed set of four, plus
-`EVALUATED_RULE_TYPES`, `EVALUATED_REFERENCES` and
-`SESSION_SENSITIVE_REFERENCES`. Deliberately **not**
+`domain/alert_engine.capability` and its closed set of **five**, plus
+`EVALUATED_RULE_TYPES` and `EVALUATED_REFERENCES`. `SESSION_SENSITIVE_REFERENCES`
+is gone: it named `day_open` as the one reference that needed a session, and
+since Unit 26a-2 the calendar gates every reference, because `prev_close` needs
+the trading *day* and an uncovered venue cannot supply one either. Deliberately
+**not**
 `store/alerts.MINUTE_RULE_TYPES`, which answers a different question: that tuple
 says which rules the minute job *selects* and it contains `vol_normalized_drop`,
 which is selected and then skipped -- deriving the page's verdict from it
@@ -166,8 +169,20 @@ reports a rule as evaluated that the worker declines every minute. Three
 refusals, three fixes, three sentences: a type nobody wrote, a reference nobody
 wrote, and a reference that refuses **this instrument** and needs
 `market_clock`. The third makes the verdict per **(rule, instrument)**, because
-one `day_open` rule is evaluated on BTCUSDT and refused on AAPL in the same
-breath. Adding a member needs copy in both catalogues or `capabilityLabelKey`
+one rule is evaluated on BTCUSDT and refused on an uncovered venue in the same
+breath. `day_open` on AAPL used to be that example and is not any more -- XNAS has
+a captured calendar, so it reads the session open; XSHE has none, and
+`exchange_calendars` has no Shenzhen calendar to capture.
+
+Two things about the verdict changed with the calendar and are easy to undo by
+accident. The set is **five**, because a venue nobody captured
+(`reference_needs_clock`) and a capture that has reached its horizon
+(`no_calendar_for_day`) are different fixes. And the calendar answer is composed
+with the rule answer by `evaluability` rather than passed into `capability`:
+`capability` must stay a decision table over what the codebase has written, or a
+verdict starts moving when a captured artefact and today's date do. `_read` and
+`get_alerts` both go through `evaluability`, so the ordering between the two
+questions lives in one place instead of in both callers. Adding a member needs copy in both catalogues or `capabilityLabelKey`
 falls back to a sentence nobody wrote, and `frontend/lib/alerts-view.chipKind`
 reads capability **before** state -- reachable not by editing a rule (a new
 version is a new `alert_rule.id`, so no state) but by a **code** change leaving
@@ -1243,19 +1258,24 @@ whole file and bury the real change in the noise.
 
 ## `market_clock` landing
 
-**One of the five is gone.** `services/alerts.CONTINUOUS_EXCHANGES` is now
-`market_clock.is_continuous`, and the swap changed no verdict for any seeded
-instrument -- which was the acceptance criterion for Unit 26a, met with the four
-alert test files unedited. What did **not** happen is the interesting half:
-`alert_engine.capability` still takes `exchange_is_continuous` as a bool rather
-than importing the module. Capability is a decision table over what the codebase
-has written, and a calendar lookup inside it would make the verdict depend on
-captured data as well as on code -- the same conflation `docs/LESSONS.md` records
-this codebase getting wrong once, when one rule came back `unsupported` or
-`INSUFFICIENT_DATA` depending on whether a price happened to be in Redis.
+**Two of the six are gone.** Unit 26a replaced
+`services/alerts.CONTINUOUS_EXCHANGES` with `market_clock.is_continuous`, changing
+no verdict for any seeded instrument -- the acceptance criterion, met with the four
+alert test files unedited. Unit 26a-2 replaced `trading_day = moment.date()` with
+`market_clock.trading_day_of`, computed per target, which **is** a behaviour
+change and got its own unit for that reason.
 
-**Five stand-ins remain**, and this row is still the only thing linking them --
-including one it never named. `staleness.REFERENCE_MAX_AGE_DAYS` and `staleness.CLOSE_MAX_AGE_DAYS`, two
+`capability` still does not know about calendars, and that survived both units on
+purpose. Coverage is a precondition of the target rather than a parameter of the
+rule verdict, and `evaluability` composes the two. A calendar lookup inside
+`capability` would make the verdict depend on captured data and today's date as
+well as on code -- the same conflation `docs/LESSONS.md` records this codebase
+getting wrong once, when one rule came back `unsupported` or `INSUFFICIENT_DATA`
+depending on whether a price happened to be in Redis.
+
+**Four stand-ins remain**, and they are all day *counts* -- what is missing from
+`market_clock` is not sessions any more but `sessions_between`.
+`staleness.REFERENCE_MAX_AGE_DAYS` and `staleness.CLOSE_MAX_AGE_DAYS`, two
 calendar-day counts both standing in for "is there a trading session between"
 and deliberately not aliased, since either may move alone;
 `ingest_poll.yesterday`, the UTC-date day rule for **bars**, which has two
@@ -1270,14 +1290,20 @@ while `fx_rate`'s newest row was yesterday's. The two must not be aliased and
 both are `trading_day` callables, so one tick stamps `daily_bars` with D-1 and
 `daily_fx` with D
 
-And the sixth, which this row omitted until Unit 26a went looking:
-`services/alerts.py`'s `trading_day = moment.date()`. It is a *third* rule again
--- today in UTC, where `yesterday()` is D-1 and `fx_through()` is today-for-FX --
-and it is a bare `.date()` where both of those normalise with `.astimezone(UTC)`
-first, which nothing pins. ARCHITECTURE.md said the daily notification cap was
-the only thing depending on it; that is wrong. `alert_engine.py`'s trading-day
-rollover reads it too, zeroing `fire_count_today` and emitting a `RESOLVED -> OK`
-event, and `outbox.dedup_key` hashes it. So changing what it means can re-fire an
-alert that already mailed today, and `acknowledge_alert` computes it a second
-time from an instrument whose exchange it never loads -- two definitions of one
-date rule, which is the shape this codebase has been bitten by four times
+The sixth, which this row omitted until Unit 26a went looking, is now fixed:
+`services/alerts.py`'s `trading_day = moment.date()`. It was a *third* day rule --
+today in UTC, where `yesterday()` is D-1 and `fx_through()` is today-for-FX -- and
+a bare `.date()` where both of those normalise with `.astimezone(UTC)` first.
+ARCHITECTURE.md said the daily notification cap was the only thing depending on
+it; that was wrong. `alert_engine.py`'s trading-day rollover reads it too, zeroing
+`fire_count_today` and emitting a `RESOLVED -> OK` event, and `outbox.dedup_key`
+hashes it.
+
+It is now `market_clock.trading_day_of`, computed per target because the trading
+day is a property of the exchange. Two things to know before touching it again.
+It is **monotonic non-decreasing** by construction, and it has to be: the rollover
+fires on a difference, so a definition that stepped backwards would reset the mail
+cap twice in one day. And `acknowledge_alert` still computes its own
+`datetime.now(UTC).date()` -- annotated rather than changed, because that branch
+runs only where no state row exists, so the value is never persisted and has
+nothing to disagree with. Making it a second real producer is the thing not to do

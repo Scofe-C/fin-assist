@@ -7,6 +7,7 @@ status; this is the record behind it. Newest first, in the order the units ran.
 Nothing here is a rule. The rules live in `ARCHITECTURE.md` section 6, and the
 per-change checks in its section 8; this file is why they say what they say.
 
+- [Unit 26a-2: the calendar decides what can be evaluated](#unit-26a-2-the-calendar-decides-what-can-be-evaluated)
 - [Unit 26a: sessions, captured once rather than depended on](#unit-26a-sessions-captured-once-rather-than-depended-on)
 - [Unit 25: the trigger picks the provider, and a smoke test that measured the wrong thing](#unit-25-the-trigger-picks-the-provider-and-a-smoke-test-that-measured-the-wrong-thing)
 - [Unit 24: two defects that withheld a correct answer, and a budget that could not stop its own request](#unit-24-two-defects-that-withheld-a-correct-answer-and-a-budget-that-could-not-stop-its-own-request)
@@ -29,6 +30,133 @@ per-change checks in its section 8; this file is why they say what they say.
 - [Unit 7a: the surface, and what a real client changed](#unit-7a-the-surface-and-what-a-real-client-changed)
 - [Unit 6e: the provider, and what only running it could tell us](#unit-6e-the-provider-and-what-only-running-it-could-tell-us)
 - [Unit 6d: the seam that keeps reappearing](#unit-6d-the-seam-that-keeps-reappearing)
+
+## Unit 26a-2: the calendar decides what can be evaluated
+
+Unit 26a introduced `market_clock` and deliberately changed no verdict. This is the
+half that changes them, and splitting the two is the only reason this diff can be
+read: everything in it is behaviour.
+
+**The split paid for itself before any of it was written.** The plan had per-exchange
+`trading_day` riding inside the unit whose headline was "introduce a module". It
+reaches `close_before(instrument, trading_day)`, so at 00:30Z the XNYS session day is
+the previous date and `prev_close` starts reading a reference one session older -- a
+live change to the only alert rule this build actually runs, arriving in a commit
+nobody would have reviewed for that.
+
+### The design changed under review, and the reason generalises
+
+The plan put calendar coverage into `capability` as a third parameter. That is wrong,
+and the argument against it is one this project had just made in the opposite
+direction: Unit 26a's commit message defended `capability` as *a decision table over
+what the codebase has written*. A verdict computed from a captured artefact and
+today's date is not that. It would move when nobody changed any code.
+
+So coverage is a **precondition of the target**, not a test inside the rule verdict.
+`capability(rule_type, reference)` answers from the rule alone, `market_clock.covers`
+answers separately, and `evaluability` composes them. Both callers go through the
+composition, so the ordering between the two questions -- code first, because
+`cost_basis` is refused on every venue and asking the calendar first would blame a
+venue for a gap in our own code -- lives in one place rather than in `_read` and
+`get_alerts` separately.
+
+### The thing the plan had wrong about scope
+
+`SESSION_SENSITIVE_REFERENCES` named `day_open` as the one reference needing a
+session, and the plan assumed coverage would gate only that. It gates everything.
+`prev_close` reads `close_before(instrument, trading_day)`, and the trading day is
+exactly what an uncovered venue cannot supply -- `alert_state.trading_day` is NOT NULL
+and the state machine rolls over on it. A `prev_close` rule on a venue with no
+calendar would have to invent a day, which is the stand-in this unit removes.
+
+The constant is deleted rather than emptied. There is no distinction left for it to
+carry, and an empty tuple would read as a list somebody forgot to fill in.
+
+### Five verdicts, and the two that will be re-merged by somebody tidying
+
+`reference_needs_clock` now means "no captured calendar for this venue" -- XSHE, where
+`exchange_calendars` has no calendar at all and no amount of re-running produces one.
+`no_calendar_for_day` means the capture exists and reached its horizon, fixed by
+running the script again. Same chip, different sentence, different person to go and
+talk to. That is the fourth time this project has split a refusal that a single label
+had collapsed.
+
+`reference_needs_clock` kept its name and its copy. The name now reads as being about
+the reference and is about the venue, which is a real wart -- kept because "Needs a
+trading calendar" is accurate under both meanings and points at the same fix, and
+renaming a rendered token costs a coordinated change across the wire, both catalogues
+and three documents that describe history, for no behaviour.
+
+`_SKIP_MESSAGES` is looked up **inside** the log call, so a verdict added without a
+sentence raises where the exception escapes the per-target handler and kills the whole
+evaluation -- one unsupported rule becoming a dead job. Asserted at import *and* in a
+test, and neither is redundant: `python -O` strips the assert and CI does not run the
+worker.
+
+### A guard that became impossible instead of merely passing
+
+`store/bars.day_open` is `first_bar_in` and takes two instants. Its old docstring
+argued at length that a bare `date` in the predicate would be widened by Postgres
+using the session TimeZone, so the window would move with whatever the connection
+inherited. There is now no date to widen. The contract test that set
+`America/New_York` and checked the 00:30Z bar survives, with its docstring rewritten
+to say the guarantee moved from "we send timestamps" to "we cannot send anything
+else".
+
+`store/` also stops holding calendar knowledge, which is the stated layering rather
+than a preference: load, call domain, return.
+
+### The trading day, and a constant that measurement removed
+
+`trading_day_of` walks back to the last session that has opened. **Monotonic
+non-decreasing by construction**, and it has to be -- the state machine rolls over on
+a difference and zeroes `fire_count_today`, so a definition that stepped backwards
+would reset the daily mail cap twice in one day. Walked hour by hour across two
+fortnights containing a weekend, a US holiday, the DST transition and an ordinary
+session boundary.
+
+The walk is bounded by `valid_from` rather than by a maximum-closure constant, and
+that is not fastidiousness. The longest gap in the captured data is **11 days** --
+XSHG over Golden Week 2023 -- and every plausible guess at "the longest a market can
+be shut" was seven. The measurement is pinned as an invariant in
+`test_calendar_data.py` so a re-capture with a hole shows up there rather than as a
+slow walk somewhere else.
+
+`acknowledge_alert` keeps its own `datetime.now(UTC).date()` and is annotated rather
+than changed. That branch runs only where no state row exists, so the value is never
+persisted and has nothing to disagree with -- computing it properly would mean loading
+an instrument to reach its exchange, and letting an acknowledgement fail because a
+capture reached its horizon, for a field that says nothing. It is the one remaining
+`.date()` on this path and the comment says why it is not a stand-in.
+
+### Measured against the running stack
+
+There is **no `day_open` rule anywhere in this deployment** -- the single seeded rule
+is `prev_close` on BTCUSDT -- so the headline claim is exercised by tests and by one
+hand-seeded check, not by anything running. Saying that is the difference between a
+verified change and a claimed one.
+
+The check: a `day_open` rule and an XNAS watchlist entry inserted by hand, the worker
+rebuilt, then both removed. Before this unit that rule was skipped as `unsupported` on
+any equity. After: `evaluated: 4, unsupported: 0`. AAPL reached INSUFFICIENT_DATA with
+`no last price (cold Redis or the key aged out)`, which is the classification flip the
+unit is about -- from "wait for somebody to write code" to "the feed is not
+delivering" -- and Finnhub genuinely is not connected. The crypto pair produced a real
+severity through `sessions()` and `first_bar_in`, which the counters show: `insufficient`
+was 2 and both were the AAPL rows.
+
+### The risk carried from the plan turned out to be inert, and that is a measurement too
+
+The plan warned that deploying this causes a one-time rollover -- every `alert_state`
+row whose stored day differs gets `fire_count_today` reset and emits a `RESOLVED -> OK`
+event the calendar did not cause -- and that `outbox.dedup_key` hashes `trading_day`,
+so an alert that already mailed today could mail again. It advised deploying during a
+US session.
+
+The database says otherwise: one `alert_state` row, on CRYPTO, where `trading_day_of`
+equals the UTC date by construction. The warning was sized against a risk this
+deployment does not have. It stays written down because it is real for any deployment
+with an equity alert, but the deploy-timing advice is withdrawn.
 
 ## Unit 26a: sessions, captured once rather than depended on
 
