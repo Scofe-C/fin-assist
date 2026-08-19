@@ -2,10 +2,15 @@
 
 The sole owner of "is this exchange open, and when" -- ARCHITECTURE.md section 5
 -- and the module five stand-ins were written against while it did not exist.
-This is the session half of it. Trading-day *counting* (how many sessions lie
-between two dates, which settled close is the last one) is deliberately not here
-yet: it has no caller until the day-count stand-ins are retired, and a pure
-function with no caller is exactly the shape Unit 6b already paid for.
+Two questions, and Unit 26b added the second. **Where is this instant** --
+`sessions`, `session_containing`, `trading_day_of` -- and **how many sessions
+lie between two dates**: `sessions_between` and `last_settled_session`, which is
+what the day-count stand-ins were written against.
+
+`previous_trading_day` is still not here. It was named in the plan alongside the
+other two and it acquired no caller, and a pure function with no caller is
+exactly the shape Unit 6b already paid for. `sessions_between(x, d, d + 1) == 0`
+answers the same question for anybody who needs it before then.
 
 ## Where the answers come from
 
@@ -250,6 +255,86 @@ def trading_day_of(exchange: str, moment: datetime) -> date:
     while True:
         found = sessions(exchange, day)
         if found and found[0].start <= utc:
+            return day
+        day -= timedelta(days=1)
+
+
+def sessions_between(exchange: str, start: date, end: date) -> int:
+    """How many trading days lie in `[start, end)`. Half-open, like everything here.
+
+    The unit the day-count stand-ins should always have used. "Fourteen calendar
+    days" was never the question anybody meant; it was the crude substitute for
+    "has this market traded since", chosen because nothing could answer that. The
+    difference is not small on the venues it was sized against -- Shanghai over
+    Spring Festival week is five weekdays and **zero** sessions, so a
+    calendar-day count spends its whole tolerance on a closure and has nothing
+    left for the failure it exists to catch.
+
+    Half-open matches `Session.contains` and the minute-bar range predicate, and
+    gives `sessions_between(x, d, d) == 0` for free.
+
+    ## Which days must be covered
+
+    The days actually counted, so `end` is checked one day back. A range that
+    ends the morning after the capture's horizon is answerable, because no day
+    past the horizon is inside it -- and refusing it would make the last day of
+    the capture uncountable, which is not a claim the data supports.
+
+    A continuous venue is answered by rule: every day is a session, so the count
+    is the plain difference. That is asserted rather than assumed, because it is
+    the one exchange with no row to read.
+    """
+    if end < start:
+        raise ValueError(f"sessions_between needs start <= end, got {start} and {end}")
+    last_counted = end - timedelta(days=1) if end > start else start
+    for bound in (start, last_counted):
+        coverage = covers(exchange, bound)
+        if coverage != COVERED:
+            raise CalendarUnavailable(exchange, bound, coverage)
+
+    if is_continuous(exchange):
+        return (end - start).days
+
+    table = calendar_data.SESSIONS[_owner(exchange)]
+    count = 0
+    day = start
+    while day < end:
+        if day in table:
+            count += 1
+        day += timedelta(days=1)
+    return count
+
+
+def last_settled_session(exchange: str, moment: datetime) -> date:
+    """The last trading day whose **final** session has closed at or before `moment`.
+
+    The other half of `trading_day_of`, and the two are deliberately different
+    rules rather than one with a flag. `trading_day_of` anchors on the last
+    session to have *opened*, because that is which day an event belongs to;
+    this anchors on the last one to have *closed*, because that is which day has
+    a bar. Mid-session they disagree by exactly one day, and that disagreement is
+    the whole reason a poller must never ask for today: a running session has no
+    settled close, only a partial candle.
+
+    So `last_settled_session <= trading_day_of` always, and a caller that reaches
+    for the wrong one gets an off-by-one that only appears while a market is
+    open -- which is to say, never in a test that pins its clock to midnight.
+
+    The **final** session, not any closed session: Hong Kong's lunch break ends a
+    session at 04:00Z and settles nothing. Reading `sessions()[-1]` rather than
+    "a session has ended" is what keeps a two-session venue from settling twice.
+
+    Bounded by `valid_from` like `trading_day_of`, and for the same measured
+    reason -- see its docstring for the eleven-day gap that removed the constant
+    this walk would otherwise have needed.
+    """
+    if moment.tzinfo is None:
+        raise ValueError("market_clock needs an aware datetime")
+    utc = moment.astimezone(UTC)
+    day = utc.date()
+    while True:
+        found = sessions(exchange, day)
+        if found and found[-1].end <= utc:
             return day
         day -= timedelta(days=1)
 

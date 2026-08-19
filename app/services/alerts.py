@@ -21,7 +21,8 @@ of them may fall back to a number:
   * Redis has no last price (cold Redis, or the key aged out)
   * the last price is older than `staleness.alert_max_age_seconds(exchange)`
   * there is no reference bar before today
-  * the reference bar is older than `staleness.REFERENCE_MAX_AGE_DAYS`
+  * more than `staleness.REFERENCE_MAX_MISSED_SESSIONS` sessions have traded
+    since the reference bar
   * `ref='day_open'` and no minute bar has been written for today yet
   * `ref='day_open'` and the first bar we have starts too late to be an open
 
@@ -447,11 +448,31 @@ async def _read(
                 stored.price,
             )
         bar_date, reference = previous
-        reference_age = (trading_day - bar_date).days
-        if reference_age > staleness.REFERENCE_MAX_AGE_DAYS:
+        try:
+            # Sessions strictly after the reference's own day. `sessions_between`
+            # is half-open, so starting the day after is what excludes the
+            # reference from its own age -- a bar delivered for the previous
+            # session counts zero, which is what a healthy nightly poller looks
+            # like.
+            missed = market_clock.sessions_between(
+                target.exchange, bar_date + timedelta(days=1), trading_day
+            )
+        except market_clock.CalendarUnavailable:
+            # Only the *reference* day can be uncovered here. The target's own
+            # day was settled by `evaluability` before this function was called,
+            # which is the payoff for keeping coverage a precondition rather than
+            # a test inside the rule verdict. A bar older than the capture reaches
+            # is older than any tolerance this constant could express, so the
+            # refusal is the answer and not a fallback.
             return unavailable(
-                f"reference bar is {reference_age} days old, over the "
-                f"{staleness.REFERENCE_MAX_AGE_DAYS}-day limit",
+                f"reference bar of {bar_date.isoformat()} is older than the captured "
+                f"calendar reaches, so the sessions since it cannot be counted",
+                stored.price,
+            )
+        if missed > staleness.REFERENCE_MAX_MISSED_SESSIONS:
+            return unavailable(
+                f"reference bar of {bar_date.isoformat()} has {missed} trading sessions "
+                f"after it, over the {staleness.REFERENCE_MAX_MISSED_SESSIONS}-session limit",
                 stored.price,
             )
 

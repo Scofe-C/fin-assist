@@ -23,7 +23,7 @@ from datetime import date
 import pytest
 
 from app.domain import calendar_data as cd
-from tests.session_cases import CASES
+from tests.session_cases import CASES, COUNT_CASES
 
 MINUTES_PER_DAY = 1440
 
@@ -31,6 +31,8 @@ MINUTES_PER_DAY = 1440
 # raw table has nothing to compare for it. That absence is asserted below in its
 # own right rather than skipped quietly.
 TABLE_CASES = [case for case in CASES if case[1] != "CRYPTO"]
+# Same exclusion, same reason: the continuous venue has no rows here to count.
+TABLE_COUNT_CASES = [case for case in COUNT_CASES if case[1] != "CRYPTO"]
 
 
 def _ranges(pattern: str) -> list[tuple[int, int]]:
@@ -203,3 +205,24 @@ def test_the_capture_holds_the_sessions_the_case_table_names(
         return
     assert pattern is not None, f"{exchange} {day} should be a session"
     assert _ranges(pattern) == [(_minutes(a), _minutes(b)) for a, b in bounds]
+
+
+@pytest.mark.parametrize(
+    ("label", "exchange", "start", "end", "expected"),
+    TABLE_COUNT_CASES,
+    ids=[c[0] for c in TABLE_COUNT_CASES],
+)
+def test_the_capture_counts_the_same_sessions_market_clock_does(
+    label: str, exchange: str, start: date, end: date, expected: int
+):
+    """The counting half of the two-readings arrangement.
+
+    `market_clock.sessions_between` resolves aliases, short-circuits the
+    continuous venue and checks coverage before it counts. This counts keys in
+    the captured dict and does none of that, so the two agreeing means the
+    resolver added no sessions of its own -- which is the only thing a single
+    implementation checked against itself could not tell you.
+    """
+    table = cd.SESSIONS[cd.ALIAS_OF.get(exchange, exchange)]
+    counted = sum(1 for day in table if start <= day < end)
+    assert counted == expected

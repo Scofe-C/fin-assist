@@ -111,12 +111,24 @@ def display_max_age_seconds(exchange: str) -> int:
 # is 'flag' -- it is *valued*. Past the window it is UNAVAILABLE, so the row shows
 # "last known X at T" and the total is withheld.
 #
-# Fourteen is the same number as REFERENCE_MAX_AGE_DAYS below and for the same
-# reason: the real question is "has there been a trading session since", nothing
-# here can answer it, and the crude substitute is "how long can an exchange
-# legitimately be shut" -- about nine calendar days for the A-share Spring
-# Festival. Not an alias, because the two gate different actions and either may
-# move alone; both go when market_clock lands.
+# **The last stand-in on this path, and Unit 26b left it deliberately.** Its
+# sibling below now counts sessions; this one still counts calendar days, and
+# they are no longer even the same unit -- which is the one good thing about the
+# gap, since two counts in two units cannot be quietly aliased.
+#
+# What blocks it is not the calendar. It is that `close_within_window` takes an
+# **age in seconds**, and no number of seconds can be turned into a session
+# count: that needs the bar's own date and a `now`. Changing the signature
+# reaches `freshness`, `StalePolicy.judge` in `domain/valuation.py`, both
+# `display_freshness` callers and `services/market.price_points` -- and past that,
+# XSHE keys both threshold tables and has no captured calendar at all, so the
+# calendar-day rule survives underneath as the uncovered-venue fallback whatever
+# else happens. The change adds a path beside this constant rather than removing
+# it, which is why it is a named gap and not an oversight.
+#
+# The number itself: the real question is "has there been a trading session
+# since", and the crude substitute is "how long can an exchange legitimately be
+# shut" -- about nine calendar days for the A-share Spring Festival.
 CLOSE_MAX_AGE_DAYS = 14
 
 SECONDS_PER_DAY = 86_400
@@ -207,19 +219,25 @@ def too_old_phrase(source: str, as_of: datetime, age_seconds: int, unavailable_a
     return f"{age_seconds}s old, past the {unavailable_after}s mark"
 
 
-# Calendar days. A reference price older than this is treated as absent, so a
-# drawdown measured against it becomes INSUFFICIENT_DATA rather than a number.
+# **Trading sessions**, not calendar days, since Unit 26b. How many sessions may
+# lie strictly after a reference bar before the reference is treated as absent
+# and the drawdown becomes INSUFFICIENT_DATA rather than a number.
 #
-# This is a stand-in for market_clock, and it is deliberately crude. The right
-# question is "is there a trading day between that bar and today", and nothing
-# in the codebase can answer it yet -- so the wrong-but-safe question is "how
-# many calendar days can an exchange legitimately be shut". The binding case is
-# not a US holiday weekend (about four days) but the A-share Spring Festival
-# and Golden Week closures, which run to roughly nine calendar days once the
-# adjacent weekends are counted [Assumption: from the published 2024 and 2025
-# closure calendars, not re-derived here]. Fourteen leaves margin over that and
-# still catches the failure this exists for: fetch_prev_close having been dead
-# for a month while alerts kept firing against a reference nobody refreshed.
+# The unit is the change; the number follows from it. `REFERENCE_MAX_AGE_DAYS`
+# was fourteen calendar days, and fourteen was never a tolerance for a broken
+# poller -- it was the length of the longest closure an exchange could
+# legitimately take, spent entirely on making sure a holiday was not mistaken
+# for a failure. Shanghai over Spring Festival week is five weekdays and zero
+# sessions, so under the old unit the whole budget went on the confound and
+# nothing was left for the thing being guarded against.
 #
-# Tighten it to a real trading-day count when market_clock lands.
-REFERENCE_MAX_AGE_DAYS = 14
+# Counting sessions removes the confound, so the number can be set from the
+# failure instead: `daily_bars` runs once a night, so this is how many
+# consecutive nightly runs may deliver nothing before the reference stops being
+# one. Three is a broken feed rather than a blip -- and `ingest_poll.CATCHUP_DAYS`
+# is seven, so a poller that comes back inside its own catch-up window repairs
+# the reference and the alerts resume on their own.
+#
+# Deliberately not shared with CLOSE_MAX_AGE_DAYS above. They gate different
+# actions, either may move alone, and they are now not even in the same unit.
+REFERENCE_MAX_MISSED_SESSIONS = 3

@@ -28,10 +28,12 @@ ships.
 
 Two consequences to know about:
 
-  * `bar_date` is `current_date - 1` at migration time, so the row ages. Past
-    `staleness.REFERENCE_MAX_AGE_DAYS` the evaluator reports INSUFFICIENT_DATA
-    rather than measuring against a stale reference. That is the correct
-    behaviour, and re-running this seed is how you reset it (see README).
+  * `bar_date` is `current_date - 1` at migration time, so the row ages. Once
+    more than `staleness.REFERENCE_MAX_MISSED_SESSIONS` sessions have traded
+    since it, the evaluator reports INSUFFICIENT_DATA rather than measuring
+    against a stale reference. That is the correct behaviour, and re-running this
+    seed is how you reset it (see README). The instrument is CRYPTO, which trades
+    every day, so here that is simply four days.
   * `close` is a plausible BTC price, not today's. Against a live Binance feed
     a fixed reference either fires immediately or never; the replay fixture is
     built around this number. For a live-feed run, update the row by hand.

@@ -14,7 +14,7 @@ from datetime import UTC, date, datetime, timedelta, timezone
 import pytest
 
 from app.domain import market_clock
-from tests.session_cases import CASES, COVERAGE_CASES
+from tests.session_cases import CASES, COUNT_CASES, COVERAGE_CASES, SETTLED_CASES
 
 CASE_IDS = [case[0] for case in CASES]
 COVERAGE_IDS = [case[0] for case in COVERAGE_CASES]
@@ -284,3 +284,123 @@ def test_the_trading_day_refuses_a_naive_datetime():
     with pytest.raises(ValueError, match="aware"):
         market_clock.trading_day_of("XNYS", datetime(2026, 8, 19, 14, 0))
 
+
+# -- counting ----------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("label", "exchange", "start", "end", "expected"),
+    COUNT_CASES,
+    ids=[case[0] for case in COUNT_CASES],
+)
+def test_session_counts_match_the_case_table(
+    label: str, exchange: str, start: date, end: date, expected: int
+):
+    assert market_clock.sessions_between(exchange, start, end) == expected
+
+
+def test_counting_is_half_open_at_both_ends():
+    """One day at a time across a known week, so the convention is pinned by
+    arithmetic rather than by a single lucky range. Adding a day to `end` adds
+    exactly the sessions that day contributes, and moving `start` forward removes
+    the day it leaves behind."""
+    monday, saturday = date(2026, 8, 17), date(2026, 8, 22)
+    assert market_clock.sessions_between("XNYS", monday, monday) == 0
+    running = 0
+    for offset in range(5):
+        day = monday + timedelta(days=offset)
+        running += 1
+        assert market_clock.sessions_between("XNYS", monday, day + timedelta(days=1)) == running
+    assert market_clock.sessions_between("XNYS", monday, saturday) == 5
+    assert market_clock.sessions_between("XNYS", monday + timedelta(days=1), saturday) == 4
+
+
+def test_a_continuous_venue_counts_by_rule_and_not_by_a_row():
+    """CRYPTO has no entry in the captured table at all, so the count has to come
+    from the short circuit. Checked over a span that crosses a weekend and a US
+    holiday, where any accidental read of an equity calendar would show."""
+    assert market_clock.sessions_between("CRYPTO", date(2025, 12, 29), date(2026, 1, 5)) == 7
+    assert market_clock.sessions_between("XNYS", date(2025, 12, 29), date(2026, 1, 5)) == 4
+
+
+def test_an_inverted_range_is_a_caller_bug_and_says_so():
+    with pytest.raises(ValueError, match="start <= end"):
+        market_clock.sessions_between("XNYS", date(2026, 8, 20), date(2026, 8, 17))
+
+
+def test_counting_refuses_where_the_capture_cannot_speak():
+    """Both bounds, and each one separately -- a range half inside the capture is
+    not a range we can count, and answering it with the covered half would be the
+    silent partial the missing-is-not-zero rule exists to stop."""
+    with pytest.raises(market_clock.CalendarUnavailable) as before:
+        market_clock.sessions_between("XNYS", date(2019, 1, 2), date(2026, 8, 17))
+    assert before.value.coverage == market_clock.BEFORE_VALID_FROM
+
+    with pytest.raises(market_clock.CalendarUnavailable) as beyond:
+        market_clock.sessions_between("XSHG", date(2026, 8, 17), date(2027, 3, 1))
+    assert beyond.value.coverage == market_clock.BEYOND_VALID_THROUGH
+
+    with pytest.raises(market_clock.CalendarUnavailable) as absent:
+        market_clock.sessions_between("XSHE", date(2026, 8, 17), date(2026, 8, 22))
+    assert absent.value.coverage == market_clock.NO_CALENDAR_FOR_EXCHANGE
+
+
+def test_the_horizon_itself_is_countable():
+    """`end` is exclusive, so a range ending the morning after the horizon holds
+    no day past it. Refusing that would make the capture's own last day
+    uncountable, which is not a claim the data supports."""
+    horizon = market_clock.calendar_data.VALID_THROUGH["XSHG"]
+    assert market_clock.sessions_between("XSHG", horizon, horizon + timedelta(days=1)) >= 0
+
+
+# -- settlement --------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("label", "exchange", "moment", "expected"),
+    SETTLED_CASES,
+    ids=[case[0] for case in SETTLED_CASES],
+)
+def test_settled_sessions_match_the_case_table(
+    label: str, exchange: str, moment: str, expected: date
+):
+    assert market_clock.last_settled_session(exchange, datetime.fromisoformat(moment)) == expected
+
+
+def test_settlement_never_runs_ahead_of_the_trading_day():
+    """The binding relation between the two clock rules, walked hour by hour so a
+    single lucky instant cannot carry it. A settled day that ran ahead of the
+    trading day would mean a poller asking for a bar from a session still
+    running -- a partial candle stored as a close."""
+    differed = 0
+    start = datetime(2026, 8, 17, tzinfo=UTC)
+    for hour in range(24 * 7):
+        moment = start + timedelta(hours=hour)
+        settled = market_clock.last_settled_session("XNYS", moment)
+        opened = market_clock.trading_day_of("XNYS", moment)
+        assert settled <= opened, f"settlement ran ahead at {moment.isoformat()}"
+        differed += settled != opened
+    assert differed, "the two rules never disagreed, so the week proved nothing"
+
+
+def test_the_two_rules_disagree_exactly_while_a_session_runs():
+    """Named as its own case because it is the off-by-one a date-only rule would
+    hide. 18:00Z is inside the US summer session; 21:00Z is after it."""
+    mid = datetime(2026, 8, 19, 18, 0, tzinfo=UTC)
+    after = datetime(2026, 8, 19, 21, 0, tzinfo=UTC)
+    assert market_clock.trading_day_of("XNYS", mid) == date(2026, 8, 19)
+    assert market_clock.last_settled_session("XNYS", mid) == date(2026, 8, 18)
+    assert market_clock.trading_day_of("XNYS", after) == date(2026, 8, 19)
+    assert market_clock.last_settled_session("XNYS", after) == date(2026, 8, 19)
+
+
+def test_settlement_normalises_a_foreign_offset_before_reading_the_clock():
+    """Same instant, two spellings. 16:00-04:00 is 20:00Z, which is the US summer
+    close, so a rule that read the naive date would answer a day early."""
+    aware = datetime(2026, 8, 19, 16, 0, tzinfo=timezone(-timedelta(hours=4)))
+    assert market_clock.last_settled_session("XNYS", aware) == date(2026, 8, 19)
+
+
+def test_settlement_refuses_a_naive_datetime():
+    with pytest.raises(ValueError, match="aware"):
+        market_clock.last_settled_session("XNYS", datetime(2026, 8, 19, 14, 0))

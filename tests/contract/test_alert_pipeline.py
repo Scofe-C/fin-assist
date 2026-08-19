@@ -18,7 +18,7 @@ test reading rows another process writes depends on state it cannot see.
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 
 import psycopg
@@ -26,10 +26,10 @@ import pytest
 import pytest_asyncio
 from redis.asyncio import Redis
 
-from app.domain import staleness
+from app.domain import calendar_data, staleness
 from app.domain.alert_engine import State
 from app.domain.ticks import MinuteBar, Tick
-from app.services import alerts
+from app.services import alerts, partitions
 from app.store import bars as bar_store
 from app.store import lastprice
 from app.tracing import new_traceparent
@@ -299,6 +299,17 @@ async def test_the_observed_numbers_land_in_the_event_row(
     assert event["observed_metric"] == Decimal("0.06000007")
 
 
+# The seeded rule is on BTCUSDT, and CRYPTO trades every day -- so a bar dated N
+# days back has exactly N-1 sessions strictly after it. That arithmetic is
+# written out rather than hidden in a helper, because it is the one place the
+# unit of the limit is visible from here: on a continuous venue a session count
+# and a calendar-day count differ only by this offset, and the two cannot be told
+# apart at all. What proves the unit really changed is `tests/session_cases.py`,
+# where Shanghai's Spring Festival week is five weekdays and zero sessions.
+ON_THE_LIMIT = staleness.REFERENCE_MAX_MISSED_SESSIONS + 1
+OVER_THE_LIMIT = ON_THE_LIMIT + 1
+
+
 async def redate_reference(conn: psycopg.AsyncConnection, days_ago: int) -> None:
     """Move the fixture's reference bar back, keeping its price.
 
@@ -331,7 +342,7 @@ async def test_a_reference_bar_past_the_age_limit_is_insufficient_data(
     branch could be deleted and every other test here would stay green.
     """
     now = datetime.now(UTC)
-    await redate_reference(conn, days_ago=staleness.REFERENCE_MAX_AGE_DAYS + 6)
+    await redate_reference(conn, days_ago=OVER_THE_LIMIT)
     await push(redis_client, BREACHED, now)
 
     result = await alerts.evaluate(conn, redis_client, new_traceparent(), now=now)
@@ -340,7 +351,8 @@ async def test_a_reference_bar_past_the_age_limit_is_insufficient_data(
     assert (await state_of(conn))["state"] == State.INSUFFICIENT_DATA
     assert await outbox_rows(conn) == []
     reason = (await events(conn))[0]["reason"]
-    assert "reference bar is" in reason and "days old" in reason
+    assert "trading sessions after it" in reason
+    assert f"{staleness.REFERENCE_MAX_MISSED_SESSIONS}-session limit" in reason
 
 
 @pytest.mark.asyncio
@@ -350,9 +362,12 @@ async def test_a_reference_bar_on_the_limit_is_still_used(
     """The other side of the boundary, because a limit tested from one side only
     pins the message and not the comparison. The refusal is `>`, so a reference
     exactly on the limit still produces a reading -- and the 6% drawdown that the
-    test above had and could not use arrives here as PENDING."""
+    test above had and could not use arrives here as PENDING.
+
+    One day between the two cases, which is what makes them a boundary rather
+    than two points."""
     now = datetime.now(UTC)
-    await redate_reference(conn, days_ago=staleness.REFERENCE_MAX_AGE_DAYS)
+    await redate_reference(conn, days_ago=ON_THE_LIMIT)
     await push(redis_client, BREACHED, now)
 
     result = await alerts.evaluate(conn, redis_client, new_traceparent(), now=now)
@@ -362,6 +377,87 @@ async def test_a_reference_bar_on_the_limit_is_still_used(
     assert "reference bar" not in (await events(conn))[0]["reason"]
 
 
+# The equity already on this file's T1 path, from the Unit 26a-2 case below.
+# Its exchange is what makes the reference-coverage branch reachable at all: on a
+# continuous venue there is no `valid_from` to fall off the start of.
+EQUITY_ID = 1
+
+
+@pytest.mark.asyncio
+async def test_a_reference_older_than_the_capture_is_refused_not_guessed(
+    clean_alerts: psycopg.AsyncConnection, conn: psycopg.AsyncConnection, redis_client: Redis
+):
+    """The adversarial case for the branch Unit 26b added.
+
+    Counting sessions means the reference's own day has to be inside the captured
+    calendar, and unlike the target's day nothing checks that beforehand --
+    `evaluability` settles the *target*, which is today and is covered. A bar
+    from before the capture starts is the one input that reaches the counter and
+    cannot be counted.
+
+    The failure this rules out is the tempting one: falling back to a calendar-day
+    subtraction, which would answer with a number derived from a rule the unit
+    just replaced, on the only input where the two rules cannot both be right.
+
+    **Two days before `valid_from`, not one, and the first attempt at this test
+    got it wrong.** The count starts the day *after* the reference, so a bar dated
+    `valid_from - 1` has a countable range and comes back with a number -- 751
+    sessions, refused for being over the limit rather than for being uncountable.
+    The uncountable set is one day narrower than "before the capture", which is
+    right and is not obvious from reading the call.
+    """
+    now = datetime.now(UTC)
+    valid_from = calendar_data.VALID_FROM["ARCX"]
+    before_the_capture = valid_from - timedelta(days=2)
+
+    await conn.execute(
+        """
+        INSERT INTO watchlist (user_id, instrument_id, tier) VALUES (1, %s, 'position')
+        ON CONFLICT (user_id, instrument_id) DO UPDATE SET tier = 'position'
+        """,
+        (EQUITY_ID,),
+    )
+    # The partition may predate anything this database has been asked to store.
+    # Created in the test's own transaction, which rolls back with everything
+    # else -- the commit-first rule in `services/partitions` is about concurrent
+    # writers, not about create-then-insert inside one transaction.
+    await partitions.ensure_months(conn, "daily_bar", before_the_capture, valid_from)
+
+    async def reason_for(bar_date: date) -> str:
+        await conn.execute("DELETE FROM daily_bar WHERE instrument_id = %s", (EQUITY_ID,))
+        await conn.execute("DELETE FROM alert_event WHERE instrument_id = %s", (EQUITY_ID,))
+        await conn.execute("DELETE FROM alert_state WHERE instrument_id = %s", (EQUITY_ID,))
+        await conn.execute(
+            """
+            INSERT INTO daily_bar
+                (instrument_id, bar_date, adjust_kind, open, high, low, close, src, as_of)
+            VALUES (%s, %s, 'raw', %s, %s, %s, %s, 'test', %s)
+            """,
+            (EQUITY_ID, bar_date, REFERENCE, REFERENCE, REFERENCE, REFERENCE, now),
+        )
+        stored = await lastprice.put(
+            redis_client, Tick(instrument_id=EQUITY_ID, price=BREACHED, as_of=now, src="test"), TTL
+        )
+        assert stored, "the CAS refused the tick"
+        await alerts.evaluate(conn, redis_client, new_traceparent(), now=now)
+        cur = await conn.execute(
+            "SELECT reason FROM alert_event WHERE instrument_id = %s ORDER BY id", (EQUITY_ID,)
+        )
+        return (await cur.fetchone())["reason"]
+
+    uncountable = await reason_for(before_the_capture)
+    assert "older than the captured calendar reaches" in uncountable
+    # No number at all, because a calendar-day fallback is exactly what this
+    # branch exists to refuse. Asserting the absence keeps the test about the
+    # refusal rather than about the wording.
+    assert "sessions after it" not in uncountable
+
+    # One day later the range starts on `valid_from` itself, so it is countable
+    # and comes back refused for a different, honest reason.
+    countable = await reason_for(valid_from - timedelta(days=1))
+    assert "sessions after it" in countable
+
+
 # -- ref='day_open' ---------------------------------------------------------
 #
 # The second of the four `drawdown_from_ref` references. Its reference lives in
@@ -369,8 +465,8 @@ async def test_a_reference_bar_on_the_limit_is_still_used(
 # not "the reference is stale" but "the reference is not an opening price".
 #
 # A fixed day in the past, not today. Nothing on this path checks a reference
-# against the wall clock -- the range is closed on one day, so REFERENCE_MAX_AGE_DAYS
-# has nothing to guard -- and pinning the day makes the tests independent of what
+# against the wall clock -- the range is closed on one day, so the reference-age
+# rule has nothing to guard -- and pinning the day makes the tests independent of what
 # time they run at. `prev_close` could not do this.
 DAY_START = datetime(2026, 8, 5, 0, 0, tzinfo=UTC)
 MID_SESSION = DAY_START + timedelta(hours=2)

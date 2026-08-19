@@ -16,6 +16,11 @@ their exact minutes rather than a "has a break" flag.
 
 Times are UTC. `24:00` appears once, for the continuous venue, and means the
 midnight that ends the day rather than the one that starts it.
+
+Unit 26b added the two counting tables. They are here rather than in the test
+module for the same reason as the rest: `COUNT_CASES` is what "fourteen calendar
+days was the wrong unit" means concretely, and a claim that big belongs where it
+can be read without the code beside it.
 """
 
 from __future__ import annotations
@@ -70,8 +75,10 @@ CASES: tuple[tuple[str, str, date, tuple[tuple[str, str], ...]], ...] = (
     # -- covered and shut ----------------------------------------------------
     ("New Year is not a US session", "XNYS", date(2026, 1, 1), ()),
     ("a Saturday is not a US session", "XNYS", date(2026, 8, 15), ()),
-    # The closure `staleness.REFERENCE_MAX_AGE_DAYS = 14` was sized against,
-    # stated as a fact rather than carried in a comment. All five are weekdays.
+    # The closure the fourteen-calendar-day stand-ins were sized against,
+    # stated as a fact rather than carried in a comment. All five are weekdays --
+    # and `COUNT_CASES` below turns that into the number that retired one of
+    # them: five weekdays, zero sessions.
     ("Shanghai is shut all Spring Festival week", "XSHG", date(2026, 2, 18), ()),
     # The same date, two venues, two answers -- Hong Kong trades a half-day on
     # Lunar New Year's Eve while Shanghai is already shut. Nothing else in this
@@ -114,4 +121,73 @@ COVERAGE_CASES: tuple[tuple[str, str, date, str], ...] = (
     # A continuous venue has no horizon to be past. It is answered by rule, so
     # there is no capture to go stale.
     ("crypto is covered far past every horizon", "CRYPTO", date(2099, 1, 1), "covered"),
+)
+
+
+# (label, exchange, start, end, expected count) -- half-open [start, end).
+#
+# Every expected value here is one a reader can check against a wall calendar
+# without opening `calendar_data.py`. That is the point of the table: it is the
+# specification, so a case whose answer can only be got by running the code
+# would be pinning the implementation to itself.
+COUNT_CASES: tuple[tuple[str, str, date, date, int], ...] = (
+    ("an empty range", "XNYS", date(2026, 8, 17), date(2026, 8, 17), 0),
+    ("one plain US week", "XNYS", date(2026, 8, 17), date(2026, 8, 22), 5),
+    ("a weekend on its own", "XNYS", date(2026, 8, 15), date(2026, 8, 17), 0),
+    # A holiday inside the week takes one off. New Year's Day 2026 is a
+    # Thursday, so the week runs Mon-Wed plus Friday.
+    ("the week New Year falls in", "XNYS", date(2025, 12, 29), date(2026, 1, 5), 4),
+    # Thanksgiving week has both shapes in it: Thursday is shut and Friday is a
+    # half-day. A shortened session is still one session, and this is the case
+    # that says so -- `tests/session_cases.CASES` already pins 2026-11-27 as a
+    # 14:30-18:00 day.
+    ("Thanksgiving week, half-day and all", "XNYS", date(2026, 11, 23), date(2026, 11, 30), 4),
+    # The case the whole unit is about. Five weekdays, zero sessions -- so a
+    # tolerance expressed in calendar days spends all of it on a closure and has
+    # none left for the failure it was written to catch.
+    (
+        "Shanghai trades on no day of Spring Festival week",
+        "XSHG",
+        date(2026, 2, 16),
+        date(2026, 2, 21),
+        0,
+    ),
+    # Answered by rule rather than by a row, so it is the one count that would
+    # silently become zero if the continuous branch were dropped.
+    ("crypto counts every calendar day", "CRYPTO", date(2026, 8, 15), date(2026, 8, 22), 7),
+)
+
+# (label, exchange, moment as an ISO UTC string, expected trading day)
+#
+# `last_settled_session` is the half of the clock a poller reads, and every case
+# below is about the same distinction: a session that has *opened* is not a
+# session that has *closed*. The pairs either side of a close instant are the
+# ones that would pass under a date-only rule and are the reason there is one.
+SETTLED_CASES: tuple[tuple[str, str, str, date], ...] = (
+    # US summer time: the session runs 13:30-20:00Z.
+    ("mid-session, today has not settled", "XNYS", "2026-08-19T18:00:00Z", date(2026, 8, 18)),
+    ("one minute before the close, still not", "XNYS", "2026-08-19T19:59:00Z", date(2026, 8, 18)),
+    # Half-open again: the close instant belongs to what comes after, so the
+    # session is over at exactly 20:00.
+    ("at the close instant, it has", "XNYS", "2026-08-19T20:00:00Z", date(2026, 8, 19)),
+    ("after the close, it has", "XNYS", "2026-08-19T21:00:00Z", date(2026, 8, 19)),
+    # The hour `daily_bucket` actually fires at, so this is the value the bar
+    # poller sees in production rather than a value chosen for the test.
+    ("the scheduler's own midnight", "XNYS", "2026-08-19T00:00:00Z", date(2026, 8, 18)),
+    # Monday 00:00Z has to reach past two shut days. A UTC "yesterday" answers
+    # Sunday here, which is not a trading day at all.
+    ("Monday morning reaches back to Friday", "XNYS", "2026-08-17T00:00:00Z", date(2026, 8, 14)),
+    # Hong Kong trades 01:30-04:00 and 05:00-08:00. The lunch break ends a
+    # session and settles nothing, which is why the rule reads the *last* one.
+    ("the lunch break settles nothing", "XHKG", "2026-08-18T04:30:00Z", date(2026, 8, 17)),
+    ("the afternoon close settles the day", "XHKG", "2026-08-18T08:00:00Z", date(2026, 8, 18)),
+    # A continuous venue settles the previous day at every instant, including
+    # midnight -- its session ends at the midnight that starts the next date.
+    ("crypto settles yesterday at midnight", "CRYPTO", "2026-08-19T00:00:00Z", date(2026, 8, 18)),
+    (
+        "crypto still settles yesterday at 23:59",
+        "CRYPTO",
+        "2026-08-19T23:59:00Z",
+        date(2026, 8, 18),
+    ),
 )

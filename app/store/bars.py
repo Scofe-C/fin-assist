@@ -223,7 +223,7 @@ async def first_bar_in(
     ## No age guard, and now for a weaker reason
 
     `close_before` walks backwards with no lower bound and can hand back a bar
-    from March, which is why `REFERENCE_MAX_AGE_DAYS` exists. This used to be
+    from March, which is why `REFERENCE_MAX_MISSED_SESSIONS` exists. This used to be
     closed on both sides of one day by construction, so a stale answer was
     unreachable. It is now closed on both sides of whatever the caller passed --
     still bounded, but the bound is the caller's to get right, and
