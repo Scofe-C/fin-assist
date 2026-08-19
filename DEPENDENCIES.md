@@ -1273,22 +1273,64 @@ well as on code -- the same conflation `docs/LESSONS.md` records this codebase
 getting wrong once, when one rule came back `unsupported` or `INSUFFICIENT_DATA`
 depending on whether a price happened to be in Redis.
 
-**Four stand-ins remain**, and they are all day *counts* -- what is missing from
-`market_clock` is not sessions any more but `sessions_between`.
-`staleness.REFERENCE_MAX_AGE_DAYS` and `staleness.CLOSE_MAX_AGE_DAYS`, two
-calendar-day counts both standing in for "is there a trading session between"
-and deliberately not aliased, since either may move alone;
-`ingest_poll.yesterday`, the UTC-date day rule for **bars**, which has two
-callers -- the bar poller's `through` and the `trading_day` a `daily_bars` run
-is stamped with (that one used to be a separate `scheduler.utc_trading_day` and
-the two disagreed by a day, so a run stamped D had fetched D-1); and
-`ingest_poll.fx_through`, which is **today** and is not the same rule. A bar for
-today does not exist until the session closes; a daily reference rate is
-published mid-session and is final when it appears, so `yesterday()` there was a
-day of latency for nothing -- measured, with today's EUR/USD already published
-while `fx_rate`'s newest row was yesterday's. The two must not be aliased and
-both are `trading_day` callables, so one tick stamps `daily_bars` with D-1 and
-`daily_fx` with D
+**One stand-in remains of six**, and Unit 26b's finding is that the other three
+in this list were not one problem. Counting them as four was the row being wrong
+in the direction it had already been wrong in once.
+
+`staleness.CLOSE_MAX_AGE_DAYS` is the one left, and it is **not waiting on
+`market_clock`**. `close_within_window` takes an **age in seconds**, and no
+number of seconds becomes a session count -- that needs the bar's own date and a
+`now`. Changing the signature reaches `freshness`, `StalePolicy.judge` in
+`domain/valuation.py`, both `display_freshness` callers and
+`services/market.price_points`. Past all of that, XSHE keys both `staleness`
+threshold tables and `exchange_calendars` has no XSHE calendar at all, so the
+calendar-day rule survives underneath as the uncovered-venue fallback whatever
+else happens: the change **adds a path beside this constant rather than removing
+it**, which is why it is a named gap and not an oversight.
+
+`staleness.REFERENCE_MAX_AGE_DAYS` is gone, and the unit was the defect rather
+than the number. Fourteen calendar days was never a tolerance for a broken
+poller -- it was the length of the longest closure an exchange may legitimately
+take, spent entirely on not mistaking a holiday for a failure. Shanghai over
+Spring Festival week is five weekdays and zero sessions, so the whole budget went
+on the confound. `REFERENCE_MAX_MISSED_SESSIONS = 3`, counted by
+`sessions_between`, reads instead as "three consecutive nightly `daily_bars` runs
+delivered nothing". The two counts are now in different **units**, which is a
+better guarantee against aliasing than the note asking for it ever was.
+
+`ingest_poll.yesterday` **split**, and could not have moved. The plan said it
+becomes the last settled session per exchange; of its five callers only the fetch
+bound has an exchange to ask about. `job.trading_day` is one column, and
+`services/portfolio`'s two `as_of` defaults are for a portfolio that spans
+venues. So `_fetch_bound` asks `market_clock.last_settled_session` **per
+instrument** -- a source is not a venue, one Alpaca key already serves XNAS and
+XNYS, and the exchange lives on the instrument rather than being derivable from
+the provider's name. What is left is `settled_utc_day`, renamed so it stops
+reading as leftover and documented as explicitly **not** a stand-in: a caller
+with no venue needs a day by which no market anywhere still has a session
+running, and folding it back into `last_settled_session` would be adding a
+parameter to a function whose value is not having one.
+
+The stamp is the part to keep honest. `settled_utc_day` is **not** an upper bound
+over the per-instrument bounds -- at 00:00 UTC every venue's last close is behind
+us so D-1 sits at or above all of them, but that is a property of the hour. Move
+`daily_bucket` to 22:00 UTC and XNAS's bound becomes today while the stamp still
+answers D-1. `is_kind_done(kind, D)` means "the nightly run whose data day is D
+completed" and has no production caller yet; it has never meant "a bar for D
+exists".
+
+`ingest_poll.fx_through` was **never** a `market_clock` stand-in, and listing it
+here was the same class of error as omitting the sixth. The ECB fixes on TARGET
+working days: a payment-system calendar with no sessions, no venue and no
+half-days, which is not what the capture holds. It is waiting on nothing, and
+building a TARGET calendar would be a separate capture wanted by nobody today.
+It stays beside the others only so a reader who reaches to unify the three day
+rules meets the paragraph saying why they are three.
+
+**The general shape, for the next stand-in retired.** Enumerate the callers
+before deciding what the constant becomes, and ask which of them can supply the
+new input. The ones that cannot are not waiting on the module -- they are a
+different rule that was sharing a name.
 
 The sixth, which this row omitted until Unit 26a went looking, is now fixed:
 `services/alerts.py`'s `trading_day = moment.date()`. It was a *third* day rule --

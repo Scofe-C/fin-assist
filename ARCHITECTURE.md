@@ -156,11 +156,13 @@ app/
     alert_engine.py    the alert state machine                                 built
     market_clock.py    sessions and the trading day, resolved from a captured
                        calendar: coverage, a day's sessions, continuity, which
-                       session an instant is in, and which trading day it
-                       belongs to                                           partial
-                       (no session *counting* yet -- `sessions_between` and
-                        `previous_trading_day` are what the four day-count
-                        stand-ins in section 8 are waiting on)
+                       session an instant is in, which trading day it belongs
+                       to, how many sessions lie in a range, and which day has
+                       last settled                                         partial
+                       (`previous_trading_day` is unwritten -- it was named in
+                        the plan and acquired no caller, which is the Unit 6b
+                        shape. One day-count stand-in is left, and it is not
+                        waiting on this module: see section 8)
     calendar_data.py   the capture itself. Generated, literal, stdlib-only, and
                        carrying a per-exchange `valid_through` it refuses past  built
   services/            all I/O lives here
@@ -365,7 +367,7 @@ One line of responsibility each.
 
 | Component | Responsibility | Status |
 |---|---|---|
-| `market_clock` | Sole owner of trading-day and session logic; supports multiple sessions per day (A-share and HK lunch breaks) | partial (sessions, including both lunch breaks, US half-days and DST -- all of it **data** rather than logic, because the capture stores each date's bounds already resolved to UTC. Trading-day counting is not here: `sessions_between`, `previous_trading_day` and `last_settled_session` arrive with the callers that retire the day-count stand-ins) |
+| `market_clock` | Sole owner of trading-day and session logic; supports multiple sessions per day (A-share and HK lunch breaks) | partial (sessions, including both lunch breaks, US half-days and DST -- all of it **data** rather than logic, because the capture stores each date's bounds already resolved to UTC. Counting arrived in Unit 26b with its callers: `sessions_between` and `last_settled_session`. `previous_trading_day` was named beside them and is **not** written -- nothing needed it, and `sessions_between(x, d, d + 1) == 0` answers the same question. Two clock rules and they must not be merged: `trading_day_of` anchors on the last session to have *opened*, `last_settled_session` on the last to have *closed*, and mid-session they differ by a day) |
 | `providers/*` | Adapt each external feed to one internal shape; the only abstraction point in the codebase | partial (two websocket feeds; no REST provider yet) |
 | `ingest_stream` | WebSocket ticks to last price and minute bars | built |
 | `ingest_poll` | REST polling with an explicit fallback chain | partial (crypto dailies, US equity dailies in both adjustments, and FX; still not a fallback *chain* -- three sources that each own their instruments is not two sources that can answer for the same one) |
@@ -713,11 +715,14 @@ Unit 26a  sessions, captured once rather than depended on,
           and the lunch break a design doc left open         done
 Unit 26a-2 the calendar decides what can be evaluated, and
           the trading day stops being the UTC date           done
+Unit 26b  counting sessions, and a stand-in that turned
+          out to be three different rules sharing a name     done
 ```
 
 Each unit's own record -- what it built, the defects it found, and what it
-deliberately did not build -- is [UNITS.md](UNITS.md), one section per unit in
-the order above. It is deliberately not imported by `CLAUDE.md`: a finished
+deliberately did not build -- is [UNITS.md](UNITS.md), one section per unit,
+**newest first** -- the reverse of the order above, so the most recent unit is
+the one a reader meets without scrolling. It is deliberately not imported by `CLAUDE.md`: a finished
 unit's findings are read when they are relevant, not held resident.
 
 **Walking-skeleton acceptance**: replay ticks, trigger three minute-evaluations
@@ -808,17 +813,21 @@ Deliberately deferred, with reasons:
 - **Alpaca landed in Unit 19** on a paper-trading credential, with three years of both
   adjustment series for the six equities. AkShare is still unscheduled. Frankfurter and
   Binance's REST klines landed with `ingest_poll` in Unit 11, both keyless.
-- **The trading day is the UTC date**, as a named stand-in until `market_clock`
-  exists. It is wrong for a US session after 20:00 ET, and the only thing that
-  depends on it today is the daily notification cap, so the error is a cap that
-  resets a few hours early. Deliberately not the user's local timezone:
-  pretending we have session logic is worse than an obviously provisional date.
-- **A reference price older than 14 calendar days is refused**
-  (`staleness.REFERENCE_MAX_AGE_DAYS`), because "is there a trading day between
-  that bar and today" has no owner yet. Fourteen clears the longest real
-  exchange closure -- the A-share Spring Festival, about nine calendar days --
-  and still catches `fetch_prev_close` having been dead for a month while
-  alerts fired against whatever it last wrote.
+- **A settled close older than 14 calendar days is refused**
+  (`staleness.CLOSE_MAX_AGE_DAYS`). The last of the day-count stand-ins, and
+  Unit 26b left it deliberately rather than by omission. Its sibling
+  `REFERENCE_MAX_AGE_DAYS` became `REFERENCE_MAX_MISSED_SESSIONS = 3`; this one
+  did not, because what blocks it is not the calendar. `close_within_window`
+  takes an **age in seconds**, and no number of seconds becomes a session count
+  -- that needs the bar's own date and a `now`. Changing the signature reaches
+  `freshness`, `StalePolicy.judge`, both `display_freshness` callers and
+  `services/market.price_points`; and past all of it XSHE keys both threshold
+  tables and has no captured calendar at all, so the calendar-day rule survives
+  underneath as the uncovered-venue fallback whatever else happens. The change
+  adds a path beside the constant rather than removing it.
+
+  One good thing about the gap: the two counts are now in different units, and
+  two counts in different units cannot be quietly aliased.
 
 Settled by Unit 4, kept because the reasoning still applies:
 
@@ -929,7 +938,7 @@ carries no link, because there is nothing further to say.
 | Probe semantics | A streamer probe must use tick age, not just a heartbeat | -- |
 | **`metric_threshold` gaining an evaluator** | Three stand-ins expire together: a portfolio-scoped ack needs its **own** route, `alerts-view.parseSelection` a second shape, and `domain/alert_engine.PORTFOLIO_SCOPED_TYPES` stops being the reason such a rule refuses | [why](DEPENDENCIES.md#metric_threshold-gaining-an-evaluator) |
 | **An exchange, or the captured calendar's horizon** | `scripts/capture_exchange_calendar.py`'s `EXCHANGES`; both `staleness` threshold tables; `agent/context.MARKET_CLOCK_EXCHANGES`; and a case in `tests/session_cases.py`, which is the only thing exercising a two-session day at all | [why](DEPENDENCIES.md#an-exchange-or-the-captured-calendars-horizon) |
-| **`market_clock` landing** | Two of six are gone: `CONTINUOUS_EXCHANGES` is `market_clock.is_continuous`, and `services/alerts.py`'s `trading_day = moment.date()` is `trading_day_of`, per exchange. **Four remain**, all of them day *counts*: `staleness.REFERENCE_MAX_AGE_DAYS` and `CLOSE_MAX_AGE_DAYS`; `ingest_poll.yesterday` and `ingest_poll.fx_through` -- different rules, never to be aliased | [why](DEPENDENCIES.md#market_clock-landing) |
+| **`market_clock` landing** | **One stand-in remains of six**, and it is not waiting on this module: `staleness.CLOSE_MAX_AGE_DAYS`, blocked because `close_within_window` takes an **age in seconds** and a session count needs a date pair. Of the rest -- `REFERENCE_MAX_AGE_DAYS` is `REFERENCE_MAX_MISSED_SESSIONS`, counted by `sessions_between`; `ingest_poll.yesterday` **split** into `_fetch_bound` (per instrument) and `settled_utc_day` (venue-agnostic, explicitly **not** a stand-in); and `ingest_poll.fx_through` never was one -- TARGET working days are a payment-system calendar, not an exchange calendar | [why](DEPENDENCIES.md#market_clock-landing) |
 
 ## 9. Glossary
 

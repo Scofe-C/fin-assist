@@ -552,9 +552,10 @@ Two things that will otherwise look like bugs:
 - **The second loop does nothing.** After `RESOLVED` the alert stays there until
   the trading day rolls over. That is the transition table, not a stall.
 - **The seeded reference price ages.** It is `current_date - 1` at migration
-  time, and past `staleness.REFERENCE_MAX_AGE_DAYS` (14) every evaluation
-  becomes `INSUFFICIENT_DATA` rather than measuring against a stale number. Re-run
-  the seed to reset it:
+  time, and once more than `staleness.REFERENCE_MAX_MISSED_SESSIONS` (3) sessions
+  have traded since it, every evaluation becomes `INSUFFICIENT_DATA` rather than
+  measuring against a stale number. The seeded instrument is CRYPTO, which trades
+  every day, so that is four days. Re-run the seed to reset it:
 
   ```bash
   docker compose -f compose.dev.yml run --rm migrate alembic downgrade -1

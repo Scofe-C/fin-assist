@@ -7,6 +7,7 @@ status; this is the record behind it. Newest first, in the order the units ran.
 Nothing here is a rule. The rules live in `ARCHITECTURE.md` section 6, and the
 per-change checks in its section 8; this file is why they say what they say.
 
+- [Unit 26b: counting sessions, and a stand-in that was three rules sharing a name](#unit-26b-counting-sessions-and-a-stand-in-that-was-three-rules-sharing-a-name)
 - [Unit 26a-2: the calendar decides what can be evaluated](#unit-26a-2-the-calendar-decides-what-can-be-evaluated)
 - [Unit 26a: sessions, captured once rather than depended on](#unit-26a-sessions-captured-once-rather-than-depended-on)
 - [Unit 25: the trigger picks the provider, and a smoke test that measured the wrong thing](#unit-25-the-trigger-picks-the-provider-and-a-smoke-test-that-measured-the-wrong-thing)
@@ -30,6 +31,148 @@ per-change checks in its section 8; this file is why they say what they say.
 - [Unit 7a: the surface, and what a real client changed](#unit-7a-the-surface-and-what-a-real-client-changed)
 - [Unit 6e: the provider, and what only running it could tell us](#unit-6e-the-provider-and-what-only-running-it-could-tell-us)
 - [Unit 6d: the seam that keeps reappearing](#unit-6d-the-seam-that-keeps-reappearing)
+
+## Unit 26b: counting sessions, and a stand-in that was three rules sharing a name
+
+The day-count half of `market_clock`, and the unit that retires the stand-ins 26a
+and 26a-2 left behind. Two functions -- `sessions_between` and
+`last_settled_session` -- and the four things they were supposed to fix turned out
+to be one fix, one split, one reclassification and one deliberate gap.
+
+`previous_trading_day` was named in the plan beside the other two and is **not
+written**. It acquired no caller, and `sessions_between(x, d, d + 1) == 0` answers
+the same question for anybody who needs it before then. Shipping it would have
+been the Unit 6b shape this project has now named three times.
+
+### The test that plan step 4 owed and never landed
+
+`services/alerts.py` refuses a reference bar past the age limit, and nothing
+exercised it. The one file that mentions the constant says why: the `day_open`
+cases pin their day in the past so they do not drift with the wall clock, and a
+closed range has no reference age to guard. `prev_close` could not do that, so
+nobody wrote the case -- and the branch could have been deleted with every other
+test staying green.
+
+It landed first, against **current** behaviour, on both sides of the boundary. A
+test written after the change would be a test of the change rather than of the
+rule. It flipped in the next commit and nothing else did, which is the whole value
+of writing it first.
+
+### The unit was the defect; the number only followed
+
+`REFERENCE_MAX_AGE_DAYS` was fourteen calendar days, and fourteen was never a
+tolerance for a broken poller. It was the length of the longest closure an
+exchange may legitimately take, spent entirely on not mistaking a holiday for a
+failure. `COUNT_CASES` states what that costs in one line: Shanghai over Spring
+Festival week is five weekdays and **zero** sessions, so the whole budget went on
+the confound and nothing was left for the thing being guarded against.
+
+Counting sessions removes the confound, so the number can be set from the failure
+instead. `daily_bars` runs once a night, so `REFERENCE_MAX_MISSED_SESSIONS = 3`
+reads as "three consecutive nightly runs delivered nothing" -- a broken feed
+rather than a blip. `CATCHUP_DAYS` is seven, so a poller back inside its own
+catch-up window repairs the reference and alerting resumes without help.
+
+`CLOSE_MAX_AGE_DAYS` stays fourteen calendar days and is **named in place** as the
+one remaining stand-in. What blocks it is not the calendar: `close_within_window`
+takes an age in *seconds*, and no number of seconds becomes a session count.
+Changing that signature reaches `freshness`, `StalePolicy.judge`, both
+`display_freshness` callers and `price_points`; and past all of it XSHE keys both
+threshold tables with no captured calendar at all, so the calendar-day rule
+survives underneath as the fallback whatever else happens. The change adds a path
+beside the constant rather than removing it.
+
+The two are now in different **units**, which is a better guarantee against
+aliasing than the comment asking for it ever was.
+
+### The payoff from keeping coverage a precondition
+
+Only the *reference* day can be uncovered at the call site, because `evaluability`
+settled the target's day before `_read` ran. That is 26a-2's structural decision
+paying off one unit later, in a place nobody designed it for.
+
+The adversarial case landed with the branch, and the first attempt at it was wrong
+in an instructive way. A bar dated `valid_from - 1` is **countable**: the count
+starts the day *after* the reference, so the range begins on `valid_from` itself
+and comes back with a number -- 751 sessions, refused for being over the limit
+rather than for being uncountable. The uncountable set is one day narrower than
+"before the capture", which is right and is not visible from reading the call.
+Both sides asserted.
+
+### `ingest_poll.yesterday` split, and could not have moved
+
+The plan said it becomes the last settled session per exchange. The caller list
+refuted that before any of it was written: of five callers only the fetch bound
+has an exchange to ask about. `job.trading_day` is one column, and
+`services/portfolio`'s two `as_of` defaults are for a portfolio that spans venues,
+where "the exchange" does not exist to be named.
+
+So `_fetch_bound` asks `market_clock.last_settled_session` **per instrument**
+rather than per source. A source is not a venue -- one Alpaca key already serves
+XNAS and XNYS -- and the exchange lives on the instrument rather than being
+derivable from the provider's name, which avoids inventing the source-to-exchange
+mapping `health/stream_status.py` is still waiting on.
+
+`settled_utc_day` is the rest, renamed so it stops reading as leftover and
+documented as **not** a stand-in. Folding it back into `last_settled_session`
+would be adding a parameter to a function whose value is not having one, which is
+exactly what 26a-2 recorded one unit earlier.
+
+**No bar moves.** A provider asked about a shut day returns nothing, so the change
+is to the shape of the request rather than to the data -- on a Monday the run
+stops asking Alpaca about Saturday and Sunday. What does change is that the rule
+is right at any hour: after the 20:00Z summer close it lets today through, which a
+UTC D-1 bound could not do whatever time it ran.
+
+`fx_through` is retired from the list by **reclassification, not by work**. The
+ECB fixes on TARGET working days -- a payment-system calendar with no sessions, no
+venue and no half-days, which is not what the capture holds. It was never waiting
+on this module, and the landing row was wrong to list it in the same way it was
+wrong to omit a sixth. One paragraph; no TARGET calendar.
+
+### Two defects found in review, neither caught by a gate
+
+The scheduler comment called `settled_utc_day` the run's *upper bound* over the
+per-instrument bounds. It is not. At 00:00 UTC every venue's last close is behind
+us so D-1 sits at or above all of them -- but that is a property of the hour, not
+of the rule. Move `daily_bucket` to 22:00 UTC and XNAS's bound becomes today while
+the stamp still answers D-1, a run reaching past its own stamp. Inert now, and the
+sentence is what would have gone stale silently the first time the cadence moved.
+
+`test_the_horizon_itself_is_countable` asserted `>= 0` on a count. True of every
+possible return value: it would have passed for a function that always answered
+zero, and with the coverage check deleted. The name promised something the body
+never checked.
+
+### Measured against the running stack
+
+The worker was rebuilt and both directions observed, then the database restored.
+
+- Healthy path, new rule: `evaluated: 1, transitions: 0, insufficient: 0`. The
+  live `prev_close` rule still produces a reading.
+- Reference aged by deleting four days of `daily_bar`: `INSUFFICIENT_DATA`, reason
+  `reference bar of 2026-08-14 has 4 trading sessions after it, over the 3-session
+  limit`.
+- Bars re-inserted from a CSV taken before the deletion, and diffed: identical.
+  The alert returned to `OK` on the next evaluation.
+
+Two residues, stated rather than hidden. The worker container runs a new image,
+and the check appended `OK -> INSUFFICIENT_DATA -> OK` rows to `alert_event`,
+which is append-only and correctly not deleted.
+
+The seeded instrument is CRYPTO, where a session count and a calendar-day count
+differ only by a constant offset -- so the live check cannot tell the two units
+apart, and does not claim to. What proves the unit changed is `COUNT_CASES`, and
+the fetch-bound contract test that runs two venues through one source and asserts
+two windows.
+
+### The lesson, which is about stand-ins rather than calendars
+
+Enumerate a stand-in's callers before deciding what it becomes, and ask which of
+them can supply the new input. The ones that cannot are not waiting on the module
+-- they are a different rule that was sharing a name. Counting `yesterday` and
+`fx_through` among "four day-count stand-ins" made the row look like one problem
+with four instances, and it was four different things.
 
 ## Unit 26a-2: the calendar decides what can be evaluated
 
