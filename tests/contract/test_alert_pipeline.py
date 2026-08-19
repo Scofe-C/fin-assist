@@ -26,6 +26,7 @@ import pytest
 import pytest_asyncio
 from redis.asyncio import Redis
 
+from app.domain import staleness
 from app.domain.alert_engine import State
 from app.domain.ticks import MinuteBar, Tick
 from app.services import alerts
@@ -131,9 +132,7 @@ async def test_the_seeded_rule_is_found_with_its_instrument(conn: psycopg.AsyncC
     from app.store import alerts as alert_store
 
     targets = await alert_store.minute_rule_targets(conn)
-    assert [(t.rule_key, t.instrument_id) for t in targets] == [
-        ("btc-drawdown-dev", INSTRUMENT_ID)
-    ]
+    assert [(t.rule_key, t.instrument_id) for t in targets] == [("btc-drawdown-dev", INSTRUMENT_ID)]
     assert targets[0].exchange == "CRYPTO"
     assert targets[0].user_email
 
@@ -298,6 +297,69 @@ async def test_the_observed_numbers_land_in_the_event_row(
     # the only rounding anywhere on the path. Asserting the tidy number instead
     # would have been asserting that something quietly rounded for us.
     assert event["observed_metric"] == Decimal("0.06000007")
+
+
+async def redate_reference(conn: psycopg.AsyncConnection, days_ago: int) -> None:
+    """Move the fixture's reference bar back, keeping its price.
+
+    The age is what these two tests vary, so it is the only thing that moves.
+    `clean_alerts` has already deleted every other bar for this instrument, so
+    `close_before` finds this row and no other.
+    """
+    await conn.execute("DELETE FROM daily_bar WHERE instrument_id = %s", (INSTRUMENT_ID,))
+    bar_date = datetime.now(UTC).date() - timedelta(days=days_ago)
+    await conn.execute(
+        """
+        INSERT INTO daily_bar
+            (instrument_id, bar_date, adjust_kind, open, high, low, close, src, as_of)
+        VALUES (%s, %s, 'raw', %s, %s, %s, %s, 'test', %s)
+        """,
+        (INSTRUMENT_ID, bar_date, REFERENCE, REFERENCE, REFERENCE, REFERENCE, datetime.now(UTC)),
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_reference_bar_past_the_age_limit_is_insufficient_data(
+    clean_alerts: psycopg.AsyncConnection, conn: psycopg.AsyncConnection, redis_client: Redis
+):
+    """The branch that catches a dead `daily_bars` poller, and nothing exercised it.
+
+    It is the one refusal on this path that is about *our* pipeline rather than
+    about the market: the price is fresh, the reference exists, the drawdown is a
+    real 6% -- and the answer is still INSUFFICIENT_DATA, because a reference
+    nobody has refreshed for weeks is not a reference. Without this test the
+    branch could be deleted and every other test here would stay green.
+    """
+    now = datetime.now(UTC)
+    await redate_reference(conn, days_ago=staleness.REFERENCE_MAX_AGE_DAYS + 6)
+    await push(redis_client, BREACHED, now)
+
+    result = await alerts.evaluate(conn, redis_client, new_traceparent(), now=now)
+
+    assert result.insufficient == 1
+    assert (await state_of(conn))["state"] == State.INSUFFICIENT_DATA
+    assert await outbox_rows(conn) == []
+    reason = (await events(conn))[0]["reason"]
+    assert "reference bar is" in reason and "days old" in reason
+
+
+@pytest.mark.asyncio
+async def test_a_reference_bar_on_the_limit_is_still_used(
+    clean_alerts: psycopg.AsyncConnection, conn: psycopg.AsyncConnection, redis_client: Redis
+):
+    """The other side of the boundary, because a limit tested from one side only
+    pins the message and not the comparison. The refusal is `>`, so a reference
+    exactly on the limit still produces a reading -- and the 6% drawdown that the
+    test above had and could not use arrives here as PENDING."""
+    now = datetime.now(UTC)
+    await redate_reference(conn, days_ago=staleness.REFERENCE_MAX_AGE_DAYS)
+    await push(redis_client, BREACHED, now)
+
+    result = await alerts.evaluate(conn, redis_client, new_traceparent(), now=now)
+
+    assert result.insufficient == 0
+    assert (await state_of(conn))["state"] == State.PENDING
+    assert "reference bar" not in (await events(conn))[0]["reason"]
 
 
 # -- ref='day_open' ---------------------------------------------------------
