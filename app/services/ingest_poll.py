@@ -274,7 +274,15 @@ async def _poll_one_source(
 
     for symbol, instrument_id in sorted(aliases.items()):
         venue = venues.get(instrument_id)
-        end = through or _fetch_bound(venue.exchange if venue else "", moment)
+        if venue is None:
+            # Unreachable through the schema: `instrument_alias.instrument_id` is a
+            # foreign key and `by_ids` deliberately does not filter `is_active`, so
+            # an alias always has a row. Reported rather than defaulted, because if
+            # it ever happens the answer an operator needs is "this alias points at
+            # nothing", not a bar window quietly computed from a blank exchange.
+            result.skipped.append(f"{src}:{symbol}: alias has no instrument row")
+            continue
+        end = through or _fetch_bound(venue.exchange, moment)
         start = _resume_from(stored.get(instrument_id), end, catchup_days)
         if start > end:
             continue
