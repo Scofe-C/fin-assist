@@ -912,6 +912,14 @@ async def get_alert_detail(
     the rule Unit 17 established when `HoldingOut.position` became the list's own
     row rather than a second per-holding valuation.
 
+    **That costs seven statements where a targeted query would take two, and the cost
+    is the point.** Five of them are `get_alerts`, which reads every rule and every
+    state to hand back one row; the other two re-resolve the rule and the instrument
+    so the timeline can be fetched. A single query filtered to one pair would be a
+    second computation of a figure the list already computed, which is exactly the
+    disagreement a single-subject fixture cannot see. Do not narrow this into one
+    query without deciding, in a test, which of the two answers is correct.
+
     The symbol match is case-insensitive and the canonical spelling is echoed
     back, the same as `/v1/holdings/{symbol}`.
     """

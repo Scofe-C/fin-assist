@@ -4,6 +4,8 @@ import { describe, expect, it } from "vitest";
 import {
   ACK_OUTCOMES,
   CAPABILITY_KEYS,
+  LIVE_DURATION_KEYS,
+  TRACE_KEYS,
   CHIP_KINDS,
   CHIP_TREATMENTS,
   NOTIFICATION_KEYS,
@@ -147,6 +149,15 @@ describe("the eight chip treatments", () => {
       }
       for (const outcome of ACK_OUTCOMES) {
         expect(catalogue[ackOutcomeKey(outcome)], `${locale} ${outcome}`).toBeTruthy();
+      }
+      // The two lists the client islands are handed, and the only new thing in this unit
+      // that had no guard at all. `i18n.pick` **silently drops** a key the catalogue does
+      // not have -- by design, because throwing would take a page down over a copy edit --
+      // so a typo in either list puts `token.age.s` on the page and nothing fails. That is
+      // the same seam that produced two boundary defects today, and this is the last hole
+      // left in it.
+      for (const key of [...LIVE_DURATION_KEYS, ...TRACE_KEYS]) {
+        expect(catalogue[key], `${locale} island key ${key}`).toBeTruthy();
       }
     }
   });
