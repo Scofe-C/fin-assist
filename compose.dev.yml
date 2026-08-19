@@ -268,7 +268,19 @@ services:
       API_BASE_URL: http://web-api:8000
       INTERNAL_API_TOKEN: ${INTERNAL_API_TOKEN:-}
       NODE_ENV: production
-    ports: ["3000:3000"]
+    # The host half is a variable because a fixed 3000 is not bindable
+    # everywhere. Windows reserves blocks of ports for Hyper-V and WSL2 dynamic
+    # allocation, and on a box where the reservation covers 2950-3049 this line
+    # fails the whole service with "an attempt was made to access a socket in a
+    # way forbidden by its access permissions" -- a message that reads like a
+    # permissions problem and is really a range collision. Check with
+    # `netsh interface ipv4 show excludedportrange protocol=tcp`.
+    #
+    # The container port stays 3000: the healthcheck, `API_BASE_URL` and every
+    # service-to-service address are internal and must not move. Only the host
+    # side varies, so `scripts/measure_layout.py --url` is the one place a
+    # different value has to be passed.
+    ports: ["${WEB_UI_PORT:-3000}:3000"]
     volumes:
       # node_modules as a named volume, not a bind mount -- bind mounts are
       # extremely slow on Windows.
