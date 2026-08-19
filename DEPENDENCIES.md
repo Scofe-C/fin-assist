@@ -574,6 +574,83 @@ turn uses, and against a 45s budget those turns now end honestly instead of timi
 out at 60. The fallback chain does not rescue it either: it triggers on 429 and 5xx,
 and a slow success is neither.
 
+## A response the provider cut short
+
+`max_tokens` sat in `KNOWN_STOP_REASONS` from Unit 6a until Unit 24 **with no reader
+anywhere**. A response that hit the provider's output ceiling was read as an ordinary
+answer, and `agent_run` 1547 is what that looks like: the final round spent exactly
+`MAX_OUTPUT_TOKENS`, came back with no tool calls and no text at all, and was recorded
+`completed` with `verification_passed = true`. `services/chat._status` then reports a
+completed turn with no prose and no failed verdict as `answered`. An empty fragment,
+published as a verified answer.
+
+It is `Completion.truncated`, beside `refused`, because the two are the same shape of
+problem: a successful HTTP response that must not be read as a complete answer. Both
+clients already fold their own vocabulary onto `max_tokens` -- DeepSeek's `length`,
+Gemini's `incomplete` and `budget_exceeded` -- so this is checked once in the loop and a
+third provider inherits it by mapping its own stop reason.
+
+The outcome is `budget_exceeded` rather than a seventh value. An output ceiling is a
+budget, and section 6 puts deadline and tool-budget exhaustion under one outcome so that
+"did this turn run out of room" has one column to ask. What distinguishes them is the
+reason string, which names the ceiling and the token count -- a wall clock, a cost cap and
+an output limit have three different fixes and three different people.
+
+**A truncated fragment's tool calls are not invoked**, even though they parsed. A
+truncated response is a truncated *document*, so an argument in it may be cut off, and
+acting on a half-read request is precisely the invention the rule about truncated JSON
+exists to prevent. Whatever an earlier round produced is still returned as a partial.
+
+The interaction worth knowing: `4096` is not a lot when the model's reasoning content
+counts against it. Measured on one DeepSeek round, 8,285 output tokens produced 3,641
+characters of text, so about seven eighths of the ceiling went to reasoning this client
+discards between rounds. Raising the ceiling is a knob; what must not happen is the
+ceiling being reached and reported as an answer.
+
+## Anything that publishes a turn's prose
+
+`verify` used to run in one branch: the one where the model stopped asking for tools and
+was therefore answering. Every other exit -- three `budget_exceeded` paths, `tool_loop`,
+`tool_error`, `model_error`, `refused` -- returned `last_text` with not one number in it
+checked. `agent_run` 1511 is a complete risk answer full of figures whose
+`verification_passed` is NULL.
+
+Two claims here, and conflating them overstates the first. Over HTTP nothing unverified
+reached a person: `services/chat.answer_of` publishes prose only from a `completed` turn.
+But that is one driver remembering a condition, not a gate -- `scripts/try_agent_turn.py`
+prints `TurnResult.text` and did show it, and the report and eval drivers are unwritten.
+So the check belongs where the answer is produced, in `_finish`, which every exit passes.
+It is free: `numeric_verify` is pure over the in-memory transcript, needs no model call
+and no budget. What it cannot do there is the repair round trip, so a failure degrades
+straight to withholding through the one shared `_withhold`.
+
+The second claim stands on its own. A run that produced seventeen figures and recorded
+`verification_passed` NULL says "not checked", and a post-hoc review reads "not checked"
+as *there were no numbers to check*. Missing is not zero, applied to the verifier's own
+column.
+
+**The stop reason is composed, never replaced.** Unit 6c's finding was a budget message
+reported where a verification failure had happened; overwriting the reason here would be
+that same defect pointing the other way, sending somebody to a verifier when a wall-clock
+deadline is what ended the turn. Both facts are true, the caller gets both, and the
+structured verdict travels in its own column so nobody has to parse the sentence. A test
+fails on exactly the clobbering mutation.
+
+A verifier that raises **fails closed and still settles the run**. Publishing anyway would
+assert a check that did not run, which is what a mutated answer does; letting the
+exception escape would leave `agent_run` open with no outcome and no `finished_at`, since
+`_finish` is what guarantees every run gets one.
+
+No progress event is emitted from that path. `frontend/lib/progress.ts` resolves its three
+steps from a `settled` flag the caller owns, so a `verifying` event arriving after the loop
+has decided to stop would add a step transition for a turn already heading to the panel's
+error state.
+
+One asymmetry this leaves on purpose: a partial that now *passes* is still withheld by
+`answer_of`, so over HTTP the check is currently an audit rather than a publication
+decision. Whether a verified partial should reach a reader is a product question that
+`answer_of`'s docstring answers "no" to, and Unit 24 did not reopen it.
+
 ## The model or its fallback chain
 
 `budget.PRICING` must hold every entry, or a rate limit degrades into an
@@ -855,6 +932,15 @@ suitability: `LLM_PROVIDER=gemini` still resolves to its own three-model chain, 
 nothing about the product boundary -- both remain development and demo surfaces, for the
 reasons under "no real portfolio goes to a model tier that may train on it", where paying
 is shown not to be the axis.
+
+**And a smoke test measures the connection, not the turn.** The figures above are
+`"Say hi"` with the tool block attached, and they are the wrong instrument for this
+decision. On one real three-tool risk question: `deepseek-v4-flash` took 115.0s and 16,824
+output tokens and fits neither ceiling, while `gemini-3.5-flash` took 8.9s and 21.9s for
+1,565-3,825 output tokens and verified inside both. Not verbosity -- the answers are
+2.6-3.6k characters either way -- but reasoning content, which for DeepSeek was roughly
+seven eighths of one round's output budget and which this client discards between rounds.
+Whichever provider ends up the default, the measurement that settles it has to be a turn.
 
 The fallback chain does not solve this on its own: it triggers on 429 and 5xx, and a slow
 success is neither. A test asserts the property (the default answers inside the budget)

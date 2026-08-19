@@ -237,6 +237,101 @@ enforced mid-request, a default chain led by a model slower than the budget is a
 that cannot finish a turn. It now asserts the property and keeps Gemini's chain reachable
 and priced beside it.
 
+### Unit 24b: what a real turn found that a smoke test could not
+
+The unit above ended with the tree clean and twelve gates green. Then the same
+question was asked of the running stack three times, and each answer exposed
+something the suite could not see. All four of the following are in one family --
+**a turn that did not really answer being reported as one that did** -- and none of
+them is a feature.
+
+**The sixth withheld answer, and the punctuation was a hyphen.** `1-day 95%
+value-at-risk` had its `1` read out as a claimed quantity. The duration mask already
+admitted `1 day` and `1day`, because `\s*` matches nothing, and refused `1-day` for no
+reason other than that a hyphen is neither a space nor absent. Third defect in this
+family and the third with the same cause: a pattern that did not name a punctuation
+mark. It was hiding in plain sight in run 1413's findings, invisible because `0.95`
+rounded to zero places is `1`, so the `1` was being grounded by coincidence.
+
+**A confidence level that lived in a name.** The other finding in that run was `95%`
+itself. `VAR_CONFIDENCE = 0.95` never left `domain/risk_model.py`, and the `95` in the
+payload sat only inside the metric *names* `var95_1d` and `es95_1d` -- while `harvest`
+reads leaf values and never key substrings. So the standard phrasing, the one the
+tool's own description invites, wrote a number with no source.
+
+Fixed by making the level a value rather than by teaching the verifier a special case:
+`RiskMetricsOut` gains `var_confidence`, top-level, because a per-metric field would be
+null on six of the eight `PORTFOLIO_METRICS` and meaningless on `hhi`. Proven *before*
+the `TOOLSET_VERSION` bump rather than after -- a hand-built receipt plus the sentence
+verifies with the field and fails without it -- because a version bump invalidates every
+cached prefix and is an expensive way to ship a no-op. The real turn then cited
+`[t1:var_confidence]` unprompted.
+
+That fix also found an absence around itself. `RiskMetricsOut` had **no drift guard at
+all**: Unit 23 declared the TypedDict noting no endpoint returned it yet, so the
+recursing key-set test `DEPENDENCIES.md` asks for was never written -- while the tool was
+already a consumer. Nothing would have failed had the field been declared and not
+emitted.
+
+**A fragment reported as a verified answer, and this is the worst of the four.** Run
+1547's final round spent exactly `MAX_OUTPUT_TOKENS`, returned `stop_reason: max_tokens`
+with no tool calls and **no text at all**, and was recorded `completed` with
+`verification_passed = true`; `services/chat._status` reads that as `answered`.
+`max_tokens` had been in `KNOWN_STOP_REASONS` since Unit 6a **with no reader anywhere**.
+
+It is now `Completion.truncated`, checked beside `refused` because it is the same shape
+of problem -- a 200 that must not be read as a complete answer -- and mapped to
+`budget_exceeded`, since an output ceiling is a budget. A truncated fragment's tool calls
+are deliberately *not* invoked: a cut-off document may carry a cut-off argument.
+
+**A partial answer with no number in it checked.** `verify` ran in exactly one branch,
+the one where the model stopped asking for tools. Every other exit returned `last_text`
+unchecked, and run 1511 is a complete risk answer full of figures whose
+`verification_passed` is NULL.
+
+Worth stating precisely rather than overstating: over HTTP nothing unverified reached a
+person, because `services/chat.answer_of` publishes prose only from a `completed` turn.
+But that is one driver remembering to, not a gate -- `scripts/try_agent_turn.py` prints
+it, and the report and eval drivers are unwritten. The check moved to `_finish`, where
+every exit passes, and it costs nothing because `numeric_verify` is pure over the
+in-memory transcript. The reason is **composed, never replaced**: Unit 6c found a budget
+message reported where a verification failure had happened, and clobbering here would be
+that defect pointing the other way. A test fails on exactly that mutation.
+
+### What the measurement said about the provider, and why nothing was changed for it
+
+The default was set to DeepSeek in this unit on a `"Say hi"` smoke test. A real
+three-tool risk turn overturns that, and the numbers are worth keeping because the
+mistake is reusable: **a smoke test measures the connection, not the turn.**
+
+| | wall | output tokens | fits 45s / 4096? |
+|---|---|---|---|
+| `deepseek-v4-flash` | 115.0s | 16,824 | no, needs both raised |
+| `gemini-3.5-flash` | 8.9s and 21.9s | 1,565-3,825 | yes, verification passes |
+
+The cause is not verbosity -- the answers are 2.6-3.6k characters either way. Round 2 of
+the DeepSeek run spent 8,285 output tokens to produce 3,641 characters, so roughly seven
+eighths of its output budget is reasoning content, which counts against `max_tokens` and
+the wall clock and which this client deliberately discards between rounds. `4096` cannot
+hold one round of it.
+
+Deliberately **not** resolved here. Reversing a default the user had just chosen, on the
+strength of a measurement, is a decision to put to them rather than to take; and the
+answer that came back -- keep both and select per question -- is a feature with a real
+design fork behind it, not a defect fix. Recorded as the open question it is.
+
+One thing that looks like a defect and is not: a Gemini turn cost $0.0626 against
+`max_cost_usd` of $0.05 and still reported `completed`. That is "the checkpoint is at the
+top" working as designed -- a turn always finishes the round it started, so cost
+overshoots by at most one round, and unlike the wall clock a request's cost cannot be
+known before it returns. Both `cost_usd` and `budget->>'max_cost_usd'` land on
+`agent_run`, so the overshoot is queryable rather than hidden.
+
+And one column with no writer, beside `skillset_version`: `agent_tool_call.duration_ms`
+has a parameter in `store/agent_runs.record_tool_call` and nothing passes it, so the
+`TurnStore` seam cannot carry a timing. It is the instrumentation that would have
+attributed the 115 seconds without three database queries.
+
 ## Unit 23: volatility, the anomaly score, and an absence that must not borrow another's name
 
 **Unit 23: the risk model, and three absences on one row.** `domain/risk_model.py`,
