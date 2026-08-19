@@ -53,6 +53,8 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
+from app.domain import market_clock
+
 # The system prompt's target size. Block 04 argues the case at length and it is
 # worth restating in one line: an unnecessary instruction is not free and not
 # neutral, it is a conflict the model has to adjudicate before starting. The hard
@@ -98,6 +100,41 @@ class Preferences:
         return "\n".join(lines)
 
 
+# Which venues the market-session line speaks about.
+#
+# A fixed, deployment-level list and emphatically **not** the exchanges this user
+# holds. Naming those would put the shape of a portfolio into the prompt, which
+# is the rule at the top of this module arrived at from the other direction: it
+# is not a number, but "this user trades Shanghai" is exactly the kind of fact a
+# prompt must not carry and a tool result may.
+MARKET_CLOCK_EXCHANGES = ("XNYS", "XNAS", "ARCX", "XSHG", "XHKG", "CRYPTO")
+
+
+def market_clock_status(
+    moment: datetime, exchanges: Sequence[str] = MARKET_CLOCK_EXCHANGES
+) -> str:
+    """One line saying which venues are trading at `moment`.
+
+    Open or closed, and no closing time. The omission is deliberate: a close time
+    invites the model to say "the market closes in 42 minutes", and that 42 is a
+    number the model computed rather than one a tool returned. Whether a price is
+    live or settled already travels with the price, in `data_quality`.
+
+    A venue the capture cannot speak for says so by name. That is the horizon
+    refusal reaching the one surface a person actually reads, which is the whole
+    argument for `valid_through` being loud rather than silently extrapolated.
+    """
+    parts: list[str] = []
+    for exchange in exchanges:
+        try:
+            session = market_clock.session_containing(exchange, moment)
+        except market_clock.CalendarUnavailable as unavailable:
+            parts.append(f"{exchange} unknown ({unavailable.coverage})")
+            continue
+        parts.append(f"{exchange} {'open' if session is not None else 'closed'}")
+    return ", ".join(parts)
+
+
 @dataclass(frozen=True, slots=True)
 class EnvironmentContext:
     """Facts about now that the model cannot get from a tool.
@@ -110,7 +147,10 @@ class EnvironmentContext:
     now: datetime
     base_currency: str
     timezone: str
-    market_clock: str = "unknown (market_clock is not implemented)"
+    # Stays a refusal by default rather than a fabricated session. A caller that
+    # forgets to pass one gets "we did not look", which is the honest answer and
+    # the one every test that omits the field is entitled to.
+    market_clock: str = "unknown (not supplied for this turn)"
 
     def render(self) -> str:
         return "\n".join(

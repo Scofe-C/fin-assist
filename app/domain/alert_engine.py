@@ -454,10 +454,15 @@ def capability(
     our code.
 
     `exchange_is_continuous` is a bool rather than an exchange name because that
-    question belongs to `market_clock`, which does not exist -- the stand-in set
-    lives in `services/alerts.CONTINUOUS_EXCHANGES` and `domain/` may not grow a
-    second copy of it. Taking the answer rather than the input is also what keeps
-    this function pure.
+    question belongs to `market_clock`, which now owns it: the caller asks
+    `market_clock.is_continuous` and passes the answer. It stayed a bool when
+    that module landed rather than becoming an import, and the reason is worth
+    keeping -- this function is a decision table over what the codebase has
+    written, and a calendar lookup inside it would make the verdict depend on
+    captured data as well as on code. Capability must not move when the data
+    does; that is the whole distinction `docs/LESSONS.md` records this codebase
+    getting wrong once, when a rule came back `unsupported` or
+    `INSUFFICIENT_DATA` depending on whether a price happened to be in Redis.
     """
     if rule_type not in EVALUATED_RULE_TYPES:
         return NO_TYPE_EVALUATOR

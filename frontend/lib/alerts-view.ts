@@ -146,9 +146,9 @@ export const CHIP_TREATMENTS: Record<ChipKind, ChipTreatment> = {
  * The obvious reading is that a rule with no evaluator can have no state row, so the
  * order never matters. That holds for an *edit* -- a new version is a new
  * `alert_rule.id`, so a new state key -- and it does not hold for a **code** change:
- * shrinking `EVALUATED_REFERENCES`, or `CONTINUOUS_EXCHANGES` losing an exchange when
- * `market_clock` lands, turns an evaluated pair into a refused one with its row intact
- * and its id unchanged. Reading the state there would show a state nothing maintains, and
+ * shrinking `EVALUATED_REFERENCES`, or an exchange dropping out of
+ * `market_clock.is_continuous`, turns an evaluated pair into a refused one with its row
+ * intact and its id unchanged. Reading the state there would show a state nothing maintains, and
  * `FIRING` is the worst possible thing to show for a rule that is no longer evaluated.
  *
  * `state === null` is **not** `OK`. That is this codebase's oldest invariant pointed at a

@@ -11,11 +11,13 @@ from __future__ import annotations
 from datetime import UTC, datetime
 
 from app.agent.context import (
+    MARKET_CLOCK_EXCHANGES,
     EnvironmentContext,
     Preferences,
     ThreadContext,
     build_context,
     for_provider,
+    market_clock_status,
 )
 
 NOW = datetime(2026, 8, 14, 13, 55, 30, tzinfo=UTC)
@@ -209,3 +211,61 @@ def test_holdings_are_not_in_the_prompt_because_nothing_puts_them_there():
     assert not any(
         "holding" in f or "position" in f for f in ThreadContext.__dataclass_fields__
     )
+
+
+# -- the market session line -------------------------------------------------
+
+
+def test_the_session_line_answers_open_and_closed_for_the_right_venues():
+    """Two instants twelve hours apart, and the venues swap over.
+
+    A line that said the same thing at both would be a line nobody had wired to a
+    clock, which is exactly what it was until this unit -- a constant reading
+    "market_clock is not implemented".
+    """
+    new_york_afternoon = datetime(2026, 8, 18, 15, 0, tzinfo=UTC)
+    shanghai_morning = datetime(2026, 8, 18, 2, 0, tzinfo=UTC)
+
+    assert "XNYS open" in market_clock_status(new_york_afternoon)
+    assert "XSHG closed" in market_clock_status(new_york_afternoon)
+    assert "XNYS closed" in market_clock_status(shanghai_morning)
+    assert "XSHG open" in market_clock_status(shanghai_morning)
+
+
+def test_the_lunch_break_reads_as_closed():
+    """04:00Z is between Shanghai's two sessions. `session_containing` answers
+    None there, and the line has to report that as shut rather than as a venue it
+    could not ask about."""
+    assert "XSHG closed" in market_clock_status(datetime(2026, 8, 18, 4, 0, tzinfo=UTC))
+
+
+def test_a_venue_past_the_capture_horizon_says_so_instead_of_saying_closed():
+    """The one that matters, and the reason `valid_through` is loud.
+
+    Shanghai's capture stops at 2026-12-31 while the US calendars run to
+    2027-08-19. On a 2027 date the honest answer is "we cannot say", and reporting
+    it as `closed` would put a confident falsehood in front of the model -- the
+    missing-is-not-zero rule, on the one surface a person reads.
+    """
+    line = market_clock_status(datetime(2027, 3, 1, 15, 0, tzinfo=UTC))
+    assert "XSHG unknown (beyond_valid_through)" in line
+    assert "XSHG closed" not in line
+    assert "XNYS open" in line, "the US horizon reaches further, so it still answers"
+
+
+def test_the_default_is_a_refusal_rather_than_a_session():
+    """Every caller that omits the field -- which is every test but this one --
+    must get "we did not look", not a fabricated market state."""
+    assert "unknown" in EnvironmentContext(
+        now=NOW, base_currency="USD", timezone="America/New_York"
+    ).market_clock
+
+
+def test_the_venue_list_is_fixed_and_never_derived_from_a_portfolio():
+    """Holdings never enter the prompt, and "which exchanges this user trades" is
+    a holding described. The list is a module constant taking no user input, and
+    the line names every member of it and nothing else."""
+    line = market_clock_status(NOW)
+    for exchange in MARKET_CLOCK_EXCHANGES:
+        assert exchange in line
+    assert len(line.split(", ")) == len(MARKET_CLOCK_EXCHANGES)

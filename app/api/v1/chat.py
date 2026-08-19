@@ -61,7 +61,7 @@ from app.agent.compaction import (
     compact_tool_results,
     estimate_tokens,
 )
-from app.agent.context import EnvironmentContext, ThreadContext
+from app.agent.context import EnvironmentContext, ThreadContext, market_clock_status
 from app.agent.core import Progress, TurnContext, run_turn
 from app.agent.llm.base import LLMClient
 from app.agent.prompts import CHAT_SYSTEM_PROMPT, PROMPT_VERSION
@@ -239,6 +239,7 @@ async def _run_chat(
                         await conn.commit()
                     await put(format_event(PROGRESS, _progress_json(event)))
 
+                moment = datetime.now(UTC)
                 ctx = TurnContext(
                     thread=ThreadContext(
                         system_prompt=CHAT_SYSTEM_PROMPT,
@@ -246,9 +247,14 @@ async def _run_chat(
                         toolset_version=TOOLSET_VERSION,
                         tool_definitions=registry.definitions(),
                         environment=EnvironmentContext(
-                            now=datetime.now(UTC),
+                            # One instant for both fields. Reading the clock
+                            # twice would let the stated time and the stated
+                            # session come from different minutes, which is a
+                            # contradiction inside one prompt segment.
+                            now=moment,
                             base_currency=user["base_currency"],
                             timezone=user["timezone"],
+                            market_clock=market_clock_status(moment),
                         ),
                         user_message=question,
                     ),

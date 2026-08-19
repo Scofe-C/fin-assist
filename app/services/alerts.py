@@ -42,7 +42,7 @@ from typing import TypedDict
 from psycopg import AsyncConnection
 from redis.asyncio import Redis
 
-from app.domain import staleness
+from app.domain import market_clock, staleness
 from app.domain.alert_engine import (
     EVALUATED,
     NO_REFERENCE_EVALUATOR,
@@ -82,17 +82,6 @@ log = get_logger(__name__)
 # handled at all. Until that job exists, this is a documented hole rather than a
 # silent one, and it cannot bite the seeded crypto instrument.
 REFERENCE_ADJUST_KIND = "raw"
-
-# Exchanges whose trading day has no session structure, so the whole UTC day is
-# one continuous stretch of trading and its first minute bar is the day's open.
-#
-# This is the smallest piece of market_clock that `ref='day_open'` cannot do
-# without, and it is a set literal rather than a call into that module because
-# the module does not exist: ARCHITECTURE.md defers it until a caller needs
-# trading *days*, and `exchange-calendars` costs 198MB of image to answer a
-# question this rule does not ask. A session-based exchange is refused outright
-# rather than approximated -- see `_read`. Delete this when market_clock lands.
-CONTINUOUS_EXCHANGES = frozenset({"CRYPTO"})
 
 # How late the first minute bar of the day may start before its `open` stops
 # being an opening price.
@@ -393,7 +382,9 @@ async def _read(
     # to render the same verdict, and a verdict a page cannot reach is a verdict
     # the page has to re-derive -- which is how the worker and the UI end up
     # disagreeing about whether a rule is being evaluated at all.
-    verdict = capability(kind, ref, exchange_is_continuous=target.exchange in CONTINUOUS_EXCHANGES)
+    verdict = capability(
+        kind, ref, exchange_is_continuous=market_clock.is_continuous(target.exchange)
+    )
     if verdict != EVALUATED:
         log.warning(
             _SKIP_MESSAGES[verdict],
@@ -1062,7 +1053,7 @@ def _alert_row(
             # first. Stated so a later reader does not read the default as a claim
             # that the portfolio trades continuously.
             exchange_is_continuous=(
-                instrument.exchange in CONTINUOUS_EXCHANGES if instrument else False
+                market_clock.is_continuous(instrument.exchange) if instrument else False
             ),
         ),
         state=state.state if state else None,

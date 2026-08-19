@@ -190,10 +190,10 @@ describe("chipKind", () => {
 
   it("also prefers capability over a state row left behind by a code change", () => {
     // Not reachable by editing a rule -- a new version is a new `alert_rule.id`, so a new
-    // state key -- but very reachable by shrinking `EVALUATED_REFERENCES`, or by
-    // `CONTINUOUS_EXCHANGES` losing an exchange when market_clock lands. The row survives
-    // with its id unchanged, and `FIRING` is the worst thing to show for a rule nothing
-    // evaluates any more.
+    // state key -- but very reachable by shrinking `EVALUATED_REFERENCES`, or by an
+    // exchange dropping out of `market_clock.is_continuous`. The row survives with its id
+    // unchanged, and `FIRING` is the worst thing to show for a rule nothing evaluates any
+    // more.
     const stale = row({ capability: "reference_needs_clock", state: "FIRING" });
     expect(chipKind(stale)).toBe("no_evaluator");
   });
