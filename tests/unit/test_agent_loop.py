@@ -405,8 +405,9 @@ class PartThenHangClient:
     answer.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, text: str = "AAPL looks concentrated.") -> None:
         self.calls = 0
+        self.text = text
 
     @property
     def model(self) -> str:
@@ -422,7 +423,7 @@ class PartThenHangClient:
         self.calls += 1
         if self.calls == 1:
             return Completion(
-                text="AAPL looks concentrated.",
+                text=self.text,
                 stop_reason="tool_use",
                 usage=Usage(input_tokens=10, output_tokens=5),
                 model="claude-opus-5",
@@ -1108,3 +1109,214 @@ async def test_a_turn_with_no_hook_is_unchanged():
 
     assert (with_hook.outcome, with_hook.text) == (without.outcome, without.text)
     assert len(with_hook.tool_calls) == len(without.tool_calls)
+
+
+# -- the gate on the way out -------------------------------------------------
+#
+# Verification used to run in one branch only: the one where the model stopped
+# asking for tools. Every other exit published `last_text` unchecked. These four
+# tests are the adversarial cases that have to land with the defence, and the
+# measurement behind them is `agent_run` 1511 -- a complete risk answer, full of
+# figures, `verification_passed` NULL, because the wall clock went one round after
+# the prose was written.
+
+
+def priced_tool(name: str = "get_quote") -> ToolSpec:
+    """A tool with a number in it, so a partial answer can be right or wrong.
+
+    `echo_tool` returns no numbers at all, which makes every figure ungrounded and
+    the passing direction untestable -- and "no numbers, therefore verified" is a
+    trivial pass that would not stop anyone withholding every partial.
+    """
+
+    async def handler(_args: Mapping[str, Any]) -> Mapping[str, Any]:
+        return {"as_of": NOW.isoformat(), "price": "61250.10"}
+
+    return ToolSpec(
+        name=name,
+        description="priced",
+        input_schema={"type": "object", "properties": {}},
+        handler=handler,
+    )
+
+
+def hanging_turn(text: str, **kw: Any) -> TurnContext:
+    """A turn that says `text`, asks for a tool, and then never answers again."""
+    registry = Registry([priced_tool()])
+    return TurnContext(
+        thread=thread(tool_definitions=registry.definitions()),
+        llm=PartThenHangClient(text),
+        tools=registry,
+        store=RecordingStore(),
+        budget_spec=scaled(preset_for("chat"), max_wall_ms=700),
+        trigger="chat",
+        verify=verify_answer,
+        **kw,
+    )
+
+
+async def test_a_budget_exceeded_partial_has_its_numbers_checked_before_publication():
+    """The gate has to hold on the failure path, which is where it matters most.
+
+    A partial answer is exactly where a reader has least context to be sceptical,
+    and section 6 states the rule in terms of what reaches a person rather than of
+    which branch they arrived by. 88,000 is in no tool result, so the prose goes
+    nowhere -- but it is kept on the run, because withholding is not deleting.
+    """
+    ctx = hanging_turn("Your BTC position is worth $88,000.")
+
+    result = await run_turn(ctx)
+
+    assert result.outcome == "budget_exceeded"
+    assert result.text == ""
+    assert result.verification is not None and not result.verification.passed
+    assert ctx.store.rejected_text == "Your BTC position is worth $88,000."
+
+
+async def test_a_budget_exceeded_partial_that_verifies_is_published_unchanged():
+    """The passing direction, and it is not a tautology.
+
+    Without it the cheapest way to satisfy the test above is to withhold every
+    partial answer, which would throw away the artifact the deadline trade exists to
+    keep -- see `test_a_cancelled_round_still_returns_what_an_earlier_round_said`.
+    61250.10 is what the tool returned, so this sentence is sourced and survives.
+    """
+    ctx = hanging_turn("BTC last traded at 61250.10.")
+
+    result = await run_turn(ctx)
+
+    assert result.outcome == "budget_exceeded"
+    assert result.text == "BTC last traded at 61250.10."
+    assert result.verification is not None and result.verification.passed
+    assert ctx.store.rejected_text is None
+
+
+async def test_both_reasons_survive_when_a_deadline_and_a_bad_number_coincide():
+    """Unit 6c's defect, pointed the other way.
+
+    That unit found a budget message reported where a verification failure had
+    happened. Overwriting the reason here would report a verification failure where
+    a wall-clock deadline is what actually ended the turn, sending somebody to tune a
+    budget that was not the problem -- or to a verifier that was not either. Both
+    facts are true, so the caller gets both, and the structured verdict travels in
+    its own column beside them.
+    """
+    result = await run_turn(hanging_turn("Your BTC position is worth $88,000."))
+
+    reason = result.reason or ""
+    assert "wall clock" in reason and "700ms limit" in reason
+    assert "withheld" in reason and "88,000" in reason
+    # And the outcome still names what happened first. A turn that ran out of time
+    # is not reclassified as a verification failure.
+    assert result.outcome == "budget_exceeded"
+
+
+async def test_a_verifier_that_raises_on_the_way_out_withholds_and_still_finishes():
+    """Fail closed, and do not take the run down with it.
+
+    `_finish` is what guarantees every run gets an outcome, so an exception escaping
+    it would leave `agent_run` open forever with no `finished_at` -- invisible to
+    every count built on that column. And publishing the prose anyway would assert a
+    check that did not run, which is the same claim a mutated answer makes.
+    """
+
+    async def exploding_verify(*_a: Any, **_kw: Any) -> Any:
+        raise RuntimeError("the verifier is broken")
+
+    ctx = hanging_turn("Your BTC position is worth $88,000.")
+    ctx = TurnContext(
+        thread=ctx.thread,
+        llm=ctx.llm,
+        tools=ctx.tools,
+        store=ctx.store,
+        budget_spec=ctx.budget_spec,
+        trigger="chat",
+        verify=exploding_verify,
+    )
+
+    result = await run_turn(ctx)
+
+    assert result.outcome == "budget_exceeded"
+    assert result.text == ""
+    assert "verification could not run: RuntimeError" in (result.reason or "")
+    # The run was settled rather than abandoned.
+    assert ctx.store.finished is not None
+    assert ctx.store.rejected_text == "Your BTC position is worth $88,000."
+
+
+# -- a fragment is not an answer ---------------------------------------------
+
+
+async def test_a_response_at_the_output_ceiling_is_not_a_completed_turn():
+    """The measured run, and the worst of this unit's four defects.
+
+    `agent_run` 1547: the final round spent exactly `MAX_OUTPUT_TOKENS`, came back
+    `stop_reason: max_tokens` with no tool calls and **no text at all**, and was
+    recorded `completed` with `verification_passed = true`. An empty fragment reported
+    as a verified answer -- and `services/chat._status` then called it `answered`,
+    because a completed turn with no prose and no failed verdict reads that way.
+
+    `max_tokens` had been in `KNOWN_STOP_REASONS` since Unit 6a with no reader. Both
+    providers already normalise onto it, so this is checked once in the loop rather
+    than in each client.
+    """
+    result = await run_turn(
+        context([RecordedTurn(text="", stop_reason="max_tokens", usage=Usage(output_tokens=4096))])
+    )
+
+    assert result.outcome == "budget_exceeded"
+    assert "output-token ceiling" in (result.reason or "")
+    assert "4096" in (result.reason or "")
+    # Nothing to show, and it does not pretend otherwise.
+    assert result.text == ""
+    assert not result.partial
+
+
+async def test_a_fragment_keeps_what_an_earlier_round_said():
+    """The same trade the wall-clock deadline makes: the round is lost, the turn is
+    not. And the surviving text goes through the gate on the way out, which is why
+    this asserts a verdict as well as a string."""
+    result = await run_turn(
+        context(
+            [
+                RecordedTurn(
+                    text="BTC last traded at 61250.10.",
+                    stop_reason="tool_use",
+                    tool_calls=(ToolCall("t1", "get_quote", {}),),
+                ),
+                RecordedTurn(text="", stop_reason="max_tokens", usage=Usage(output_tokens=4096)),
+            ],
+            tools=[priced_tool()],
+            verify=verify_answer,
+        )
+    )
+
+    assert result.outcome == "budget_exceeded"
+    assert result.text == "BTC last traded at 61250.10."
+    assert result.partial
+    assert result.verification is not None and result.verification.passed
+
+
+async def test_a_truncated_fragment_that_asks_for_tools_is_still_a_fragment():
+    """A truncated response is a truncated *document*, so its tool calls may be cut
+    off mid-argument. Acting on a half-parsed request is the invention this check
+    exists to prevent, so the turn ends rather than invoking anything."""
+    store = RecordingStore()
+    result = await run_turn(
+        context(
+            [
+                RecordedTurn(
+                    text="Let me check.",
+                    stop_reason="max_tokens",
+                    tool_calls=(ToolCall("t1", "get_quote", {}),),
+                    usage=Usage(output_tokens=4096),
+                )
+            ],
+            tools=[priced_tool()],
+            store=store,
+        )
+    )
+
+    assert result.outcome == "budget_exceeded"
+    assert result.tool_calls == (), "a fragment's tool calls must not be invoked"
+    assert store.tool_calls == []

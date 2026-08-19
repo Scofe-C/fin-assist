@@ -79,6 +79,26 @@ class Completion:
         return self.stop_reason == "refusal"
 
     @property
+    def truncated(self) -> bool:
+        """The provider stopped at its output ceiling, so this response is a fragment.
+
+        A property beside `refused` because it is the same shape of problem: a 200
+        that must not be read as a complete answer. Both providers already normalise
+        their own vocabulary onto `max_tokens` -- DeepSeek's `length`, Gemini's
+        `incomplete` and `budget_exceeded` -- so a reader never has to know which one
+        answered.
+
+        Nothing read this for three units, and a measured run is what found it:
+        `agent_run` 1547 spent exactly `MAX_OUTPUT_TOKENS` on its final round, came
+        back with `stop_reason: max_tokens`, no tool calls and **no text at all**, and
+        was recorded `completed` with `verification_passed = true`. An empty fragment
+        was reported as a verified answer, which is the failure ARCHITECTURE section 6
+        describes when it says a truncated transcript that reads as complete invites
+        the same invention as a truncated JSON document.
+        """
+        return self.stop_reason == "max_tokens"
+
+    @property
     def wants_tools(self) -> bool:
         return bool(self.tool_calls)
 

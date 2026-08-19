@@ -402,6 +402,32 @@ async def run_turn(ctx: TurnContext) -> TurnResult:
         if response.text:
             last_text = response.text
 
+        # Also checked before the content is trusted, and for the same reason as the
+        # refusal above: a 200 that must not be read as a complete answer.
+        #
+        # The output-token ceiling is a budget, so this is `budget_exceeded` and not a
+        # third outcome -- section 6 puts deadline and tool-budget exhaustion under
+        # one outcome precisely so a reader asking "did this turn run out of room"
+        # has one column to look at. The reason names which ceiling it was, because a
+        # wall clock, a cost cap and an output limit have three different fixes.
+        #
+        # Ending the turn rather than continuing is deliberate even when the fragment
+        # asked for tools. A truncated response is a truncated *document*: the tool
+        # calls in it may be cut off mid-argument, and acting on a half-parsed request
+        # is the invention this check exists to prevent. Whatever text an earlier round
+        # produced is still returned as a partial, and it now goes through the gate on
+        # the way out like every other partial.
+        if response.truncated:
+            return await _finish(
+                ctx, run_id, budget, "budget_exceeded", last_text, transcript,
+                reason=(
+                    f"{budget.model} stopped at its output-token ceiling after "
+                    f"{response.usage.output_tokens} tokens, so the response is a "
+                    "fragment rather than an answer"
+                ),
+                partial=bool(last_text),
+            )
+
         # -- no tools: the model is answering ---------------------------------
         if not response.wants_tools:
             verdict = None
@@ -427,12 +453,13 @@ async def run_turn(ctx: TurnContext) -> TurnResult:
                 # not rewriting -- the answer is not edited into agreement, it
                 # is not published. The rejected text is kept on the run so the
                 # failure can be read afterwards.
+                published, rejected, why = _withhold(last_text, verdict, None)
                 return await _finish(
-                    ctx, run_id, budget, "completed", "", transcript,
-                    reason=describe_failures(verdict),
+                    ctx, run_id, budget, "completed", published, transcript,
+                    reason=why,
                     partial=True,
                     verification=verdict,
-                    rejected_text=last_text,
+                    rejected_text=rejected,
                 )
 
             thread = _append_repair(thread, describe_failures(verdict))
@@ -615,6 +642,30 @@ def _append_repair(thread: ThreadContext, failure: str) -> ThreadContext:
     )
 
 
+def _withhold(
+    text: str, verdict: VerificationResult, reason: str | None
+) -> tuple[str, str, str]:
+    """A failed verdict, turned into a withheld answer. `(publish, keep, reason)`.
+
+    One producer, because there are two call sites and the decision is identical at
+    both: the prose is not published, the text is kept on the run so the failure can
+    be read afterwards, and nothing is edited into agreement -- a check that mutates
+    output is not a check.
+
+    `reason` is what the turn was *already* stopping for, and it is composed rather
+    than replaced. Unit 6c's finding was a budget message reported where a
+    verification failure had happened; overwriting here would be the same defect
+    pointing the other way, reporting a verification failure where a wall-clock
+    deadline is what actually ended the turn. Both facts are true and the caller gets
+    both. The structured verdict travels beside it in its own column, so a reader
+    querying `agent_run` does not have to parse this sentence.
+    """
+    failures = describe_failures(verdict)
+    if reason is None:
+        return "", text, failures
+    return "", text, f"{reason}; and the partial answer was withheld: {failures}"
+
+
 async def _finish(
     ctx: TurnContext,
     run_id: int,
@@ -628,6 +679,71 @@ async def _finish(
     verification: VerificationResult | None = None,
     rejected_text: str | None = None,
 ) -> TurnResult:
+    # -- the gate, on every way out ------------------------------------------
+    #
+    # `verify` used to run in exactly one branch: the one where the model stopped
+    # asking for tools and was therefore answering. Every other exit -- the three
+    # `budget_exceeded` paths, `tool_loop`, `tool_error`, `model_error`, `refused` --
+    # returned `last_text` as a partial answer with not one number in it checked.
+    # Measured rather than reasoned about: `agent_run` 1511 is a complete risk answer
+    # full of figures whose `verification_passed` is NULL, because the wall clock went
+    # one round after the prose was written.
+    #
+    # Two things that were true and are worth separating, because overstating the
+    # first would misdescribe what this fixes. Over HTTP nothing unverified reached a
+    # person: `services/chat.answer_of` publishes prose only from a `completed` turn,
+    # so it was already dropping every partial. But that is one driver remembering to,
+    # not a gate -- `scripts/try_agent_turn.py` prints `TurnResult.text` and did show
+    # it, and the report and eval drivers are still to be written. The rule belongs
+    # where the answer is produced, so that a driver cannot publish an unchecked
+    # figure by forgetting a condition.
+    #
+    # The other half is the audit trail, and it is a defect on its own terms. A run
+    # that produced seventeen figures and recorded `verification_passed` NULL says
+    # "not checked" where the honest answers are "passed" or "failed" -- and "not
+    # checked" is what a post-hoc review reads as *no numbers to check*. Missing is
+    # not zero, applied to the verifier's own column.
+    #
+    # Note the asymmetry this leaves: a partial that now *passes* is still withheld by
+    # `answer_of`, so over HTTP this check is presently an audit and not a publication
+    # decision. Whether a verified partial should reach a reader is a product question
+    # that `answer_of`'s own docstring answers "no" to, and it is deliberately not
+    # reopened here.
+    #
+    # It costs nothing to close: `numeric_verify` is pure and reads the in-memory
+    # transcript, so it makes no model call and needs no budget. What it cannot do
+    # here is the repair round trip -- there is no budget left to spend on one, and a
+    # turn that already ended does not get another round -- so a failure degrades
+    # straight to withholding.
+    #
+    # No progress event is emitted. `frontend/lib/progress.ts` resolves its three
+    # steps from a `settled` flag the caller owns, so a `verifying` event arriving
+    # after the loop has decided to stop would add a step transition for a turn
+    # already heading to the panel's error state.
+    if verification is None and text and ctx.verify is not None:
+        try:
+            verification = await ctx.verify(ctx, text, transcript)
+        except Exception as exc:  # noqa: BLE001  see below
+            # Fail closed, and loudly. A verifier that raised has not passed, so
+            # publishing the prose would assert a check that did not run -- the same
+            # thing a mutated answer does. And `_finish` is what guarantees every run
+            # gets an outcome, so this exception must not escape: it would leave
+            # `agent_run` open forever with no outcome and no `finished_at`.
+            log.error(
+                "verification raised on the way out, withholding the prose",
+                extra={
+                    "agent_run_id": run_id,
+                    "outcome": outcome,
+                    "error": f"{type(exc).__name__}: {exc}",
+                },
+            )
+            rejected_text, text = text, ""
+            crashed = f"verification could not run: {type(exc).__name__}"
+            reason = crashed if reason is None else f"{reason}; and {crashed}"
+        else:
+            if not verification.passed:
+                text, rejected_text, reason = _withhold(text, verification, reason)
+
     snapshot = budget.snapshot()
     await ctx.store.finish(
         run_id,
