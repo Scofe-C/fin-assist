@@ -224,6 +224,13 @@ describe("an unavailable control still says which control it is", () => {
     // The boring half, and the half that stops the fix overshooting: an unavailable segment
     // must be legible and must not become indistinguishable from one that works, or the dash
     // is carrying the whole distinction alone.
+    //
+    // Scoped to the **unpressed** case, which is the only one this ink reaches. A pressed
+    // segment is filled `--fg` whether or not it is available, per brief section 5, so an
+    // unavailable range that is currently selected looks exactly like a working one and the
+    // refusal is carried entirely by the sentence below the control. That is a real reading
+    // rather than an oversight -- `page-portfolio.md` records it -- and saying so here stops
+    // this assertion implying a property the pressed state does not have.
     const tokens = block(selector);
     expect(contrast(tokens["--surface"], tokens[ink])).toBeLessThan(
       contrast(tokens["--surface"], tokens["--fg"]),
