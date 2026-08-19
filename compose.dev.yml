@@ -16,19 +16,24 @@ x-backend-env: &backend-env
   env_file: [.env]
   environment:
     PYTHONUNBUFFERED: "1"
-    # Which model provider answers a turn. Overridable from the shell for the
+    # Which model provider answers a turn, overriding the per-trigger default in
+    # `agent/llm/factory.TRIGGER_PROVIDERS`. Overridable from the shell for the
     # same reason STREAM_SOURCE is: checking that the other one works should not
     # require editing a file, tracked or not.
     #
     #   LLM_PROVIDER=deepseek docker compose -f compose.dev.yml up -d web-api
     #
     # Compose interpolates this from the shell *and* from `.env`, so setting it
-    # there still works and the shell simply wins. The default repeats the
-    # settings default rather than leaving the variable unset, because an
-    # `environment:` entry takes precedence over `env_file` -- so an empty value
-    # here would blank out a provider chosen in `.env`, which is the one place
-    # somebody would reasonably put it permanently.
-    LLM_PROVIDER: ${LLM_PROVIDER:-deepseek}
+    # there still works and the shell simply wins. That is what makes the empty
+    # default safe here: an `environment:` entry does take precedence over
+    # `env_file`, but interpolation has already read `.env` by then, so a provider
+    # chosen there survives rather than being blanked.
+    #
+    # Empty is the intended value. It means no override, so each trigger gets the
+    # provider measured to suit it -- and that is a *default* being expressed as
+    # absence, which is why this line no longer repeats a provider name. Repeating
+    # one is how the settings default and this file drifted apart before.
+    LLM_PROVIDER: ${LLM_PROVIDER:-}
 
 # Bounded logs, applied to every service including the infrastructure ones.
 #

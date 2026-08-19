@@ -270,8 +270,13 @@ def test_every_model_in_the_default_chain_is_priced(monkeypatch):
     list and pass having checked nothing. The non-emptiness assertion is there so
     it cannot go quietly vacuous a second time; `test_llm_factory` covers the same
     ground for every provider.
+
+    Through `resolve` and not `models_for` since Unit 25, which is the same argument
+    one step further along: `LLM_PROVIDER` became optional too, so a deployment that
+    configures nothing has no provider name to pass either, and the trigger is what
+    supplies it. `chat` is the trigger with a live driver.
     """
-    from app.agent.llm.factory import models_for
+    from app.agent.llm.factory import resolve
     from app.settings import Settings
 
     monkeypatch.delenv("LLM_PROVIDER", raising=False)
@@ -280,7 +285,7 @@ def test_every_model_in_the_default_chain_is_priced(monkeypatch):
     settings = Settings(
         database_url="postgresql:///x", redis_url="redis:///0", _env_file=None
     )
-    chain = models_for(settings.llm_provider, settings.model_chain)
+    _provider, chain = resolve("chat", settings)
 
     assert chain, "a resolved chain is never empty, and an empty one checks nothing"
     unpriced = [model for model in chain if model not in PRICING]

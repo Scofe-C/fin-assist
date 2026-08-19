@@ -11,9 +11,15 @@ from __future__ import annotations
 
 import pytest
 
-from app.agent.budget import PRICING, Usage, cost_of
+from app.agent.budget import PRESETS, PRICING, Usage, cost_of
 from app.agent.llm.deepseek import DeepSeekClient
-from app.agent.llm.factory import PROVIDERS, build_client, models_for
+from app.agent.llm.factory import (
+    PROVIDERS,
+    TRIGGER_PROVIDERS,
+    build_client,
+    models_for,
+    resolve,
+)
 from app.agent.llm.gemini import GeminiClient
 from app.settings import MissingSecretError, Settings
 
@@ -106,47 +112,106 @@ def test_an_unknown_provider_names_the_ones_that_exist():
 # -- building the client --------------------------------------------------------
 
 
-def test_the_default_provider_answers_inside_the_chat_wall_budget():
-    """This test used to pin the default to `gemini` so a deployment kept working. It
-    fired when Unit 24 changed the default, which is exactly what it is for -- and the
-    reason it was right to change is a measurement, so the assertion now carries the
-    property rather than the name.
+def test_every_trigger_has_both_a_budget_and_a_provider():
+    """The real drift guard, and the reason the table is keyed on `trigger` at all.
 
-    Same client, same payload, same endpoint, "Say hi" with the five tool definitions
-    attached: `gemini-3.7-flash` 43.74s (45.05 / 45.65 / 61.90 on repeats),
-    `gemini-3.5-flash` 1.13s, `gemini-3.5-flash-lite` 0.66s, `deepseek-v4-flash` 0.94s.
-    `PRESETS["chat"].max_wall_ms` is 45,000 and the loop now enforces it *mid-request*,
-    so a default chain led by `gemini-3.7-flash` ends every chat turn as
-    `budget_exceeded` instead of answering late. A default that cannot finish a turn is
-    not a working deployment, which is the same thing the old test was protecting.
-
-    Gemini is unchanged as a *configuration*: `LLM_PROVIDER=gemini` still resolves to its
-    own three-model chain, and that is asserted below so the switch cannot quietly break
-    the other provider.
+    `agent_run.trigger` has a CHECK for exactly three values, so both tables are total
+    by construction -- and a new trigger needs a budget *and* a provider. Nothing else
+    can say that: `PRESETS` cannot see this module and this module prices nothing.
+    Asserted as a set equality rather than two length checks, because a trigger present
+    in one and misspelled in the other is the failure.
     """
-    assert settings().llm_provider == "deepseek"
-    assert models_for(settings().llm_provider, settings().model_chain) == (
-        "deepseek-v4-flash",
-    )
-    # The other provider's chain, still intact and still reachable -- but reordered in
-    # Unit 25, because the same argument applies to it: its head is what
-    # `LLM_PROVIDER=gemini` alone resolves to, and 43.74s cannot serve a 45,000ms
-    # budget. `gemini-3.7-flash` is last now rather than absent, reached only when both
-    # faster models return 429 or 5xx.
-    assert models_for("gemini", ()) == (
-        "gemini-3.5-flash",
-        "gemini-3.5-flash-lite",
-        "gemini-3.7-flash",
-    )
+    assert set(TRIGGER_PROVIDERS) == set(PRESETS)
 
 
-def test_every_default_chain_is_priced_so_a_switch_cannot_open_an_unpriced_run():
-    """`Budget` prices the whole chain before the run opens, so a provider whose default
-    chain has an unpriced entry fails at startup rather than after a 429. Asserted over
-    both providers because the default moved between them in Unit 24, and a default is
-    the one configuration nobody checks by hand."""
-    for provider in ("gemini", "deepseek"):
-        for model in models_for(provider, ()):
+def test_the_chat_trigger_does_not_lead_with_the_model_that_cannot_finish_a_turn():
+    """This test used to pin the default to a provider name. It has fired twice now,
+    which is what it is for, and both times the name was the wrong thing to assert --
+    so it asserts the property instead.
+
+    The property: whichever model answers a chat turn first has to be able to finish
+    one. `PRESETS["chat"].max_wall_ms` is 45,000 and the loop has enforced it
+    *mid-request* since Unit 24, so a slow head does not answer late, it ends the turn
+    `budget_exceeded`. `gemini-3.7-flash` measured 43.74s (45.05 / 45.65 / 61.90 on
+    repeats) and is therefore not admissible at the head.
+
+    And the measurement that decides between providers is a turn, not a smoke test. On
+    one real three-tool risk question: `deepseek-v4-flash` 115.0s for 16,824 output
+    tokens, `gemini-3.5-flash` 8.9s and 21.9s for 1,565-3,825. That is why `chat`
+    resolves to Gemini rather than to the provider Unit 24 chose from "Say hi" alone.
+    """
+    provider, chain = resolve("chat", settings())
+
+    assert provider == "gemini"
+    assert chain[0] == "gemini-3.5-flash"
+    # Still reachable and still priced, just not first -- the fallback triggers on 429
+    # and 5xx, where a slow answer beats none.
+    assert "gemini-3.7-flash" in chain
+
+
+def test_the_report_trigger_takes_the_slower_reasoning_provider_on_purpose():
+    """Not a leftover from the old default. `PRESETS["report"]` allows 180,000ms and
+    nobody waits on a job, so the reasoning content that makes DeepSeek unusable for
+    chat is affordable here -- and it is the cheaper provider per token with a warm
+    prefix cache."""
+    provider, chain = resolve("report", settings())
+
+    assert (provider, chain) == ("deepseek", ("deepseek-v4-flash",))
+
+
+def test_an_eval_must_pin_its_own_provider_rather_than_inherit_one():
+    """`None` in the table is an answer, not a gap.
+
+    An evaluation whose model can move is not comparable with the run it is measured
+    against, which is the same reason `PRESETS["eval"]` carries `max_compactions=0`. A
+    default here would change a comparison silently, so the refusal names the variable
+    and the reason.
+    """
+    with pytest.raises(ValueError) as exc:
+        resolve("eval", settings())
+
+    assert "LLM_PROVIDER" in str(exc.value)
+    assert "comparable" in str(exc.value)
+
+
+def test_a_model_with_no_provider_is_refused_naming_both_variables():
+    """A chain is a unit -- the argument `model_chain` already makes by ignoring
+    fallbacks with no primary. With a trigger table there is a second reason: nothing
+    says which provider a bare `LLM_MODEL` belongs to, and guessing from the name is
+    exactly what `KNOWN_MODELS` exists instead of."""
+    with pytest.raises(ValueError) as exc:
+        resolve("chat", settings(llm_model="gemini-3.5-flash"))
+
+    assert "LLM_MODEL" in str(exc.value)
+    assert "LLM_PROVIDER" in str(exc.value)
+
+
+def test_an_explicit_provider_wins_over_the_trigger_default():
+    """Keeping both providers usable is this line. A deployment that names one gets it
+    on every trigger, which is how the comparison in these docstrings was measured."""
+    provider, chain = resolve("chat", settings(llm_provider="deepseek"))
+
+    assert (provider, chain) == ("deepseek", ("deepseek-v4-flash",))
+
+
+def test_an_unknown_trigger_names_the_ones_that_exist():
+    with pytest.raises(ValueError, match=r"not one of \['chat', 'eval', 'report'\]"):
+        resolve("summarise", settings())
+
+
+def test_every_triggers_chain_is_priced_so_no_trigger_can_open_an_unpriced_run():
+    """`Budget.__init__` prices `(model, *fallbacks)` before the run opens, so an
+    unpriced entry is a startup failure rather than a surprise after a 429.
+
+    Over every trigger and not merely every provider: the two tables can now disagree
+    in a new way -- a trigger pointing at a provider whose chain gained an unpriced
+    model -- and a default is the one configuration nobody checks by hand."""
+    for trigger, provider in TRIGGER_PROVIDERS.items():
+        if provider is None:
+            continue
+        _provider, chain = resolve(trigger, settings())
+        assert chain, trigger
+        for model in chain:
             cost_of(Usage(input_tokens=1), model)
 
 
@@ -172,15 +237,17 @@ def test_each_provider_requires_its_own_credential_by_name():
     which is the difference between a fixable message and a 401 three layers down.
     """
     with pytest.raises(MissingSecretError, match="DEEPSEEK_LLM_API_KEY"):
-        build_client(settings(llm_provider="deepseek"))
+        build_client(settings(llm_provider="deepseek"), trigger="chat")
 
     with pytest.raises(MissingSecretError, match="LLM_API_KEY"):
-        build_client(settings(llm_provider="gemini"))
+        build_client(settings(llm_provider="gemini"), trigger="chat")
 
 
 def test_the_configured_provider_is_the_one_built():
-    deepseek = build_client(settings(llm_provider="deepseek", deepseek_llm_api_key="k"))
-    gemini = build_client(settings(llm_provider="gemini", llm_api_key="k"))
+    deepseek = build_client(
+        settings(llm_provider="deepseek", deepseek_llm_api_key="k"), trigger="chat"
+    )
+    gemini = build_client(settings(llm_provider="gemini", llm_api_key="k"), trigger="chat")
 
     assert isinstance(deepseek, DeepSeekClient)
     assert isinstance(gemini, GeminiClient)
@@ -196,7 +263,8 @@ def test_an_explicit_chain_is_honoured_rather_than_overridden():
             llm_provider="deepseek",
             deepseek_llm_api_key="k",
             llm_model="deepseek-v4-pro",
-        )
+        ),
+        trigger="chat",
     )
 
     assert client.model == "deepseek-v4-pro"

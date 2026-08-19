@@ -4,6 +4,19 @@ One place, so that `deps.llm_client` and `scripts/try_agent_turn.py` cannot
 disagree about how a provider is chosen -- they already had two copies of the
 construction and a second provider would have made that two copies of a decision.
 
+## Two layers of decision, and the trigger is the outer one
+
+`TRIGGER_PROVIDERS` says who answers a *kind* of turn when nothing is configured;
+`LLM_PROVIDER` and `LLM_MODEL` override it for every kind. `resolve` is the whole
+precedence and it is pure, so the decision is assertable with no key and no socket.
+
+The trigger is the axis because in this codebase it already *is* the kind of the
+question -- it reaches both drivers, `scripts/try_agent_turn.py` takes it as a flag,
+and `budget.PRESETS` is a table keyed on it. Classifying the question text instead
+was rejected twice over: a keyword table is the general-purpose evaluator this
+project refuses, and a model call to decide which model to call doubles the latency
+the table exists to cut.
+
 ## What this refuses, and why it refuses it here
 
 Switching provider is one variable, `LLM_PROVIDER`. The chain is optional and
@@ -68,6 +81,81 @@ PROVIDERS: dict[str, Provider] = {
 }
 
 
+# Which provider answers each kind of turn, when a deployment names none.
+#
+# Keyed on `trigger` because in this codebase that *is* the kind of the question:
+# it already reaches both drivers, `scripts/try_agent_turn.py` already takes
+# `--trigger`, and `budget.PRESETS` is already a table keyed on it. This is a second
+# dimension on an existing key rather than a new mechanism, which is what keeps it
+# clear of the rule against speculative abstraction.
+#
+# Total over `agent_run.trigger`'s CHECK, for the reason `PRESETS` gives about
+# itself: three values are allowed, all three are here, so no trigger can arrive
+# without an answer. `None` is one of the answers, not a gap.
+#
+# The assignment is measured, on one real three-tool risk question rather than on a
+# smoke test:
+#
+#   deepseek-v4-flash   115.0s          16,824 output tokens
+#   gemini-3.5-flash    8.9s and 21.9s  1,565-3,825 output tokens
+#
+# Not verbosity -- the answers are 2.6-3.6k characters either way -- but reasoning
+# content, which was about seven eighths of one DeepSeek round's output budget. So
+# `chat` gets the model that answers while somebody waits, and `report`, with a
+# 180,000ms budget and nobody waiting, gets the one whose thinking is worth its time.
+#
+# `eval` is deliberately `None`. An evaluation whose model can move measures a
+# different thing from the one it was recorded against, which is exactly why
+# `PRESETS["eval"]` carries `max_compactions=0`; so an eval names its provider or it
+# is refused. A default here would be a silent change to the comparison.
+TRIGGER_PROVIDERS: dict[str, str | None] = {
+    "chat": "gemini",
+    "report": "deepseek",
+    "eval": None,
+}
+
+
+def resolve(trigger: str, settings: Settings) -> tuple[str, tuple[str, ...]]:
+    """Which provider answers this turn, and with which chain.
+
+    Pure, and separate from `build_client` for the same reason `models_for` is: the
+    whole decision has to be assertable without a credential and without a socket.
+
+    **Explicit configuration wins, for every trigger.** That is what makes "keep both
+    providers" cost nothing -- `LLM_PROVIDER=deepseek` still puts DeepSeek on a chat
+    turn, and it is the path the measurement above was taken through.
+    """
+    if settings.llm_provider:
+        return settings.llm_provider, models_for(settings.llm_provider, settings.model_chain)
+
+    if settings.llm_model:
+        # A chain is a unit. `model_chain` already refuses to combine a configured
+        # primary with default fallbacks for that reason; with a trigger table, a bare
+        # `LLM_MODEL` is additionally ambiguous about *whose* model it is -- the two
+        # providers share no model name, but nothing here should be guessing from one.
+        raise ValueError(
+            f"LLM_MODEL={settings.llm_model!r} names a model but LLM_PROVIDER is "
+            "unset, so nothing says which provider it belongs to. Set both, or unset "
+            "LLM_MODEL to let the trigger choose"
+        )
+
+    try:
+        provider = TRIGGER_PROVIDERS[trigger]
+    except KeyError:
+        raise ValueError(
+            f"trigger {trigger!r} is not one of {sorted(TRIGGER_PROVIDERS)}"
+        ) from None
+
+    if provider is None:
+        raise ValueError(
+            f"trigger {trigger!r} has no default provider on purpose: an evaluation "
+            "whose model can move is not comparable with the run it is measured "
+            "against. Set LLM_PROVIDER, and LLM_MODEL to pin the chain"
+        )
+
+    return provider, models_for(provider)
+
+
 def models_for(provider: str, configured: Sequence[str] = ()) -> tuple[str, ...]:
     """The chain this provider will use, checked against what it can answer with.
 
@@ -93,14 +181,19 @@ def models_for(provider: str, configured: Sequence[str] = ()) -> tuple[str, ...]
     return chain
 
 
-def build_client(settings: Settings | None = None) -> LLMClient:
+def build_client(settings: Settings | None = None, *, trigger: str) -> LLMClient:
     """The provider client for one turn.
+
+    `trigger` is required rather than defaulted. A caller that does not know which
+    kind of turn it is running cannot choose a model for it, and a default of `chat`
+    here would let the report driver quietly inherit chat's provider -- which is the
+    drift the table exists to prevent.
 
     `require_secret` raises naming the environment variable, which is the
     difference between "DEEPSEEK_LLM_API_KEY is missing" and a 401 from the
     provider three layers down.
     """
     settings = settings or get_settings()
-    spec = PROVIDERS[settings.llm_provider]
-    models = models_for(settings.llm_provider, settings.model_chain)
+    provider, models = resolve(trigger, settings)
+    spec = PROVIDERS[provider]
     return spec.build(settings.require_secret(spec.key_field), models=models)

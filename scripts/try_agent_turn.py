@@ -103,7 +103,10 @@ def _host_url(env_name: str, settings_value: str, fallback: str) -> str:
 
 async def one_turn(question: str, *, trigger: str) -> int:
     settings = get_settings()
-    client = build_client(settings)
+    # The trigger this script was asked for, not a fixed one. It has always parsed
+    # `--trigger` and, until Unit 25, built a client that ignored it -- so `--trigger
+    # report` ran a report's budget against chat's provider.
+    client = build_client(settings, trigger=trigger)
 
     conn = await AsyncConnection.connect(
         _host_url("TEST_DATABASE_URL", settings.database_url,

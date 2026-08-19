@@ -61,5 +61,10 @@ def llm_client() -> LLMClient:
     cannot disagree about it. Both used to construct the client themselves, which
     was two copies of a one-line decision and would have become two copies of a
     real one.
+
+    `trigger="chat"` is not a default being restated: `/v1/chat` is statically the
+    chat trigger, and a FastAPI dependency takes no arguments so there is nothing
+    else it could be. When the report driver arrives it passes its own, which is why
+    `build_client` refuses to assume.
     """
-    return build_client()
+    return build_client(trigger="chat")
