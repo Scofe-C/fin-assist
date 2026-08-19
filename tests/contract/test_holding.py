@@ -26,7 +26,7 @@ demo portfolio and a test reading it depends on state it cannot see.
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import UTC, date, datetime
 from decimal import Decimal
 
 import psycopg
@@ -35,6 +35,8 @@ import pytest_asyncio
 
 from app.domain import ledger
 from app.services import portfolio
+from app.services.ingest_poll import yesterday
+from app.store.bars import DailyBar, upsert_daily_bars
 
 pytestmark = pytest.mark.asyncio
 
@@ -466,3 +468,143 @@ async def test_every_refusal_uses_a_kind_the_closed_set_contains(conn, redis_cli
     for result in (*refusals, *ledger_refusals):
         assert result.unavailable_kind in portfolio.SCOPE_UNAVAILABLE_KINDS
         assert result.unavailable_reason
+
+
+# -- which figures are in which currency ---------------------------------------------
+
+
+@pytest_asyncio.fixture
+async def foreign_holding(conn: psycopg.AsyncConnection, user: int) -> dict[str, int]:
+    """A EUR-priced instrument with a rate, beside the USD ones.
+
+    The demo ledger has BTCEUR and a contract test may not read it, so this builds the state.
+    Without a foreign row every currency question in this file is vacuous: converted and
+    unconverted are the same number when the rate is 1.
+    """
+    acct = await account(conn, "foreign")
+    cur = await conn.execute(
+        """
+        INSERT INTO instrument (asset_class, exchange, display_symbol, currency, name)
+        VALUES ('crypto', 'CRYPTO', 'EURX', 'EUR', 'created and rolled back by a test')
+        RETURNING id
+        """
+    )
+    row = await cur.fetchone()
+    assert row is not None
+    instrument_id = row["id"]
+    await conn.execute(
+        """
+        INSERT INTO txn (user_id, account_id, instrument_id, kind, trade_date, quantity,
+                         price, fee, currency, source)
+        VALUES (%s, %s, %s, 'buy', %s, 2, 1000, 0, 'EUR', 'manual')
+        """,
+        (TEST_USER, acct, instrument_id, DAY),
+    )
+    await conn.execute(
+        """
+        INSERT INTO fx_rate (base, quote, rate_date, rate, src, as_of)
+        VALUES ('EUR', 'USD', %s, 1.25, 'frankfurter', now())
+        ON CONFLICT DO NOTHING
+        """,
+        (DAY,),
+    )
+    return {"EURX": instrument_id, "account": acct}
+
+
+async def test_the_ledger_figures_stay_in_the_instruments_currency(
+    conn, redis_client, foreign_holding
+):
+    """**`cost_basis`, `realized_pnl` and `total_fees` are NOT converted, and must not be.**
+
+    `value_positions` computes `cost_in_base` inside itself and never carries it out, because a
+    row whose currency has no rate must still be able to state what it cost -- the same
+    missing-versus-zero rule that keeps `total_cost` answerable. So a EUR holding's cost basis
+    is EUR, while `market_value` and `unrealized` are in the base currency, and a renderer has
+    to label the two groups differently.
+
+    Pinned here because the frontend shipped the mistake for one commit: the detail page
+    labelled all three with the base currency, which on the demo ledger's real EUR row printed
+    "1,178.00 USD" beside a market value of "1,287.14 USD" -- a visible 9% gain on the same
+    card as a stated -5.61%. Only rendering a foreign row found it, and this is what stops the
+    opposite fix, converting `cost_basis` in the backend so the wrong label becomes right and
+    every row with no rate loses a figure it could have stated.
+    """
+    result = await portfolio.get_holding(conn, redis_client, user_id=TEST_USER, symbol="EURX")
+    assert result.available
+    row = result.position
+    assert row is not None
+
+    # Unconverted: exactly quantity * avg_cost, in EUR. 2 * 1000.
+    assert Decimal(row.cost_basis) == Decimal(row.quantity) * Decimal(row.avg_cost)
+    assert Decimal(row.cost_basis) == Decimal("2000")
+    assert row.currency == "EUR"
+    # And the base currency is genuinely different, or none of the above discriminates.
+    assert result.base_currency == "USD"
+
+
+async def test_the_market_figures_are_in_the_base_currency(conn, redis_client, foreign_holding):
+    """The other half, so the test above cannot pass with nothing ever converted.
+
+    Without a price there is nothing to convert and both assertions would hold trivially, so
+    this seeds a close and checks the rate was applied -- and that `fx_rate` reports it, which
+    is what lets a page say which conversion produced the figure it shows.
+    """
+    # **The close has to be recent, and a skip here would be a vacuous guard.** A
+    # `daily_close` is judged by `staleness.close_within_window`, a day rule -- so a bar dated
+    # `DAY` (five months back, chosen elsewhere in this file to stay inside one partition) is
+    # refused for display and every assertion below became unreachable. The first version of
+    # this test skipped on exactly that and reported green, which is the guard-with-a-vacuous-
+    # test shape ARCHITECTURE tracks repeatedly. `yesterday()` is the bar poller's own `through`
+    # and its month has a partition, because the backfill wrote into it.
+    recent = yesterday()
+    await upsert_daily_bars(
+        conn,
+        [
+            DailyBar(
+                instrument_id=foreign_holding["EURX"],
+                bar_date=recent,
+                adjust_kind="raw",
+                open=Decimal("1100"),
+                high=Decimal("1100"),
+                low=Decimal("1100"),
+                close=Decimal("1100"),
+                volume=Decimal("1"),
+                src="binance_rest",
+                as_of=datetime(recent.year, recent.month, recent.day, 23, 59, tzinfo=UTC),
+            )
+        ],
+    )
+    # The rate has to be published on or before the close's date, or `latest` has nothing to
+    # apply and the row comes back refused for the *other* reason.
+    await conn.execute(
+        """
+        INSERT INTO fx_rate (base, quote, rate_date, rate, src, as_of)
+        VALUES ('EUR', 'USD', %s, 1.25, 'frankfurter', now())
+        ON CONFLICT (base, quote, rate_date) DO UPDATE SET rate = EXCLUDED.rate
+        """,
+        (recent,),
+    )
+    result = await portfolio.get_holding(conn, redis_client, user_id=TEST_USER, symbol="EURX")
+    row = result.position
+    assert row is not None
+    # Asserted, never skipped: if there is no market value the fixture is wrong and this test
+    # has to say so rather than pass having checked nothing.
+    assert row.market_value is not None, row.unavailable_reason
+
+    # 2 * 1100 EUR at 1.25 = 2750 USD, against a cost of 2000 EUR = 2500 USD.
+    assert Decimal(row.market_value) == Decimal("2750")
+    assert Decimal(row.unrealized) == Decimal("250")
+    # **And `cost_basis` is still EUR on the priced row**, which is the assertion that has
+    # teeth. `value_positions` takes two different branches and only this one computes
+    # `cost_in_base` at all -- so the test above, whose EURX has no price, cannot see a change
+    # that converts it. Found by mutation: adding `base["cost_basis"] = cost_in_base` beside
+    # the unrealised arithmetic left that test green, because it never reaches the line.
+    assert Decimal(row.cost_basis) == Decimal("2000")
+    assert Decimal(row.cost_basis) != Decimal(row.market_value) - Decimal(row.unrealized), (
+        "cost_basis has been converted into the base currency; the detail page labels it with "
+        "the instrument's currency and would now be wrong by the exchange rate"
+    )
+    # The rate that was used, with the date it was published for -- read off the conversion the
+    # arithmetic multiplied by rather than looked up again.
+    assert row.fx_rate == "1.25"
+    assert row.fx_rate_date == recent

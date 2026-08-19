@@ -1,8 +1,8 @@
 import {
+  absentValueToken,
   fxConversion,
   pnlToneClass,
   rowIsValued,
-  rowState,
   staleLabelKey,
   type PositionRow,
 } from "../../lib/board";
@@ -58,19 +58,40 @@ export function PositionFacts({
           label={t("holding.fact.avg_cost", { currency: row.currency })}
           value={fmtMoney(row.avg_cost, row.currency)}
         />
-        <Fact label={t("holding.fact.cost_basis")} value={fmtMoney(row.cost_basis, currency)} />
+        {/* **In the instrument's currency, not the base currency**, and getting this
+            wrong was a real defect this page shipped for one commit. `value_positions` puts
+            `position.cost_basis` on the row untouched: `cost_in_base` exists inside that
+            function and is never carried out, because a row whose currency has no rate must
+            still be able to state what it cost. So a EUR holding's cost basis is EUR, and
+            labelling it USD would be a figure off by the exchange rate under a label that
+            looks right.
+
+            The internal check that should have caught it immediately: cost basis is quantity
+            times average cost, and the line above already labels average cost
+            `row.currency`. Two adjacent figures in one derivation cannot be in two
+            currencies. Same for realised P&L and fees below -- ARCHITECTURE's own note on
+            `total_realized` / `total_fees` says they are summed **unconverted** and are exact
+            only while one currency is in play. Only `market_value` and `unrealized` are in
+            base, because only those two are what a rate was applied to. */}
+        <Fact
+          label={t("holding.fact.cost_basis")}
+          value={fmtMoney(row.cost_basis, row.currency)}
+        />
         <Fact
           label={t("holding.fact.realized")}
-          value={fmtSignedMoney(row.realized_pnl, currency)}
+          value={fmtSignedMoney(row.realized_pnl, row.currency)}
         />
       </dl>
 
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <Card dashed={!valued}>
           {valued ? (
-            <Fact label={t("holding.fact.market_value")} value={fmtMoney(row.market_value, currency)} />
+            <Fact
+              label={t("holding.fact.market_value")}
+              value={fmtMoney(row.market_value, currency)}
+            />
           ) : (
-            <Unavailable row={row} t={t} />
+            <Unavailable row={row} label={t("holding.fact.market_value")} lastKnown t={t} />
           )}
         </Card>
         <Card dashed={!valued}>
@@ -85,7 +106,14 @@ export function PositionFacts({
               </dd>
             </div>
           ) : (
-            <Unavailable row={row} t={t} />
+            // The label is a prop, because both cards render this and the withheld state is
+            // where the two are hardest to tell apart. It said "Market value" on both until a
+            // review caught it: an unpriced holding showed that figure's name twice, never
+            // named unrealised P&L at all, and printed the last-known-price line under each.
+            // Invisible to every check run here -- all ten demo instruments are priced, so
+            // this branch never rendered, and `vitest.config.ts` is node-only. It is also the
+            // one state `page-holding-detail.md`'s acceptance criterion 1 singles out by name.
+            <Unavailable row={row} label={t("holding.fact.unrealized")} t={t} />
           )}
         </Card>
       </div>
@@ -94,7 +122,7 @@ export function PositionFacts({
           **and** its date, read off the conversion the arithmetic actually multiplied by --
           so this line cannot describe a different rate from the one the figures used. */}
       <dl className="grid grid-cols-2 gap-x-6 gap-y-3 sm:grid-cols-4">
-        <Fact label={t("holding.fact.fees")} value={fmtMoney(row.total_fees, currency)} />
+        <Fact label={t("holding.fact.fees")} value={fmtMoney(row.total_fees, row.currency)} />
         {row.first_acquired === null ? null : (
           <Fact label={t("holding.fact.first_acquired")} value={row.first_acquired} />
         )}
@@ -121,21 +149,43 @@ export function PositionFacts({
  * backend's own diagnostic goes into a `title`, where a number like "2847s old, past the
  * 600s threshold for XNAS" is one hover away without being English text in a Chinese UI.
  */
-function Unavailable({ row, t }: { row: PositionRow; t: Translate }) {
-  const state = rowState(row);
+function Unavailable({
+  row,
+  label,
+  lastKnown,
+  t,
+}: {
+  row: PositionRow;
+  /** The figure this card would have held. Both cards render this component. */
+  label: string;
+  /**
+   * Whether to print the last known price beneath the token.
+   *
+   * One card only, and it is the market value's. Both figures are missing for the same
+   * reason, so pointing at the same price twice adds a line and says nothing -- and rendering
+   * it revealed exactly that: `last known 48.25 USD, 2d old` under both cards. The price is
+   * what market value is one multiplication away from, which makes that the card where it
+   * explains something.
+   */
+  lastKnown?: boolean;
+  t: Translate;
+}) {
+  // `board.absentValueToken`, not a ternary here. Three of the five renderings have no figure
+  // and they take three different tokens; this component and the page's header chip were both
+  // spelling that mapping out, which is the second-consumer point the cross-block table names
+  // as the moment to move it.
+  const token = absentValueToken(row);
   return (
     <div>
-      <dt className="label">{t("holding.fact.market_value")}</dt>
+      <dt className="label">{label}</dt>
       <dd className="mt-0.5">
-        <StatusToken
-          kind={state === "missing" ? "no_price" : state === "no_fx_rate" ? "no_fx_rate" : "unavailable"}
-          t={t}
-          title={row.unavailable_reason ?? undefined}
-        />
+        {token === null ? null : (
+          <StatusToken kind={token} t={t} title={row.unavailable_reason ?? undefined} />
+        )}
       </dd>
       {/* The third display tier: print the last known price and its age rather than only a
           token, so a feed that died is distinguishable from an instrument nobody streams. */}
-      {row.price === null ? null : (
+      {!lastKnown || row.price === null ? null : (
         <p className="label mt-1">
           {t("holding.last_price", {
             price: fmtMoney(row.price, row.currency),

@@ -40,6 +40,7 @@
  * makes two figures that are exactly as old look current.
  */
 
+import type { TokenKind } from "../components/primitives/StatusToken";
 import type { components } from "./api-types";
 import { compareAmounts, fmtRate, fmtSignedMoney } from "./money";
 
@@ -584,4 +585,36 @@ export function allocation(portfolio: Portfolio): AllocationSlice[] | null {
   }
   if (slices.length === 0) return null;
   return slices.sort((a, b) => compareAmounts(b.share, a.share));
+}
+
+/**
+ * Which status token replaces an absent figure, or `null` when there is a figure.
+ *
+ * Three of the five renderings have no value to show and they take three **different**
+ * tokens, which is the collapse `FRONTEND_BRIEF.md` section 6 forbids by name: `unavailable`
+ * means we had a price and it is too old to present as current, `no_price` means there was
+ * never one, and `no_fx_rate` means the price is current and nothing can convert it.
+ *
+ * Here rather than in a component because it now has two consumers -- `PositionFacts`'
+ * withheld cards and the detail page's header chip -- and the cross-block table says to move
+ * a rendering decision into `frontend/lib/` **before** adding the second one. It was written
+ * as the same nested ternary in both places first, which is precisely the shape that produced
+ * `signClass`: a second component reproducing a mapping from memory and getting it backwards,
+ * so every P&L figure came out in `--fg-stale`. That one was found by rendering, and
+ * `vitest.config.ts` is node-only, so a branch inside JSX has no possible test.
+ *
+ * The return type is the primitive's own `TokenKind` union, imported as a type, so this
+ * function cannot answer with something `StatusToken` does not accept -- the closed set stays
+ * closed across the seam rather than at each end of it.
+ *
+ * `age` is not among the answers. It is not a substitute for an absent figure; it is what a
+ * *present* stale figure is qualified by, and a caller wanting it asks `ageParts`.
+ */
+export function absentValueToken(row: PositionRow): TokenKind | null {
+  const state = rowState(row);
+  if (state === "missing") return "no_price";
+  if (state === "no_fx_rate") return "no_fx_rate";
+  if (state === "unavailable") return "unavailable";
+  // `fresh` and `stale` both have a figure, so there is nothing to replace.
+  return null;
 }

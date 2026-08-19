@@ -12,6 +12,7 @@ import { ScopeSwitcher } from "../../../components/shell/ScopeSwitcher";
 import { Panel } from "../../../components/ui/Panel";
 import type { Pnl } from "../../../components/board/PnlChart";
 import {
+  absentValueToken,
   rowState,
   scopeHref,
   staleLabelKey,
@@ -322,19 +323,18 @@ function StateChip({
   row: PositionRow;
   t: ReturnType<typeof translator>;
 }) {
-  const state = rowState(row);
-  if (state === "fresh") {
+  // The three states with no figure share their token mapping with `PositionFacts`, so it
+  // comes from `board.absentValueToken` rather than being spelled out twice.
+  const token = absentValueToken(row);
+  if (token !== null) {
+    return <StatusToken kind={token} t={t} title={row.unavailable_reason ?? undefined} />;
+  }
+  if (rowState(row) === "fresh") {
     return <span className="token">{t("holdings.state.fresh")}</span>;
   }
-  if (state === "unavailable" || state === "missing" || state === "no_fx_rate") {
-    return (
-      <StatusToken
-        kind={state === "missing" ? "no_price" : state === "no_fx_rate" ? "no_fx_rate" : "unavailable"}
-        t={t}
-        title={row.unavailable_reason ?? undefined}
-      />
-    );
-  }
+  // Stale, and therefore priced: the **age** rather than the word, because the age is the
+  // fact and the word is a category. `staleLabelKey` covers the case with no age at all -- a
+  // settled close is dated rather than aged, so there are no seconds to state.
   const age = ageParts(row.price_age_seconds);
   return age === null ? (
     <span className="token">{t(staleLabelKey(row))}</span>

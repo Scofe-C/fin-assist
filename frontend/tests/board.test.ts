@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  absentValueToken,
   allocation,
   type Portfolio,
   type PositionRow,
@@ -747,5 +748,41 @@ describe("allocation", () => {
     // gets wrong, and it is a realistic pair of holdings.
     const portfolio = portfolioOf([slice("NINE", "0.09"), slice("TEN", "0.1")]);
     expect(allocation(portfolio)?.map((s) => s.symbol)).toEqual(["TEN", "NINE"]);
+  });
+});
+
+describe("absentValueToken", () => {
+  it("gives the three stateless renderings three different tokens", () => {
+    // The collapse FRONTEND_BRIEF.md section 6 forbids by name. `unavailable` had a price and
+    // it is too old to quote as current; `no_price` never had one; `no_fx_rate` has a current
+    // price nothing can convert. Three different fixes, so three different tokens.
+    const unavailable = absentValueToken(
+      row({ freshness: "unavailable", market_value: null, unrealized: null }),
+    );
+    const missing = absentValueToken(
+      row({ freshness: "missing", price: null, market_value: null, unrealized: null }),
+    );
+    const noFx = absentValueToken(row({ freshness: "fresh", market_value: null, unrealized: null }));
+
+    expect(unavailable).toBe("unavailable");
+    expect(missing).toBe("no_price");
+    expect(noFx).toBe("no_fx_rate");
+    expect(new Set([unavailable, missing, noFx]).size).toBe(3);
+  });
+
+  it("answers null when there is a figure, so nothing replaces one", () => {
+    // The boring half, and the one that would have shipped a token over a real number. A
+    // stale row has a value -- greyed, but present -- and a token in its place would say the
+    // figure could not be computed when it could.
+    expect(absentValueToken(row({ freshness: "fresh" }))).toBeNull();
+    expect(absentValueToken(row({ freshness: "stale", price_age_seconds: 4000 }))).toBeNull();
+  });
+
+  it("never answers `age`, which is not a substitute for a missing figure", () => {
+    // `age` qualifies a figure that is present. Returning it here would put an age where a
+    // reader expects an amount.
+    for (const freshness of ["fresh", "stale", "unavailable", "missing"]) {
+      expect(absentValueToken(row({ freshness, market_value: null }))).not.toBe("age");
+    }
   });
 });

@@ -8,6 +8,7 @@ they are not tripped by comments and string literals.
 from __future__ import annotations
 
 import ast
+import re
 import sys
 from pathlib import Path
 
@@ -208,11 +209,34 @@ def test_the_positions_endpoint_cannot_be_pointed_at_another_user():
     assert "DEMO_USER = 1" in source
     assert "user_id=DEMO_USER" in source
 
-    signature = source.split("async def positions(", 1)[1].split(") -> PortfolioOut:", 1)[0]
-    for forbidden in ("user_id", "as_of"):
-        assert f"{forbidden}:" not in signature, (
-            f"the positions endpoint grew a {forbidden} parameter; the contract in "
-            "ARCHITECTURE.md no longer holds"
+    # **Every handler in the module, not just `positions`.** This named one until Unit 17
+    # added two more, and the module's own docstring claims "a gate test asserts this module
+    # does not grow one" -- of the module, not of one function. Two endpoints taking a
+    # caller-supplied symbol were ungated for the invariant the file says it holds. Discovering
+    # the parameters rather than listing them is what makes a sixth endpoint covered by
+    # default; a list would need editing, and the edit is the step that gets skipped.
+    # The closing paren is deliberately not anchored to the line start: `accounts` has a
+    # single-line signature, and an anchored pattern let its match run on to consume `pnl`'s
+    # terminator -- so `pnl` went unfound and therefore unchecked. A gate that silently covers
+    # four of five endpoints is the blunt-proxy failure this docstring is already about.
+    handlers = re.findall(r"^async def (\w+)\((.*?)\) -> ", source, re.M | re.S)
+    assert {name for name, _ in handlers} == {"positions", "accounts", "pnl", "holding", "txns"}, (
+        f"the endpoint set changed: {sorted(name for name, _ in handlers)}. Add the new one to "
+        "this assertion deliberately, so the boundary is re-read rather than assumed"
+    )
+    for name, signature in handlers:
+        for forbidden in ("user_id", "as_of"):
+            assert f"{forbidden}:" not in signature, (
+                f"the {name} endpoint grew a {forbidden} parameter; the contract in "
+                "ARCHITECTURE.md no longer holds"
+            )
+
+    # And every handler passes the fixed user id rather than one it was given. `symbol` and
+    # `account` are legitimate scopes *inside* one user's data; what must never appear is a
+    # `user_id=` reading anything but the constant.
+    for call in re.findall(r"user_id=(\w+)", source):
+        assert call == "DEMO_USER", (
+            f"a handler passes user_id={call}; the free-tier boundary requires the constant"
         )
 
     # And the account scope may never widen past the one user. `get_portfolio` filters
