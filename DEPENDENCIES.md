@@ -1,0 +1,808 @@
+# Cross-block dependencies -- the rationale
+
+The index is `ARCHITECTURE.md` section 8: what change triggers a check, and
+which files and symbols to check. This file is the *why* behind each row -- the
+defect that made the row necessary, and what collapsing the distinction costs.
+
+One section per indexed row, in the order the table lists them. The prose is the
+table cell's own, rewrapped and otherwise unchanged. Rows short enough to state
+their whole check in the index have no section here.
+
+This file is tracked and deliberately not imported by `CLAUDE.md`. Reach it from
+the row that sent you.
+
+---
+
+## A second writer on `alert_state`
+
+`store/alerts.upsert_state` takes an `expect` and **returns whether it
+applied**, and a caller that ignores the answer is the defect rather than the
+guard. That row is written whole from a snapshot `evaluate()` reads once at the
+top of its loop, so any other writer -- today only the acknowledgement -- is a
+lost update: the branch that then runs is `_renotify`, which sends a mail and
+writes `FIRING` back over an `ACKED`, in a window one evaluation interval wide
+sitting exactly where the button is. Guarding the *ack* does not help; the ack
+succeeds and is overwritten. **The `continue` is the load-bearing half**:
+skipping only the state write leaves the `alert_event` append and the `outbox`
+insert to record a transition that did not happen and mail somebody about it,
+which is worse than the lost update because an append-only audit table has no
+correcting record. `expect=None` means the caller read **no row**, and
+`alert_state.state = NULL` is never true, so a row that appeared meanwhile is
+left alone -- the one place in that file where NULL-not-matching is
+load-bearing. A test asserting the refusal must reach the branch: seeded inside
+its cooldown or past its daily cap, `_renotify` returns the status unchanged, no
+write is attempted, and the test passes having checked nothing
+
+## A rule type, a reference, or anything that changes what can be evaluated
+
+`domain/alert_engine.capability` and its closed set of four, plus
+`EVALUATED_RULE_TYPES`, `EVALUATED_REFERENCES` and
+`SESSION_SENSITIVE_REFERENCES`. Deliberately **not**
+`store/alerts.MINUTE_RULE_TYPES`, which answers a different question: that tuple
+says which rules the minute job *selects* and it contains `vol_normalized_drop`,
+which is selected and then skipped -- deriving the page's verdict from it
+reports a rule as evaluated that the worker declines every minute. Three
+refusals, three fixes, three sentences: a type nobody wrote, a reference nobody
+wrote, and a reference that refuses **this instrument** and needs
+`market_clock`. The third makes the verdict per **(rule, instrument)**, because
+one `day_open` rule is evaluated on BTCUSDT and refused on AAPL in the same
+breath. Adding a member needs copy in both catalogues or `capabilityLabelKey`
+falls back to a sentence nobody wrote, and `frontend/lib/alerts-view.chipKind`
+reads capability **before** state -- reachable not by editing a rule (a new
+version is a new `alert_rule.id`, so no state) but by a **code** change leaving
+a row with its id intact
+
+## A chip, a state, or any other thing `/alerts` renders
+
+`frontend/lib/alerts-view.ts`, and `frontend/tests/alerts-view.test.ts` must
+pass. `CHIP_TREATMENTS` is a **value** because acceptance criterion 1 --
+"distinguishable with colour removed entirely" -- is not a question
+`scripts/measure_layout.py` can answer, and a greyscale screenshot compared by
+eye is a judgement rather than a check. The fingerprint is the **whole**
+treatment: `FIRING` and `ACKED` share a glyph deliberately and `OK` and
+`RESOLVED` share a border, so asserting on either axis alone passes while two
+chips look identical. No treatment may name a direction-of-money token. **Eight,
+not the spec's seven**: `never_evaluated` is its own treatment because a rule
+with no `alert_state` row is not `OK`, and it is *dotted* where `no_evaluator`
+is *dashed* -- two absences, two waits, one for the next evaluation and one for
+somebody to write code. Glyphs live in `frontend/messages/` rather than here,
+because `scripts/check_ascii_source.py` scans `frontend/lib` and a glyph on a
+screen is a UI string
+
+## A client island on a server-rendered page
+
+Two rules, and the second is narrower than it looks. A **function** cannot be
+passed to a client component, so an island takes `messages` and calls
+`makeTranslate` itself -- `ChatClient`'s call site has said so since Unit 7b-1
+and three new islands took `t` anyway, which 500'd the whole page. And a server
+component may import a **component** from a `"use client"` module and *nothing
+else*: its other exports are client references, so a message-key list living
+beside its island came back as a proxy and `for (const key of keys)` threw "keys
+is not iterable". Shared values go in a module that is neither --
+`lib/alerts-view.ts` here. Neither defect is visible to the build, TypeScript,
+eslint or the unit suite, all of which stop at the module boundary; only a
+render reaches the seam, which is why the render pass is part of a unit's middle
+rather than its end. `i18n.pick` exists so only the keys an island reads cross:
+`catalogue(locale)` sends all 292, which works and stops the props from saying
+which copy the component uses
+
+## A live figure on a page that otherwise ships no client JavaScript
+
+Decide it knowingly. `/` and `/holdings` ship none and that is a stated
+property; `/alerts` cannot, because the sustain countdown and the
+queued-notification counter both change with nothing on the server changing, and
+a countdown frozen at 43 seconds reads as a stalled machine rather than a stale
+page. The island owns the **clock and nothing else**: `sustainRemainingSeconds`
+and `queuedForSeconds` take `now` as a parameter and live in
+`lib/alerts-view.ts`, so the edge cases -- a deadline already passed, a
+notification already sent, a state with no window -- are testable, which they
+are not inside a component. The instant parsing is
+`money.secondsUntil`/`secondsSince`, because `Date.parse` returns a JS number
+and signals failure with `NaN`, and `Number.isNaN` is blocked everywhere but the
+one module where a number's failure mode is reviewed. It answers `null` rather
+than `0` for an unparseable instant, and is deliberately **signed** -- a
+negative countdown means the window elapsed and nothing has re-evaluated, which
+the caller has a sentence for
+
+## A write on this API, or a form in the frontend
+
+`web-api` is no longer read-only; sections 1 and 5 say so. A write is a **server
+action** in `app/actions.ts`, not a second BFF route: `app/api/chat/` exists
+because SSE has to stream to the browser, and nothing else does, so a form
+submission keeps the property both preference toggles have -- it works with **no
+client JavaScript** and the next paint is already correct because
+`revalidatePath` re-renders the server tree. Verify it by posting the rendered
+form's own action id **without** a `Next-Action` header: that header is the
+JavaScript path, and confirming mechanism A by exercising mechanism B is the
+mistake `docs/LESSONS.md` records. Idempotency belongs in `domain/`, not in a
+check in the service -- `acknowledge` returns no `from_state` for a state
+already ACKED and the caller appends an event only when it transitioned, which
+is the whole guarantee, because the runtime is at-least-once and `alert_event`
+is append-only. The redirect must carry the scope **and** the selection: this is
+a POST landing back on a filtered view, and losing `?account=` silently changes
+what every figure is about
+
+## An alert's identity, in a URL or anywhere else
+
+The (rule, instrument) **pair**, never a single id. `alert_state` has no
+surrogate key -- `UNIQUE NULLS NOT DISTINCT (alert_rule_id, instrument_id)` --
+because a rule carries no instrument and fans out over the T1 watchlist, so one
+rule is many alerts and `page-alerts.md`'s `POST /v1/alerts/{id}/ack` named an
+id that does not exist. A `bigserial` is the worse fix and not for REST reasons:
+`alert_rule` is `UNIQUE (user_id, rule_key) WHERE is_current`, so resolving a
+rule key **requires** a user id, and `WHERE id = %s` looks complete while being
+unscoped. Prefer the key that cannot be used without its scope. The symbol is
+**required** with no encoding for its absence -- an omitted symbol meaning "the
+portfolio-scoped one" makes an absence carry a value, and a portfolio-scoped ack
+gets its own route when `metric_threshold` gains an evaluator. `parseSelection`
+needs both halves for the same reason, and `events_for` matches the NULL
+instrument with `IS NOT DISTINCT FROM`, because `NULL = NULL` returns nothing
+while looking like a query that ran
+
+## Which rules a user has, and what state they are in
+
+One producer. `services/alerts.get_alerts` is **rule-first** and
+`services/market.get_alert_status` narrows it -- a state-first read (`FROM
+alert_state JOIN alert_rule`, which is what `user_alert_view` was) is
+structurally blind to every rule that has never been evaluated, which is every
+rule with no evaluator, which is exactly the set `page-alerts.md`'s criterion 3
+wants rendered. Ask what the user **declared**, then look up what the system
+**did**, with the state and the newest event as lookups allowed to **miss**: a
+`LEFT JOIN LATERAL` onto a row that does not exist is a different query from a
+dictionary lookup returning `None`, and only the second can say *never
+evaluated*. The fan-out is a **decision** and lives in the service, not in SQL
+-- a portfolio-scoped rule keeps one row with a NULL instrument rather than one
+per holding. Changing the tool's shape means bumping `TOOLSET_VERSION`, which
+invalidates the prefix cache for threads in flight, and that is the point
+
+## A count or a duration a renderer prints
+
+Absence and zero are different claims and JSX loses one of them: `{null}`
+renders nothing and `{0}` renders "0", so the distinction survives by accident
+one way and vanishes the other. `fired_today` is `int | null` -- "never
+evaluated, so nothing has fired" is not "fired 0 times" -- and `firedTodayLabel`
+owns the choice so it is not a `??` in a component. Same for a subject with no
+symbol: a blank cell reads as a lookup that failed and the rule key in the
+symbol column reads as a symbol, so `subjectKey` gives it a token of its own.
+And a derived **sentence** outlives its condition -- `last_reason` freezes once
+a pair enters `INSUFFICIENT_DATA`, because `decide` writes no further
+transition, so `last_reason_at` ships beside it or the page states a stale
+diagnosis as a live one
+
+## Adding an `outbox` channel beyond email
+
+That channel's own length cap and markup flavour.
+`services/outbox.build_message` renders one `EmailMessage` and assumes no
+practical size limit; the 32KB tool-result cap exists because a silently clipped
+document is the worst failure class here, and an outbound channel can clip too
+-- real limits range from about 1KB to about 39KB depending on the service
+
+## `daily_bar` / `adjust_kind`
+
+`risk_model` inputs; the `drawdown-diagnosis` skill. Every reader takes
+`adjust_kind` as a **required keyword** -- it is in the primary key, and an
+aggregate that forgets it doubles every figure. And a bulk write needs its
+months to exist first: a non-empty DEFAULT partition does not merely raise
+`fin_default_partition_rows`, it makes that month's real partition
+**uncreatable**, because attaching one revalidates DEFAULT's constraint.
+`services/partitions.ensure_months` runs in its own committed transaction and
+`uncovered_months` is what a writer asks before inserting
+
+## A second adjustment series for an instrument
+
+`domain/types.ADJUST_KINDS` is the closed set and `adjust_kind` is in
+`daily_bar`'s primary key, so a provider serving both writes two rows per
+session and neither overwrites the other. Two rules that are easy to get wrong:
+they must be **fetched together**, because `ingest_poll` resumes from the newest
+stored `raw` bar and a run that wrote one series would mark those days done for
+the other; and `back` from Alpaca is split **and dividend** adjusted, so it is a
+total-return series rather than the same prices with splits undone. Crypto has
+no `back` at all -- there are no corporate actions, and a row claiming one would
+assert a re-adjustment nobody performed -- so the first `back` consumer has to
+choose between duplicating crypto rows and falling back to `raw`
+
+## A market-data provider's feed or tier
+
+Measure the boundary, do not read it. Alpaca's first `sip` probe was a 403 and
+the obvious conclusion -- "this key is IEX only" -- was wrong: the body says
+*recent*, and the same feed answers 200 for any window ending before today.
+Getting that wrong would have written 2.5% of the volume and a close a few cents
+off the tape into three years of history. A refusal on the better feed must stay
+**loud**: falling back would put two tapes under one `src` with nothing in the
+row saying which, which is the same class as a fixture price reaching the wire
+as `price_source: live`. Both the 200 and the 403 belong in
+`fixtures/providers/`
+
+## A provider that needs a credential
+
+`rest_client(headers=...)` -- on the client, because authentication belongs to a
+batch and not to a call, which keeps `get_json` the one HTTP entry point with
+one shape. `poll_daily_bars` builds one client per source for that reason. And
+`ingest_poll.source_headers` returns `None` rather than `{}` when the key is
+absent: `{}` would send an unauthenticated request, get a 403, and report a
+provider *failure*, which sends whoever reads the log to check the key's
+validity instead of its presence. `None` is a named skip, the same distinction
+`check_all.py` makes between SKIP and PASS
+
+## A price in the demo ledger
+
+`tests/contract/test_demo_fixture.py`, and it has now caught invented prices
+**twice** -- eight crypto prices in Unit 11 and all nineteen equity prices in
+Unit 19, the second batch self-consistent with an invented AAPL split that the
+same rewrite removed. Every dated amount must be a value that instrument
+actually traded at that session, read off `daily_bar`; the unverifiable set is
+empty and pinned, so widening it is a decision somebody writes down rather than
+a quiet skip. Two things the guard itself got wrong: a `dividend` row's `price`
+is a per-share cash amount and range-checking it reports every dividend as
+impossible, and a synthetic split contradicts the `raw` series the moment one
+exists -- if a fixture needs a split, use a real one (NVDA's 10:1 on 2024-06-10
+is in a three-year window; AAPL's 4:1 is not)
+
+## An intraday series, or a second one
+
+`domain/series.intraday_series`, and four rules the daily path does not have.
+The ledger is folded **once**, not per point, because `txn` has a trade date and
+**no time** -- so a session containing a transaction is unstatable and raises
+rather than guessing, and `1D` walks back to the newest session that is both
+covered and statable. Which session is a **data** question (the newest UTC day
+every holding has bars for) and cannot be yesterday: the consolidated tape
+embargoes a window ending yesterday once UTC rolls over. Minute bars are
+**sparse** -- AAPL answers 865 for a session, not 960 -- so a missing minute is
+a quiet minute and prices carry forward unbounded within the session, seeded
+from the close strictly *before* it (the session's own close is a figure from
+the future of the point being drawn). And a day the portfolio did not exist on
+is **not a candidate**: every holding trivially has a bar, which once drew 1,440
+points of zero -- `gaps()` returns `None` for that as a third answer beside the
+empty set
+
+## A minute-bar writer
+
+Two writers on one row is the hazard: `upsert_minute_bars` is a column-wise
+merge, so a second `src` covering a window somebody already wrote sums two
+providers' volume and `tick_count` under one provider's name. The streamer
+writes `binance` for today and `scripts/backfill_minute_bars.py` writes
+`binance_rest` for past days, and that script **refuses loudly** rather than
+merging. `tick_count` takes the venue's own trade count from a REST bar rather
+than 1, or every minute would claim to be a single print. There is deliberately
+**no scheduled minute poll** -- `MINUTE_FETCHERS` exists so the backfill walks a
+registry, and a scheduled version would lift the script and need its own
+`trading_day`
+
+## A series over time
+
+`domain/series.py`, and three rules that are each a defect somebody would
+otherwise ship. The ledger is re-folded **per account, as of every day** -- Unit
+13's split defect is not a property of the final fold, and a flat fold's answer
+depends on the order two accounts' rows arrive in. The closes must be **`raw`**,
+because the ledger records quantities as traded and a back-adjusted series
+against a raw-quantity fold applies the corporate action twice. And a day that
+cannot be stated produces **no point** and is counted: plotted flat it reads as
+a quiet market, plotted zero as a crash. A weekend is not a gap and a closed
+position cannot withhold a day
+
+## A range, a scope, or any other reason a window is withheld
+
+`services/portfolio.UNAVAILABLE_KINDS` and `lib/pnl-view.UNAVAILABLE_KINDS`,
+which `tests/pnl-view.test.ts` pins against both catalogues -- a kind with no
+message ships as a vague sentence nobody wrote, because `unavailableKey` falls
+back rather than rendering the key on the page. Two collapses to avoid, both of
+which were live: `1H` and `1D` are **not** one refusal (`1D` needs minute bars
+Alpaca measurably serves, `1H` needs a market trading in the hour and a mixed
+portfolio cannot have one for both -- one says wait, the other has nothing to
+wait for), and `unknown_symbol` is **not** `not_held_in_scope` (a data defect
+versus the account switcher). The kind is the token a client switches on and
+`unavailable_reason` is the English diagnostic beside it for a `title`; neither
+is optional, and choosing copy from the *range* instead is what this replaced
+
+## A read of `txn` for a person rather than for the fold
+
+`store/ledger.entries_for_instrument`, and it is a **second read** rather than a
+filter of `txns_by_account` for two reasons. It is ordered `(trade_date, id)`
+**descending**, which is the display order and exactly wrong for folding --
+`trade_date` cannot separate a same-day buy from a sell, and a sell folded first
+realizes against a cost basis that does not exist yet. Hence `LedgerEntry`
+rather than `domain.Txn`: the shape does not fit `fold_positions`, so the
+mistake is a type error and not a plausible wrong answer. And it must not share
+a failure mode with the fold, because `page-holding-detail.md`'s acceptance
+criterion 2 wants the offending row visible **while** the figures above it are
+replaced -- one read serving both takes the explanation down with the symptom.
+It returns every row including the three kinds with no rule and every reversal,
+for the reason `txns_for` documents: a store that filtered them turns a loud
+refusal into a silently smaller position
+
+## A refusal about a subject rather than a window
+
+`services/portfolio.SCOPE_UNAVAILABLE_KINDS`, factored out of
+`UNAVAILABLE_KINDS` so `/v1/pnl`, `/v1/holdings/{symbol}` and `/v1/txn` spell
+one concept once -- a second spelling is the shape this file already tracks four
+times. It is a **200 with a token**, never a 404: the page must tell
+`unknown_symbol` from `not_held_in_scope`, and a 404 carrying that only in
+`detail` puts the frontend on English prose *and* leaves the branch absent from
+`openapi.json`, since `check_openapi_drift` guards what a handler declares. The
+**copy** is per-page and that asymmetry is deliberate --
+`pnl-view.unavailableKey` and `holding-view.holdingUnavailableKey` read the same
+tokens and write different sentences, because "the series could not be drawn for
+NVDA" is wrong on a page about NVDA. Held **nowhere** is not a third kind: the
+reason string hedges with "may be held in another account", which is true either
+way, and the service cannot tell them apart without a scope it was not given
+
+## A row that is one tab stop
+
+One anchor per row carrying an `aria-label` from
+`holding-view.rowAccessibleName`, plus `.row-link::after` in `globals.css` and
+`position: relative` on the row. Not a link per cell -- that makes one row eight
+tab stops reading eight fragments -- and not a `<tr>` inside an anchor, which is
+not valid HTML. The name reads `board.rowState` and **not** the wire's
+`freshness`: the five renderings are not the four wire states, and the one they
+differ by is a current price with no FX rate, whose figures are absent for a
+reason nothing else on the row explains. `ROW_STATE_KEYS` is a `Record<RowState,
+string>` so a new rendering fails to compile until it has copy, which matters
+most here because a missing accessible name is heard rather than seen. The
+containing block is under-defined by the CSS spec for table rows, so **measure
+it** rather than reason about it -- and hit-test a point inside the *row*, not
+the midpoint of the last cell's rect, which falls outside it and reported a
+working hit area as broken
+
+## A subject a figure is about
+
+It refuses where a *preference* falls back, and the two tolerances must not be
+unified. `parseRange` ignores an unknown value because a hand-edited URL is not
+worth a page; `parseSymbol` passes one through, because widening `?symbol=NVDA`
+to the whole portfolio relabels every number rather than losing a preference --
+the rule `board.scopeHref` already applies to `account`. A control that changes
+one dimension must carry the others: `pnlHref` writes account, symbol and range
+in that fixed order and only when non-default. The options come from
+`positions[]` rather than an endpoint, so a control can never offer a symbol the
+portfolio does not hold, and it renders nothing below two -- a chooser with one
+option lies about what is behind it. And a per-subject series must be the **same
+fold over a smaller ledger**, never a second function: the parts summing to the
+whole at every point is asserted, on real data
+
+## A chart of any kind
+
+The geometry belongs in `frontend/lib/money.ts` -- `barWidth`, `baseline`,
+`divergingWidth`, `largestMagnitude` -- because a coordinate out of a decimal
+string is a number and that file is the only place allowed one. What leaves is
+text: path data, a percentage, a `y` attribute. This is also why no chart
+library is used: `lightweight-charts` and `recharts` are installed and unused,
+and both take a `number[]`, which would put every figure on the page outside the
+one module that can be reasoned about. Hue is allowed **only** where the value
+is a direction of money -- the P&L band above and below zero, and a contribution
+bar -- and nowhere else, per section 2
+
+## Adding or removing a provider
+
+The `instrument_alias.src`, `daily_bar.src` and `minute_bar.src` value sets; the
+fallback chain; and **`domain/types.MARKET_SOURCES`**, or the new feed's prices
+are reported as simulated. That set is an allowlist on purpose -- a denylist of
+the fake writers fails toward calling an unrecognised name real, and a new test
+writer, a fixture or a typo in a provider's name would all be absent from it.
+Over-warning is the safe half
+
+## Aliasing one instrument to a second live feed
+
+Two writers then share a `minute_bar` row, and `src`, `tick_count` and `volume`
+stop describing one feed. The seed keeps one feed per instrument for this reason
+
+## The model or its fallback chain
+
+`budget.PRICING` must hold every entry, or a rate limit degrades into an
+unpriced model and the turn dies where it was supposed to recover. Enforced
+rather than remembered: `LLMClient.fallbacks` puts the rest of the chain on the
+seam and `Budget` prices all of it at construction, so a bad chain fails before
+the run opens. `model_params` records the chain, so a cost question later reads
+it from the run. And whatever the client carries *per round* has to survive the
+switch: thought signatures do, measured, because the provider rejects a
+`function_call` step that arrives without one -- a degrade that drops per-round
+state fails on the round after it, not on the round that degraded, which is why
+one turn in four failed and four in five looked fine
+
+## Adding an LLM provider
+
+Four things, and only the first is code. `KNOWN_MODELS` and `DEFAULT_MODELS` on
+the client, checked against `budget.PRICING` and against the other providers'
+sets by `tests/unit/test_llm_factory.py` -- `PRICING` is keyed by model name and
+carries no provider, so those sets are the only thing saying who can answer with
+what. A `PROVIDERS` entry naming which settings field holds its credential,
+because two providers are two accounts and one `LLM_API_KEY` would have to be
+re-pasted to switch. Its data terms answered **in writing** in `.env.example`
+beside the key, per the product boundary above: paid is not the same as safe.
+And the per-round question -- what the client keeps between rounds and whether
+it must be resent -- answered by a **captured pair**, not by reading the
+documentation, because the two providers configured today give opposite answers
+and both were measured
+
+## A provider's request or response shape
+
+Capture before decoding, and capture the shape you are about to rely on rather
+than the one that is easy to get. Every Gemini fixture was a *first* round, so
+the request that carries a tool call back had no recording and a plausible
+review argument had nothing to contradict it. `capture_deepseek_fixture.py`
+records two parallel calls for the same reason: "one call worked so two will" is
+the same belief wearing different clothes
+
+## `numeric_verify` rules
+
+Injected-hallucination cases; the provenance badge in the UI. And whether the
+change is blocking: a `fail` that fires on a correct sentence withholds a good
+answer, and the first fix anyone reaches for is switching the layer off.
+`_known_entities` and `entity_of` must keep reading one field list. Every
+failure recorded in real traffic so far has been a false positive, so a new
+rule's first question is which correct sentences it refuses
+
+## What counts as a timestamp
+
+Two definitions with different scope, and this codebase has been bitten by that
+shape three times already (`_known_entities` versus `entity_of`, the two
+staleness tables, `NO_SEQ` in Python and in Lua). `_NON_FINANCIAL[0]` reads
+prose and must match the whole of an ISO string including the fractional second
+and the offset; `_looks_like_timestamp` reads a JSON leaf and only needs the
+prefix. They do not disagree today because a leaf with a fractional tail fails
+`Decimal()` anyway -- so the coupling is real but currently harmless, which is
+exactly when it is cheapest to write down
+
+## The window around a number
+
+Two of them, and they must not be merged. `entities_near` is clipped to the
+number's own line, because it decides whether to **raise** an attribution
+failure and a structured list puts the next record's heading a few characters
+away -- that withheld a wholly correct answer. `_reads_as_money` is not clipped,
+because it decides whether to **refuse** an `[est]` and narrowing it would
+remove refusals. Same span, opposite consequences
+
+## Which number a marker is about
+
+`_bind`, and it is decided by what the marker points at rather than by how far
+away it sits -- a fifth of well-formed markers in real traffic sit one space
+from their number, so an adjacency rule discards them. The kinds are
+deliberately unlike each other: a `calc` never consults distance because
+dropping one fails correct answers, a `ref` that fails to resolve must stay a
+failure or "unresolvable" becomes a way out, and a word-separated `est` is
+dropped only when the number is already cited -- unconditionally is what
+reintroduced the defect the unit removes. Anything added to `_NON_FINANCIAL`
+changes what counts as a number at all, which changes both `numbers_checked` and
+the coverage the badge shows
+
+## Any endpoint's response shape
+
+Declare it as a `TypedDict` beside the `as_json()` that produces it --
+`ChatAnswerOut`, `PortfolioOut`, `DataQualityOut` -- and annotate the handler
+with it. `check_openapi_drift` guards what the app *declares*, so a handler
+returning `-> dict` passes every gate, puts an untyped object in `openapi.json`,
+and hands the frontend `unknown`. The key-set test must recurse into nested
+shapes, because FastAPI **drops** keys a declared type does not name: the
+endpoint keeps returning 200 with the field silently gone. Then regenerate
+`openapi.json` and `frontend/lib/api-types.ts` through their scripts; both are
+committed, so both can be stale. A field added for a renderer must be the value
+the backend **already** decided from, not a second derivation:
+`price_age_seconds` carries out the integer `valuation` had already given to
+`display_freshness` and `age_phrase`, so the cell and the reason string cannot
+describe one price differently
+
+## A share of a total
+
+Two fields, two denominators, and they must not be merged. `weight` is a share
+of market value and needs every holding priced; `cost_share` is a share of
+`total_cost` and needs no market, so it survives partial coverage -- which is
+what makes `page-portfolio.md`'s allocation block v1 while its charts are v2.
+Both are withheld for **every** row or for none, and a new one must say which
+condition withholds it. The numerator is the **converted** cost, carried out of
+`value_positions`' own loop rather than recomputed: a consumer dividing
+`cost_basis` by `total_cost` divides EUR by USD, which on a measured two-holding
+portfolio is 40% against a true 7.9%. Zero is not null here -- a closed
+position's share is `0`, and the renderer drops it rather than drawing an
+invisible segment with a visible label
+
+## Labelling a figure from `PositionRowOut` with a currency
+
+Three of them are in the **instrument's** currency and two are in the base one,
+and there is no field saying which. `cost_basis`, `realized_pnl` and
+`total_fees` are `position.*` untouched -- `value_positions` computes
+`cost_in_base` inside itself and never carries it out, because a row whose
+currency has no rate must still be able to state what it cost. `market_value`
+and `unrealized` are the only two a rate was applied to. The detail page
+labelled all three with the base currency for one commit, so the demo ledger's
+EUR row printed "Cost basis 1,178.00 USD" beside "Market value 1,287.14 USD" --
+a visible 9% gain on the same card as a stated -5.61%. Two checks: cost basis
+**is** quantity times average cost, so it cannot be in a different currency from
+`avg_cost`; and the guard belongs on the **priced** branch, since the unpriced
+one never computes a converted cost and a test there cannot see a change that
+converts one. Only a foreign row discriminates at all, and the demo ledger has
+exactly one
+
+## A currency conversion reaching a reader
+
+`domain/valuation.FxConversion` carries the rate **and** its date, and
+`FxTable.rate()` returns that object rather than a `Decimal` -- so the figure a
+page shows is read off the conversion the arithmetic multiplied by, never looked
+up a second time. The rule is `price_age_seconds`': a field added for a renderer
+must be the value the backend already decided from. `rate_date` is **None for
+the identity** and a caller must ask `is_identity` rather than testing `rate ==
+1`, because a pegged pair can genuinely fix at 1.0000 and reclassifying that as
+"no conversion" hides the one fact explaining a foreign-currency row.
+`fx_rate`/`fx_rate_date` on `PositionRowOut` have **no defaults** on
+`PositionValuation` for the reason Unit 12 learned: `_replace_weight` rebuilds
+every field by hand and a default turns a forgotten one from a `TypeError` into
+every weighted row silently reporting no conversion. And `on_date` walking back
+over a weekend returns **Friday's** date, not the Saturday asked for --
+invisible until the date travelled, and a page naming the Saturday would claim a
+day nobody published on
+
+## Where a price came from
+
+`PricePoint` carries `source` (the tier, in descending immediacy) **and**
+`provider` (the writer), and they are two fields because they are two facts --
+adding `replay` to `PRICE_SOURCES` would make a closed set documented as
+immediacy carry an origin instead. `services/market.price_points` must pass the
+writer at **all three** tiers: only wiring the live one leaves the fallback
+laundering a fixture into an unattributed price, and the fallback is what a
+reader sees exactly when something has gone wrong. `data_quality.simulated`
+lists the symbols, filled once by `value_positions` and passed through, never
+recomputed in `services/` -- and the frontend reads that list rather than the
+allowlist, so there is one producer. The defect it exists for: `compose.dev.yml`
+defaults `STREAM_SOURCE=replay`, Redis stored `src` all along, and dropping it
+at one line meant the whole board showed fixture prices as `price_source:
+"live"`, `freshness: fresh`, seconds old -- measured wrong by 14 to 43 percent
+against the live feed with no marker anywhere. It is a **correctness** defect
+because it reaches `numeric_verify`: a tool result carrying fixture prices
+stamped `as_of: now` is internally consistent, so verification passes it. That
+check stops a model inventing figures and cannot see figures the data layer
+invented, so the data layer has to say so itself. And a replay source marks its
+ticks **at load**, not at emit: `once` mode keeps the recorded timestamps and
+never reaches `_at`, so a capture from a live endpoint replayed in that mode
+arrived under the real provider's name
+
+## A surface that expands, or a rail that collapses
+
+A panel's control belongs in **its own corner**, not in whichever cluster is
+convenient: the nav rail's is the wordmark (`components/shell/BrandToggle`, top
+left, above the rail), the Ask rail's is the icon in the top right, and neither
+may sit inside the panel it hides or collapsing it takes its own way back with
+it. Both are hidden below 1024, where neither rail can dock, because a control
+that writes a cookie and changes nothing on screen asserts a panel that is not
+there. Two toggles in one corner is what produced the report *the sidebar button
+is still not on the left*. The control that grows a surface and the control that
+shrinks it are **one component**, rendered in the same corner at both widths --
+`components/shell/AskHeader` with a `mode`. `/chat` is the Ask panel expanded
+and **not a page beside the board**, which `page-ask.md` states outright ('one
+component, two widths'). Putting it in the left nav as a peer of the board put
+the pair of controls that resize one panel on the opposite side of the screen
+from it, under two unrelated names (`chat` and `board`), and the reported
+symptom was that the expansion could not be undone. Both directions go through
+`board.scopeHref`, so expanding under one account and collapsing returns to that
+account -- losing the scope on the round trip would silently change what the
+figures are about. A consequence worth keeping: with `/chat` out of the page
+list there is exactly **one** page, so the rail renders no page links at all, on
+the rule `ScopeSwitcher` already applies to itself -- a chooser with one option
+lies about the shape of what is behind it. They land with `/holdings`
+
+## Anything a reader can press
+
+Its boundary is `--control-edge`, never `--border`. Two tokens because they are
+two jobs and one value cannot serve both: measured against the page, `--border`
+is **1.18:1** light and **1.34:1** dark, which is correct for a hairline between
+table rows and invisible on a control -- WCAG 1.4.11 wants 3:1 for the boundary
+of a user interface component. Every bordered button in the product had a border
+nobody could see, and it surfaced as a usability report naming a consequence
+rather than a cause: *after expanding the Ask panel there is no button to go
+back*. There was one. Raising `--border` is the wrong fix -- it puts a heavy
+line between every pair of rows -- so `frontend/tests/tokens.test.ts` computes
+both ratios and fails if `--control-edge` drops below 3.0 **or** `--border`
+rises above 2.0, in both modes. Section 5's `ghost` variant is for table row
+actions only; using it for header chrome is what produced borderless controls in
+the first place, and `secondary` is the brief's stated default. A `<Link>` that
+acts as a control wears `buttonClass()` rather than hand-rolled classes, so
+section 5's numbers have one home
+
+## A holdings column allowance, or either rail's width
+
+`frontend/lib/table-widths.ts`, and `frontend/tests/table-widths.test.ts` must
+pass. The allowances are `ch` values summed against a measured symbol-column
+floor, and the two tier thresholds **are** those sums -- the container query in
+`app/globals.css` carries the same figure and the test fails if they drift. This
+row exists because the defect it prevents had no owner: seven allowances grew by
+2ch each, their total crossed the container, `table-fixed` gave the one
+undeclared column zero width, and its content painted over the column beside it,
+with nothing anywhere computing the sum and 67 passing tests silent. Set a new
+allowance from `scripts/measure_layout.py --fit "<selector>" --nowrap` in
+**both** locales rather than by adjusting the old number -- the symbol column is
+narrower in Chinese, so the wider locale is a per-column answer. Changing either
+rail's width changes the container and therefore which tier a viewport lands in,
+which is why the rails are named here too
+
+## Hiding a table column
+
+Never `display: none` on the cell. A cell removed from its row does not leave a
+gap: every later cell shifts one column left, which puts each figure under the
+previous heading -- plausible, mis-labelled, and much harder to notice than a
+collision. Take the `<col>`'s width to zero and hide the cell's *content*; the
+width is what `table-fixed` actually reclaims, and hiding content alone leaves
+the colgroup still holding the space
+
+## A rendering decision inside a component
+
+Move it to a pure function in `frontend/lib/` with a test before adding a second
+consumer. Three instances so far, each found by rendering rather than by
+testing: the `missing`-versus-`unavailable` collapse that shipped as three lines
+of JSX (`board.pnlCell`), the sort test that passed with the grouping disabled,
+and `signClass` -- which a second layout reproduced from memory and got
+backwards, putting every P&L figure in `--fg-stale` so a fresh gain and a stale
+loss looked identical (`board.pnlTone`). `vitest.config.ts` refuses DOM testing
+on purpose, so a decision in JSX is a decision with no possible test, and
+`scripts/measure_layout.py` sees geometry and cannot see this class at all
+
+## A holdings view parameter, or a new filter
+
+`frontend/lib/holdings-view.ts`, and `frontend/tests/holdings-view.test.ts` must
+pass. The sort and the freshness filter live in the URL rather than in a
+component, because the ordering rule was a `useState` that no test could reach
+-- `vitest.config.ts` is node-only, so a decision in JSX is a decision with no
+possible test. Two specifics: only non-default values are written, so a default
+view has a bare URL and the test asserts that boring half; and a filter
+predicate must ask `board.rowState` rather than the wire's `freshness`, or the
+no-FX row -- current price, no figure -- drops out of `needs attention`, which
+is the filter that exists to explain a withheld total
+
+## A page the nav rail lists
+
+`components/shell/NavRail.PAGES` is the one list, and `ActivePage` is derived
+from it, so a page cannot be linked without being markable or marked without
+being linked. The rail carried **no** links while there was one page, on the
+rule that a chooser with one option lies about the shape of what is behind it,
+and `/chat` is deliberately not in the list -- it is the Ask panel expanded, per
+`page-ask.md`, and listing it once is what left the expansion with no visible
+way back. A link must carry the scope through `scopeHref`, or moving between two
+pages silently changes what the figures are about
+
+## A row that navigates somewhere
+
+Only if the destination exists. A link to a route that is not built is worse
+than no link, because a reader cannot tell a missing page from a broken one --
+and a single tab stop whose activation does nothing is the same lie for a screen
+reader. `page-holdings.md`'s row navigation and its accessible-name rule
+therefore land with `/holdings/[symbol]`, not before
+
+## What counts as `stale`
+
+One field, two producers. `data_quality.stale` is filled by `get_quotes` for
+every price that is not `fresh` and by `value_positions` for the same set -- and
+it listed only the `STALE` state until the board rendered a price aged past an
+hour, so a portfolio holding one reported `stale: []` while a quote for the same
+instrument listed it. `services/market.Quote.stale` is the definition to match:
+`freshness in (STALE, UNAVAILABLE)`. Fourth instance of the shape the row above
+describes
+
+## The SSE event vocabulary
+
+`Progress.kind` is the loop's own; `api/v1/chat._progress_json` maps it and the
+BFF renders it. Adding a kind is additive, renaming one is a break for every
+client, and no kind may carry a tool result
+
+## `agent_run.outcome` values
+
+`services/chat._status`, which decides whether a run reads as answered,
+withheld, failed or still running. A new outcome that is not `completed` reads
+as `failed` by default, which is right for a stop and wrong for anything else
+
+## A price source
+
+`domain/types.PRICE_SOURCES`, and how `domain/staleness.freshness` judges it. A
+tick's age in seconds is the right question and a settled close's is not: judged
+on the seconds table, yesterday's close is 24 hours old and every equity row
+would be refused whenever the market is shut. `daily_close` therefore has a
+**day** rule -- `staleness.close_within_window`, which is where that comparison
+lives because `freshness` and `services/market.price_points` both ask it and
+only one of them has an exchange to hand -- reads `stale` and never `fresh`, and
+is valued under `for_display` while `for_alerting` still excludes it -- one
+price, opposite outcomes, and nothing special-cases the source to get that.
+`services/market.price_points` orders the tiers by which answer is *better*, not
+by tier number: an aged `minute_bar` is demoted below a close, because taking it
+would refuse a row the close would have valued. Reason strings go through
+`age_phrase` and `too_old_phrase`, so a page and a tool result cannot describe
+one price differently, and the frontend's `staleLabelKey` needs a label for it
+
+## A display tier, or a `freshness` state
+
+`frontend/lib/board.rowState`, and the three functions that read it --
+`rowIsGreyed`, `pnlCell`, `asOfKind`. Four `freshness` states plus one
+orthogonal refusal make **five** renderings: a row can be `fresh` with no
+`market_value` (a price in a currency with no FX rate), which has no state of
+its own and does have its own token. Every one of those decisions is a pure
+function in `board.ts` rather than a branch in the component, and that is not
+tidiness -- the `missing`-versus-`unavailable` collapse the brief forbids by
+name shipped as three lines of JSX that no test could see, and only rendering
+the page found it. The greying belongs to the whole `<tr>`, because everything
+in the row derives from that one price, and it is a **separate question** from
+whether the figures exist: a `no_fx_rate` row whose price arrived a second ago
+must not be greyed for an age it does not have
+
+## Facts schema
+
+Bump `facts_version`; assertion paths in evaluations; report rendering. Adding
+an optional field is minor; changing semantics or removing a field is major, and
+only a major break invalidates A/B comparability
+
+## `txn.kind`, or a folding rule
+
+`domain/ledger.FOLDABLE_KINDS` **and `FOLD_EFFECTS`**, which are one decision
+with two consumers: `fold_effect` names what the fold does with a row and
+`_refuse_unfoldable` reads it, so a wire field saying a row folds cannot
+disagree with a fold that raises on it. Four of the seven kinds have a rule and
+the other three **raise**; adding a value to the CHECK without adding a rule
+turns every portfolio read for a user who has one into an error, which is
+deliberate -- silently skipping it would understate a holding. Two things not to
+collapse: **two independent causes** stop the fold and need two tokens
+(`no_rule` is undecided, `reversal` is a rule that must not be applied -- one
+needs work, the other needs nothing), and the **reversal test comes first**,
+because a correction to a purchase is itself a `buy` and asking the kind first
+reports "adds to the position" for a row the fold refuses. `income_only` is its
+own member because a dividend's `quantity` is not a position delta. A new effect
+needs copy in both catalogues, or `foldEffectKey` falls back to a sentence
+nobody wrote
+
+## `coverage` anywhere
+
+Two names, two meanings, and they must not be merged. `data_quality.coverage` is
+a count string (`"2/5"`) and the frontend compares it as a string on purpose;
+`coverage_by_cost` is a cost-weighted ratio serialized as a string. An unpriced
+position that is 1% of the money and one that is 70% read identically on the
+count. The board's banner derives which rows it is about by filtering
+`positions[]`, never by parsing the count -- that would put a number parse
+outside `lib/money.ts`. And `coverage_by_cost` is **null** when a holding's cost
+basis cannot be stated in the base currency: such a position is missing from
+`total_cost`, so the ratio came back as exactly 1 -- full coverage, quoted in a
+banner naming the position it does not cover. The board therefore needs two
+banner sentences, because the other one's grammar promises a figure
+
+## An instrument in a currency nobody held before
+
+Four things. `daily_fx` starts doing work, because it reads `active_currencies`
+over every active instrument rather than an alias list; a contract test that
+asserted the shipped set was all-USD has to make that state instead of assuming
+it. `coverage_by_cost` goes null until the first rate lands, which on a fresh
+clone is up to a day. `total_cost` leaves an unconvertible position out, so it
+is a partial sum in a field documented as always answerable, and
+`total_realized` / `total_fees` are summed **unconverted** -- exact only while
+one currency is in play, and the fix needs each transaction's own rate, which is
+`get_period_pnl`'s. The demo ledger's EUR row therefore carries no fee and no
+sell
+
+## Adding any job
+
+It must be registered in the Block 01 job list, and it must decide whether it
+carries `trading_day`. `store/jobs.is_kind_done` filters on that column, so a
+kind leaving it NULL cannot be another kind's prerequisite -- which was true of
+every scheduled kind until Unit 11 gave `Periodic` a `trading_day` callable
+
+## `metric_threshold` gaining an evaluator
+
+Three stand-ins expire together, and this row is what links them to the trigger.
+`POST /v1/alerts/{rule_key}/instruments/{symbol}/ack` **requires** a symbol and
+has no encoding for its absence, because a portfolio-scoped rule keeps one
+`alert_state` row with a NULL instrument and an omitted symbol meaning "that
+one" would make an absence carry a value; it is safe today only because no
+portfolio-scoped rule can reach `FIRING`. So a portfolio-scoped ack needs its
+**own route**, not a nullable segment. `frontend/lib/alerts-view.parseSelection`
+refuses a half-selection for the same reason and will need the same second
+shape. And `domain/alert_engine.PORTFOLIO_SCOPED_TYPES` stops being the only
+reason such a rule renders as `no_type_evaluator`, so that row's chip becomes a
+real state for the first time
+
+## `market_clock` landing
+
+**Five** stand-ins were written for its absence and all five should go, and this
+row is the only thing linking them: `services/alerts.CONTINUOUS_EXCHANGES`;
+`staleness.REFERENCE_MAX_AGE_DAYS` and `staleness.CLOSE_MAX_AGE_DAYS`, two
+calendar-day counts both standing in for "is there a trading session between"
+and deliberately not aliased, since either may move alone;
+`ingest_poll.yesterday`, the UTC-date day rule for **bars**, which has two
+callers -- the bar poller's `through` and the `trading_day` a `daily_bars` run
+is stamped with (that one used to be a separate `scheduler.utc_trading_day` and
+the two disagreed by a day, so a run stamped D had fetched D-1); and
+`ingest_poll.fx_through`, which is **today** and is not the same rule. A bar for
+today does not exist until the session closes; a daily reference rate is
+published mid-session and is final when it appears, so `yesterday()` there was a
+day of latency for nothing -- measured, with today's EUR/USD already published
+while `fx_rate`'s newest row was yesterday's. The two must not be aliased and
+both are `trading_day` callables, so one tick stamps `daily_bars` with D-1 and
+`daily_fx` with D

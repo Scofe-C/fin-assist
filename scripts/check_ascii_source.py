@@ -1,9 +1,10 @@
 """Gate: source files stay ASCII-only.
 
 The codebase language is English, and that now includes the tracked docs
-(README.md, ARCHITECTURE.md, CLAUDE.md) -- they are the only orientation a
-fresh clone gets. Chinese lives only in local, untracked working files (docs/,
-MEMORY.md), which are not part of the repository and are never scanned.
+(README.md, ARCHITECTURE.md, UNITS.md, DEPENDENCIES.md, CLAUDE.md) -- they are
+the only orientation a fresh clone gets. Chinese lives only in local, untracked
+working files (docs/, MEMORY.md), which are not part of the repository and are
+never scanned.
 Bilingual UI copy is a Block 06 i18n concern and has nothing to do with the
 language the source is written in.
 
@@ -64,6 +65,8 @@ SOURCE_ROOTS = (
 SOURCE_FILES = (
     "README.md",
     "ARCHITECTURE.md",
+    "UNITS.md",
+    "DEPENDENCIES.md",
     "CLAUDE.md",
     "Dockerfile",
     "frontend/Dockerfile",

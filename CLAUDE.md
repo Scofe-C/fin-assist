@@ -5,6 +5,13 @@ automatically. It deliberately holds no content of its own: `ARCHITECTURE.md`
 is the tracked record of the invariants, the layering and the delivery plan,
 and `README.md` covers setup, commands and the gates.
 
+`UNITS.md` and `DEPENDENCIES.md` are tracked too and are deliberately **not**
+imported here. The first is what each unit built and found, read when a unit's
+own findings matter; the second is the rationale behind section 8's index, read
+when a row says a change has a second place to check. Importing them would put
+42k tokens of history and rationale in front of every session, which is what
+splitting them out of `ARCHITECTURE.md` was for. One import, on purpose.
+
 Local working notes -- `docs/`, `MEMORY.md`, `docs/CLAUDE.zh.md` -- are not in
 version control and are not present in a clone. Moving to another machine means
 copying them by hand. To load the local notes as well, add a line importing
