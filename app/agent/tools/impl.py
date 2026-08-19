@@ -42,13 +42,15 @@ MAX_SYMBOLS = 25
 # there was no system prompt in `app/` and the only value that had ever existed
 # was a literal in a test, which is the state this constant found the toolset in.
 # "1" was the two-tool set; adding `context_retrieve` made it "2"; adding
-# `get_positions` makes it "3".
+# `get_positions` makes it "3". "4" was not a new tool at all -- Unit 18 changed
+# `get_alert_status`'s *shape*, making `state` nullable and adding `capability`, which
+# is exactly as much of a break as an added name. "5" adds `get_risk_metrics`.
 #
 # It has to move for a mechanical reason as well as a bookkeeping one: tool
 # definitions render at the very front of the cached prefix, so a new tool
 # invalidates every prefix, and an evaluation run against toolset 2 is not
 # comparable with one against toolset 3.
-TOOLSET_VERSION = "4"
+TOOLSET_VERSION = "5"
 
 
 def _symbols_arg(args: Mapping[str, Any]) -> list[str]:
@@ -304,6 +306,85 @@ def _retrieved(call: RetrievedCall) -> Mapping[str, Any]:
     return body
 
 
+def risk_metrics_tool(conn: AsyncConnection, client: Redis, user_id: int) -> ToolSpec:
+    """Volatility, the latest move per holding, and the portfolio-level block.
+
+    The description is long because every one of this result's absences is a distinct
+    claim and a model that collapses two of them says something false. There are four,
+    and `numeric_verify` cannot catch any of them: they are not fabricated numbers, they
+    are correct numbers described wrongly.
+    """
+
+    async def handler(args: Mapping[str, Any]) -> Mapping[str, Any]:
+        if "as_of" in args:
+            # Refused rather than ignored, the same way `get_positions` refuses it and for
+            # a sharper reason: the service does accept an `as_of` and would answer, but
+            # the *weights* come from a valuation priced at the latest quote, so a past
+            # date would weight a historical return matrix by today's portfolio and label
+            # the result with the past date. Silently dropping the argument would report a
+            # figure as of a date it never used.
+            raise ToolError(
+                "'as_of' is not supported yet: the window ends at the last settled "
+                "session and the weights are today's. Call with no arguments"
+            )
+        try:
+            result = await portfolio.get_risk_metrics(conn, client, user_id=user_id)
+        except UnfoldableTxnError as exc:
+            raise ToolError(f"this portfolio cannot be computed: {exc}") from exc
+        return result.as_json()
+
+    return ToolSpec(
+        name="get_risk_metrics",
+        description=(
+            "Get descriptive risk statistics for this user's portfolio: each holding's "
+            "recent volatility and how unusual its latest move was, plus portfolio-level "
+            "correlation, concentration and historical loss quantiles. Call this for "
+            "questions about risk, volatility, concentration or how unusual a move is. "
+            "Every figure describes what has already happened -- none of it forecasts a "
+            "direction, a return or a price, and it must not be presented as doing so. "
+            "All numbers are strings to preserve exact decimals. `sigma_daily` and "
+            "`sigma_annual` are standard deviations of log returns, as fractions: 0.02 is "
+            "2 percent. `z_score` is the latest log return divided by `sigma_daily`, and "
+            "`percentile` says what fraction of this instrument's own history was at or "
+            "below that move, so a bad day is a LOW percentile. `log_return` and "
+            "`simple_return` are the same move two ways -- quote `simple_return` when "
+            "writing a percentage, because a log return of -0.05 is a 4.88 percent fall "
+            "and not a 5 percent one. `var95_1d` and `es95_1d` are POSITIVE fractions of "
+            "loss, so 0.02 means a 2 percent loss. Four different absences, which must "
+            "never be treated as the same thing or as zero: `sigma_unavailable` says why "
+            "an instrument has no volatility (`insufficient_history` means wait for data, "
+            "`no_variation` means its price never moved in the window); "
+            "`garch_unavailable` is always `not_implemented` and means only that a second, "
+            "more refined estimator has not been written -- the EWMA figure beside it is "
+            "real and usable, so do not report the volatility as unavailable; a metric "
+            "with a null `value` carries an `unavailable_kind` saying why "
+            "(`weights_withheld` means some holding could not be priced so a "
+            "concentration would describe only part of the money, and `no_benchmark` "
+            "means no benchmark series exists in this deployment and no amount of waiting "
+            "will produce one); and `unadjusted` lists symbols whose returns came from "
+            "unadjusted prices because no split-adjusted series exists for them, which is "
+            "exact for instruments with no corporate actions. `common_days` is the number "
+            "of dates every holding had a return on and is the window every "
+            "portfolio-level figure uses -- it is normally smaller than any one "
+            "instrument's `n_obs`. On a metric, `n_obs` counts dates and `n_holdings` "
+            "counts positions: those are different units, so never compare one against "
+            "the other, and a null in either means the count does not apply to that "
+            "metric rather than being zero -- a concentration has no date count at all, "
+            "because it is a snapshot and not a statistic over time."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {},
+            # The user comes from the run's own context, never from an argument. Same rule
+            # as `get_positions` and `get_alert_status`, and the same reason: a user id the
+            # model could pass is a user id the model could hallucinate, and this result
+            # describes a real portfolio.
+            "additionalProperties": False,
+        },
+        handler=handler,
+    )
+
+
 def default_registry(
     conn: AsyncConnection, client: Redis, user_id: int, source: ResultSource
 ) -> Registry:
@@ -323,6 +404,7 @@ def default_registry(
         [
             quote_tool(conn, client),
             positions_tool(conn, client, user_id),
+            risk_metrics_tool(conn, client, user_id),
             alert_status_tool(conn, user_id),
             context_retrieve_tool(source),
         ]

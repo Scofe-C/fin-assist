@@ -13,6 +13,127 @@ the row that sent you.
 
 ---
 
+## A statistic rather than an amount
+
+`float` touching money is a defect and a volatility is not money, so Block 03 draws the
+line by *quantity kind*: Decimal for quantities, prices, amounts, cost basis, P&L and FX
+rates; float for volatilities, z scores, correlations and quantiles.
+`scripts/check_no_float_money.py` allowlists `app/domain/risk_model.py` and nothing else --
+it has allowlisted that path since before the file existed -- and it catches float
+**annotations** as well as calls, which is the half that matters: `def price(...) -> float`
+is the signature that lets float money spread.
+
+Two rules keep the boundary real rather than nominal. Entry converts once, at the top of a
+function, and the Decimal argument is not mixed back in afterwards. Exit is
+`Decimal(repr(x))` and never `Decimal(x)` -- the latter turns 0.1 into
+`0.1000000000000000055511151231257827`, which would put seventeen digits of binary residue
+into every `vol_estimate` row and into every tool result a model reads back.
+
+Nothing float-typed may leave the module, so `services/` can carry these figures without
+the gate needing a second exception. And every exported figure is quantized to
+`RATIO_PLACES`, which happens to match the `ratio` DOMAIN's `numeric(12,8)` -- so a figure a
+model quotes and a figure a row holds are one number rather than two roundings of an
+estimate -- but the reason comes first from the estimate itself: a sigma from 750 noisy
+observations does not have seventeen significant digits.
+
+A test file is **not** a reason to widen the allowlist. `tests/unit/test_risk_model.py`
+writes its expectations with `Decimal.ln`, `Decimal.exp` and `Decimal.sqrt`, which is also
+the better test: reproducing the implementation's own `float(a) / float(b)` asserts it
+against a copy of itself.
+
+## A second volatility estimator
+
+`vol_estimate` carries `estimator` (a CHECK over `ewma` and `garch11`), `converged`,
+`fallback_from` and `n_obs`, and migration 004's docstring says why: "without these three
+columns the model degrades silently and you never find out". Adding an estimator means
+deciding what each of them says, and there are **three separate absences on one row** that
+must not borrow each other's names:
+
+- `sigma_unavailable` (`SIGMA_UNAVAILABLE_KINDS`) is why *this* estimator produced nothing.
+  Two members. `insufficient_history` waits for data; `no_variation` means the series never
+  moved, which a halted equity and a pegged pair both reach. A flat series has a variance of
+  exactly 0, which is true of the sample and a false claim about tomorrow -- a conditional
+  volatility of zero says the price *cannot* move -- so it is `None` with a reason, per
+  section 6's rule that a cannot-be-computed never shares a representation with zero.
+- `garch_unavailable` (`GARCH_UNAVAILABLE_KINDS`) is why the *other* estimator has no row at
+  all. Three members: `not_implemented`, `insufficient_history`, `not_converged`. **The
+  order is load-bearing.** `not_implemented` is reported even for a series that is also too
+  short, because no series gets a GARCH estimate today whatever its length, so
+  `insufficient_history` would send a reader to collect data that changes nothing. Same
+  finding as Unit 18's capability-before-state, and only a series that is *both* too short
+  and unimplemented discriminates the two orderings -- which is the case the test uses,
+  because Unit 18 shipped an ordering test that passed reversed.
+- `fallback_from` is which estimator handed over, and today that is **nobody**. It is the
+  obvious place to record GARCH's absence and it would be a lie: `fallback_from='garch11'`
+  asserts a fit was attempted and fell back, and nothing was attempted.
+
+`not_implemented` against `not_converged` is the sixth instance of the split this file keeps
+tracking, after `no_rule`/`reversal`, `1H`/`1D`, `no_evaluator`/`never_evaluated`,
+`unknown_symbol`/`not_held_in_scope` and `no_type_evaluator`/`no_reference_evaluator`. One
+says wait for somebody to write code; the other says this series defeated code that exists.
+
+GARCH itself is absent by measurement rather than by oversight: `arch` pulls numpy, scipy,
+pandas and statsmodels for a **measured 221MB**, against the 198MB `exchange-calendars` was
+refused for. numpy alone is 41.7MB and numpy plus scipy is 149.5MB, so the decision is
+recorded with its numbers and can be revisited against them.
+
+## A portfolio-level metric
+
+`risk_model.PORTFOLIO_METRICS` is the closed set and `METRIC_UNAVAILABLE_KINDS` is why a
+value is absent. Migration 011 deliberately gave `portfolio_metric` **no CHECK** on
+`metric` -- it says the constraint "lives in the application layer, alongside the
+metric_threshold rule parameter it is coupled to" -- so this is that layer, and a member
+with no producer is a null nobody can explain.
+
+`Metric` enforces that exactly one of `value` and `unavailable_kind` is set, because a row
+with both lets a renderer show a figure beside a sentence explaining its absence.
+
+**Two counts, not one.** `n_obs` counts observations (dates in the shared window) and
+`n_holdings` counts positions. One field carried both for a commit, which put "41" meaning
+days on one row and "9" meaning holdings on the next with nothing on the wire saying which
+-- and these rows go to a model, so a reader comparing them infers a window that never
+existed. That is `PnlOut.resolution`'s rule arriving in a second place: a field that
+sometimes means one thing and sometimes another forces a branch at every read site forever.
+A new metric has to say which counts apply to it, and `None` in either is a third state
+rather than a zero -- a concentration has **no** date count, because it is a snapshot and
+not a statistic over a series, and a benchmark-relative metric has neither. Both are
+populated on a refusal wherever they are known: `insufficient_history` with `n_obs=41` says
+how much longer to wait and a bare null does not.
+
+The four reasons are four different things to do about it, which is the whole point of them
+being separate:
+
+- `insufficient_history` -- fewer than `MIN_CORR_OBS` dates on which *every* instrument has
+  a return. That floor is migration 011's own figure and its own argument: below 60 days "a
+  correlation is meaningless, and writing NULL is better than computing a number from 12
+  points -- the latter silently manufactures a false signal".
+- `weights_withheld` -- a weight is needed and the portfolio's weights are withheld, which
+  happens all-or-nothing whenever any holding could not be priced. This is Unit 16's
+  `weight`-versus-`cost_share` asymmetry arriving here: a concentration of a subset of the
+  money is not the portfolio's concentration. The weights are read off
+  `_value_whole_portfolio`'s own result, never recomputed, so a concentration here cannot
+  disagree with the weight `/holdings` renders.
+- `not_enough_holdings` -- fewer than two holdings, so a pairwise statistic has no pair.
+  There is nothing to wait for; the question does not apply.
+- `no_benchmark` -- no benchmark series exists in this deployment. Not a third flavour of
+  insufficient history: `SPY` is an `instrument` row with **no `instrument_alias`**, so
+  nothing can ever fetch a bar for it and no backfill would help. `portfolio_risk` therefore
+  takes no benchmark parameter at all, because a parameter with no implementation behind it
+  is an abstraction whose branch no test can reach.
+
+Two rules the window itself has to follow. The shared window is an **intersection**, not a
+union: a covariance over a union pairs a real return against a hole, and filling the hole
+with zero states that the price did not move on a day nobody observed it. And a held
+instrument with **no bars at all** must still reach the domain as an empty series -- the
+store omits it, and omitting the key instead made `avg_pairwise_corr` report
+`not_enough_holdings` for a two-holding portfolio where one holding had no history, which
+names the wrong problem and sends a reader to the ledger instead of to the bars.
+
+Finally, `var95_1d` and `es95_1d` are **positive fractions of loss** and are historical
+simulation over *today's* weights. That is not a backtest and the distinction is the
+constant weights: a realised path would be a P&L curve over time, which is on this project's
+Do Not list.
+
 ## A second writer on `alert_state`
 
 `store/alerts.upsert_state` takes an `expect` and **returns whether it

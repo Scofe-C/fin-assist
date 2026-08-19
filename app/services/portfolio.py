@@ -1,12 +1,17 @@
 """What the user holds, and what it is worth. All the I/O for `domain/ledger` and
 `domain/valuation`, and the boundary conversion those two cannot do themselves.
 
-Block 03's `services/portfolio.py` lists seven functions. One is here, because one
-is all the data supports: `get_period_pnl`, `get_risk_metrics` and `get_bars` need
-daily history and `daily_bar` has a single seeded row. Writing their signatures now
-and raising `NotImplementedError` would put three names into the API surface that
-the tool layer would then have to explain to a model, so they wait for the unit
-that fetches bars.
+Block 03's `services/portfolio.py` lists seven functions. Five are here now, and the
+order they arrived in was set by data rather than by design: this module shipped with
+`get_portfolio` alone because `daily_bar` held a single seeded row, and
+`get_period_pnl` and `get_risk_metrics` each landed with the bars they needed. Their
+signatures were deliberately **not** written in advance to raise
+`NotImplementedError`, because that would have put names into the API surface that
+the tool layer then has to explain to a model.
+
+`get_bars` is still absent for that reason and not by oversight: no page and no tool
+asks for a raw bar series, and an endpoint whose wire shape nothing reads is the
+contract Unit 7a learned not to ship.
 
 ## Why the conversion lives here and not in `domain/`
 
@@ -39,10 +44,10 @@ from typing import TypedDict
 from psycopg import AsyncConnection
 from redis.asyncio import Redis
 
-from app.domain import ledger, valuation
+from app.domain import ledger, risk_model, valuation
 from app.domain import series as series_domain
 from app.domain.money import serialize
-from app.domain.types import RAW, InstrumentRef, Txn
+from app.domain.types import BACK, RAW, InstrumentRef, Txn
 from app.services import ingest_poll, market
 from app.services.market import DataQuality, DataQualityOut
 from app.store import bars as bar_store
@@ -1479,3 +1484,328 @@ async def _base_currency(conn: AsyncConnection, user_id: int) -> str:
     """
     user = await user_store.fetch(conn, user_id=user_id)
     return user["base_currency"] if user else DEFAULT_BASE_CURRENCY
+# -- risk metrics ---------------------------------------------------------------
+#
+# Block 03's third service. `domain/risk_model` does the arithmetic and this does the
+# loading, which is the whole of the layering: three consumers -- this DTO, the
+# `get_risk_metrics` tool, and eventually the `risk` section of report facts -- read one
+# function's return rather than three computations that happen to agree.
+
+
+# How far back the window reaches, in calendar days. 365 rather than a trading-day count
+# because a trading day is a per-exchange fact and `market_clock` does not exist, and
+# because the portfolio holds both a 24-hour pair and a US equity, so no single count is
+# right for all of it. What matters is that it clears `risk_model.MIN_CORR_OBS` for the
+# scarcest instrument: a year of calendar days is about 252 equity sessions.
+RISK_WINDOW_DAYS = 365
+
+
+class InstrumentRiskOut(TypedDict):
+    """One holding's volatility and its latest move, or the named reasons there are none.
+
+    Three independent absences and none is the others: `sigma_unavailable` is why this
+    estimator produced nothing, `garch_unavailable` is why no GARCH row sits beside it,
+    and a null `z_score` follows from the first. A client must not collapse them --
+    "waiting for data", "nobody has written it" and "this series never moved" send a
+    reader three different places.
+    """
+
+    symbol: str
+    exchange: str
+    adjust_kind: str
+    n_obs: int
+    sigma_daily: str | None
+    sigma_annual: str | None
+    sigma_unavailable: str | None
+    converged: bool
+    garch_unavailable: str | None
+    log_return: str | None
+    simple_return: str | None
+    z_score: str | None
+    percentile: str | None
+
+
+class MetricOut(TypedDict):
+    """One portfolio-level figure. `value` and `unavailable_kind` are exclusive.
+
+    `n_obs` counts **observations** (dates in the shared window) and `n_holdings` counts
+    **positions**. Two fields rather than one that changes units per row -- see
+    `risk_model.Metric` for the defect that split them.
+    """
+
+    metric: str
+    value: str | None
+    unavailable_kind: str | None
+    n_obs: int | None
+    n_holdings: int | None
+    window_days: int | None
+
+
+class RiskMetricsOut(TypedDict):
+    """The wire shape, declared beside the `as_json()` that produces it.
+
+    No endpoint returns this yet, and that is deliberate rather than an omission: Unit 8
+    deferred `GET /v1/positions` "until the page that renders it" because an endpoint whose
+    wire shape nothing types is a contract with no reader. The declaration is here anyway,
+    because the *tool* is a reader -- and when `/reports` arrives the handler annotates
+    itself with this and `check_openapi_drift` has a schema to check rather than a `dict`.
+    """
+
+    as_of: str
+    base_currency: str
+    window_days: int
+    window_start: str
+    common_days: int
+    unadjusted: list[str]
+    data_quality: DataQualityOut
+    instruments: list[InstrumentRiskOut]
+    metrics: list[MetricOut]
+
+
+@dataclass(frozen=True, slots=True)
+class InstrumentRisk:
+    symbol: str
+    exchange: str
+    adjust_kind: str
+    vol: risk_model.VolEstimate
+    move: risk_model.Anomaly
+
+    def as_json(self) -> InstrumentRiskOut:
+        return {
+            "symbol": self.symbol,
+            "exchange": self.exchange,
+            "adjust_kind": self.adjust_kind,
+            "n_obs": self.vol.n_obs,
+            "sigma_daily": _maybe(self.vol.sigma_daily),
+            "sigma_annual": _maybe(self.vol.sigma_annual),
+            "sigma_unavailable": self.vol.sigma_unavailable,
+            "converged": self.vol.converged,
+            "garch_unavailable": self.vol.garch_unavailable,
+            "log_return": _maybe(self.move.log_return),
+            "simple_return": _maybe(self.move.simple_return),
+            "z_score": _maybe(self.move.z_score),
+            "percentile": _maybe(self.move.percentile),
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class RiskMetricsResult:
+    """The risk block for one scope, at one date.
+
+    `unadjusted` names the symbols whose returns came from the `raw` series because no
+    `back` series exists for them -- see `_return_series` for why that is a substitution
+    worth stating and not one worth hiding.
+    """
+
+    as_of: date
+    base_currency: str
+    window_days: int
+    window_start: date
+    common_days: int
+    unadjusted: tuple[str, ...]
+    data_quality: DataQuality
+    instruments: tuple[InstrumentRisk, ...]
+    metrics: tuple[risk_model.Metric, ...]
+
+    def as_json(self) -> RiskMetricsOut:
+        return {
+            "as_of": self.as_of.isoformat(),
+            "base_currency": self.base_currency,
+            "window_days": self.window_days,
+            "window_start": self.window_start.isoformat(),
+            "common_days": self.common_days,
+            "unadjusted": list(self.unadjusted),
+            "data_quality": self.data_quality.as_json(),
+            "instruments": [i.as_json() for i in self.instruments],
+            "metrics": [
+                {
+                    "metric": m.metric,
+                    "value": _maybe(m.value),
+                    "unavailable_kind": m.unavailable_kind,
+                    "n_obs": m.n_obs,
+                    "n_holdings": m.n_holdings,
+                    "window_days": m.window_days,
+                }
+                for m in self.metrics
+            ],
+        }
+
+
+async def _return_series(
+    conn: AsyncConnection,
+    instrument_ids: Sequence[int],
+    start: date,
+    end: date,
+) -> tuple[dict[int, list[tuple[date, Decimal]]], dict[int, str]]:
+    """Log returns per instrument over the window, and which series each came from.
+
+    **`back` is asked for first, and it is the only series a return may be built from
+    where one exists.** `domain/risk_model` says why in more detail: a raw series carries a
+    discontinuity at every split and every ex-dividend date, so NVDA's real 10:1 becomes a
+    -90% day and takes the sigma, every z score and every correlation with it. That module
+    is handed numbers and cannot check which series produced them, so the check is here.
+
+    **Where no `back` series exists the `raw` one is used, and the substitution is
+    reported.** This is the decision ARCHITECTURE left to "whoever writes the first `back`
+    reader", and it is the first of the two options it names rather than the second. The
+    alternative -- writing `back` rows for crypto -- would assert a re-adjustment nobody
+    performed, which section 6 forbids outright. Falling back is safe *here* for a reason
+    specific to what is missing: the instruments without a `back` series are the crypto
+    ones, they have no corporate actions, so their raw returns are their adjusted returns.
+    That is an identity rather than an approximation.
+
+    What makes it honest is saying so. The symbols come back so the caller can put them on
+    the wire, because a reader comparing an equity's sigma with a pair's is entitled to
+    know the two were built from differently-provenanced series -- the same rule that gave
+    `PricePoint` a `provider` beside its `source`, after dropping it once turned an entire
+    board of fixture prices into prices labelled live.
+    """
+    if not instrument_ids:
+        return {}, {}
+    closes = await bar_store.daily_closes(
+        conn, instrument_ids, start, end, adjust_kind=BACK
+    )
+    kinds = {i: BACK for i in closes}
+    missing = [i for i in instrument_ids if i not in closes]
+    if missing:
+        for instrument_id, points in (
+            await bar_store.daily_closes(conn, missing, start, end, adjust_kind=RAW)
+        ).items():
+            closes[instrument_id] = points
+            kinds[instrument_id] = RAW
+
+    # Every requested instrument gets an entry, empty where it has no bars at all.
+    # `daily_closes` deliberately omits those -- its docstring says an empty list "invites a
+    # mean over nothing" -- but `domain/risk_model.common_window` needs to *see* the holding
+    # to refuse on its behalf: it empties the shared window for an instrument with no
+    # returns, precisely so a position cannot be quietly left out of a portfolio figure it
+    # is part of. Omitting the key instead made `avg_pairwise_corr` report
+    # `not_enough_holdings` for a two-holding portfolio where one holding had no history,
+    # which names the wrong problem and sends a reader to look at the ledger.
+    out: dict[int, list[tuple[date, Decimal]]] = {i: [] for i in instrument_ids}
+    for instrument_id, points in closes.items():
+        returns = risk_model.log_returns([close for _, close in points])
+        # The first close yields no return, so the dates line up from the second bar. Zip
+        # the *later* date with each return: a return is the move ending on that day, and
+        # pairing it with the earlier date would date every move one session early and
+        # shift the whole matrix against any other series with a different calendar.
+        out[instrument_id] = list(
+            zip([day for day, _ in points[1:]], returns, strict=True)
+        )
+    return out, kinds
+
+
+async def get_risk_metrics(
+    conn: AsyncConnection,
+    client: Redis,
+    *,
+    user_id: int,
+    account_id: int | None = None,
+    as_of: date | None = None,
+    window_days: int = RISK_WINDOW_DAYS,
+    now: datetime | None = None,
+) -> RiskMetricsResult:
+    """Volatility, the latest move and the portfolio block, for one scope.
+
+    `as_of` defaults to the **last settled session** rather than today, through the same
+    `ingest_poll.yesterday` stand-in the bar poller uses. Two reasons, and the second is
+    the one that would otherwise be a defect: a bar for today does not exist until the
+    session closes, so a window ending today is a window whose last point is missing for
+    every equity; and Unit 20 already fixed this rule for the P&L series, where mixing a
+    settled close with a live tick put two kinds of figure in one series.
+
+    **The weights come from the portfolio's own valuation, not from a second one.** That is
+    what makes a concentration here agree with the weights `/holdings` renders --
+    `_value_whole_portfolio` is the same call the board and the detail page make. It also
+    means `weights` is withheld exactly when the board withholds it, all-or-nothing, and
+    `portfolio_risk` reports `weights_withheld` rather than computing a concentration of
+    whichever part of the money happened to have a price.
+
+    An unfoldable ledger raises, as everywhere else on this path: `get_portfolio` does the
+    same, and a risk block computed over a silently smaller position set would be a set of
+    figures about a portfolio the user does not have.
+    """
+    moment = now or datetime.now(UTC)
+    end = as_of or ingest_poll.yesterday(moment)
+    start = end - timedelta(days=window_days)
+
+    valued, instruments = await _value_whole_portfolio(
+        conn,
+        client,
+        user_id=user_id,
+        account_id=account_id,
+        as_of=end,
+        policy=None,
+        now=moment,
+    )
+
+    # Only positions actually held. A row folded to zero has no weight and no risk to
+    # describe, and leaving it in would put a holding nobody owns into the correlation
+    # matrix and drag the common window back to whenever it was sold.
+    rows = [r for r in valued.rows if r.quantity != 0]
+    ids = [r.instrument_id for r in rows]
+
+    series_by_id, kinds = await _return_series(conn, ids, start, end)
+
+    # Withheld all-or-nothing, and read off the valuation rather than recomputed: `weight`
+    # is None for every row or for none, which is the condition `value_positions` already
+    # applies when any holding could not be priced.
+    weights: dict[int, Decimal] | None = None
+    if rows and all(r.weight is not None for r in rows):
+        weights = {r.instrument_id: r.weight for r in rows if r.weight is not None}
+
+    risk = risk_model.portfolio_risk(series_by_id, weights, window_days=window_days)
+
+    per_instrument: list[InstrumentRisk] = []
+    for row in rows:
+        returns = [value for _, value in series_by_id.get(row.instrument_id, ())]
+        vol = risk_model.estimate_vol(row.instrument_id, returns)
+        per_instrument.append(
+            InstrumentRisk(
+                symbol=row.symbol,
+                exchange=row.exchange,
+                # A holding with no bars at all has no series to have come from, and
+                # naming one would claim a provenance for figures that are all absent.
+                adjust_kind=kinds.get(row.instrument_id, ""),
+                vol=vol,
+                move=risk_model.anomaly(row.instrument_id, returns, vol.sigma_daily),
+            )
+        )
+
+    held_symbols = {r.symbol for r in rows}
+    unadjusted = tuple(
+        sorted(
+            instruments[i].display_symbol
+            for i, kind in kinds.items()
+            if kind == RAW and i in instruments
+        )
+    )
+    return RiskMetricsResult(
+        as_of=end,
+        base_currency=valued.base_currency,
+        window_days=window_days,
+        window_start=start,
+        common_days=risk.common_days,
+        unadjusted=unadjusted,
+        # `answered` counts the holdings a sigma could be stated for, which is the
+        # question this DTO is about -- not how many could be priced, which is
+        # `get_portfolio`'s coverage and a different fact about the same rows.
+        data_quality=DataQuality(
+            requested=len(rows),
+            answered=sum(1 for i in per_instrument if i.vol.sigma_daily is not None),
+            # Scoped to the rows this result actually describes, not to the whole
+            # valuation. `valued.stale` covers every row the fold produced, including
+            # positions closed to zero -- and those are deliberately not in `instruments`,
+            # so passing it through named a symbol that appears nowhere else in the
+            # payload. That is the shape ARCHITECTURE already records for the holding
+            # detail page ("`data_quality` on a holding is scoped to *that* holding"), and
+            # the earlier instance where this one field had two producers that disagreed.
+            stale=tuple(s for s in valued.stale if s in held_symbols),
+            simulated=tuple(s for s in valued.simulated if s in held_symbols),
+            unresolved=tuple(
+                sorted(i.symbol for i in per_instrument if i.vol.n_obs == 0)
+            ),
+        ),
+        instruments=tuple(per_instrument),
+        metrics=risk.metrics,
+    )

@@ -7,6 +7,7 @@ status; this is the record behind it. Newest first, in the order the units ran.
 Nothing here is a rule. The rules live in `ARCHITECTURE.md` section 6, and the
 per-change checks in its section 8; this file is why they say what they say.
 
+- [Unit 23: volatility, the anomaly score, and an absence that must not borrow another's name](#unit-23-volatility-the-anomaly-score-and-an-absence-that-must-not-borrow-anothers-name)
 - [Unit 18: the read that could not see its own subject, and the first write](#unit-18-the-read-that-could-not-see-its-own-subject-and-the-first-write)
 - [Unit 17: one holding, and the two reads that must fail independently](#unit-17-one-holding-and-the-two-reads-that-must-fail-independently)
 - [Unit 22: `1D` from `minute_bar`, and the split from Unit 21 earning its keep](#unit-22-1d-from-minute_bar-and-the-split-from-unit-21-earning-its-keep)
@@ -25,6 +26,153 @@ per-change checks in its section 8; this file is why they say what they say.
 - [Unit 7a: the surface, and what a real client changed](#unit-7a-the-surface-and-what-a-real-client-changed)
 - [Unit 6e: the provider, and what only running it could tell us](#unit-6e-the-provider-and-what-only-running-it-could-tell-us)
 - [Unit 6d: the seam that keeps reappearing](#unit-6d-the-seam-that-keeps-reappearing)
+
+## Unit 23: volatility, the anomaly score, and an absence that must not borrow another's name
+
+**Unit 23: the risk model, and three absences on one row.** `domain/risk_model.py`,
+`services/portfolio.get_risk_metrics`, and `get_risk_metrics` as the fourth tool.
+`ARCHITECTURE`'s own note said this waited "on `domain/risk_model`, not on data", and Units
+19, 20 and 22 had left three years of both adjustment series behind them, so the only thing
+missing was the arithmetic.
+
+**No third-party dependency, decided by measurement rather than by preference.** Block 03
+specifies "EWMA baseline + GARCH(1,1)", and GARCH is the only part of the module needing an
+optimiser. Measured into a throwaway venv: numpy alone 41.7MB, numpy plus scipy 149.5MB,
+`arch` -- which pulls numpy, scipy, pandas *and* statsmodels -- **221.4MB**. Against a 316MB
+backend image that is +70%, and it is more than the 198MB `exchange-calendars` was refused
+for in Unit 5 "for zero consumers". EWMA needs no optimiser, and neither does the anomaly
+score or any of the portfolio block, so this module imports `math` and nothing else. The
+numbers are recorded rather than the conclusion, so the decision can be revisited against
+them instead of re-argued.
+
+**The absence GARCH leaves is the unit's real content, because the obvious place to record
+it is a lie.** `vol_estimate.fallback_from` exists to say which estimator handed over, and
+writing `garch11` there would assert that a fit was attempted and fell back. Nothing was
+attempted. So the row carries **three separate absences and none is the others**:
+`sigma_unavailable` is why this estimator produced nothing, `garch_unavailable` is why the
+other has no row at all, and `fallback_from` stays `None` because nobody handed over.
+
+`not_implemented` against `not_converged` is the **sixth** instance of the split this file
+keeps recording, after `no_rule`/`reversal`, `1H`/`1D`, `no_evaluator`/`never_evaluated`,
+`unknown_symbol`/`not_held_in_scope` and `no_type_evaluator`/`no_reference_evaluator`. One
+says wait for somebody to write code; the other says this series defeated code that exists.
+
+**And the order inside `garch_unavailable` is load-bearing, which is Unit 18's finding in a
+second place.** The first draft reported `insufficient_history` for a series under
+`GARCH_MIN_OBS` and `not_implemented` otherwise, with a docstring arguing that landing GARCH
+should not silently reclassify a row. That reasoning is backwards: no series gets a GARCH
+estimate today whatever its length, so `insufficient_history` sends a reader to collect data
+that changes nothing. `not_implemented` wins unconditionally -- capability before state,
+because the code-level refusal survives any amount of data and the data-level one does not.
+The test uses a 40-point series precisely because a 300-point one reaches the same answer
+under either ordering, which is the exact shape of the Unit 18 test that passed reversed.
+
+**A flat series has no volatility rather than a volatility of zero, and writing the test is
+what found it.** `VolEstimate`'s docstring claimed sigma is "never 0 -- a volatility of zero
+says the price cannot move, which is always false", and `ewma_sigma` returned exactly
+`Decimal(0)` for a series that never moved. The docstring was right and the code was wrong,
+so `SIGMA_UNAVAILABLE_KINDS` gained `no_variation` beside `insufficient_history` -- two
+absences, two fixes, one waiting for data and one meaning go and look at the feed. A halted
+equity and a pegged pair both reach it, so this is reachable rather than theoretical.
+
+**`beta_vs_benchmark` is refused with its own reason, and there is deliberately no benchmark
+parameter.** `SPY` is the eleventh instrument the demo ledger holds ten of, and querying it
+showed something the prose does not: it has **no `instrument_alias` at all**, so nothing can
+ever fetch a bar for it. That makes `no_benchmark` a third kind of absence -- not
+insufficient history, because no backfill produces a source that is not configured -- and it
+makes a `benchmark=` parameter an abstraction with no implementation and an untestable
+branch. The unit that configures a benchmark adds the parameter; a dead branch is the larger
+liability.
+
+**The `back`-for-crypto decision, which `ARCHITECTURE` left to "whoever writes the first
+`back` reader".** Confirmed against the database rather than against the prose: all six
+equities carry 752 `back` rows and all four crypto instruments carry **zero**. Of the two
+options named, this takes the fallback: `back` is asked for first and `raw` fills only what
+is missing, because writing `back` rows for crypto would assert a re-adjustment nobody
+performed. The fallback is safe *here* for a reason specific to what is missing -- no
+corporate actions means raw returns **are** adjusted returns, an identity rather than an
+approximation -- and it is reported anyway, in `unadjusted`, because a reader comparing an
+equity's sigma with a pair's is entitled to know the two came from differently-provenanced
+series. That is `PricePoint`'s `provider`-beside-`source` rule, after dropping it once
+turned a whole board of fixture prices into prices labelled live.
+
+**Mutation testing found four tests that guarded nothing, and one of them could not reach
+its own branch.** Twelve mutations, eight killed on the first pass:
+
+- The **z-score identity test could not see** the quantization being dropped, because the
+  fixture generator produces 3dp values and the rounding was a no-op in every test. Only an
+  input finer than `RATIO_PLACES` discriminates.
+- **`es >= var` holds for a wrong tail too**, so the ES test guarded almost nothing. It
+  asserts the exact figures now, on a hand-checkable 100-day path where var95 is the 5th
+  worst day and es95 the mean of the worst 5.
+- The **missing-holding test never reached the branch it names.** It put an *empty* series in
+  for the third holding, and an empty series empties the shared window, so the
+  `insufficient_history` branch refused one step earlier and the test passed having exercised
+  nothing. Third instance of that shape after Unit 18's two.
+- And one "survivor" was not a test gap at all: `expm1` against `exp(x) - 1` differs by at
+  most **1.1e-16**, which `RATIO_PLACES` rounds away seven orders of magnitude before it
+  could show. The comment claiming a precision fix was the defect -- a comment asserting a
+  benefit nothing can observe invites the next reader to write a test for it, watch it pass
+  either way, and trust it. The function is still the right one, and the comment now says so
+  on the correct grounds.
+
+**The instrument was at fault twice more, which is becoming this project's most reliable
+finding.** The mutation runner's "caught by" line printed the *first* line of pytest output
+mentioning a path, so every kill was attributed to the same unrelated test -- a report that
+misattributes is a report nobody can act on. And a contract test rebuilt the fixture's price
+series from memory, got the amplitude wrong by a factor of two, and reported the service as
+reading the wrong adjustment series; the series is a shared `price_path()` helper now, so the
+fixture and its expectation cannot drift.
+
+**Two defects only the contract test and the live run could find.** Both are in the service,
+and the domain was right in both cases.
+
+- **A held instrument with no bars was silently dropped from the correlation matrix.**
+  `store/bars.daily_closes` deliberately omits an instrument with no rows -- its docstring
+  says an empty list "invites a mean over nothing" -- but `common_window` needs to *see* the
+  holding in order to refuse on its behalf. Omitting the key made `avg_pairwise_corr` report
+  `not_enough_holdings` for a two-holding portfolio where one holding had no history, which
+  names the wrong problem and sends a reader to the ledger instead of to the bars. The
+  service now passes an explicit empty series for every held instrument.
+- **`data_quality` described a different row set from the result.** A position sold to zero
+  is correctly absent from `instruments`, and `valued.stale` was passed straight through, so
+  invoking the tool against the demo ledger reported `KO` as a stale symbol of a result with
+  no `KO` row. Scoped to the reported rows now -- the same rule `page-holding-detail.md`
+  already states, and the second time this one field has had producers that disagreed.
+
+**Verified live, and the cross-checks are the reason to trust the estimator rather than the
+tests.** Nine held instruments over a 365-day window, 250 shared days. Three independent
+agreements, none of which the unit tests could give:
+
+- The portfolio's annualised sigma is **0.169** against every individual holding's 0.18 to
+  0.50, with an average pairwise correlation of 0.27 -- diversification, in the right
+  direction and the right magnitude.
+- `var95_1d` of 0.0176 divided by the portfolio's daily sigma of 0.01065 is **1.65**, which
+  is the normal distribution's 95% quantile. The historical simulation and a parametric one
+  agree without being made to.
+- The EWMA tracks each instrument's **trailing 30-day** standard deviation within a few
+  percent for all ten, while diverging from the full-sample figure exactly where the regime
+  changed: MSFT 0.0314 against a 30-day 0.0316 and a full-sample 0.0202, BTCUSDT 0.0123
+  against 0.0122 and 0.0225. A lambda of 0.94 has a half-life near 11 observations, so
+  tracking the last month is what it is supposed to do -- and the divergences go in *both*
+  directions per instrument, which is what says it is conditional rather than biased.
+
+`raw` and `back` standard deviations were also compared per equity and agree to four decimal
+places, so the `back` series carries no adjustment artefact -- which matters because a single
+bad ex-dividend row would inflate a sigma and drag every z score and correlation with it.
+
+**Deliberately not built, with reasons.** **No endpoint.** `RiskMetricsOut` is declared
+beside its serializer so a handler can annotate itself with it later, but nothing serves it:
+Unit 8 deferred `GET /v1/positions` "until the page that renders it", and `/reports` is the
+page. **No `vol_estimate` or `portfolio_metric` writes and no `daily_risk_model` job**, which
+is the trend-alerts half and would make `metric_threshold` evaluable -- a job that writes
+8,000 rows nightly for a page nobody has opened is a cost with no asked-for benefit, and the
+scope here is what `ARCHITECTURE` said was blocked. **No drawdown**, which Block 03 names as
+part of this component and which has no consumer until the `drawdown-diagnosis` skill in
+Block 05; adding it now would be a metric with no reader. **No `as_of`**, refused loudly by
+the tool rather than accepted: the service would answer, but the weights come from a
+valuation priced at the latest quote, so a past date would weight a historical return matrix
+by today's portfolio and label the result with the past date.
 
 ## Unit 18: the read that could not see its own subject, and the first write
 

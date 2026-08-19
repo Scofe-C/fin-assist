@@ -210,14 +210,24 @@ async def test_the_tool_is_in_the_default_set_and_the_version_names_that_set():
     model holding a cached prefix built against the old shape would be reading a
     contract that no longer describes the results arriving.
 
+    Unit 23 bumped it to 5 by adding `get_risk_metrics`, and this test failed on the
+    name tuple rather than on the version -- the pair working in the other direction
+    from the case above, which is why both halves are in one assertion.
+
     `None` for the connection and the Redis client is safe because nothing here
     invokes a handler; the tools only close over them.
     """
     registry = default_registry(None, None, 1, MemoryTurnStore())  # type: ignore[arg-type]
 
     assert (registry.names, TOOLSET_VERSION) == (
-        ("context_retrieve", "get_alert_status", "get_positions", "get_quote"),
-        "4",
+        (
+            "context_retrieve",
+            "get_alert_status",
+            "get_positions",
+            "get_quote",
+            "get_risk_metrics",
+        ),
+        "5",
     )
     assert "context_retrieve" in registry.names, "registered before compaction fires"
 

@@ -146,7 +146,11 @@ app/
                        contribution
                        to its change. Re-folds per account per day, and
                        withholds a day it cannot state                          built
-    risk_model.py      volatility, drawdown, anomaly. The only float zone       planned
+    risk_model.py      EWMA volatility, the anomaly score, and the portfolio
+                       block. The only float zone, and it has no third-party
+                       dependency at all                                    partial
+                       (no GARCH: `arch` measured +221MB, and its absence is a
+                        named reason rather than a fallback that never ran)
     alert_engine.py    the alert state machine                                 built
     market_clock.py    trading days and sessions, multi-session aware          planned
   services/            all I/O lives here
@@ -178,10 +182,10 @@ app/
     ingest_poll.py     daily bars + FX, scoped by instrument_alias. `through`
                        is always yesterday                                partial
                        (no Alpaca, so no equity history)
-    portfolio.py       get_portfolio, get_period_pnl, get_holding and
-                       get_holding_txns. The last two are the detail page's
-                       two independent reads. get_risk_metrics waits on
-                       domain/risk_model, not on data                     partial
+    portfolio.py       get_portfolio, get_period_pnl, get_holding,
+                       get_holding_txns and get_risk_metrics -- five of Block
+                       03's seven, each having arrived with the data it needed.
+                       `get_bars` is the one left and has no reader       partial
     report.py          deterministic facts + LLM narrative                     planned
   providers/           the one abstraction point, because there are >=2 real
                        implementations: Finnhub, Binance, Alpaca, AkShare,
@@ -354,11 +358,11 @@ One line of responsibility each.
 | `ingest_poll` | REST polling with an explicit fallback chain | partial (crypto dailies, US equity dailies in both adjustments, and FX; still not a fallback *chain* -- three sources that each own their instruments is not two sources that can answer for the same one) |
 | `ledger` | Fold transactions into positions; average-cost method | partial (four of seven `txn` kinds; the other three and a reversal raise rather than skip) |
 | `valuation` | Value positions, period P&L, FX conversion at historical rates | partial (current valuation with an explicit refusal where no rate exists, and period P&L in `domain/series.py` -- each day converted at **that day's** rate. What remains is realized P&L at each transaction's own rate) |
-| `risk_model` | Volatility, drawdown, anomaly scoring. Three components, zero prediction | planned |
+| `risk_model` | Volatility, drawdown, anomaly scoring. Three components, zero prediction | partial (EWMA volatility, the anomaly score, and six of the eight portfolio metrics **implemented** -- how many a given call can state depends on its data, and each refusal carries its own reason from one of three closed sets. No GARCH, because `arch` costs a measured 221MB against the 198MB this project already refused; no drawdown, which has no consumer until the `drawdown-diagnosis` skill; and the two unimplemented metrics are `beta_vs_benchmark` and `benchmark_sigma_percentile`, because `SPY` is an instrument row with no `instrument_alias` and so no source to backfill from) |
 | `alert_engine` | The alert state machine, its rule evaluation, and what this build can evaluate at all | partial (the machine is complete and `ACKED` finally has a producer; one of four rule types is evaluated, on two of its four references -- and `capability` now says which of three reasons refuses the rest) |
 | `outbox` | Transactional outbox; exactly-once-observable notification | built |
 | `report` | Deterministic facts plus regenerable narrative | planned |
-| `agent_tools` | Validate, call, serialize. No calculation | partial (three tools over data that exists, plus `context_retrieve`; `get_period_pnl` and `get_risk_metrics` wait on daily bars) |
+| `agent_tools` | Validate, call, serialize. No calculation | partial (four tools over data that exists, plus `context_retrieve`. `get_period_pnl` is served by `/v1/pnl` rather than by a tool of its own; `get_instrument_history`, `get_news`, `get_user_preferences` and `search_instruments` remain) |
 | `agent_runtime` | Tool loop, budget, context assembly, compaction, replay | partial (loop, budget, context, replay regime A, verification, run persistence, compaction layer 1, and two provider clients behind one unchanged seam; compaction layers 2 and 3 are planned) |
 | `numeric_verify` | Check every number in model output against the tool transcript | partial (L1-L3, the tolerance model, and both halves of the failure path -- one correction retry, then the prose is withheld; L4's async judge waits on Block 08) |
 | `evals` | Frozen, versioned evaluation across three regimes | planned |
@@ -685,6 +689,8 @@ Unit 17   the holding detail page, the ledger a person reads,
           and the effect column that had two causes             done
 Unit 18   the alerts page, the first write on this API, and the
           read that could not see the rules it had no rows for  done
+Unit 23   volatility, the anomaly score, and an absence that
+          must not borrow another absence's name              done
 ```
 
 Each unit's own record -- what it built, the defects it found, and what it
@@ -857,6 +863,9 @@ carries no link, because there is nothing further to say.
 | What counts as `stale` | One field, two producers -- `get_quotes` and `value_positions`. `services/market.Quote.stale`, which is `freshness in (STALE, UNAVAILABLE)`, is the definition to match | [why](DEPENDENCIES.md#what-counts-as-stale) |
 | The SSE event vocabulary | `Progress.kind`, `api/v1/chat._progress_json`, and the BFF renderer. Adding a kind is additive, renaming one is a break, and no kind may carry a tool result | [why](DEPENDENCIES.md#the-sse-event-vocabulary) |
 | `agent_run.outcome` values | `services/chat._status`; a new outcome that is not `completed` reads as `failed` by default, which is right for a stop and wrong for anything else | [why](DEPENDENCIES.md#agent_runoutcome-values) |
+| **A statistic rather than an amount** | `app/domain/risk_model.py` is the only file `scripts/check_no_float_money.py` allowlists; enter with `float(x)` once and leave with `Decimal(repr(x))`, quantized to `RATIO_PLACES` | [why](DEPENDENCIES.md#a-statistic-rather-than-an-amount) |
+| **A second volatility estimator** | `risk_model.ESTIMATORS`, `GARCH_UNAVAILABLE_KINDS` and `SIGMA_UNAVAILABLE_KINDS` -- three separate absences on one row, and `vol_estimate.fallback_from` is none of them | [why](DEPENDENCIES.md#a-second-volatility-estimator) |
+| **A portfolio-level metric** | `risk_model.PORTFOLIO_METRICS` and `METRIC_UNAVAILABLE_KINDS`; `portfolio_metric` carries no CHECK, so this is the constraint | [why](DEPENDENCIES.md#a-portfolio-level-metric) |
 | A price source | `domain/types.PRICE_SOURCES` and how `domain/staleness.freshness` judges it -- a settled close takes the **day** rule `close_within_window`. `price_points` orders the tiers by which answer is better, and `staleLabelKey` needs a label | [why](DEPENDENCIES.md#a-price-source) |
 | A display tier, or a `freshness` state | `frontend/lib/board.rowState` and its three readers `rowIsGreyed`, `pnlCell`, `asOfKind`. **Five** renderings, not the four wire states, and the greying belongs to the whole `<tr>` | [why](DEPENDENCIES.md#a-display-tier-or-a-freshness-state) |
 | `portfolio_metric` metrics | The `metric` value set; `metric_threshold` rules; the `risk` section of facts | -- |
