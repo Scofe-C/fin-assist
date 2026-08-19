@@ -7,6 +7,8 @@ status; this is the record behind it. Newest first, in the order the units ran.
 Nothing here is a rule. The rules live in `ARCHITECTURE.md` section 6, and the
 per-change checks in its section 8; this file is why they say what they say.
 
+- [Unit 26a: sessions, captured once rather than depended on](#unit-26a-sessions-captured-once-rather-than-depended-on)
+- [Unit 25: the trigger picks the provider, and a smoke test that measured the wrong thing](#unit-25-the-trigger-picks-the-provider-and-a-smoke-test-that-measured-the-wrong-thing)
 - [Unit 24: two defects that withheld a correct answer, and a budget that could not stop its own request](#unit-24-two-defects-that-withheld-a-correct-answer-and-a-budget-that-could-not-stop-its-own-request)
 - [Unit 23: volatility, the anomaly score, and an absence that must not borrow another's name](#unit-23-volatility-the-anomaly-score-and-an-absence-that-must-not-borrow-anothers-name)
 - [Unit 18: the read that could not see its own subject, and the first write](#unit-18-the-read-that-could-not-see-its-own-subject-and-the-first-write)
@@ -27,6 +29,157 @@ per-change checks in its section 8; this file is why they say what they say.
 - [Unit 7a: the surface, and what a real client changed](#unit-7a-the-surface-and-what-a-real-client-changed)
 - [Unit 6e: the provider, and what only running it could tell us](#unit-6e-the-provider-and-what-only-running-it-could-tell-us)
 - [Unit 6d: the seam that keeps reappearing](#unit-6d-the-seam-that-keeps-reappearing)
+
+## Unit 26a: sessions, captured once rather than depended on
+
+`market_clock` was deferred four times, and never because the calendar was hard. It
+was deferred because `exchange-calendars` costs a measured +198MB (315MB -> 513MB)
+and had zero consumers, and because the obvious alternative rots: A-share holidays
+are announced yearly by the State Council with no derivable rule, which is the same
+class of risk this project already flags as its worst. Block 01 closed the question
+by accepting the cost and raising the image budget.
+
+**A decision recorded as settled had a third option nobody had priced.** Run the
+library once, in a dependency group neither CI nor the image installs, and commit
+its answers. Measured after: the backend image reads **320MB** by `docker image ls`
+-- the same method the 315MB and 513MB figures were taken with -- and `pandas`,
+`numpy` and `exchange_calendars` are all absent from it, checked by importing
+inside the running container rather than by reading the Dockerfile.
+
+The reason that is not just the rejected hand-written calendar in disguise is
+`VALID_THROUGH`. It is **read from each calendar's own `last_session`, never
+chosen**, and past it the module refuses rather than extrapolating. Rot becomes a
+loud failure with a named fix instead of a quietly wrong holiday.
+
+**Choosing one horizon would have been wrong by a year and a half.** The US
+calendars reach 2027-08-19; XSHG stops at **2026-12-31**, because the library
+declines to claim holidays nobody has announced yet. A flat two-year horizon --
+which is what the plan said before the first run -- would have emitted confident
+2027 A-share trading days that nothing stands behind. The measurement is the whole
+argument for reading the bound instead of picking one.
+
+### The open question, answered after two years
+
+`docs/blocks/01-infra-scheduling.md` carried `[Unknown] does exchange_calendars
+model the XSHG lunch break -> must measure` under "still open" since Unit 1. The
+entire multi-session requirement rested on it. **It does**: the schedule carries
+`open / break_start / break_end / close`, and XSHG resolves to `01:30-03:30,
+05:00-07:00` UTC, XHKG to `01:30-04:00, 05:00-08:00`.
+
+Three things came out of the same run that nobody had asked about:
+
+**`XSHE` does not exist.** `get_calendar("XSHE")` raises `InvalidCalendarName`;
+Shenzhen is not a separate calendar there. It keys both `staleness` threshold
+tables and has no instrument row, so it is now the first real
+`no_calendar_for_exchange` -- and pointing it at XSHG to close the hole would have
+been an assumption wearing a measurement's clothes.
+
+**A Hong Kong half-day is not shaped like a US half-day.** The US shortens its one
+session (`14:30-18:00`); Hong Kong finishes the morning and never reopens
+(`01:30-04:00`). A renderer assuming "half-day means one short range" would be
+right about exactly one of them. Neither half-days nor DST appear anywhere in this
+project's design documents, and both are correct here only because the capture
+stores each date's bounds **already resolved to UTC** -- a local-time template plus
+a timezone would have got both wrong, and would have needed `tzdata` as a direct
+dependency to get them wrong with.
+
+**XNAS and XNYS are byte-identical to ARCX**, so they alias and the file is 86KB
+rather than about 250KB. That equality is *checked at capture time*, not assumed:
+ARCX and XNYS are separate venues, and one early close either did not share would
+drop it out of the alias map and give it its own sessions.
+
+### The generated file with no drift gate
+
+`app/domain/calendar_data.py` is the only committed generated file here that cannot
+have one. `openapi.json` and `frontend/lib/api-types.ts` both close that hole by
+re-running their generator; this one's generator needs the library that is
+deliberately not installed. **So the substitute is a first-class deliverable, not
+tidying:** structural invariants plus known answers, no third-party import. The
+load-bearing one is that **no session crosses midnight UTC**, because the encoding
+is minutes within one UTC day and a venue that straddled it would be silently
+truncated rather than refused.
+
+`CRYPTO` is therefore answered **by rule and never captured**. Its session ends at
+24:00, which is the next date. Written as `00:00-23:59` it would leave a one-minute
+hole every day for `session_containing` to fall into; enumerated at all it would be
+1,825 identical rows of noise. `is_continuous` short-circuits ahead of the table,
+which is also what `services/alerts.CONTINUOUS_EXCHANGES` used to be.
+
+Expiry is deliberately **not** a test. `valid_through > today + 90d` turns the suite
+red on a date nobody chose; the refusal is loud at runtime instead, and it reaches
+the agent's environment segment as `XSHG unknown (beyond_valid_through)` rather
+than as `closed`. Reporting "we cannot say" as "shut" would put a confident
+falsehood in front of the model, which is missing-is-not-zero on the one surface a
+person reads.
+
+### The scope split, and the acceptance criterion that proved it
+
+The unit was planned to include the payoff -- teaching `day_open` to read the
+session window, so rules stop being refused on US equities. It does not, and the
+line is `alert_engine.capability`'s third parameter.
+
+**Keeping it a bool changes no verdict; making it a coverage token changes three
+exchanges.** With the bool sourced from `market_clock.is_continuous`, every seeded
+instrument resolves exactly as before, and the acceptance criterion is that the
+four alert test files pass **unedited** -- 106 tests, `git diff tests/` empty. That
+is a criterion a mistake fails, which is the only kind worth writing down.
+
+The half that was cut is larger than it looks. Per-exchange `trading_day` reaches
+`close_before(bar_date < %s)`, so at 00:30Z the XNYS session day is the previous
+date and `prev_close` starts reading a reference one session older -- a live change
+to the only alert rule this build runs, which would have ridden inside a diff
+titled "introduce a module".
+
+`capability` also **kept** the bool rather than importing the module, and that is a
+decision rather than inertia. It is a decision table over what the codebase has
+written; a calendar lookup inside it would make the verdict depend on captured data
+as well as on code. Capability must not move when data does -- the same conflation
+`docs/LESSONS.md` records costing a debugging session, when one rule came back
+`unsupported` or `INSUFFICIENT_DATA` depending on whether a price was in Redis.
+
+### Two things found while checking, neither of them this unit's subject
+
+**`ARCHITECTURE.md` was wrong about what depends on the trading day**, and
+`DEPENDENCIES.md`'s landing row never named it at all. `services/alerts.py`'s
+`trading_day = moment.date()` is a **sixth** stand-in and a *third* day rule --
+today in UTC, where `yesterday()` is D-1 and `fx_through()` is today-for-FX -- and
+it is a bare `.date()` where both of those normalise with `.astimezone(UTC)` first,
+pinned by nothing. The docs said the daily notification cap was its only consumer.
+The FSM's trading-day rollover reads it too, zeroing `fire_count_today` and emitting
+a `RESOLVED -> OK` event, and `outbox.dedup_key` hashes it -- so changing what it
+means can re-fire an alert that already mailed today. `acknowledge_alert` computes
+it a second time from an instrument whose exchange it never loads. That is two
+definitions of one date rule, the shape this codebase has been bitten by four times,
+and it is now written down where the next person will meet it.
+
+**`check_all.py` reported `PASS` for an e2e run whose only real test was skipped.**
+MailHog was not up, so `test_one_drawdown_produces_exactly_one_mail_across_the_stack`
+skipped and pytest exited 0; the gate finished in 3.6s against a documented three
+minutes and printed green. The file's own header argues that `SKIP` and `PASS` must
+be distinct outcomes, and it is -- for the checks `check_all.py` runs itself. It
+cannot see a skip **inside** the pytest it shells out to. Not fixed here, because it
+is not this unit's subject; recorded because a gate that reports a skipped
+acceptance as a pass is the exact failure that file was written against.
+
+### Deliberately not built
+
+Trading-day counting: `sessions_between`, `previous_trading_day`,
+`last_settled_session`. They have no caller until the four day-count stand-ins are
+retired, and shipping a pure function with nothing calling it is precisely the shape
+Unit 6b already paid for.
+
+`providers/base.expects_continuous_ticks` and `health/stream_status.py` stay
+abstaining. Making silence session-aware needs `StreamStatus` to carry the exchanges
+a source covers, and that record is per-source and published to Redis -- a schema
+change to a live record, where a running streamer and a redeployed probe disagree
+during rollout. It is a health-semantics unit with no dependency on this one in
+either direction. `stream_status.py`'s comment was amended anyway: it said the gap
+closes "with the first caller that genuinely needs it", and once the module exists
+that sentence is a to-do rather than an explanation.
+
+`risk_model.TRADING_DAYS_PER_YEAR = 252` stays. It is an annualisation convention,
+not a calendar lookup, and replacing it with a per-exchange count would make a
+portfolio's sigma depend on which venues it happens to hold.
 
 ## Unit 25: the trigger picks the provider, and a smoke test that measured the wrong thing
 
@@ -635,7 +788,7 @@ time this project has made that split, after `no_rule`/`reversal` and `1H`/`1D`.
 **Capability is read before state, and only a code change makes that matter.** Reading state
 first is unreachable by *editing* a rule -- a new version is a new `alert_rule.id` and
 therefore a new state key -- but very reachable by shrinking `EVALUATED_REFERENCES`, or by
-`CONTINUOUS_EXCHANGES` losing an exchange when `market_clock` lands: the row survives with
+an exchange dropping out of `market_clock.is_continuous`: the row survives with
 its id unchanged, and `FIRING` is the worst thing to show for a rule nothing evaluates any
 more. The first version of the test for that ordering **passed with the order reversed**,
 because it used a row with a non-null state and both orderings then reach the same branch.

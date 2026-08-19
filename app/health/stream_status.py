@@ -24,11 +24,15 @@ Two fields decide whether tick age is even a fault:
                   before its first tick could arrive -- a restart loop caused
                   entirely by the health check.
 
-A market-hours source (US equities via Finnhub) needs a third input that does
-not exist yet: outside a session, silence is correct. That is market_clock's
-job and it lands with the first caller that genuinely needs it, so for now
-such a source declares expects_ticks=False and is covered by the heartbeat
-alone. Claiming to check something we cannot check would be worse than the gap.
+A market-hours source (US equities via Finnhub) needs a third input this record
+cannot carry: outside a session, silence is correct. market_clock exists as of
+Unit 26a and can answer it, so the blocker is no longer the calendar -- it is
+that StreamStatus is per *source* and names no exchanges, and one Finnhub
+connection covers XNAS, XNYS and ARCX at once. Teaching it would mean adding a
+field to a record that is already published to Redis, where a running streamer
+and a redeployed probe disagree for the length of a rollout. Until then such a
+source declares expects_ticks=False and is covered by the heartbeat alone.
+Claiming to check something we cannot check would be worse than the gap.
 """
 
 from __future__ import annotations

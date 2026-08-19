@@ -136,7 +136,10 @@ Everything below has been run, not just designed.
 - **Two of `drawdown_from_ref`'s four references.** `prev_close` reads the last
   `daily_bar` before today; `day_open` reads the first minute bar of the UTC day,
   and refuses any exchange whose day has sessions -- there the first bar is not
-  the open, and only `market_clock` can say what is. A first bar arriving more
+  the open. `market_clock` can say what is as of Unit 26a, and the refusal is
+  still in place: teaching `day_open` to read the session window makes rules fire
+  on US equities that were refused before, which is a behaviour change owed its
+  own review rather than a rider on the module that enabled it. A first bar arriving more
   than five minutes into the day is refused too: a streamer started at 06:00
   leaves a mid-session price sitting where an opening price belongs, and nothing
   in the row says so.
@@ -371,9 +374,11 @@ Designed in full, not yet implemented:
   design -- each waits on the endpoints it would read. No chart library is used yet:
   the net-worth series needs daily history the database does not have, and a
   two-slice allocation donut is a worse bar.
-- **`market_clock`.** Deliberately deferred: it has no caller until the daily job
-  chain needs a trading day, and pulling in `exchange-calendars` early costs
-  198MB of image for zero consumers.
+- **`market_clock` counting trading days.** Sessions landed in Unit 26a, captured
+  once from `exchange-calendars` into `app/domain/calendar_data.py` rather than
+  depended on at runtime -- the library costs a measured +198MB and the image did
+  not move off 320MB. What is not there is trading-day *counting*, so the four
+  calendar-day stand-ins it would retire are still standing.
 
 The hard gate before chat could go in front of anyone was `numeric_verify` plus
 replay regime A, and both are in place in the sense that matters: the checks run

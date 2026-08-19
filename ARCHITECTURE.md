@@ -154,7 +154,13 @@ app/
                        (no GARCH: `arch` measured +221MB, and its absence is a
                         named reason rather than a fallback that never ran)
     alert_engine.py    the alert state machine                                 built
-    market_clock.py    trading days and sessions, multi-session aware          planned
+    market_clock.py    sessions, resolved from a captured calendar: coverage,
+                       a day's sessions, continuity, and which session an
+                       instant is in                                        partial
+                       (no trading-day *counting* yet, so the four day-count
+                        stand-ins in section 8 are still standing)
+    calendar_data.py   the capture itself. Generated, literal, stdlib-only, and
+                       carrying a per-exchange `valid_through` it refuses past  built
   services/            all I/O lives here
     streamer.py        streamer entrypoint                                     built
     worker.py          worker entrypoint                                       built
@@ -357,7 +363,7 @@ One line of responsibility each.
 
 | Component | Responsibility | Status |
 |---|---|---|
-| `market_clock` | Sole owner of trading-day and session logic; supports multiple sessions per day (A-share and HK lunch breaks) | planned |
+| `market_clock` | Sole owner of trading-day and session logic; supports multiple sessions per day (A-share and HK lunch breaks) | partial (sessions, including both lunch breaks, US half-days and DST -- all of it **data** rather than logic, because the capture stores each date's bounds already resolved to UTC. Trading-day counting is not here: `sessions_between`, `previous_trading_day` and `last_settled_session` arrive with the callers that retire the day-count stand-ins) |
 | `providers/*` | Adapt each external feed to one internal shape; the only abstraction point in the codebase | partial (two websocket feeds; no REST provider yet) |
 | `ingest_stream` | WebSocket ticks to last price and minute bars | built |
 | `ingest_poll` | REST polling with an explicit fallback chain | partial (crypto dailies, US equity dailies in both adjustments, and FX; still not a fallback *chain* -- three sources that each own their instruments is not two sources that can answer for the same one) |
@@ -701,6 +707,8 @@ Unit 24   two defects that withheld a correct answer, a
           column budget that does not fit its container      done
 Unit 25   the trigger picks the provider, and a smoke test
           that measured the connection instead of the turn   done
+Unit 26a  sessions, captured once rather than depended on,
+          and the lunch break a design doc left open         done
 ```
 
 Each unit's own record -- what it built, the defects it found, and what it
@@ -757,19 +765,34 @@ discovering it later:
 
 Deliberately deferred, with reasons:
 
-- **`market_clock`** has no caller until the daily job chain needs a trading day.
-  Pulling in `exchange-calendars` early costs 198MB of image for zero consumers
-  -- measured 315MB -> 513MB at the time, against a backend image that is 316MB
-  today. Writing the calendar by hand was rejected: A-share holidays are
-  announced yearly by the State Council with no pattern, which is the same class
-  of rot as depending on AkShare.
+- **`market_clock` landed in Unit 26a, and not the way this section planned.**
+  The deferral was never about the calendar being hard; it was about
+  `exchange-calendars` costing a measured +198MB (315MB -> 513MB) for zero
+  consumers, and about a hand-written calendar rotting, since A-share holidays
+  are announced yearly by the State Council with no derivable rule. Block 01
+  settled it by accepting the cost and raising the image budget.
 
-  It now has one blocked consumer rather than zero. `drawdown_from_ref(day_open)`
-  reads the first minute bar of the UTC day, which is the day's open only where
-  the day has no session structure, so `services/alerts.CONTINUOUS_EXCHANGES`
-  names the one exchange class that qualifies and every other is refused
-  outright. That constant is the smallest piece of `market_clock` a caller has
-  needed so far, and it is the thing to delete first when the module lands.
+  The third option is what shipped: run the library **once**, in a dependency
+  group neither CI nor the image installs, and commit its answers as
+  `app/domain/calendar_data.py`. Measured after: the backend image reads 320MB
+  by `docker image ls`, the same method the 315MB and 513MB figures were taken
+  with, and `pandas`, `numpy` and `exchange_calendars` are all absent from it.
+
+  Rot is answered by `VALID_THROUGH`, which is read from each calendar's own
+  `last_session` rather than chosen. That distinction is not theoretical: the US
+  calendars reach 2027-08-19 while XSHG stops at 2026-12-31, because the library
+  declines to claim State Council holidays nobody has announced. Past its own
+  horizon the module refuses **loudly** -- `beyond_valid_through` is a token, it
+  reaches the alerts page, and it reaches the agent's environment segment as
+  `XSHG unknown (beyond_valid_through)` rather than as `closed`.
+
+  What 26a did **not** do, deliberately: it swapped
+  `services/alerts.CONTINUOUS_EXCHANGES` for `market_clock.is_continuous` and
+  changed no verdict for any seeded instrument. Turning
+  `capability`'s third parameter into a coverage token is what makes `day_open`
+  evaluate on US equities, and that is a behaviour change on the only alert rule
+  this build actually runs -- it belongs in its own diff, not in the one that
+  introduces the module.
 - **A forced reconnect against a real endpoint.** The unit tests cover "the
   socket ended, redial", but no real drop has been provoked. Waiting for one is
   cheap; simulating one well is not.
@@ -896,7 +919,8 @@ carries no link, because there is nothing further to say.
 | Health endpoint contract | Compose `healthcheck` and `depends_on`. If `/healthz` starts checking dependencies, one dependency failure becomes a cascading restart | -- |
 | Probe semantics | A streamer probe must use tick age, not just a heartbeat | -- |
 | **`metric_threshold` gaining an evaluator** | Three stand-ins expire together: a portfolio-scoped ack needs its **own** route, `alerts-view.parseSelection` a second shape, and `domain/alert_engine.PORTFOLIO_SCOPED_TYPES` stops being the reason such a rule refuses | [why](DEPENDENCIES.md#metric_threshold-gaining-an-evaluator) |
-| **`market_clock` landing** | **Five** stand-ins go: `services/alerts.CONTINUOUS_EXCHANGES`; `staleness.REFERENCE_MAX_AGE_DAYS` and `CLOSE_MAX_AGE_DAYS`; `ingest_poll.yesterday` and `ingest_poll.fx_through` -- the last two are different rules and must not be aliased | [why](DEPENDENCIES.md#market_clock-landing) |
+| **An exchange, or the captured calendar's horizon** | `scripts/capture_exchange_calendar.py`'s `EXCHANGES`; both `staleness` threshold tables; `agent/context.MARKET_CLOCK_EXCHANGES`; and a case in `tests/session_cases.py`, which is the only thing exercising a two-session day at all | [why](DEPENDENCIES.md#an-exchange-or-the-captured-calendars-horizon) |
+| **`market_clock` landing** | One of five is gone -- `services/alerts.CONTINUOUS_EXCHANGES` is now `market_clock.is_continuous`. **Five remain**: `staleness.REFERENCE_MAX_AGE_DAYS` and `CLOSE_MAX_AGE_DAYS`; `ingest_poll.yesterday` and `ingest_poll.fx_through` -- different rules, never to be aliased; and `services/alerts.py`'s `trading_day = moment.date()`, which this row never named and which drives the FSM's day rollover as well as the mail cap | [why](DEPENDENCIES.md#market_clock-landing) |
 
 ## 9. Glossary
 
