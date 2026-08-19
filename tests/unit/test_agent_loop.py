@@ -1300,17 +1300,29 @@ async def test_a_fragment_keeps_what_an_earlier_round_said():
 async def test_a_truncated_fragment_that_asks_for_tools_is_still_a_fragment():
     """A truncated response is a truncated *document*, so its tool calls may be cut
     off mid-argument. Acting on a half-parsed request is the invention this check
-    exists to prevent, so the turn ends rather than invoking anything."""
+    exists to prevent, so the turn ends rather than invoking them.
+
+    Two rounds, and that is what makes the assertion discriminate. A first-round
+    fragment leaves an empty transcript whether or not its calls were invoked, so
+    `tool_calls == ()` would have passed for the wrong reason. Here round one really
+    does call a tool, so the count separates "one call ran and the fragment's did
+    not" from "nothing ran at all".
+    """
     store = RecordingStore()
     result = await run_turn(
         context(
             [
                 RecordedTurn(
                     text="Let me check.",
-                    stop_reason="max_tokens",
+                    stop_reason="tool_use",
                     tool_calls=(ToolCall("t1", "get_quote", {}),),
+                ),
+                RecordedTurn(
+                    text="And now the other one.",
+                    stop_reason="max_tokens",
+                    tool_calls=(ToolCall("t2", "get_quote", {}),),
                     usage=Usage(output_tokens=4096),
-                )
+                ),
             ],
             tools=[priced_tool()],
             store=store,
@@ -1318,5 +1330,5 @@ async def test_a_truncated_fragment_that_asks_for_tools_is_still_a_fragment():
     )
 
     assert result.outcome == "budget_exceeded"
-    assert result.tool_calls == (), "a fragment's tool calls must not be invoked"
-    assert store.tool_calls == []
+    assert len(result.tool_calls) == 1, "the fragment's call must not have been invoked"
+    assert [seq for seq, _c, _o in store.tool_calls] == [1]
