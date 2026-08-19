@@ -164,3 +164,69 @@ describe("control boundaries are visible", () => {
     expect(tokens["--control-edge"]).not.toBe(tokens["--border"]);
   });
 });
+
+describe("an unavailable control still says which control it is", () => {
+  /**
+   * The second time a token below its contrast floor was reported as a control not existing.
+   * The first was `--border` at 1.18:1 -- "there is no button to go back", and there was one.
+   * This one was "why are there W M Y but no H and D": `1H` and `1D` were rendered, dashed and
+   * pressable, with their labels in `--fg-subtle` at **2.81:1** against the surface they sit
+   * on. Below even the 3:1 large-text allowance, and beside a filled `1M` they read as
+   * decoration rather than as segments.
+   *
+   * The floor is 4.5:1 rather than 3:1 because the dashed boundary is what 1.4.11 governs and
+   * this is the **label**: 1.4.3 wants 4.5:1 for text, and on a control the text is the
+   * identity. A reader who cannot read `1H` cannot choose it, and the dash says only that
+   * something is unavailable, never which range.
+   *
+   * `--fg-subtle` is deliberately not raised to satisfy this. Unit 12 measured it and left it
+   * alone on purpose: on a greyed row it is intentional de-emphasis of data whose meaning is
+   * carried by an age tag at 4.57:1. Two jobs, so the fix belongs at the call site -- and this
+   * therefore reads the **primitive** to find which token it really uses, the `globals.css`
+   * trick applied to a component. Naming a token here would keep passing after somebody
+   * changed the class.
+   */
+  const MODES = [
+    [":root", "light"],
+    ['[data-theme="dark"]', "dark"],
+  ] as const;
+
+  const primitive = readFileSync(
+    new URL("../components/primitives/SegmentedControl.tsx", import.meta.url),
+    "utf8",
+  );
+
+  /** The ink the unavailable branch paints its label in, read off the primitive. */
+  const ink = (() => {
+    const match = /"border-dashed text-(fg[\w-]*)"/.exec(primitive);
+    if (match === null) {
+      throw new Error(
+        "SegmentedControl has no `border-dashed text-fg-*` unavailable branch any more, so " +
+          "this test cannot find the token it uses and would otherwise pass having checked " +
+          "nothing",
+      );
+    }
+    return `--${match[1]}`;
+  })();
+
+  it.each(MODES)("clears 4.5:1 against the surface it sits on in %s mode", (selector) => {
+    const tokens = block(selector);
+    const ratio = contrast(tokens["--surface"], tokens[ink]);
+    expect(
+      ratio,
+      `SegmentedControl paints an unavailable label in ${ink} (${tokens[ink]}), which is ` +
+        `${ratio.toFixed(2)}:1 against --surface ${tokens["--surface"]}; WCAG 1.4.3 wants ` +
+        "4.5:1 for text, and an unreadable segment was reported as a missing feature",
+    ).toBeGreaterThanOrEqual(4.5);
+  });
+
+  it.each(MODES)("stays dimmer than an available segment in %s mode", (selector) => {
+    // The boring half, and the half that stops the fix overshooting: an unavailable segment
+    // must be legible and must not become indistinguishable from one that works, or the dash
+    // is carrying the whole distinction alone.
+    const tokens = block(selector);
+    expect(contrast(tokens["--surface"], tokens[ink])).toBeLessThan(
+      contrast(tokens["--surface"], tokens["--fg"]),
+    );
+  });
+});

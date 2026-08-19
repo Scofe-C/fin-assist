@@ -3,8 +3,19 @@ import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
+import type { components } from "../lib/api-types";
 import { baseline, divergingWidth, largestMagnitude } from "../lib/money";
-import { DEFAULT_RANGE, RANGES, isRange, parseRange, rangeHref } from "../lib/pnl-view";
+import {
+  DEFAULT_RANGE,
+  RANGES,
+  UNAVAILABLE_KINDS,
+  isRange,
+  parseRange,
+  parseSymbol,
+  pnlHref,
+  showsContribution,
+  unavailableKey,
+} from "../lib/pnl-view";
 
 /**
  * The P&L block's two pure halves: which window is in force, and the geometry of the line.
@@ -36,15 +47,129 @@ describe("parseRange", () => {
   });
 });
 
-describe("rangeHref", () => {
+describe("pnlHref", () => {
   it("writes nothing for the default range", () => {
-    expect(rangeHref("/", null, DEFAULT_RANGE)).toBe("/");
+    expect(pnlHref("/", null, DEFAULT_RANGE)).toBe("/");
   });
 
   it("writes the range and carries the scope", () => {
-    expect(rangeHref("/", null, "1Y")).toBe("/?range=1Y");
-    expect(rangeHref("/", 3, "1Y")).toBe("/?account=3&range=1Y");
-    expect(rangeHref("/", 3, DEFAULT_RANGE)).toBe("/?account=3");
+    expect(pnlHref("/", null, "1Y")).toBe("/?range=1Y");
+    expect(pnlHref("/", 3, "1Y")).toBe("/?account=3&range=1Y");
+    expect(pnlHref("/", 3, DEFAULT_RANGE)).toBe("/?account=3");
+  });
+
+  it("carries the subject beside the other two, in one fixed order", () => {
+    // Shell, then subject, then presentation. The order is asserted because two controls
+    // build these and a reader comparing two URLs should not have to sort the parameters.
+    expect(pnlHref("/", 3, "1Y", "AAPL")).toBe("/?account=3&symbol=AAPL&range=1Y");
+    expect(pnlHref("/", null, DEFAULT_RANGE, "AAPL")).toBe("/?symbol=AAPL");
+  });
+
+  it("keeps the subject when the range changes, and the range when the subject does", () => {
+    // The defect this prevents is the one the Ask rail already paid for: a control that
+    // resets another dimension silently changes what the figures are about. Here it would
+    // be worse than losing a preference -- pressing `1Y` while looking at NVDA would
+    // relabel the line as the whole portfolio with nothing on screen saying so.
+    expect(pnlHref("/", 2, "1W", "NVDA")).toContain("symbol=NVDA");
+    expect(pnlHref("/", 2, "1W", "NVDA")).toContain("range=1W");
+    expect(pnlHref("/", 2, "1W", "NVDA")).toContain("account=2");
+  });
+
+  it("escapes a symbol rather than pasting it into a query string", () => {
+    // `instrument.display_symbol` holds `6098.HK` today and nothing stops a later one
+    // carrying a character with meaning in a URL.
+    expect(pnlHref("/", null, DEFAULT_RANGE, "A&B")).toBe("/?symbol=A%26B");
+  });
+});
+
+describe("parseSymbol", () => {
+  it("is null with no parameter, and null for an empty one", () => {
+    expect(parseSymbol({})).toBeNull();
+    // `?symbol=` is a parameter carrying no scope, which is the portfolio. Passing `""`
+    // to the backend would earn a refusal about nothing.
+    expect(parseSymbol({ symbol: "" })).toBeNull();
+    expect(parseSymbol({ symbol: "   " })).toBeNull();
+  });
+
+  it("does NOT validate against a known set, unlike parseRange", () => {
+    // The asymmetry is the design and this is the assertion that pins it. A range is a
+    // preference, so an unknown one falls back to the default. A scope is what the figures
+    // are about, so an unknown one is passed through for the backend to refuse **by name**
+    // -- it distinguishes "never existed" from "held in another account", and the frontend
+    // cannot. Falling back here would draw the whole portfolio under a heading naming one
+    // holding, which is the one outcome worse than an error.
+    expect(parseSymbol({ symbol: "NOT-A-SYMBOL" })).toBe("NOT-A-SYMBOL");
+    expect(parseRange({ range: "NOT-A-RANGE" })).toBe(DEFAULT_RANGE);
+  });
+
+  it("takes the first of a repeated parameter, like parseRange", () => {
+    expect(parseSymbol({ symbol: ["AAPL", "MSFT"] })).toBe("AAPL");
+  });
+});
+
+type Pnl = components["schemas"]["PnlOut"];
+
+describe("showsContribution", () => {
+  // Typed against the generated wire shape rather than cast, so a field added to `PnlOut`
+  // fails this fixture instead of being silently absent from it.
+  const pnl = (over: Partial<Pnl>): Pnl => ({
+    range: "1M",
+    symbol: null,
+    available: true,
+    unavailable_kind: null,
+    unavailable_reason: null,
+    base_currency: "USD",
+    start: "2026-07-18",
+    end: "2026-08-17",
+    withheld_days: 0,
+    incomplete: [],
+    points: [],
+    contributions: [{ symbol: "AAPL", exchange: "XNAS", amount: "-10", held_at_start: true }],
+    ...over,
+  });
+
+  it("renders for the portfolio", () => {
+    expect(showsContribution(pnl({}))).toBe(true);
+  });
+
+  it("is hidden for a single instrument, because that bar is a tautology", () => {
+    // Scoped to one holding it contributed the whole change by construction: one full-width
+    // bar whose figure equals the line's. A reader would read the agreement of two blocks
+    // as corroboration when it is an identity.
+    expect(showsContribution(pnl({ symbol: "AAPL" }))).toBe(false);
+  });
+
+  it("is hidden when the window itself was withheld, or when nothing contributed", () => {
+    expect(showsContribution(pnl({ available: false }))).toBe(false);
+    expect(showsContribution(pnl({ contributions: [] }))).toBe(false);
+  });
+});
+
+describe("unavailableKey", () => {
+  it("gives 1H and 1D different sentences", () => {
+    // The collapse this replaced: one shared `pnl.unavailable.intraday`, which told a
+    // reader "not collected yet" about a refusal no backfill can lift. `1D` needs minute
+    // bars that Alpaca serves; `1H` needs a market trading in the hour, and a portfolio
+    // holding a 24-hour pair and a US equity cannot have one for both.
+    expect(unavailableKey("intraday_hour")).not.toBe(unavailableKey("intraday_session"));
+  });
+
+  it("gives a missing instrument and one held elsewhere different sentences", () => {
+    // Telling somebody who narrowed to one account that their holding does not exist sends
+    // them to look for a data defect instead of at the account switcher.
+    expect(unavailableKey("unknown_symbol")).not.toBe(unavailableKey("not_held_in_scope"));
+  });
+
+  it("falls back to a generic sentence rather than rendering a key", () => {
+    // A message key on the page is worse than a vaguer sentence. The catalogue test below
+    // is where an unknown kind is supposed to fail loudly.
+    expect(unavailableKey("something_new")).toBe("pnl.unavailable.body");
+    expect(unavailableKey(null)).toBe("pnl.unavailable.body");
+  });
+
+  it("names a distinct key for every kind, so no two collapse", () => {
+    const keys = UNAVAILABLE_KINDS.map(unavailableKey);
+    expect(new Set(keys).size).toBe(UNAVAILABLE_KINDS.length);
   });
 });
 
@@ -61,6 +186,34 @@ describe("the catalogue covers every range", () => {
       const catalogue = messages(locale);
       for (const range of RANGES) {
         expect(catalogue[`pnl.range.${range}`], `${locale} ${range}`).toBeTruthy();
+      }
+    }
+  });
+
+  it("has a sentence for every refusal kind, in both locales", () => {
+    // This is where a kind added to the backend's closed set has to be noticed. The
+    // fallback in `unavailableKey` keeps a key off the page at runtime, which means a new
+    // kind would otherwise ship as a vague sentence nobody meant to write -- so the
+    // loudness lives here rather than there.
+    for (const locale of ["en", "zh"]) {
+      const catalogue = messages(locale);
+      for (const kind of UNAVAILABLE_KINDS) {
+        expect(catalogue[unavailableKey(kind)], `${locale} ${kind}`).toBeTruthy();
+      }
+      expect(catalogue["pnl.unavailable.body"], `${locale} fallback`).toBeTruthy();
+      expect(catalogue["pnl.subject.label"], locale).toBeTruthy();
+      expect(catalogue["pnl.subject.all"], locale).toBeTruthy();
+    }
+  });
+
+  it("keeps the {symbol} placeholder on the two sentences that name one", () => {
+    // A refusal about a scope that does not say which scope is a refusal a reader cannot
+    // act on. `check_message_catalogues.py` guards that the two locales agree on
+    // placeholders; this guards that the placeholder is there at all.
+    for (const locale of ["en", "zh"]) {
+      const catalogue = messages(locale);
+      for (const kind of ["unknown_symbol", "not_held_in_scope"]) {
+        expect(catalogue[unavailableKey(kind)], `${locale} ${kind}`).toContain("{symbol}");
       }
     }
   });

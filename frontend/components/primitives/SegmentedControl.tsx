@@ -56,7 +56,18 @@ function segmentClass(active: boolean, unavailable: boolean): string {
     (active
       ? "bg-fg text-page"
       : unavailable
-        ? "border-dashed text-fg-subtle"
+        ? // The dash carries "unavailable" and the ink must still carry the label. This was
+          // `text-fg-subtle`, measured at **2.81:1** against `--surface` in light mode --
+          // below even the 3:1 large-text allowance -- and it was reported as the two
+          // segments not existing: "why are there W M Y but no H and D". They were rendered.
+          //
+          // `--fg-subtle` is right where it is used today and is deliberately not raised:
+          // on a greyed row it is intentional de-emphasis of data whose meaning is carried
+          // elsewhere, by an age tag at 4.57:1. On a control the label *is* the identity --
+          // a reader who cannot read `1H` cannot press it, and the dash says only that
+          // something is unavailable, never which range. So this is a call-site fix, and
+          // `--fg-muted` measures 6.48:1 light and 6.72:1 dark.
+          "border-dashed text-fg-muted"
         : "text-fg hover:text-fg")
   );
 }

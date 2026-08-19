@@ -279,7 +279,7 @@
         "type": "object"
       },
       "PnlOut": {
-        "description": "The P&L series and its contributions, or a stated refusal.\n\n`available` false always carries `unavailable_reason`, and the two are separate fields\nbecause the reason is prose: a client must not parse it, and a client that had only the\nprose would have to. The reason a range can be unavailable is not an error -- `1H` needs\nminute bars, which cover only the instruments the streamer touches, and\n`page-portfolio.md` says a range covering part of the portfolio is a partial sum and is\nwithheld rather than plotted.\n\n`withheld_days` counts the days inside the window that could not be stated at all. One\nat the start of a year is a history that begins late; two hundred is a feed that is not\nthere, and the same field says both because the difference is the number.",
+        "description": "The P&L series and its contributions, or a stated refusal.\n\n`available` false always carries `unavailable_reason`, and the two are separate fields\nbecause the reason is prose: a client must not parse it, and a client that had only the\nprose would have to. The reason a range can be unavailable is not an error -- `1H` needs\nminute bars, which cover only the instruments the streamer touches, and\n`page-portfolio.md` says a range covering part of the portfolio is a partial sum and is\nwithheld rather than plotted.\n\n`withheld_days` counts the days inside the window that could not be stated at all. One\nat the start of a year is a history that begins late; two hundred is a feed that is not\nthere, and the same field says both because the difference is the number.\n\n`symbol` is the **scope**, echoed back as it is stored so a control can mark the segment\nin force. `null` is the whole portfolio. It is not a filter and not a preference: it is\nwhat every figure in this object is *about*, which is why an unknown one refuses rather\nthan falling back the way an unknown `range` does.\n\n`unavailable_kind` is a member of `UNAVAILABLE_KINDS` whenever `available` is false and\n`null` otherwise. It carries no prose; `unavailable_reason` is the diagnostic beside it.",
         "properties": {
           "available": {
             "title": "Available",
@@ -336,6 +336,28 @@
             ],
             "title": "Start"
           },
+          "symbol": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Symbol"
+          },
+          "unavailable_kind": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unavailable Kind"
+          },
           "unavailable_reason": {
             "anyOf": [
               {
@@ -354,7 +376,9 @@
         },
         "required": [
           "range",
+          "symbol",
           "available",
+          "unavailable_kind",
           "unavailable_reason",
           "base_currency",
           "start",
@@ -1023,13 +1047,13 @@
         "operationId": "pnl_v1_pnl_get",
         "parameters": [
           {
-            "description": "The window. `1W`, `1M`, `1Y` and `since` are computed from daily closes; `1H` and `1D` answer `available: false` with a reason, because they need minute bars and those cover only the instruments the streamer is pointed at -- a range covering part of the portfolio is a partial sum.",
+            "description": "The window. `1W`, `1M`, `1Y` and `since` are computed from daily closes. `1H` and `1D` answer `available: false`, and with **different** kinds: `1D` needs minute bars that are obtainable and not collected, while `1H` needs a market trading in the hour and is refused by design.",
             "in": "query",
             "name": "range",
             "required": false,
             "schema": {
               "default": "1M",
-              "description": "The window. `1W`, `1M`, `1Y` and `since` are computed from daily closes; `1H` and `1D` answer `available: false` with a reason, because they need minute bars and those cover only the instruments the streamer is pointed at -- a range covering part of the portfolio is a partial sum.",
+              "description": "The window. `1W`, `1M`, `1Y` and `since` are computed from daily closes. `1H` and `1D` answer `available: false`, and with **different** kinds: `1D` needs minute bars that are obtainable and not collected, while `1H` needs a market trading in the hour and is refused by design.",
               "title": "Range",
               "type": "string"
             }
@@ -1051,6 +1075,25 @@
               ],
               "description": "Scope to one account. Omitted folds each and sums.",
               "title": "Account"
+            }
+          },
+          {
+            "description": "Narrow the series to one instrument, by display symbol, matched case-insensitively. Omitted is the whole portfolio. Unlike `range`, an unknown value is **not** ignored: it answers `available: false` with `unknown_symbol` or `not_held_in_scope`, because a scope is what the figures are about rather than a preference about how to show them.",
+            "in": "query",
+            "name": "symbol",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 32,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Narrow the series to one instrument, by display symbol, matched case-insensitively. Omitted is the whole portfolio. Unlike `range`, an unknown value is **not** ignored: it answers `available: false` with `unknown_symbol` or `not_held_in_scope`, because a scope is what the figures are about rather than a preference about how to show them.",
+              "title": "Symbol"
             }
           },
           {

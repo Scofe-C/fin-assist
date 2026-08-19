@@ -1,6 +1,7 @@
 import { AllocationBar } from "../components/board/AllocationBar";
 import { ContributionBars } from "../components/board/ContributionBars";
 import { PnlChart, type Pnl } from "../components/board/PnlChart";
+import { PnlScope } from "../components/board/PnlScope";
 import { CoverageBanner } from "../components/board/CoverageBanner";
 import { FoldFailure } from "../components/board/FoldFailure";
 import { Kpis } from "../components/board/Kpis";
@@ -13,7 +14,7 @@ import { scopeName, timestampUtc } from "../lib/board";
 import { translator } from "../lib/i18n";
 import { currentLocale } from "../lib/locale";
 import { collapsedPanels } from "../lib/panels-server";
-import { parseRange, rangeHref } from "../lib/pnl-view";
+import { parseRange, parseSymbol, pnlHref, showsContribution } from "../lib/pnl-view";
 import { fetchJson } from "../lib/server/api";
 import { readPortfolio } from "../lib/server/portfolio";
 
@@ -65,6 +66,7 @@ export default async function Board({
   const params = await searchParams;
   const { accounts, scope, result } = await readPortfolio(params.account);
   const range = parseRange(params);
+  const subject = parseSymbol(params);
 
   // Block 06's failure table: a failed read shows that it failed and **no** cached
   // figures. `fetchJson` returns a value rather than throwing for exactly this reason
@@ -138,7 +140,13 @@ export default async function Board({
   // Read after the portfolio's own refusals, so a 422 over an unfoldable transaction
   // replaces the page before this endpoint is asked the same question and refuses too.
   const pnlResult = await fetchJson<Pnl>(
-    `/v1/pnl?range=${range}` + (scope === null ? "" : `&account=${scope}`)
+    `/v1/pnl?range=${range}` +
+      (scope === null ? "" : `&account=${scope}`) +
+      // Passed through unvalidated on purpose: an unknown symbol is the backend's to
+      // refuse by name, because narrowing it here would have to guess between "never
+      // existed" and "held in another account" -- two answers that send a reader to two
+      // different places.
+      (subject === null ? "" : `&symbol=${encodeURIComponent(subject)}`)
   );
   const pnl: Pnl | null = pnlResult.ok ? pnlResult.data : null;
 
@@ -187,15 +195,30 @@ export default async function Board({
         </Panel>
       ) : (
         <>
-          <Panel title={t("board.pnl")} meta={t("board.pnl.basis")}>
+          <Panel
+            title={t("board.pnl")}
+            meta={pnl.symbol === null ? t("board.pnl.basis") : pnl.symbol}
+          >
+            {/* The subject control is above the chart rather than in the panel header,
+                because it wraps to as many lines as the holding count needs and a header
+                is one row. Its options come from the positions already read, so it can
+                never offer a symbol this portfolio does not hold. */}
+            <div className="mb-3">
+              <PnlScope
+                symbols={portfolio.positions.map((row) => row.symbol)}
+                active={pnl.symbol}
+                hrefFor={(value) => pnlHref("/", scope, range, value)}
+                t={t}
+              />
+            </div>
             <PnlChart
               pnl={pnl}
               range={range}
-              hrefFor={(value) => rangeHref("/", scope, value)}
+              hrefFor={(value) => pnlHref("/", scope, value, subject)}
               t={t}
             />
           </Panel>
-          {pnl.available && pnl.contributions.length > 0 ? (
+          {showsContribution(pnl) ? (
             <Panel title={t("board.contribution")} meta={t("board.contribution.basis")}>
               <ContributionBars pnl={pnl} t={t} />
             </Panel>

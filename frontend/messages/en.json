@@ -122,8 +122,6 @@
   "pnl.range.1M": "1M",
   "pnl.range.1Y": "1Y",
   "pnl.range.since": "Since hold",
-  "pnl.unavailable.intraday": "Needs minute bars, which exist only for the instruments the streamer is pointed at. A range covering part of the portfolio is a partial sum.",
-  "pnl.unavailable.pressed": "This range cannot be computed yet; hover for the reason.",
   "pnl.unavailable.body": "This range cannot be computed from the data collected so far, so it is withheld rather than drawn from part of the portfolio.",
   "pnl.too_short": "Only {days} day(s) in this window can be stated, which is not a series.",
   "pnl.window": "{start} to {end}",
@@ -131,5 +129,14 @@
   "pnl.low": "low {amount}",
   "pnl.withheld": "{days} day(s) withheld: {symbols}",
   "pnl.figure": "Unrealised P&L from {start} to {end}, ending at {amount}",
-  "pnl.contribution.new": "new"
+  "pnl.contribution.new": "new",
+  "pnl.subject.label": "Showing",
+  "pnl.subject.all": "Portfolio",
+  "pnl.unavailable.intraday_hour": "An hour only has meaning for a market trading in it. This portfolio holds a 24-hour crypto pair and a US equity, so an hour would be one holding moving while a shut exchange sits frozen -- collecting more data does not fix it.",
+  "pnl.unavailable.intraday_session": "Needs minute bars for the last settled session. They are obtainable and are not collected yet, so a window over them would cover part of the portfolio.",
+  "pnl.unavailable.unknown_symbol": "No instrument called {symbol} exists here.",
+  "pnl.unavailable.not_held_in_scope": "{symbol} is not held under this account scope. It may be held in another account -- try All accounts.",
+  "pnl.unavailable.no_transactions": "There are no transactions in this scope, so there is no period to compute over.",
+  "pnl.unavailable.window_before_first_trade": "The first transaction in this scope is after the last settled session, so there is no window between them yet.",
+  "pnl.unavailable.unknown_range": "That is not a window this page can ask for."
 }

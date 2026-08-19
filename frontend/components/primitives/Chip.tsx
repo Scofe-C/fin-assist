@@ -18,6 +18,29 @@ const SHARED =
   "inline-flex h-[18px] items-center rounded-chip border border-border px-1.5 " +
   "text-[11px] leading-none whitespace-nowrap";
 
+/**
+ * Section 5's chip numbers for a chip that is a `<Link>`.
+ *
+ * Exported for the reason `buttonClass` is: a `<Link>` acting as a control must wear the
+ * primitive's classes rather than hand-rolled ones, or section 5's height, radius and
+ * boundary end up with a second home. `border-control-edge` rather than `border-border` for
+ * the same reason `ChipButton` uses it -- 1.18:1 is a hairline and the boundary of something
+ * pressable has to clear 3:1.
+ *
+ * `active` fills it the way a pressed segment is filled, so the selected one is legible with
+ * hue removed: this control's job is to say which subject the figures above it describe, and
+ * getting that wrong mislabels every number on the block.
+ */
+export function chipClass(active: boolean): string {
+  return (
+    `${SHARED} focus-visible:outline-2 focus-visible:outline-offset-2 ` +
+    "focus-visible:outline-fg-interactive " +
+    (active
+      ? "border-fg bg-fg text-page"
+      : "border-control-edge text-fg-muted hover:border-fg-muted hover:text-fg")
+  );
+}
+
 export function Chip({ children }: { children: ReactNode }) {
   return <span className={`${SHARED} text-fg-muted`}>{children}</span>;
 }

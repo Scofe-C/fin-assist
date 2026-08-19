@@ -122,8 +122,6 @@
   "pnl.range.1M": "1月",
   "pnl.range.1Y": "1年",
   "pnl.range.since": "自持仓以来",
-  "pnl.unavailable.intraday": "需要分钟级行情，而那只覆盖行情流指向的标的。只覆盖部分持仓的区间是部分合计。",
-  "pnl.unavailable.pressed": "这个区间还无法计算；悬停看原因。",
   "pnl.unavailable.body": "现有数据无法计算这个区间，所以宁可扣住，也不用部分持仓去画。",
   "pnl.too_short": "这个区间只有 {days} 天可以给出，不构成一条曲线。",
   "pnl.window": "{start} 至 {end}",
@@ -131,5 +129,14 @@
   "pnl.low": "最低 {amount}",
   "pnl.withheld": "扣住 {days} 天：{symbols}",
   "pnl.figure": "{start} 至 {end} 的未实现盈亏，期末 {amount}",
-  "pnl.contribution.new": "新建"
+  "pnl.contribution.new": "新建",
+  "pnl.subject.label": "显示",
+  "pnl.subject.all": "整个组合",
+  "pnl.unavailable.intraday_hour": "一小时只对在这一小时内交易的市场有意义。本组合同时持有 24 小时交易的加密货币和美股，所以一小时的汇总只是一部分持仓在动、而休市的那些完全不动——多采数据也解决不了。",
+  "pnl.unavailable.intraday_session": "需要最近一个已结算交易日的分钟级行情。这些数据取得得到，但还没有采集，所以现在画出来只能覆盖部分持仓。",
+  "pnl.unavailable.unknown_symbol": "这里没有叫 {symbol} 的标的。",
+  "pnl.unavailable.not_held_in_scope": "当前账户范围内没有持有 {symbol}。它可能在另一个账户里——试试「全部账户」。",
+  "pnl.unavailable.no_transactions": "这个范围内没有任何交易，所以没有可以计算的区间。",
+  "pnl.unavailable.window_before_first_trade": "这个范围内的第一笔交易晚于最近一个已结算交易日，两者之间还没有区间。",
+  "pnl.unavailable.unknown_range": "这不是本页可以请求的区间。"
 }

@@ -147,16 +147,29 @@ async def pnl(
         str,
         Query(
             description=(
-                "The window. `1W`, `1M`, `1Y` and `since` are computed from daily closes; "
-                "`1H` and `1D` answer `available: false` with a reason, because they need "
-                "minute bars and those cover only the instruments the streamer is pointed "
-                "at -- a range covering part of the portfolio is a partial sum."
+                "The window. `1W`, `1M`, `1Y` and `since` are computed from daily closes. "
+                "`1H` and `1D` answer `available: false`, and with **different** kinds: "
+                "`1D` needs minute bars that are obtainable and not collected, while `1H` "
+                "needs a market trading in the hour and is refused by design."
             ),
         ),
     ] = "1M",
     account: Annotated[
         int | None,
         Query(ge=1, description="Scope to one account. Omitted folds each and sums."),
+    ] = None,
+    symbol: Annotated[
+        str | None,
+        Query(
+            max_length=32,
+            description=(
+                "Narrow the series to one instrument, by display symbol, matched "
+                "case-insensitively. Omitted is the whole portfolio. Unlike `range`, an "
+                "unknown value is **not** ignored: it answers `available: false` with "
+                "`unknown_symbol` or `not_held_in_scope`, because a scope is what the "
+                "figures are about rather than a preference about how to show them."
+            ),
+        ),
     ] = None,
 ) -> PnlOut:
     """One calculation, two renderings: the baseline series and the contribution bars.
@@ -179,7 +192,11 @@ async def pnl(
     async with get_pool().connection() as conn:
         try:
             result = await get_period_pnl(
-                conn, user_id=DEMO_USER, account_id=account, range_name=range
+                conn,
+                user_id=DEMO_USER,
+                account_id=account,
+                range_name=range,
+                symbol=symbol,
             )
         except UnfoldableTxnError as exc:
             raise HTTPException(

@@ -3,7 +3,7 @@ import type { Translate } from "../../lib/i18n";
 import { fmtMoney } from "../../lib/money";
 import { baseline } from "../../lib/money";
 import type { Range } from "../../lib/pnl-view";
-import { RANGES } from "../../lib/pnl-view";
+import { RANGES, unavailableKey } from "../../lib/pnl-view";
 import { SegmentedControl, type Segment } from "../primitives/SegmentedControl";
 
 export type Pnl = components["schemas"]["PnlOut"];
@@ -42,6 +42,19 @@ export type Pnl = components["schemas"]["PnlOut"];
 const WIDTH = 720;
 const HEIGHT = 160;
 
+/**
+ * The two ranges this deployment cannot answer, and their **separate** reasons.
+ *
+ * Kept as a value rather than a condition so the pair is visible in one place, and
+ * distinct per range because they are distinct refusals -- see `unavailableKey`. A range
+ * absent from this map is one the backend is expected to answer, and if it does not, the
+ * pressed segment reports the real kind rather than a guess made here.
+ */
+const INTRADAY_REASONS: Partial<Record<Range, string>> = {
+  "1H": "pnl.unavailable.intraday_hour",
+  "1D": "pnl.unavailable.intraday_session",
+};
+
 export function PnlChart({
   pnl,
   range,
@@ -53,18 +66,24 @@ export function PnlChart({
   hrefFor: (range: Range) => string;
   t: Translate;
 }) {
+  // Which segments are dashed, and why.
+  //
+  // The pressed one reads the backend's own answer, which is the only segment anything
+  // authoritative has been said about. The rest are marked from `INTRADAY_REASONS`, a
+  // constant beside the module that owns the vocabulary -- this used to be an inline
+  // `value === "1H" || value === "1D"` picking one shared sentence, which is both a
+  // rendering decision no test could see and a collapse of two different refusals: `1D`
+  // needs bars that are obtainable and uncollected, `1H` needs a market trading in the
+  // hour and cannot be fixed by collecting anything.
   const segments: readonly Segment[] = RANGES.map((value) => ({
     value,
     labelKey: `pnl.range.${value}`,
-    // The reason lives with the answer: a segment is unavailable because the backend said
-    // so for the range it was asked about, and only the pressed one carries prose. The
-    // others get the generic key, which names what the range needs rather than guessing.
     reasonKey:
-      value === range && !pnl.available
-        ? "pnl.unavailable.pressed"
-        : value === "1H" || value === "1D"
-          ? "pnl.unavailable.intraday"
-          : undefined,
+      value === range
+        ? pnl.available
+          ? undefined
+          : unavailableKey(pnl.unavailable_kind)
+        : INTRADAY_REASONS[value],
   }));
 
   const control = (
@@ -98,7 +117,7 @@ export function PnlChart({
           className="border-l-2 border-fg-stale py-1 pl-3 text-sm text-fg-muted"
           title={pnl.unavailable_reason ?? undefined}
         >
-          {t("pnl.unavailable.body")}
+          {t(unavailableKey(pnl.unavailable_kind), { symbol: pnl.symbol ?? "" })}
         </p>
       ) : geometry === null ? (
         <p className="border-l-2 border-fg-stale py-1 pl-3 text-sm text-fg-muted">

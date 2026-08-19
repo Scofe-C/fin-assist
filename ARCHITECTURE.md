@@ -273,7 +273,7 @@ frontend/
   components/primitives/  Button, Chip, SegmentedControl, StatusToken, Card --
                        the closed token set is a union type here               built
   components/board/    the two display rules: AllocationBar, PnlChart,
-                       ContributionBars, CoverageBanner,
+                       PnlScope, ContributionBars, CoverageBanner,
                        SimulatedBanner,
                        Kpis, HoldingsTable, WeightBar, FoldFailure, and
                        HoldingCards -- the same five renderings below 768,
@@ -297,8 +297,9 @@ frontend/
                        forbidden decision living in three lines of JSX     built
   lib/holdings-view.ts the sort and the freshness filter as a value read from
                        the URL, so the ordering rule is testable at all        built
-  lib/pnl-view.ts      which window the P&L block shows, also from the URL,
-                       including the two ranges the backend refuses            built
+  lib/pnl-view.ts      which window and which subject the P&L block shows,
+                       from the URL; the closed refusal vocabulary, and
+                       whether a contribution block would be a tautology       built
   lib/server/portfolio.ts  the two reads `/` and `/holdings` share, and the
                        three rules they are made under                         built
   lib/table-widths.ts  the holdings column budget: measured `ch` allowances,
@@ -642,7 +643,81 @@ Unit 19   Alpaca, both adjustment series, and the demo prices
           a real tape refused                                   done
 Unit 20   the P&L series, the two charts it draws, and the
           fold that has to run once per day                     done
+Unit 21   the subject a series is about, and two refusals
+          that had been sharing one sentence                    done
 ```
+
+**Unit 21: a question about a missing control, and the control was there.** *Why does the
+line chart have W M Y but no H and D.* Both segments were rendered, dashed and pressable,
+with their labels in `--fg-subtle` -- measured at **2.81:1** against the surface they sit
+on in light mode, below even the 3:1 large-text allowance. Beside a filled `1M` they read
+as decoration. **Second time a token under its contrast floor surfaced as a report that a
+control did not exist**; the first was `--border` at 1.18:1 and *there is no button to go
+back*.
+
+The fix is at the call site and `--fg-subtle` is deliberately **not** raised, which is the
+distinction Unit 12 left open and this settles for one of the two uses. On a greyed row
+that token is intentional de-emphasis of *data* whose meaning is carried elsewhere, by an
+age tag at 4.57:1. On a control the label **is** the identity: a reader who cannot read
+`1H` cannot choose it, and the dash says only that something is unavailable, never which
+range. So the floor is 1.4.3's 4.5:1 for text rather than 1.4.11's 3:1 for a boundary,
+`SegmentedControl` uses `--fg-muted` at 6.48:1 light and 6.72:1 dark, and
+`tokens.test.ts` **reads the primitive** to find which token it really uses -- naming one
+there would keep passing after somebody changed the class. It also asserts the boring
+half, that an unavailable segment stays dimmer than an available one, so the fix cannot
+overshoot into making the dash carry the whole distinction alone.
+
+**And the two ranges were sharing one sentence, which was a promise about `1H` that no
+backfill can keep.** They are different refusals. `1D` is the last settled session at
+minute resolution and is a **data** refusal -- probed, Alpaca serves `1Min` bars on the
+consolidated tape for a window ending before today, so those are collectable and this is
+genuinely not-collected-yet. `1H` is the trailing hour and is a **design** refusal: an
+hour only has meaning for a market trading in it, and a portfolio holding a 24-hour pair
+beside a US equity meets an open exchange and a shut one in the same hour -- and for the
+equity the trailing hour is precisely the window `feed=sip` refuses, which Unit 19 decided
+not to answer from IEX instead. Collapsing them is the missing-versus-zero mistake applied
+to a refusal: one tells a reader to wait, the other has nothing to wait for.
+
+So `services/portfolio.UNAVAILABLE_KINDS` is a closed set of seven and `PnlOut` carries
+`unavailable_kind` beside the prose. The frontend was choosing its sentence with
+`value === "1H" || value === "1D"` inside `PnlChart` -- backend knowledge re-derived in
+JSX, unreachable by any test, and the **fourth** instance of the shape this file already
+tracks three times. It is `lib/pnl-view.unavailableKey` now.
+
+**The feature asked for in the same breath: the block can show one holding instead of the
+portfolio.** `GET /v1/pnl?symbol=` narrows the series, and `domain/series.py` is untouched
+-- it is handed a smaller ledger and knows nothing about the scope. That is the whole
+reason it is one endpoint: a per-instrument series computed by a second function could
+disagree with the portfolio series it is supposed to be part of. Asserted rather than
+argued, and on real data -- all **ten** parts sum to the whole exactly, at every one of
+the 31 points in the month.
+
+**An unknown subject refuses where an unknown range falls back, and the asymmetry is the
+design.** A range is a preference about how to show a figure, so a hand-edited URL is not
+worth a page. A subject is what every figure in the answer is *about*, and quietly widening
+`?symbol=NVDA` to the whole portfolio would relabel a number rather than lose a preference
+-- the rule `board.scopeHref` already follows for `account`. The two scope refusals are
+also kept apart from **each other**: `unknown_symbol` is an instrument this deployment
+never had, `not_held_in_scope` is one held in a different account, and collapsing them
+would tell a reader who had narrowed to Retirement that their MSFT does not exist --
+sending them to hunt a data defect instead of to the account switcher. Verified live on
+the demo ledger, which holds MSFT in exactly one of three accounts.
+
+**The contribution block disappears under a single subject, because that bar is a
+tautology.** One holding contributed the whole change by construction: full-width bar,
+figure equal to the line's, and a reader would take the agreement of two blocks as
+corroboration when it is an identity. `showsContribution` owns it, pure, rather than as a
+condition in `page.tsx`.
+
+Two smaller decisions. The subject control is **chips, not segments**, and it is a size
+decision: eleven 32px segments want 770px against the 794px container a docked 1280 gives,
+and `SegmentedControl` does not wrap -- so `Chip` gained an exported `chipClass` for the
+same reason `buttonClass` is exported, and section 5's numbers still have one home. And
+`get_period_pnl` had **no contract test at all**: Unit 20 verified it by hand against the
+running stack, which exercised the happy path and none of the refusals.
+`tests/contract/test_period_pnl.py` covers all six, asserts each has its own kind, and
+carries the both-directions pairs -- a symbol refused under one account **and** available
+under the other, or the filter could be refusing everything and both halves would pass.
 
 **Unit 20: the two remaining charts, and a series where every term moves.** `domain/series.py`
 computes unrealised P&L per day and each holding's contribution to its change;
@@ -1963,6 +2038,8 @@ in the Block 01 job list).
 | **A provider that needs a credential** | `rest_client(headers=...)` -- on the client, because authentication belongs to a batch and not to a call, which keeps `get_json` the one HTTP entry point with one shape. `poll_daily_bars` builds one client per source for that reason. And `ingest_poll.source_headers` returns `None` rather than `{}` when the key is absent: `{}` would send an unauthenticated request, get a 403, and report a provider *failure*, which sends whoever reads the log to check the key's validity instead of its presence. `None` is a named skip, the same distinction `check_all.py` makes between SKIP and PASS |
 | **A price in the demo ledger** | `tests/contract/test_demo_fixture.py`, and it has now caught invented prices **twice** -- eight crypto prices in Unit 11 and all nineteen equity prices in Unit 19, the second batch self-consistent with an invented AAPL split that the same rewrite removed. Every dated amount must be a value that instrument actually traded at that session, read off `daily_bar`; the unverifiable set is empty and pinned, so widening it is a decision somebody writes down rather than a quiet skip. Two things the guard itself got wrong: a `dividend` row's `price` is a per-share cash amount and range-checking it reports every dividend as impossible, and a synthetic split contradicts the `raw` series the moment one exists -- if a fixture needs a split, use a real one (NVDA's 10:1 on 2024-06-10 is in a three-year window; AAPL's 4:1 is not) |
 | **A series over time** | `domain/series.py`, and three rules that are each a defect somebody would otherwise ship. The ledger is re-folded **per account, as of every day** -- Unit 13's split defect is not a property of the final fold, and a flat fold's answer depends on the order two accounts' rows arrive in. The closes must be **`raw`**, because the ledger records quantities as traded and a back-adjusted series against a raw-quantity fold applies the corporate action twice. And a day that cannot be stated produces **no point** and is counted: plotted flat it reads as a quiet market, plotted zero as a crash. A weekend is not a gap and a closed position cannot withhold a day |
+| **A range, a scope, or any other reason a window is withheld** | `services/portfolio.UNAVAILABLE_KINDS` and `lib/pnl-view.UNAVAILABLE_KINDS`, which `tests/pnl-view.test.ts` pins against both catalogues -- a kind with no message ships as a vague sentence nobody wrote, because `unavailableKey` falls back rather than rendering the key on the page. Two collapses to avoid, both of which were live: `1H` and `1D` are **not** one refusal (`1D` needs minute bars Alpaca measurably serves, `1H` needs a market trading in the hour and a mixed portfolio cannot have one for both -- one says wait, the other has nothing to wait for), and `unknown_symbol` is **not** `not_held_in_scope` (a data defect versus the account switcher). The kind is the token a client switches on and `unavailable_reason` is the English diagnostic beside it for a `title`; neither is optional, and choosing copy from the *range* instead is what this replaced |
+| **A subject a figure is about** | It refuses where a *preference* falls back, and the two tolerances must not be unified. `parseRange` ignores an unknown value because a hand-edited URL is not worth a page; `parseSymbol` passes one through, because widening `?symbol=NVDA` to the whole portfolio relabels every number rather than losing a preference -- the rule `board.scopeHref` already applies to `account`. A control that changes one dimension must carry the others: `pnlHref` writes account, symbol and range in that fixed order and only when non-default. The options come from `positions[]` rather than an endpoint, so a control can never offer a symbol the portfolio does not hold, and it renders nothing below two -- a chooser with one option lies about what is behind it. And a per-subject series must be the **same fold over a smaller ledger**, never a second function: the parts summing to the whole at every point is asserted, on real data |
 | **A chart of any kind** | The geometry belongs in `frontend/lib/money.ts` -- `barWidth`, `baseline`, `divergingWidth`, `largestMagnitude` -- because a coordinate out of a decimal string is a number and that file is the only place allowed one. What leaves is text: path data, a percentage, a `y` attribute. This is also why no chart library is used: `lightweight-charts` and `recharts` are installed and unused, and both take a `number[]`, which would put every figure on the page outside the one module that can be reasoned about. Hue is allowed **only** where the value is a direction of money -- the P&L band above and below zero, and a contribution bar -- and nowhere else, per section 2 |
 | Evaluation rhythm | **Nothing.** The state machine uses timestamps, not counters. If behaviour changes, that is a bug |
 | Adding or removing a provider | The `instrument_alias.src`, `daily_bar.src` and `minute_bar.src` value sets; the fallback chain; and **`domain/types.MARKET_SOURCES`**, or the new feed's prices are reported as simulated. That set is an allowlist on purpose -- a denylist of the fake writers fails toward calling an unrecognised name real, and a new test writer, a fixture or a typo in a provider's name would all be absent from it. Over-warning is the safe half |

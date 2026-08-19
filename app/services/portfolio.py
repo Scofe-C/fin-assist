@@ -154,10 +154,20 @@ class PnlOut(TypedDict):
     `withheld_days` counts the days inside the window that could not be stated at all. One
     at the start of a year is a history that begins late; two hundred is a feed that is not
     there, and the same field says both because the difference is the number.
+
+    `symbol` is the **scope**, echoed back as it is stored so a control can mark the segment
+    in force. `null` is the whole portfolio. It is not a filter and not a preference: it is
+    what every figure in this object is *about*, which is why an unknown one refuses rather
+    than falling back the way an unknown `range` does.
+
+    `unavailable_kind` is a member of `UNAVAILABLE_KINDS` whenever `available` is false and
+    `null` otherwise. It carries no prose; `unavailable_reason` is the diagnostic beside it.
     """
 
     range: str
+    symbol: str | None
     available: bool
+    unavailable_kind: str | None
     unavailable_reason: str | None
     base_currency: str
     start: str | None
@@ -495,6 +505,33 @@ SINCE_HOLD = "since"
 RANGES = (*INTRADAY_RANGES, *DAILY_RANGE_DAYS, SINCE_HOLD)
 DEFAULT_RANGE = "1M"
 
+# Why a window could not be answered, as a closed set.
+#
+# `unavailable_reason` stays the prose diagnostic and a client must never parse it; this
+# is the token a client keys its copy off. Same split as `StatusToken.TokenKind`, and it
+# exists because the frontend was choosing its sentence by testing `value == 1H or value
+# == 1D` -- backend knowledge re-derived in JSX, which is wrong the moment a third reason
+# exists and unreachable by any test while it lives in a component.
+#
+# **The two intraday members are deliberately not one member.** `1D` is a *data* refusal:
+# measured, Alpaca serves 1-minute bars on the consolidated tape for any window ending
+# before today, so those bars are collectable and this is not-collected-yet. `1H` is a
+# *design* refusal that survives any backfill -- an hour only has meaning for a market
+# trading in it, so at portfolio scope it is one holding moving while a shut exchange's
+# rows sit frozen, and for a US equity the trailing hour is precisely the window
+# `feed=sip` refuses and that this project will not silently answer from IEX instead. One
+# sentence for both collapses not-collected-yet into cannot-be-collected, which is the
+# missing-versus-zero mistake applied to a refusal.
+UNAVAILABLE_KINDS = (
+    "unknown_range",
+    "intraday_hour",
+    "intraday_session",
+    "unknown_symbol",
+    "not_held_in_scope",
+    "no_transactions",
+    "window_before_first_trade",
+)
+
 
 @dataclass(frozen=True, slots=True)
 class PnlPoint:
@@ -531,7 +568,9 @@ class Contribution:
 @dataclass(frozen=True, slots=True)
 class PnlResult:
     range: str
+    symbol: str | None
     available: bool
+    unavailable_kind: str | None
     unavailable_reason: str | None
     base_currency: str
     start: date | None
@@ -544,7 +583,9 @@ class PnlResult:
     def as_json(self) -> PnlOut:
         return {
             "range": self.range,
+            "symbol": self.symbol,
             "available": self.available,
+            "unavailable_kind": self.unavailable_kind,
             "unavailable_reason": self.unavailable_reason,
             "base_currency": self.base_currency,
             "start": self.start.isoformat() if self.start else None,
@@ -556,11 +597,26 @@ class PnlResult:
         }
 
 
-def _unavailable(range_name: str, base_currency: str, reason: str) -> PnlResult:
-    """A refusal that still names its range, so a client can render the control it pressed."""
+def _unavailable(
+    range_name: str,
+    base_currency: str,
+    kind: str,
+    reason: str,
+    symbol: str | None = None,
+) -> PnlResult:
+    """A refusal that still names its range and its scope, so a client can render both.
+
+    `kind` is checked against the closed set here rather than trusted, because the whole
+    value of a token over prose is that a client can exhaustively switch on it -- and a
+    member that exists only at one call site is a member no catalogue has a message for.
+    """
+    if kind not in UNAVAILABLE_KINDS:  # pragma: no cover - a programming error
+        raise ValueError(f"unknown unavailable kind {kind!r}")
     return PnlResult(
         range=range_name,
+        symbol=symbol,
         available=False,
+        unavailable_kind=kind,
         unavailable_reason=reason,
         base_currency=base_currency,
         start=None,
@@ -578,9 +634,25 @@ async def get_period_pnl(
     user_id: int,
     account_id: int | None = None,
     range_name: str = DEFAULT_RANGE,
+    symbol: str | None = None,
     through: date | None = None,
 ) -> PnlResult:
     """Unrealised P&L per day over `range_name`, and each holding's contribution.
+
+    `symbol` narrows the series to one instrument. The arithmetic is unchanged --
+    `domain/series.py` is handed a smaller ledger and knows nothing about the scope -- which
+    is the point: a per-instrument series computed by a second function could disagree with
+    the portfolio series it is supposed to be a part of.
+
+    **An unknown scope refuses; an unknown range falls back.** They are not the same
+    tolerance and the asymmetry is deliberate. A range is a view preference, so a
+    hand-edited URL is not worth a page. A scope is what every figure in the answer is
+    *about*, and quietly widening `symbol=NVDA` to the whole portfolio would relabel a
+    number rather than lose a preference -- the rule `board.scopeHref` already follows for
+    `account`. The two scope refusals are also kept apart from each other: an instrument
+    this deployment never had is `unknown_symbol`, while one held in a different account is
+    `not_held_in_scope`, and collapsing them would tell a reader who had narrowed to one
+    account that their holding does not exist.
 
     **The window ends at the last settled session, not at now.** Every point is a close, so
     appending today's live price would put a different kind of figure at the end of the
@@ -601,25 +673,74 @@ async def get_period_pnl(
         return _unavailable(
             range_name,
             DEFAULT_BASE_CURRENCY,
+            "unknown_range",
             f"unknown range {range_name!r}; this endpoint answers {', '.join(RANGES)}",
         )
 
     user = await user_store.fetch(conn, user_id=user_id)
     base_currency = user["base_currency"] if user else DEFAULT_BASE_CURRENCY
 
+    # Resolve the scope before judging the range, so `?symbol=NOPE&range=1H` reports the
+    # symbol. Of the two problems that request has, one is the client's to fix and the
+    # other is this deployment's, and naming the fixable one is more use.
+    scope_symbol: str | None = None
+    scope_id: int | None = None
+    if symbol is not None:
+        match = (await instrument_store.resolve_symbols(conn, [symbol])).get(symbol)
+        if match is None:
+            return _unavailable(
+                range_name,
+                base_currency,
+                "unknown_symbol",
+                f"no active instrument is called {symbol!r}",
+                symbol=symbol,
+            )
+        scope_symbol, scope_id = match.display_symbol, match.id
+
     if range_name in INTRADAY_RANGES:
         return _unavailable(
             range_name,
             base_currency,
-            f"{range_name} needs minute bars, which exist only for the instruments the "
-            "streamer is pointed at. A range that covers part of the portfolio is a "
-            "partial sum, so it is withheld rather than plotted",
+            "intraday_hour" if range_name == "1H" else "intraday_session",
+            (
+                "1H needs a market trading in the hour asked about. A portfolio holding "
+                "both a crypto pair and a US equity meets an open exchange and a shut one "
+                "in the same hour, so the sum would be one holding moving while the rest "
+                "sit frozen -- and for a US equity the trailing hour is the window the "
+                "consolidated tape refuses, which this deployment will not answer from a "
+                "single venue instead"
+                if range_name == "1H"
+                else "1D needs minute bars for the last settled session. They exist for the "
+                "instruments the streamer is pointed at and are obtainable for the rest, "
+                "but they are not collected yet, and a window covering part of the "
+                "portfolio is a partial sum"
+            ),
+            symbol=scope_symbol,
         )
 
     end = through or ingest_poll.yesterday()
     by_account = await ledger_store.txns_by_account(
         conn, user_id=user_id, as_of=end, account_id=account_id
     )
+    if scope_id is not None:
+        # Filter rather than query narrowly, so the fold that runs is the same fold the
+        # portfolio series runs -- including `merge_positions` over however many accounts
+        # hold it, which is where Unit 13's split defect lives.
+        by_account = {
+            account: kept
+            for account, txns in by_account.items()
+            if (kept := [txn for txn in txns if txn.instrument_id == scope_id])
+        }
+        if not by_account:
+            return _unavailable(
+                range_name,
+                base_currency,
+                "not_held_in_scope",
+                f"{scope_symbol} exists but is not held in this scope; it may be held in "
+                "another account",
+                symbol=scope_symbol,
+            )
+
     first_trade = min(
         (txn.trade_date for txns in by_account.values() for txn in txns), default=None
     )
@@ -627,7 +748,9 @@ async def get_period_pnl(
         return _unavailable(
             range_name,
             base_currency,
+            "no_transactions",
             "there are no transactions in this scope, so there is no period to compute over",
+            symbol=scope_symbol,
         )
 
     start = first_trade if range_name == SINCE_HOLD else end - timedelta(
@@ -641,8 +764,10 @@ async def get_period_pnl(
         return _unavailable(
             range_name,
             base_currency,
+            "window_before_first_trade",
             f"the first transaction in this scope is {first_trade}, which is after the last "
             f"settled session ({end}); there is no window between them",
+            symbol=scope_symbol,
         )
 
     days = series_domain.calendar_days(start, end)
@@ -670,7 +795,9 @@ async def get_period_pnl(
 
     return PnlResult(
         range=range_name,
+        symbol=scope_symbol,
         available=True,
+        unavailable_kind=None,
         unavailable_reason=None,
         base_currency=base_currency,
         start=start,

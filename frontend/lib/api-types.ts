@@ -343,6 +343,14 @@ export interface components {
          *     `withheld_days` counts the days inside the window that could not be stated at all. One
          *     at the start of a year is a history that begins late; two hundred is a feed that is not
          *     there, and the same field says both because the difference is the number.
+         *
+         *     `symbol` is the **scope**, echoed back as it is stored so a control can mark the segment
+         *     in force. `null` is the whole portfolio. It is not a filter and not a preference: it is
+         *     what every figure in this object is *about*, which is why an unknown one refuses rather
+         *     than falling back the way an unknown `range` does.
+         *
+         *     `unavailable_kind` is a member of `UNAVAILABLE_KINDS` whenever `available` is false and
+         *     `null` otherwise. It carries no prose; `unavailable_reason` is the diagnostic beside it.
          */
         PnlOut: {
             /** Available */
@@ -361,6 +369,10 @@ export interface components {
             range: string;
             /** Start */
             start: string | null;
+            /** Symbol */
+            symbol: string | null;
+            /** Unavailable Kind */
+            unavailable_kind: string | null;
             /** Unavailable Reason */
             unavailable_reason: string | null;
             /** Withheld Days */
@@ -678,10 +690,12 @@ export interface operations {
     pnl_v1_pnl_get: {
         parameters: {
             query?: {
-                /** @description The window. `1W`, `1M`, `1Y` and `since` are computed from daily closes; `1H` and `1D` answer `available: false` with a reason, because they need minute bars and those cover only the instruments the streamer is pointed at -- a range covering part of the portfolio is a partial sum. */
+                /** @description The window. `1W`, `1M`, `1Y` and `since` are computed from daily closes. `1H` and `1D` answer `available: false`, and with **different** kinds: `1D` needs minute bars that are obtainable and not collected, while `1H` needs a market trading in the hour and is refused by design. */
                 range?: string;
                 /** @description Scope to one account. Omitted folds each and sums. */
                 account?: number | null;
+                /** @description Narrow the series to one instrument, by display symbol, matched case-insensitively. Omitted is the whole portfolio. Unlike `range`, an unknown value is **not** ignored: it answers `available: false` with `unknown_symbol` or `not_held_in_scope`, because a scope is what the figures are about rather than a preference about how to show them. */
+                symbol?: string | null;
             };
             header?: {
                 "X-Internal-Token"?: string | null;
