@@ -121,7 +121,21 @@ KNOWN_MODELS = frozenset({"deepseek-v4-flash", "deepseek-v4-pro"})
 # One model, no fallback. See the module docstring.
 DEFAULT_MODELS: tuple[str, ...] = ("deepseek-v4-flash",)
 
-MAX_OUTPUT_TOKENS = 4096
+# Four times Gemini's, and the asymmetry is the point rather than an oversight.
+#
+# This model's reasoning content counts against `max_tokens` and is discarded
+# between rounds, so the ceiling has to hold a round's *thinking* as well as its
+# answer. Measured on one real three-tool turn: two rounds of 8,285 and 8,409
+# output tokens producing 3,641 and 2,653 characters of text -- roughly seven
+# eighths of each round went to reasoning. At 4,096 every such round truncated, and
+# since Unit 24 a truncated round correctly ends the turn `budget_exceeded`, so the
+# `report` trigger would have shipped unable to answer anything.
+#
+# Not a licence to spend: `PRESETS` still bounds the turn. `report` allows 120,000
+# tokens and $0.20 against a measured 28k and $0.027, and `chat` allows 60,000 --
+# and a deployment pointing `chat` at this provider is choosing a 115s answer, which
+# is why the trigger table does not.
+MAX_OUTPUT_TOKENS = 16384
 REQUEST_TIMEOUT_SECONDS = 60
 RETRY_DELAY_SECONDS = 1
 

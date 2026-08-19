@@ -87,10 +87,24 @@ INTERACTIONS_URL = "https://generativelanguage.googleapis.com/v1beta/interaction
 # admitted it.
 KNOWN_MODELS = frozenset({"gemini-3.7-flash", "gemini-3.5-flash", "gemini-3.5-flash-lite"})
 
+# Ordered by what can answer a turn, not by capability, and the head is the part
+# that matters: it is what `LLM_PROVIDER=gemini` alone resolves to.
+#
+# `gemini-3.7-flash` led this chain until Unit 25 and could not serve `chat`.
+# Measured on the same client, payload and endpoint: 43.74s (45.05 / 45.65 / 61.90
+# on repeats) against `PRESETS["chat"].max_wall_ms` of 45,000, which the loop has
+# enforced *mid-request* since Unit 24 -- so every chat turn ended
+# `budget_exceeded` instead of answering late. Its siblings were 1.13s and 0.66s on
+# that same test.
+#
+# It stays in the chain, last, and stays priced. The fallback triggers on 429 and
+# 5xx only -- a slow success is neither -- so it is reached exactly when both faster
+# models are refusing, and there a slow answer beats no answer. What would be wrong
+# is reaching it first.
 DEFAULT_MODELS: tuple[str, ...] = (
-    "gemini-3.7-flash",
     "gemini-3.5-flash",
     "gemini-3.5-flash-lite",
+    "gemini-3.7-flash",
 )
 
 # Module constants rather than settings: nothing varies them per deployment yet,

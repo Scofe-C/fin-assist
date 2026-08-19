@@ -128,11 +128,15 @@ def test_the_default_provider_answers_inside_the_chat_wall_budget():
     assert models_for(settings().llm_provider, settings().model_chain) == (
         "deepseek-v4-flash",
     )
-    # The chain that was the default before, still intact and still reachable.
+    # The other provider's chain, still intact and still reachable -- but reordered in
+    # Unit 25, because the same argument applies to it: its head is what
+    # `LLM_PROVIDER=gemini` alone resolves to, and 43.74s cannot serve a 45,000ms
+    # budget. `gemini-3.7-flash` is last now rather than absent, reached only when both
+    # faster models return 429 or 5xx.
     assert models_for("gemini", ()) == (
-        "gemini-3.7-flash",
         "gemini-3.5-flash",
         "gemini-3.5-flash-lite",
+        "gemini-3.7-flash",
     )
 
 
@@ -181,7 +185,9 @@ def test_the_configured_provider_is_the_one_built():
     assert isinstance(deepseek, DeepSeekClient)
     assert isinstance(gemini, GeminiClient)
     assert deepseek.model == "deepseek-v4-flash"
-    assert gemini.model == "gemini-3.7-flash"
+    # The head of each provider's chain, which for Gemini is the fastest and not the
+    # most capable -- see `DEFAULT_MODELS`.
+    assert gemini.model == "gemini-3.5-flash"
 
 
 def test_an_explicit_chain_is_honoured_rather_than_overridden():
