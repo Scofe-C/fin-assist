@@ -44,7 +44,9 @@ from redis.asyncio import Redis
 
 from app.domain import market_clock, staleness
 from app.domain.alert_engine import (
+    CAPABILITIES,
     EVALUATED,
+    NO_CALENDAR_FOR_DAY,
     NO_REFERENCE_EVALUATOR,
     NO_TYPE_EVALUATOR,
     REFERENCE_NEEDS_CLOCK,
@@ -55,9 +57,9 @@ from app.domain.alert_engine import (
     State,
     Status,
     acknowledge,
-    capability,
     decide,
     drawdown_from,
+    evaluability,
     fans_out_over_instruments,
 )
 from app.domain.money import serialize
@@ -101,8 +103,16 @@ DAY_OPEN_MAX_LATENESS = timedelta(minutes=5)
 _SKIP_MESSAGES = {
     NO_TYPE_EVALUATOR: "alert rule type not implemented, skipping",
     NO_REFERENCE_EVALUATOR: "drawdown reference not implemented, skipping",
-    REFERENCE_NEEDS_CLOCK: "day_open needs market_clock on an exchange with sessions, skipping",
+    REFERENCE_NEEDS_CLOCK: "no captured trading calendar for this exchange, skipping",
+    NO_CALENDAR_FOR_DAY: "the captured trading calendar does not reach today, skipping",
 }
+
+# Every refusal must have a sentence. The lookup below happens *inside* the log
+# call, so a missing key raises where the exception has nowhere useful to go and
+# takes the whole evaluation down rather than one target -- a verdict added to
+# `CAPABILITIES` without a line here would turn one unsupported rule into a dead
+# job. Asserted at import rather than left to a test that might not be written.
+assert set(_SKIP_MESSAGES) == set(CAPABILITIES) - {EVALUATED}
 
 
 @dataclass(frozen=True, slots=True)
@@ -137,15 +147,6 @@ async def evaluate(
     transition and belongs in the audit log.
     """
     moment = now or datetime.now(UTC)
-    # The trading-day stand-in. `market_clock` is deliberately deferred
-    # (ARCHITECTURE.md section 7), so "which trading day is this" has no owner
-    # yet and the UTC date is the placeholder. It is wrong for a US session
-    # after 20:00 ET, which lands on the next UTC date; the only thing that
-    # currently depends on it is the daily notification cap, so the error is a
-    # cap that resets a few hours early. Replace with market_clock, not with a
-    # local timezone -- pretending we have session logic is worse than an
-    # obviously provisional date.
-    trading_day = moment.date()
     trace_id = trace_id_of(traceparent)
 
     targets = await alert_store.minute_rule_targets(conn)
@@ -171,11 +172,23 @@ async def evaluate(
             result = _bump(result, unsupported=1)
             continue
 
-        reading = await _read(conn, client, target, spec, moment, trading_day)
+        # Per target, because the trading day is a property of the *exchange*
+        # and not of this loop. It used to be `moment.date()` computed once at
+        # the top: a UTC date, wrong for a US session after 20:00 ET, and a bare
+        # `.date()` where `ingest_poll` normalises with `.astimezone(UTC)` first.
+        # It reaches further than the notification cap it was documented as
+        # feeding -- `alert_engine` rolls the day over on it and zeroes
+        # `fire_count_today`, and `outbox.dedup_key` hashes it.
+        #
+        # Computed after the capability check rather than before, because
+        # `trading_day_of` raises on an exchange the capture cannot answer for,
+        # and that refusal has already been turned into a verdict inside `_read`.
+        reading = await _read(conn, client, target, spec, moment)
         if reading is None:
             result = _bump(result, unsupported=1)
             continue
 
+        trading_day = reading.trading_day
         key = (target.alert_rule_id, target.instrument_id)
         stored = states.get(key)
         current = stored if stored is not None else Status(trading_day=trading_day)
@@ -359,7 +372,6 @@ async def _read(
     target: alert_store.RuleTarget,
     spec: dict,
     moment: datetime,
-    trading_day: date,
 ) -> Reading | None:
     """Compute the severity for one target, or say why it cannot be computed.
 
@@ -382,9 +394,11 @@ async def _read(
     # to render the same verdict, and a verdict a page cannot reach is a verdict
     # the page has to re-derive -- which is how the worker and the UI end up
     # disagreeing about whether a rule is being evaluated at all.
-    verdict = capability(
-        kind, ref, exchange_is_continuous=market_clock.is_continuous(target.exchange)
-    )
+    # Coverage is asked for the UTC date rather than for the trading day, and it
+    # has to be: `trading_day_of` walks back through `sessions()`, so a day the
+    # capture cannot answer for would raise here instead of producing a verdict a
+    # page can render.
+    verdict = evaluability(kind, ref, market_clock.covers(target.exchange, moment.date()))
     if verdict != EVALUATED:
         log.warning(
             _SKIP_MESSAGES[verdict],
@@ -397,6 +411,9 @@ async def _read(
             },
         )
         return None
+
+    trading_day = market_clock.trading_day_of(target.exchange, moment)
+    sessions = market_clock.sessions(target.exchange, trading_day)
 
     def unavailable(reason: str, price: Decimal | None = None) -> Reading:
         return Reading(
@@ -439,15 +456,23 @@ async def _read(
             )
 
     else:
-        first = await bar_store.day_open(conn, target.instrument_id, trading_day)
+        # The day's open is the open of its *first* session. On a venue with a
+        # lunch break the second session opens at a price that is nobody's
+        # opening price, and before this the whole question was refused rather
+        # than answered.
+        opening = sessions[0]
+        first = await bar_store.first_bar_in(
+            conn, target.instrument_id, start=opening.start, end=opening.end
+        )
         if first is None:
-            # Normal for the first minute of every UTC day: the accumulator
-            # still holds the 00:00 bucket in memory and flushes it when the
-            # minute closes, so there is genuinely nothing to read yet.
+            # Normal for the first minute of every session: the accumulator
+            # still holds the opening bucket in memory and flushes it when the
+            # minute closes, so there is genuinely nothing to read yet. Also
+            # normal for every hour before the session opens at all.
             return unavailable("no minute bar on this trading day yet", stored.price)
 
         bucket, reference = first
-        lateness = bucket - bar_store.utc_day_start(trading_day)
+        lateness = bucket - opening.start
         if lateness > DAY_OPEN_MAX_LATENESS:
             return unavailable(
                 f"the first bar of the day starts {int(lateness.total_seconds() // 60)}m "
@@ -555,6 +580,16 @@ async def acknowledge_alert(
         # Never evaluated, so there is no state to move and emphatically no
         # `OK` to invent. `NOT_FIRING` is the honest answer and its reason says
         # which of the two it is.
+        #
+        # The UTC date here is **not** the trading-day stand-in that Unit 26a-2
+        # removed from `evaluate`, and must not be copied as one. `Status`
+        # requires the field; this branch runs only where no state row exists, so
+        # the value is never persisted and never compared against a stored day.
+        # It cannot disagree with the evaluator, because there is nothing for it
+        # to disagree with. Computing it properly would mean loading the
+        # instrument to reach its exchange, and letting an acknowledgement fail
+        # because a capture reached its horizon, both for a field that says
+        # nothing.
         return Acknowledgement(
             outcome="not_firing",
             status=Status(trading_day=datetime.now(UTC).date()),
@@ -863,7 +898,11 @@ async def get_alerts(
             # portfolio-level rule keeps one row with NULL in the same table.
             targets = [None]
         for instrument in targets:
-            rows.append(_alert_row(rule, spec, instrument, states, events, notifications))
+            rows.append(
+                _alert_row(
+                    rule, spec, instrument, states, events, notifications, moment.date()
+                )
+            )
 
     # Deterministic, because this same object is a tool result and an unordered
     # one changes the growing region of a cached prompt for no reason. Portfolio
@@ -1010,6 +1049,7 @@ def _alert_row(
     states: dict[tuple[int, int | None], alert_store.StateRow],
     events: dict[tuple[int, int | None], alert_store.EventRow],
     notifications: dict[tuple[int, int | None], outbox.Notification],
+    today: date,
 ) -> AlertRow:
     instrument_id = instrument.instrument_id if instrument else None
     key = (rule.alert_rule_id, instrument_id)
@@ -1044,17 +1084,18 @@ def _alert_row(
         symbol=instrument.display_symbol if instrument else None,
         exchange=instrument.exchange if instrument else None,
         currency=instrument.currency if instrument else None,
-        capability=capability(
+        capability=evaluability(
             rule_type if isinstance(rule_type, str) else None,
             reference if isinstance(reference, str) else None,
-            # A portfolio-scoped rule has no exchange, and False is the answer
-            # that refuses rather than the one that assumes -- though it can never
-            # decide anything today, since such a rule is refused on its type
-            # first. Stated so a later reader does not read the default as a claim
-            # that the portfolio trades continuously.
-            exchange_is_continuous=(
-                market_clock.is_continuous(instrument.exchange) if instrument else False
-            ),
+            # A portfolio-scoped rule has no instrument and therefore no
+            # exchange. `no_calendar_for_exchange` is the answer that refuses
+            # rather than the one that assumes -- though it can never decide
+            # anything today, since such a rule is refused on its type first.
+            # Stated so a later reader does not read the default as a claim
+            # about a venue the portfolio does not have.
+            market_clock.covers(instrument.exchange, today)
+            if instrument
+            else market_clock.NO_CALENDAR_FOR_EXCHANGE,
         ),
         state=state.state if state else None,
         state_before_insufficient=state.state_before_insufficient if state else None,

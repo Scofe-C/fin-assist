@@ -52,7 +52,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, time, timedelta
+from datetime import date, datetime
 from decimal import Decimal
 
 from psycopg import AsyncConnection
@@ -182,35 +182,34 @@ async def last_close(
     }
 
 
-def utc_day_start(day: date) -> datetime:
-    """Midnight UTC at the start of `day`, as an aware datetime.
-
-    Exported because two callers need the same instant and must not compute it
-    twice: the range predicate below, and the evaluator measuring how late the
-    first bar of the day is.
-
-    Passing a bare `date` into a comparison against `minute_bar.bucket` would
-    work and would be wrong. `bucket` is `timestamptz`, so Postgres widens the
-    date using the *session* TimeZone, and the day boundary would silently move
-    with whatever `TimeZone` the connection happened to inherit. The trading day
-    is defined as the UTC date, so the bounds are built here and sent as
-    timestamps.
-    """
-    return datetime.combine(day, time.min, tzinfo=UTC)
-
-
-async def day_open(
+async def first_bar_in(
     conn: AsyncConnection,
     instrument_id: int,
-    day: date,
+    *,
+    start: datetime,
+    end: datetime,
 ) -> tuple[datetime, Decimal] | None:
-    """The `open` of the earliest minute bar on `day`, with that bar's bucket.
+    """The `open` of the earliest minute bar in `[start, end)`, with its bucket.
 
     The bucket comes back with the price for the same reason `close_before`
     returns its date: the caller has to decide whether this number deserves to
-    be called the day's open, and cannot do that from the number. A bar at 00:00
-    and a bar at 14:00 are both "the earliest bar we have"; only one of them is
-    an opening price.
+    be called an opening price, and cannot do that from the number. A bar at the
+    bell and a bar two hours in are both "the earliest bar we have"; only one of
+    them is an open.
+
+    ## The window is the caller's, and that is the change
+
+    This used to take a `date` and bound itself to the UTC day, which was the
+    day's open only on a venue with no session structure -- so `services/alerts`
+    refused every other exchange outright. `market_clock` now supplies the
+    session, and the bounds arrive as two instants. `store/` therefore holds no
+    calendar knowledge at all, which is the stated layering: load, call domain,
+    return.
+
+    It also removes a failure mode rather than guarding against it. `bucket` is
+    `timestamptz`, so a bare `date` in the predicate would be widened by
+    Postgres using the *session* TimeZone and the window would move with whatever
+    the connection inherited. There is no date here to widen.
 
     ## Why this is not the read path migration 016 rejected
 
@@ -218,27 +217,18 @@ async def day_open(
     seeding a `daily_bar` row keeps the evaluator's query identical to the one
     `fetch_prev_close` will feed, while the `minute_bar` route would be deleted
     the day the poller lands. That reasoning is about a *substitute* for a number
-    the system cannot yet obtain.
+    the system cannot yet obtain. This is not a substitute: inside a real session
+    the first minute bar is the opening price, not an approximation of it.
 
-    This is not a substitute. For an instrument that trades continuously there
-    is no session, so the first minute bar of the UTC day is the day's open --
-    not an approximation of it. A REST poller could later write today's
-    `daily_bar.open` from klines and would then be a second source for the same
-    figure, but it would not be a more correct one, and it would arrive whenever
-    the poll runs rather than a minute into the day.
-
-    What does not survive that argument is any exchange with a session, where
-    the UTC day's first bar is not the open and only `market_clock` can say what
-    is. Refusing those is the caller's job; see `services.alerts`.
-
-    ## No age guard, deliberately
+    ## No age guard, and now for a weaker reason
 
     `close_before` walks backwards with no lower bound and can hand back a bar
-    from March, which is why `REFERENCE_MAX_AGE_DAYS` exists. Here the predicate
-    is closed on both sides of one day, so a stale reference is unreachable and a
-    second guard would only be able to fire spuriously.
+    from March, which is why `REFERENCE_MAX_AGE_DAYS` exists. This used to be
+    closed on both sides of one day by construction, so a stale answer was
+    unreachable. It is now closed on both sides of whatever the caller passed --
+    still bounded, but the bound is the caller's to get right, and
+    `services/alerts` gets it from `market_clock` rather than from arithmetic.
     """
-    start = utc_day_start(day)
     cur = await conn.execute(
         """
         SELECT bucket, open
@@ -247,7 +237,7 @@ async def day_open(
         ORDER BY bucket ASC
         LIMIT 1
         """,
-        (instrument_id, start, start + timedelta(days=1)),
+        (instrument_id, start, end),
     )
     row = await cur.fetchone()
     return (row["bucket"], row["open"]) if row else None

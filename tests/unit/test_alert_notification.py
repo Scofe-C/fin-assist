@@ -135,3 +135,21 @@ def test_an_unready_narrative_is_left_out_even_if_text_is_present(status: str):
     from a failed generation is still text."""
     message = build_message({**PAYLOAD, "narrative_status": status, "narrative": "Half a s"})
     assert "Half a s" not in message.get_content()
+
+
+def test_every_refusal_has_a_sentence_to_log():
+    """`_SKIP_MESSAGES` is looked up *inside* the log call in `_read`.
+
+    A missing key therefore raises where the exception has nowhere useful to go:
+    it escapes the per-target handler and takes the whole evaluation down, so one
+    unsupported rule becomes a dead job and every other alert stops with it.
+
+    `services/alerts` asserts this at import too. The assert is the one that fires
+    in production; this is the one that fires in CI, and neither is redundant --
+    `python -O` strips the first.
+    """
+    from app.domain.alert_engine import CAPABILITIES, EVALUATED
+    from app.services.alerts import _SKIP_MESSAGES
+
+    assert set(_SKIP_MESSAGES) == set(CAPABILITIES) - {EVALUATED}
+

@@ -22,6 +22,7 @@ from app.domain.alert_engine import (
     ALREADY_ACKNOWLEDGED,
     CAPABILITIES,
     EVALUATED,
+    NO_CALENDAR_FOR_DAY,
     NO_REFERENCE_EVALUATOR,
     NO_TYPE_EVALUATOR,
     NOT_FIRING,
@@ -31,10 +32,25 @@ from app.domain.alert_engine import (
     Status,
     acknowledge,
     capability,
+    evaluability,
     fans_out_over_instruments,
+)
+from app.domain.market_clock import (
+    BEFORE_VALID_FROM,
+    BEYOND_VALID_THROUGH,
+    COVERED,
+    NO_CALENDAR_FOR_EXCHANGE,
 )
 
 DAY = date(2026, 8, 18)
+
+# Every answer `market_clock.covers` can give, as inputs to the verdict.
+CALENDAR_COVERAGE_INPUTS = (
+    COVERED,
+    NO_CALENDAR_FOR_EXCHANGE,
+    BEFORE_VALID_FROM,
+    BEYOND_VALID_THROUGH,
+)
 
 
 def status(state: State, before: State | None = None) -> Status:
@@ -52,8 +68,8 @@ def test_the_one_evaluated_pairing_is_evaluated():
     then report the one rule this deployment actually evaluates as having no
     evaluator. Unit 10 paid for exactly this shape twice.
     """
-    assert capability("drawdown_from_ref", "prev_close", exchange_is_continuous=False) == EVALUATED
-    assert capability("drawdown_from_ref", "day_open", exchange_is_continuous=True) == EVALUATED
+    assert capability("drawdown_from_ref", "prev_close") == EVALUATED
+    assert capability("drawdown_from_ref", "day_open") == EVALUATED
 
 
 @pytest.mark.parametrize("kind", ["vol_normalized_drop", "limit_proximity", "metric_threshold"])
@@ -64,7 +80,7 @@ def test_the_three_other_rule_types_have_no_evaluator(kind: str):
     is a *reference* of `drawdown_from_ref` and not a type at all. All three of these
     are recognised by the schema and evaluated by nothing.
     """
-    assert capability(kind, None, exchange_is_continuous=True) == NO_TYPE_EVALUATOR
+    assert capability(kind, None) == NO_TYPE_EVALUATOR
 
 
 def test_the_type_is_asked_about_before_the_reference():
@@ -75,10 +91,10 @@ def test_the_type_is_asked_about_before_the_reference():
     not the problem -- sending somebody to pick one for a rule nothing can evaluate
     whatever they pick.
     """
-    assert capability("vol_normalized_drop", None, exchange_is_continuous=True) == NO_TYPE_EVALUATOR
+    assert capability("vol_normalized_drop", None) == NO_TYPE_EVALUATOR
     # And the inversion is visible: with the order swapped this would be
     # `no_reference_evaluator`, which is a different sentence and a different fix.
-    assert capability("vol_normalized_drop", None, exchange_is_continuous=True) != (
+    assert capability("vol_normalized_drop", None) != (
         NO_REFERENCE_EVALUATOR
     )
 
@@ -91,46 +107,76 @@ def test_an_unimplemented_reference_is_its_own_refusal(ref: str | None):
     days of `daily_bar`. Both are collectable work; a missing type evaluator is a
     module that does not exist.
     """
-    assert capability("drawdown_from_ref", ref, exchange_is_continuous=True) == (
+    assert capability("drawdown_from_ref", ref) == (
         NO_REFERENCE_EVALUATOR
     )
 
 
-def test_the_reference_is_asked_about_before_the_exchange():
-    """`cost_basis` is refused on every venue, so the venue must not be blamed.
+def test_capability_knows_nothing_about_calendars():
+    """The property that lets a caller read this before it reads anything else.
 
-    Reaching the exchange test would report `reference_needs_clock` -- "this needs
-    market_clock" -- for a reference that would still be unimplemented after
-    market_clock landed. One says wait for a module, the other says wait for
-    different work.
+    `capability` answers from the rule alone. It took an `exchange_is_continuous`
+    bool until Unit 26a-2 and now takes nothing venue-shaped at all, because
+    coverage is a property of the (exchange, day) pair rather than of the rule --
+    and a verdict that moved with a captured artefact and today's date would stop
+    being "what the code can do".
     """
-    assert capability("drawdown_from_ref", "cost_basis", exchange_is_continuous=False) == (
+    for reference in ("prev_close", "day_open"):
+        assert capability("drawdown_from_ref", reference) == EVALUATED
+
+
+def test_a_venue_with_no_calendar_is_a_different_refusal_from_a_horizon_reached():
+    """Two refusals, two fixes, and they must not collapse into one.
+
+    `no_calendar_for_exchange` means add the venue to the capture -- XSHE is the
+    live case, and no amount of re-running fixes it. `beyond_valid_through` means
+    re-run the capture that exists. Sending somebody to do one when they needed
+    the other is the same class of mistake as `1H` and `1D` sharing one sentence.
+    """
+    evaluated = ("drawdown_from_ref", "day_open")
+    assert evaluability(*evaluated, NO_CALENDAR_FOR_EXCHANGE) == REFERENCE_NEEDS_CLOCK
+    assert evaluability(*evaluated, BEYOND_VALID_THROUGH) == NO_CALENDAR_FOR_DAY
+    assert evaluability(*evaluated, BEFORE_VALID_FROM) == NO_CALENDAR_FOR_DAY
+    assert evaluability(*evaluated, COVERED) == EVALUATED
+
+
+def test_the_reference_is_asked_about_before_the_calendar():
+    """`cost_basis` is refused on every venue, so no venue may be blamed for it.
+
+    Reaching the calendar test would report `reference_needs_clock` -- "get a
+    calendar for this exchange" -- for a reference that would still be
+    unimplemented on a fully covered venue. One says wait for a capture, the other
+    says wait for different work. This is the ordering `evaluability` exists to
+    hold in one place instead of in both callers.
+    """
+    assert evaluability("drawdown_from_ref", "cost_basis", NO_CALENDAR_FOR_EXCHANGE) == (
         NO_REFERENCE_EVALUATOR
     )
+    assert evaluability("vol_normalized_drop", None, NO_CALENDAR_FOR_EXCHANGE) == NO_TYPE_EVALUATOR
 
 
-def test_day_open_is_refused_where_the_day_has_sessions_and_allowed_where_it_does_not():
-    """Both directions, because a refusal that always fires is not a refusal.
+def test_the_calendar_gates_every_reference_and_not_just_day_open():
+    """`prev_close` used to be exempt, and that exemption was wrong.
 
-    This is the one verdict that depends on the **instrument** rather than on the
-    rule, which is why the verdict is computed per (rule, instrument) pair: one
-    `day_open` rule is evaluated on BTCUSDT and refused on AAPL in the same breath,
-    and a per-rule answer would have to pick one of them and be wrong about the other.
+    It reads `close_before(instrument, trading_day)`, and the trading day is
+    exactly what an uncovered venue cannot supply -- `alert_state.trading_day` is
+    NOT NULL and the state machine rolls over on it. A rule evaluated without one
+    would have to invent a day, which is the stand-in this unit removes.
     """
-    assert capability("drawdown_from_ref", "day_open", exchange_is_continuous=False) == (
+    assert evaluability("drawdown_from_ref", "prev_close", NO_CALENDAR_FOR_EXCHANGE) == (
         REFERENCE_NEEDS_CLOCK
     )
-    assert capability("drawdown_from_ref", "day_open", exchange_is_continuous=True) == EVALUATED
+    assert evaluability("drawdown_from_ref", "prev_close", COVERED) == EVALUATED
 
 
-def test_prev_close_does_not_care_about_sessions():
-    """The negative half of the rule above: only `day_open` is session-sensitive.
+def test_every_coverage_token_maps_to_a_verdict():
+    """A coverage token added to `market_clock` and forgotten here is a `KeyError`
+    inside the evaluation loop. Asserted as a set rather than trusted to a lookup
+    that only the uncommon branches reach."""
+    from app.domain.alert_engine import CALENDAR_VERDICTS
+    from app.domain.market_clock import CALENDAR_COVERAGE
 
-    A guard that refused every rule on a session-based exchange would pass the test
-    above and would report the one rule this deployment evaluates -- a `prev_close`
-    drawdown -- as needing market_clock.
-    """
-    assert capability("drawdown_from_ref", "prev_close", exchange_is_continuous=False) == EVALUATED
+    assert set(CALENDAR_VERDICTS) | {COVERED} == set(CALENDAR_COVERAGE)
 
 
 def test_every_verdict_is_a_member_of_the_closed_set():
@@ -139,15 +185,19 @@ def test_every_verdict_is_a_member_of_the_closed_set():
     A verdict outside it renders as a key on the page, because `capabilityKey` falls
     back rather than throwing. Asserted over a spread of inputs rather than by reading
     the source, which is the `tokens.test.ts` habit.
+
+    Driven through `evaluability` rather than `capability`, because two of the five
+    members are produced by the calendar half and no amount of rule input reaches
+    them. Both directions still: a member nothing produces is a token the page can
+    render and nothing can cause.
     """
     seen = {
-        capability(kind, ref, exchange_is_continuous=continuous)
+        evaluability(kind, ref, coverage)
         for kind in (None, "", "drawdown_from_ref", "vol_normalized_drop", "metric_threshold")
         for ref in (None, "prev_close", "day_open", "cost_basis", "trailing_high_n")
-        for continuous in (True, False)
+        for coverage in CALENDAR_COVERAGE_INPUTS
     }
     assert seen <= set(CAPABILITIES)
-    # And every member is reachable, or the set carries a token nothing produces.
     assert seen == set(CAPABILITIES)
 
 

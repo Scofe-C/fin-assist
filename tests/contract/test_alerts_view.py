@@ -176,16 +176,40 @@ async def reference_bar(conn: psycopg.AsyncConnection, instrument_id: int) -> No
 
 @pytest_asyncio.fixture
 async def two_instruments(clean: psycopg.AsyncConnection) -> dict[str, int]:
-    """One continuous venue and one with sessions.
+    """One venue the capture covers and one it does not.
 
-    Both are needed by one assertion: `day_open` is evaluated on the first and refused
-    on the second, in the same read, which is what makes the verdict per-pair rather
-    than per-rule. A single instrument cannot show that at all.
+    Both are needed by one assertion: a rule is evaluated on the first and refused on
+    the second, in the same read, which is what makes the verdict per-pair rather than
+    per-rule. A single instrument cannot show that at all.
+
+    The uncovered one used to be XNAS, back when the refusal was "this exchange has
+    sessions". It is now XSHE, and the difference is the point of Unit 26a-2: XNAS has
+    a captured calendar, so `day_open` reads its session open and is evaluated.
+    XSHE is refused because `exchange_calendars` has no such calendar at all -- a real
+    gap rather than an invented one, which is why this fixture does not reach for a
+    made-up exchange code.
     """
     return {
         "CRYP": await instrument(clean, "TESTCRYP", "CRYPTO", "crypto"),
         "EQ": await instrument(clean, "TESTEQ", "XNAS", "equity"),
     }
+
+
+@pytest_asyncio.fixture
+async def plus_an_uncovered_venue(
+    clean: psycopg.AsyncConnection, two_instruments: dict[str, int]
+) -> dict[str, int]:
+    """The two above plus one venue the capture cannot answer for.
+
+    Separate rather than folded into `two_instruments`, because four other tests
+    there assert over the whole instrument set and a third row would move them for
+    a reason unrelated to what they check.
+
+    XSHE and not a made-up code: `exchange_calendars` genuinely has no Shenzhen
+    calendar, so this is the refusal a reader can actually hit rather than one the
+    test invented for itself.
+    """
+    return {**two_instruments, "UNCOVERED": await instrument(clean, "TESTSZ", "XSHE", "equity")}
 
 
 def row_for(result: alert_service.AlertsResult, key: str, symbol: str | None):
@@ -232,17 +256,21 @@ async def test_never_evaluated_is_not_ok(clean, two_instruments):
     assert row_for(after, "dd", "TESTCRYP").state == "OK"
 
 
-async def test_day_open_is_evaluated_and_refused_in_the_same_read(clean, two_instruments):
-    """One rule, two verdicts, decided by the instrument.
+async def test_day_open_is_evaluated_and_refused_in_the_same_read(clean, plus_an_uncovered_venue):
+    """One rule, three verdicts, decided by the instrument.
 
-    This is why `capability` is computed per (rule, instrument) pair. A per-rule answer
-    would have to pick one, and either choice tells a lie about half the rows.
+    This is why the verdict is computed per (rule, instrument) pair. A per-rule answer
+    would have to pick one, and any choice tells a lie about two thirds of the rows.
+
+    The middle assertion is the behaviour change Unit 26a-2 exists for: a US equity
+    used to be refused here, and now reads the session open from `market_clock`.
     """
     await rule(clean, "open", DAY_OPEN_SPEC)
     result = await alert_service.get_alerts(clean, TEST_USER)
 
     assert row_for(result, "open", "TESTCRYP").capability == EVALUATED
-    assert row_for(result, "open", "TESTEQ").capability == REFERENCE_NEEDS_CLOCK
+    assert row_for(result, "open", "TESTEQ").capability == EVALUATED
+    assert row_for(result, "open", "TESTSZ").capability == REFERENCE_NEEDS_CLOCK
 
 
 async def test_an_unimplemented_reference_is_refused_on_every_venue(clean, two_instruments):

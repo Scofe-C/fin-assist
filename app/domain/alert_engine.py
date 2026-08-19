@@ -53,6 +53,8 @@ from datetime import date, datetime, timedelta
 from decimal import Decimal
 from enum import StrEnum
 
+from app.domain import market_clock
+
 
 class InvalidRuleError(ValueError):
     """A rule that must not be evaluated."""
@@ -383,23 +385,52 @@ def _renotify(rule: Rule, status: Status, reading: Reading) -> Decision:
 #   * `no_reference_evaluator`  the type is evaluated, this *reference* is not.
 #                               `cost_basis` needs the ledger wired to the
 #                               engine, `trailing_high_n` needs N days of bars.
-#   * `reference_needs_clock`   the reference is implemented and refuses **this
-#                               instrument**: `day_open` on an exchange with
-#                               sessions, where the first bar of the UTC day is
-#                               not the session open. Needs `market_clock`, and
-#                               no amount of data fixes it.
+#   * `reference_needs_clock`   `market_clock` has no calendar for this venue.
+#                               XSHE is the live case -- it keys both staleness
+#                               threshold tables and `exchange_calendars` has no
+#                               such calendar -- and no amount of data fixes it.
+#   * `no_calendar_for_day`     there is a calendar and it does not reach this
+#                               date. `scripts/capture_exchange_calendar.py` has
+#                               to be re-run and its output committed.
 #
 # Sending somebody to collect data for the third, or to check a feed for the
-# first, is the same class of mistake as `1H` and `1D` sharing one sentence.
+# first, is the same class of mistake as `1H` and `1D` sharing one sentence. The
+# fourth and fifth are two fixes and not one: add a venue to the capture, or
+# re-run a capture that has reached its horizon.
 #
-# The verdict is per **(rule, instrument)** and not per rule, which the third
-# member is what forces: one `day_open` rule is evaluated on BTCUSDT and refused
-# on AAPL in the same breath. A per-rule answer would have to pick one of them.
+# The verdict is per **(rule, instrument)** and not per rule: one rule is
+# evaluated on BTCUSDT and refused on an uncovered venue in the same breath. A
+# per-rule answer would have to pick one of them.
+#
+# `reference_needs_clock` kept its name when `market_clock` landed and its
+# meaning changed from "this exchange has sessions" to "this exchange has no
+# calendar". The name now reads as being about the reference and is about the
+# venue, which is a real wart. Kept because the rendered copy ("Needs a trading
+# calendar") is accurate under both meanings and points at the same fix, and
+# renaming a token costs a coordinated change across the wire, both message
+# catalogues and three documents that describe history, for no behaviour.
 EVALUATED = "evaluated"
 NO_TYPE_EVALUATOR = "no_type_evaluator"
 NO_REFERENCE_EVALUATOR = "no_reference_evaluator"
 REFERENCE_NEEDS_CLOCK = "reference_needs_clock"
-CAPABILITIES = (EVALUATED, NO_TYPE_EVALUATOR, NO_REFERENCE_EVALUATOR, REFERENCE_NEEDS_CLOCK)
+NO_CALENDAR_FOR_DAY = "no_calendar_for_day"
+CAPABILITIES = (
+    EVALUATED,
+    NO_TYPE_EVALUATOR,
+    NO_REFERENCE_EVALUATOR,
+    REFERENCE_NEEDS_CLOCK,
+    NO_CALENDAR_FOR_DAY,
+)
+
+# `market_clock` coverage tokens, mapped onto this vocabulary. A dict rather than
+# a chain of ifs so a coverage token added upstream and forgotten here is a
+# KeyError a test catches, not a branch that silently falls through to
+# `EVALUATED` -- which would report a venue nobody can answer for as evaluable.
+CALENDAR_VERDICTS = {
+    market_clock.NO_CALENDAR_FOR_EXCHANGE: REFERENCE_NEEDS_CLOCK,
+    market_clock.BEFORE_VALID_FROM: NO_CALENDAR_FOR_DAY,
+    market_clock.BEYOND_VALID_THROUGH: NO_CALENDAR_FOR_DAY,
+}
 
 # The one rule type with an evaluator, and the references it can actually read.
 # Deliberately not `store.alerts.MINUTE_RULE_TYPES`, which is a different
@@ -410,9 +441,13 @@ CAPABILITIES = (EVALUATED, NO_TYPE_EVALUATOR, NO_REFERENCE_EVALUATOR, REFERENCE_
 EVALUATED_RULE_TYPES = ("drawdown_from_ref",)
 EVALUATED_REFERENCES = ("prev_close", "day_open")
 
-# References whose meaning depends on the trading session, so they can only be
-# read on an exchange that has none.
-SESSION_SENSITIVE_REFERENCES = ("day_open",)
+# `SESSION_SENSITIVE_REFERENCES` used to live here, naming `day_open` as the one
+# reference that could only be read where the day had no session structure. It is
+# gone rather than emptied: with a calendar, `day_open` reads the session open on
+# any covered venue, and `prev_close` needs the trading *day*, which is equally
+# unanswerable without one. Calendar coverage therefore gates every reference
+# rather than a subset, and there is no distinction left for the constant to
+# carry.
 
 # Rule types that are about the portfolio rather than about one holding, so they
 # keep exactly one `alert_state` row with a NULL instrument rather than fanning
@@ -437,21 +472,19 @@ def fans_out_over_instruments(rule_type: str | None) -> bool:
     return rule_type not in PORTFOLIO_SCOPED_TYPES
 
 
-def capability(
-    rule_type: str | None,
-    reference: str | None,
-    *,
-    exchange_is_continuous: bool,
-) -> str:
-    """Whether this rule can be evaluated on this instrument, and if not, why.
+def capability(rule_type: str | None, reference: str | None) -> str:
+    """Whether the code can evaluate this rule at all, and if not, why.
 
-    The order of the three tests is load-bearing, the same way `fold_effect`'s
-    reversal test has to come first. Type before reference, because
+    **Only what the codebase has written.** No calendar, no prices, no date --
+    nothing here can change without a code change, which is what lets a caller
+    read this before it reads anything else. Calendar coverage is a separate
+    question with its own function below, and `evaluability` composes the two in
+    the order that keeps their sentences straight.
+
+    The order of the two tests is load-bearing, the same way `fold_effect`'s
+    reversal test has to come first: type before reference, because
     `vol_normalized_drop` carries no `ref` at all and asking about one would
     report a missing reference for a rule whose reference is not the problem.
-    Reference before exchange, because `cost_basis` is refused on every
-    exchange, so reaching the exchange test would blame the venue for a gap in
-    our code.
 
     `exchange_is_continuous` is a bool rather than an exchange name because that
     question belongs to `market_clock`, which now owns it: the caller asks
@@ -468,9 +501,31 @@ def capability(
         return NO_TYPE_EVALUATOR
     if reference not in EVALUATED_REFERENCES:
         return NO_REFERENCE_EVALUATOR
-    if reference in SESSION_SENSITIVE_REFERENCES and not exchange_is_continuous:
-        return REFERENCE_NEEDS_CLOCK
     return EVALUATED
+
+
+def calendar_verdict(coverage: str) -> str:
+    """One `market_clock.covers()` answer, in this module vocabulary."""
+    if coverage == market_clock.COVERED:
+        return EVALUATED
+    return CALENDAR_VERDICTS[coverage]
+
+
+def evaluability(rule_type: str | None, reference: str | None, calendar_coverage: str) -> str:
+    """The whole verdict for one (rule, instrument), in one place.
+
+    The worker and the page have to reach the same answer, and the ordering
+    between the two questions is the part that would drift if each composed it
+    itself. **Code capability is read first**: `cost_basis` is refused on every
+    venue, so asking the calendar before the reference would blame a venue for a
+    gap in our own code -- the same mistake, one layer up, that `docs/LESSONS.md`
+    records when a rule came back `unsupported` or `INSUFFICIENT_DATA` depending
+    on whether a price happened to be in Redis.
+    """
+    verdict = capability(rule_type, reference)
+    if verdict != EVALUATED:
+        return verdict
+    return calendar_verdict(calendar_coverage)
 
 
 # ---------------------------------------------------------------------------

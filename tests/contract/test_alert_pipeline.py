@@ -423,13 +423,26 @@ async def test_no_bar_yet_today_is_insufficient_data_not_yesterdays_open(
 
 
 @pytest.mark.asyncio
-async def test_day_open_is_refused_on_an_exchange_with_sessions(
+async def test_day_open_reaches_the_engine_on_a_venue_with_sessions(
     day_open_rule: psycopg.AsyncConnection, redis_client: Redis
 ):
-    """Instrument 1 is AAPL on XNAS, where the UTC day's first bar is not the
-    session open. That is a gap in our code, not in the feed, so it is counted
-    unsupported and leaves no state row -- an INSUFFICIENT_DATA here would send
-    somebody to inspect a feed that is working.
+    """The behaviour change Unit 26a-2 exists for, at the evaluator.
+
+    Instrument 1 is AAPL on XNAS. Until `market_clock` landed, `day_open` was
+    refused there outright -- the UTC day's first bar is not the session open and
+    nothing could say what was -- so it was counted `unsupported` and left no
+    state row.
+
+    It is now evaluated. The session is read from the capture, no bar exists
+    inside it, and the honest answer is INSUFFICIENT_DATA: the code can do this
+    and the data is missing. That is the opposite classification from before and
+    it is the correct one -- `unsupported` says "wait for somebody to write code",
+    and the code is written.
+
+    Note which session it reads. `MID_SESSION` is 02:00Z, hours before the US
+    open, so `trading_day_of` walks back to the previous session rather than
+    reaching for a day that has not started. A UTC-date reading would have asked
+    about a session still in the future.
     """
     conn = day_open_rule
     # `ON CONFLICT` because this states a precondition rather than assuming one.
@@ -448,11 +461,16 @@ async def test_day_open_is_refused_on_an_exchange_with_sessions(
 
     result = await alerts.evaluate(conn, redis_client, new_traceparent(), now=MID_SESSION)
 
-    # The rule fans out over both T1 instruments, and the two counters split
-    # them: `evaluated` counts what reached the engine, not what was considered.
-    assert (result.evaluated, result.unsupported) == (1, 1)
-    cur = await conn.execute("SELECT instrument_id FROM alert_state")
-    assert [r["instrument_id"] for r in await cur.fetchall()] == [INSTRUMENT_ID]
+    # Both T1 instruments now reach the engine, where one of them used to be
+    # turned away before it got there.
+    assert (result.evaluated, result.unsupported) == (2, 0)
+
+    cur = await conn.execute("SELECT instrument_id, state FROM alert_state ORDER BY instrument_id")
+    rows = {r["instrument_id"]: r["state"] for r in await cur.fetchall()}
+    assert set(rows) == {1, INSTRUMENT_ID}
+    assert rows[1] == "INSUFFICIENT_DATA", (
+        "a covered venue with no bar in its session is missing data, not missing code"
+    )
 
 
 @pytest.mark.asyncio

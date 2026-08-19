@@ -170,16 +170,23 @@ function isChipState(state: string): state is ChipKind {
 }
 
 /**
- * The three no-evaluator labels. One treatment, three sentences, three fixes.
+ * The four no-evaluator labels. One treatment, four sentences, four fixes.
  *
  * `page-alerts.md`'s original list put a rule *type* and a *reference* under one label,
- * so two things needing entirely different work read identically. `reference_needs_clock`
- * is the one that no amount of data fixes.
+ * so two things needing entirely different work read identically.
+ *
+ * The last two are the pair most likely to be re-merged by somebody tidying up, and they
+ * are the furthest apart in practice. `reference_needs_clock` means this venue has no
+ * captured trading calendar and no amount of re-running produces one -- XSHE is the live
+ * case. `no_calendar_for_day` means the capture exists and has reached its horizon, which
+ * is fixed by running `scripts/capture_exchange_calendar.py` again and committing the
+ * result. One is a gap in what was captured, the other is a capture that expired.
  */
 export const CAPABILITY_KEYS: Record<string, string> = {
   no_type_evaluator: "alerts.capability.no_type_evaluator",
   no_reference_evaluator: "alerts.capability.no_reference_evaluator",
   reference_needs_clock: "alerts.capability.reference_needs_clock",
+  no_calendar_for_day: "alerts.capability.no_calendar_for_day",
 };
 
 export function capabilityLabelKey(row: AlertRow): string | null {

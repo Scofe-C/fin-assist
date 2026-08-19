@@ -221,14 +221,24 @@ describe("chipKind", () => {
   });
 });
 
-describe("the three no-evaluator labels", () => {
+describe("the four no-evaluator labels", () => {
   it("gives each token its own sentence", () => {
     const keys = [
       "no_type_evaluator",
       "no_reference_evaluator",
       "reference_needs_clock",
+      "no_calendar_for_day",
     ].map((capability) => capabilityLabelKey(row({ capability })));
-    expect(new Set(keys).size).toBe(3);
+    expect(new Set(keys).size).toBe(4);
+  });
+
+  it("keeps a missing calendar and an expired one apart", () => {
+    // The pair a tidy-up would merge. One is fixed by adding a venue to the
+    // capture, the other by re-running a capture that has reached its horizon,
+    // and a reader sent to do the wrong one finds nothing to change.
+    expect(capabilityLabelKey(row({ capability: "reference_needs_clock" }))).not.toBe(
+      capabilityLabelKey(row({ capability: "no_calendar_for_day" })),
+    );
   });
 
   it("says nothing when the rule is evaluated", () => {
