@@ -126,6 +126,34 @@ def test_the_wall_clock_limit_uses_the_injected_clock():
     assert "wall clock" in (b.violated() or "")
 
 
+def test_remaining_wall_time_counts_down_and_stops_at_zero():
+    """The forward-looking figure, which exists because the checkpoint is between
+    rounds and the model call is inside one.
+
+    Clamped at zero rather than allowed to go negative: the caller passes it to a
+    timeout, and a negative timeout either raises immediately or errors on the
+    argument at the moment the run is already failing.
+    """
+    clock = FakeClock()
+    b = budget(scaled(preset_for("chat"), max_wall_ms=1_000), clock)
+
+    assert b.remaining_ms == 1_000
+    clock.advance_ms(400)
+    assert b.remaining_ms == 600
+    clock.advance_ms(600)
+    assert b.remaining_ms == 0
+    clock.advance_ms(5_000)
+    assert b.remaining_ms == 0
+    assert "wall clock" in (b.violated() or "")
+
+
+def test_the_budget_names_the_model_it_was_priced_against():
+    """A message that has to say who we waited on needs this, and it is the model
+    the turn opened with rather than whoever answered a given round -- `add` takes
+    the responder precisely because a chain can degrade mid-turn."""
+    assert budget(preset_for("chat")).model == "claude-opus-5"
+
+
 def test_the_token_limit_counts_cached_reads_too():
     """The token limit bounds context growth, not spend. A prefix served entirely
     from cache is still a very large prompt; max_cost_usd is the limit that

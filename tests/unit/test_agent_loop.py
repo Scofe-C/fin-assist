@@ -12,6 +12,7 @@ to behave. Regime B, later, holds the database still instead and tests the model
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
@@ -337,6 +338,63 @@ async def test_an_oversized_context_with_no_compactor_stops_honestly():
     )
     assert result.outcome == "budget_exceeded"
     assert "no compaction is configured" in (result.reason or "")
+
+
+class SlowLLMClient:
+    """A model that never answers, so the deadline is the only thing that can end it."""
+
+    def __init__(self) -> None:
+        self.cancelled = False
+
+    @property
+    def model(self) -> str:
+        return "claude-opus-5"
+
+    @property
+    def fallbacks(self) -> Sequence[str]:
+        return ()
+
+    async def complete(self, **_kw: Any) -> Any:
+        try:
+            # Long enough that only the deadline can end it, short enough that a
+            # regression removing the deadline fails in seconds instead of hanging.
+            await asyncio.sleep(5)
+        except asyncio.CancelledError:
+            # Recorded so the test can assert the request was actually cancelled
+            # rather than abandoned behind a timed-out await.
+            self.cancelled = True
+            raise
+        raise AssertionError("the deadline should have fired")  # pragma: no cover
+
+
+async def test_a_model_call_that_outlasts_the_wall_budget_is_not_a_model_error():
+    """The defect a real run measured: 60,156ms spent against a 45,000ms limit.
+
+    The checkpoint runs *between* rounds, so it cannot stop the round it is inside,
+    and the client's own HTTP timeout was the only bound -- a scalar 60s that httpx
+    applies separately to connect, read, write and pool, plus one retry, so a single
+    round could spend 121s inside a 45s turn. The budget has to be enforced where it
+    is spent.
+
+    And the outcome has to be `budget_exceeded`. Filing it as `model_error` sends
+    somebody to read a provider's status page for a limit that is ours, and section
+    6 is explicit that a run which ran out of budget is not a short successful run.
+    """
+    client = SlowLLMClient()
+    ctx = TurnContext(
+        thread=thread(),
+        llm=client,
+        tools=Registry(),
+        store=RecordingStore(),
+        budget_spec=scaled(preset_for("chat"), max_wall_ms=50),
+        trigger="chat",
+    )
+
+    result = await run_turn(ctx)
+
+    assert result.outcome == "budget_exceeded", result.reason
+    assert "wall clock" in (result.reason or "")
+    assert client.cancelled, "the in-flight request was abandoned rather than cancelled"
 
 
 async def test_the_compactor_is_handed_the_thread_as_it_now_stands():

@@ -322,8 +322,39 @@ class Budget:
         return self._spec
 
     @property
+    def model(self) -> str:
+        """The model the turn opened with, for a message that has to name someone.
+
+        The one the budget was priced against, which is not necessarily the one
+        that answered a given round -- `add` takes the responder precisely because
+        a client with a fallback chain can degrade mid-turn. A caller reporting
+        which model it *waited* on wants this one.
+        """
+        return self._model
+
+    @property
     def elapsed_ms(self) -> int:
         return (self._clock() - self._started_ns) // 1_000_000
+
+    @property
+    def remaining_ms(self) -> int:
+        """Wall time left before `violated()` would report the clock. Never negative.
+
+        `elapsed_ms` says how much has gone and every other limit here bounds a
+        quantity already consumed, so this is the one figure that looks forward --
+        and it exists because a limit checked only *between* rounds cannot stop the
+        round it is inside. The 45s chat budget was checked at the top of the loop
+        while one model request was allowed 60 seconds of read on its own, so a slow
+        provider ran 60,156ms against a 45,000ms limit and the HTTP timeout, not the
+        budget, decided when the turn ended.
+
+        Clamped at zero rather than allowed to go negative, because the caller
+        passes it to a timeout: a negative timeout is either an immediate raise or,
+        worse, an argument error at the very moment the run is already failing.
+        Zero is still a refusal -- `violated()` has reported the clock by then -- but
+        it is one the deadline path can express.
+        """
+        return max(0, self._spec.max_wall_ms - self.elapsed_ms)
 
     def add(self, usage: Usage, model: str | None = None) -> None:
         """Record one model response. Tokens and cost are booked together.

@@ -53,6 +53,7 @@ with its repair pass hooked in where `ctx.verify` is called.
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -318,10 +319,35 @@ async def run_turn(ctx: TurnContext) -> TurnResult:
                 continue
 
         # -- the model call ---------------------------------------------------
+        # Bounded by what is left of the wall budget, because the checkpoint above
+        # runs *between* rounds and cannot stop the round it is inside. Without
+        # this, the client's own HTTP timeout decides when a slow provider ends the
+        # turn: chat allows 45,000ms in total while one request was allowed 60
+        # seconds of read plus a retry, so a measured run spent 60,156ms against
+        # the 45s limit and reported a model error where the budget had been
+        # exceeded. The limit belongs here rather than on the seam -- `LLMClient` is
+        # narrow on purpose and a provider client has no business knowing about
+        # budgets -- and `asyncio.timeout` cancels the in-flight request rather
+        # than leaving it running behind an abandoned await.
         request = for_provider(prompt)
         try:
-            response: Completion = await ctx.llm.complete(
-                system=request["system"], messages=request["messages"], tools=request["tools"]
+            async with asyncio.timeout(budget.remaining_ms / 1000):
+                response: Completion = await ctx.llm.complete(
+                    system=request["system"], messages=request["messages"], tools=request["tools"]
+                )
+        except TimeoutError:
+            # `budget_exceeded`, never `model_error`. The provider did nothing
+            # wrong and nothing is fixed by retrying it; what ran out is ours, and
+            # section 6 is explicit that a run which ran out of budget is not a
+            # short successful run -- filing it under the model would send somebody
+            # to read a provider's status page.
+            return await _finish(
+                ctx, run_id, budget, "budget_exceeded", last_text, transcript,
+                reason=(
+                    f"wall clock reached the {budget.spec.max_wall_ms}ms limit "
+                    f"while waiting for {budget.model}"
+                ),
+                partial=bool(last_text),
             )
         except ModelError as exc:
             return await _finish(
