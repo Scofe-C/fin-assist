@@ -41,16 +41,21 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, status
 
 from app.api.deps import require_internal_token
 from app.domain.ledger import UnfoldableTxnError
 from app.services.portfolio import (
     RANGES,
+    SCOPE_UNAVAILABLE_KINDS,
     AccountOut,
+    HoldingOut,
     PnlOut,
     PortfolioOut,
+    TxnListOut,
     get_accounts,
+    get_holding,
+    get_holding_txns,
     get_period_pnl,
     get_portfolio,
 )
@@ -209,3 +214,139 @@ async def pnl(
 # knows. Two lists would drift, and the drift is silent: a control rendered for a range
 # the service refuses looks like a broken chart rather than a missing feature.
 KNOWN_RANGES = RANGES
+
+
+# The path segment is a symbol rather than an id, because that is what a person says out
+# loud and what a coverage banner links to. It is matched case-insensitively and the
+# canonical spelling is echoed back, so `/v1/holdings/aapl` answers about `AAPL` and says so
+# rather than reflecting the request.
+_SYMBOL = Annotated[
+    str,
+    Path(
+        min_length=1,
+        max_length=32,
+        description=(
+            "The instrument's display symbol, matched case-insensitively. A symbol this "
+            "deployment has never had answers 200 with `available: false` and "
+            "`unknown_symbol`, not 404 -- see the endpoint's own note."
+        ),
+    ),
+]
+
+
+@router.get(
+    "/holdings/{symbol}",
+    summary="One holding's position facts, valued in the whole portfolio's terms",
+    responses={
+        422: {
+            "description": (
+                "The ledger holds a transaction kind with no folding rule, so the position "
+                "cannot be computed without misstating it. `GET /v1/txn` still answers, and "
+                "is where the offending row is visible"
+            )
+        }
+    },
+)
+async def holding(
+    symbol: _SYMBOL,
+    account: Annotated[
+        int | None,
+        Query(ge=1, description="Scope to one account. Omitted folds each and sums."),
+    ] = None,
+) -> HoldingOut:
+    """The facts `page-holding-detail.md` puts above the fold, for one instrument.
+
+    ## An unknown symbol is a 200 with a token, not a 404 with a sentence
+
+    Two things make that the right answer rather than the convenient one. The page has to
+    distinguish *never existed* from *not held in this account*, and a 404 carrying that
+    distinction only in `detail` would put the frontend on backend prose -- forbidden
+    outright, and prose that is English in a Chinese UI besides. And `check_openapi_drift`
+    guards what a handler **declares**: a refusal that lives in a `problem+json` body is
+    absent from `openapi.json`, so `openapi-typescript` hands the BFF `unknown` for exactly
+    the branch the page needs to be type-safe about. That is the defect 7a's run-fetch
+    endpoint shipped and Unit 7b-2 closed, and re-opening it here for the sake of a status
+    code would be a poor trade.
+
+    The page still renders a not-found state. It just chooses which one from
+    `unavailable_kind`, whose members are `SCOPE_UNAVAILABLE_KINDS` -- the same two tokens
+    `GET /v1/pnl?symbol=` already answers with, because "no such instrument" is one fact
+    however many endpoints are asked it.
+
+    ## The figures are the portfolio's, not a per-holding recomputation
+
+    `weight` and `cost_share` are shares of portfolio-wide denominators, so this row is
+    picked out of the same valuation `/v1/positions` serves rather than computed alone --
+    otherwise both would read as 100% here and as their true fraction there, which is two
+    numbers from two computations disagreeing about one holding.
+    """
+    async with get_pool().connection() as conn:
+        try:
+            result = await get_holding(
+                conn, get_client(), user_id=DEMO_USER, symbol=symbol, account_id=account
+            )
+        except UnfoldableTxnError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
+            ) from exc
+    return result.as_json()
+
+
+@router.get(
+    "/txn",
+    summary="One instrument's ledger, newest first, with what the fold does to each row",
+)
+async def txns(
+    symbol: Annotated[
+        str,
+        Query(
+            min_length=1,
+            max_length=32,
+            description=(
+                "The instrument to read the ledger of, matched case-insensitively. "
+                "Required: there is no whole-ledger form of this endpoint, because "
+                "`page-holding-detail.md` is its only consumer and an unbounded export is "
+                "a different feature with a different size story."
+            ),
+        ),
+    ],
+    account: Annotated[
+        int | None,
+        Query(ge=1, description="Scope to one account. Omitted returns every account's rows."),
+    ] = None,
+) -> TxnListOut:
+    """The append-only ledger for one instrument, as a reader sees it.
+
+    **This endpoint cannot 422 and that is the requirement, not an omission.**
+    `page-holding-detail.md`'s acceptance criterion 2 wants a `transfer_in` row shown as
+    `no rule` on a page whose figures have been replaced by the fold failure -- so the read
+    that displays the cause must not share a failure mode with the read that reports the
+    symptom. It folds nothing and prices nothing, so there is nothing for it to refuse
+    about except the subject.
+
+    Every row is returned, including the three kinds with no folding rule and any reversing
+    row. Hiding them would turn a loud "there is no rule for this" into a silently shorter
+    history, and this table is the explanation the rest of the product points at.
+
+    `fold_effect` is a closed token from `domain/ledger.FOLD_EFFECTS` and `stops_the_fold`
+    is derived from it there. Two fields rather than a boolean because two independent
+    things stop the fold: a kind with no rule, and a reversing row whose kind has one that
+    must not be applied. A reader sent to check the transaction kind for the second cause
+    would find nothing wrong with it.
+
+    There is no `as_of` and no paging. The ledger is small by construction -- the demo
+    user's is 34 rows across ten instruments -- and one instrument's slice of it is smaller
+    still; a `limit` would be the first thing to make a reader wonder whether the history
+    they are reading is complete, which is the question this page exists to answer.
+    """
+    async with get_pool().connection() as conn:
+        result = await get_holding_txns(
+            conn, user_id=DEMO_USER, symbol=symbol, account_id=account
+        )
+    return result.as_json()
+
+
+# Re-exported for the same reason `KNOWN_RANGES` is: a test asserts the endpoints refuse
+# with exactly the tokens the frontend has copy for, and two lists would drift silently --
+# a kind with no message renders as a sentence nobody wrote.
+KNOWN_SCOPE_REFUSALS = SCOPE_UNAVAILABLE_KINDS

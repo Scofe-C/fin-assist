@@ -13,6 +13,9 @@ import {
   simulatedSymbols,
   timeOfDayUtc,
 } from "../../lib/board";
+import Link from "next/link";
+
+import { holdingHref, rowAccessibleName } from "../../lib/holding-view";
 import { type Translate } from "../../lib/i18n";
 import { Chip } from "../primitives/Chip";
 import { StatusToken } from "../primitives/StatusToken";
@@ -54,11 +57,14 @@ import { StatusToken } from "../primitives/StatusToken";
 export function HoldingCards({
   portfolio,
   rows,
+  scope,
   t,
 }: {
   portfolio: Portfolio;
   /** Already filtered and ordered, so the cards and the table agree on both. */
   rows: readonly PositionRow[];
+  /** Carried into each card's detail link, so the scope survives the hop. */
+  scope: number | null;
   t: Translate;
 }) {
   const simulated = simulatedSymbols(portfolio);
@@ -71,6 +77,7 @@ export function HoldingCards({
           key={row.exchange + ":" + row.symbol}
           row={row}
           base={portfolio.base_currency}
+          scope={scope}
           simulated={simulated.has(row.symbol)}
           t={t}
         />
@@ -82,11 +89,13 @@ export function HoldingCards({
 function Card({
   row,
   base,
+  scope,
   simulated,
   t,
 }: {
   row: PositionRow;
   base: string;
+  scope: number | null;
   simulated: boolean;
   t: Translate;
 }) {
@@ -98,12 +107,24 @@ function Card({
     <li
       // The greying is on the whole card for the same reason it is on the whole `<tr>`:
       // market value and P&L are that one price times something, and are exactly as old.
-      className={"py-2 " + (rowIsGreyed(row) ? "row-stale" : "")}
+      // `relative` is what `.row-link` stretches against, the same pairing the table uses --
+      // so a card is one tap target and one tab stop, not a symbol you have to hit exactly.
+      className={"relative py-2 " + (rowIsGreyed(row) ? "row-stale" : "")}
       title={reason}
     >
       <div className="flex items-baseline justify-between gap-3">
         <span className="mono text-sm font-medium">
-          {row.symbol}
+          {/* The same single anchor and the same accessible name the table's row carries,
+              from the same pure function -- a second name assembled here would be a second
+              chance to leave the data state out of it, which is the half a screen reader has
+              no other way to get. */}
+          <Link
+            className="row-link hover:text-fg"
+            href={holdingHref(row.symbol, scope)}
+            aria-label={rowAccessibleName(row, t)}
+          >
+            {row.symbol}
+          </Link>
           <span className="label ml-2">{row.exchange}</span>
         </span>
         <span className="num text-sm">

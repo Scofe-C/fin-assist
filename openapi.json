@@ -278,6 +278,124 @@
         "title": "HTTPValidationError",
         "type": "object"
       },
+      "HoldingOut": {
+        "description": "One holding's facts, or a stated refusal about the subject.\n\n`position` is `PositionRowOut` -- **the same shape `/v1/positions` serves**, not a\ndetail-page variant of it. That is deliberate and it is the whole reason this endpoint\nis cheap: the row is picked out of the whole-portfolio valuation, so `weight` and\n`cost_share` carry their portfolio-wide denominators and every figure on the detail\npage is the identical object the list page rendered. A per-holding valuation would have\nmade those two shares 100% by construction while the list showed 12%, and the\nfrontend's five display renderings would have needed a second implementation to read a\nsecond shape.\n\n`available` false always carries an `unavailable_kind` from `SCOPE_UNAVAILABLE_KINDS`\nand a `position` of null. It is a **200**, not a 404, for the reason 7a and Unit 7b-2\nboth recorded: `check_openapi_drift` guards what a handler *declares*, so a refusal\nliving only in a `problem+json` body is absent from `openapi.json` and reaches the BFF\nas `unknown` -- and the frontend would then be distinguishing two causes by reading\nEnglish prose, which this project forbids outright. The page still renders a not-found\nstate; it just gets a token to choose it with.\n\n`name` and `asset_class` come from `instrument` and survive a refusal of kind\n`not_held_in_scope`: the instrument is real, and naming it is what lets the page say\n\"AAPL is not held in this account\" rather than \"not found\".",
+        "properties": {
+          "as_of": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "As Of"
+          },
+          "asset_class": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Asset Class"
+          },
+          "available": {
+            "title": "Available",
+            "type": "boolean"
+          },
+          "base_currency": {
+            "title": "Base Currency",
+            "type": "string"
+          },
+          "data_quality": {
+            "$ref": "#/components/schemas/DataQualityOut"
+          },
+          "exchange": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Exchange"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "position": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PositionRowOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "symbol": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Symbol"
+          },
+          "unavailable_kind": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unavailable Kind"
+          },
+          "unavailable_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unavailable Reason"
+          }
+        },
+        "required": [
+          "symbol",
+          "name",
+          "exchange",
+          "asset_class",
+          "available",
+          "unavailable_kind",
+          "unavailable_reason",
+          "as_of",
+          "base_currency",
+          "data_quality",
+          "position"
+        ],
+        "title": "HoldingOut",
+        "type": "object"
+      },
       "PnlOut": {
         "description": "The P&L series and its contributions, or a stated refusal.\n\n`available` false always carries `unavailable_reason`, and the two are separate fields\nbecause the reason is prose: a client must not parse it, and a client that had only the\nprose would have to. The reason a range can be unavailable is not an error -- `1H` needs\nminute bars, which cover only the instruments the streamer touches, and\n`page-portfolio.md` says a range covering part of the portfolio is a partial sum and is\nwithheld rather than plotted.\n\n`withheld_days` counts the days inside the window that could not be stated at all. One\nat the start of a year is a history that begins late; two hundred is a feed that is not\nthere, and the same field says both because the difference is the number.\n\n`symbol` is the **scope**, echoed back as it is stored so a control can mark the segment\nin force. `null` is the whole portfolio. It is not a filter and not a preference: it is\nwhat every figure in this object is *about*, which is why an unknown one refuses rather\nthan falling back the way an unknown `range` does.\n\n`unavailable_kind` is a member of `UNAVAILABLE_KINDS` whenever `available` is false and\n`null` otherwise. It carries no prose; `unavailable_reason` is the diagnostic beside it.",
         "properties": {
@@ -778,6 +896,154 @@
         "title": "ToolCallOut",
         "type": "object"
       },
+      "TxnListOut": {
+        "description": "One instrument's ledger, newest first, and never a refusal about the fold.\n\nThis endpoint answers whatever `txn` holds. It cannot 422 and it deliberately does not\nknow how to: the rows it exists to display are precisely the rows that make the fold\nrefuse, so a shared failure mode would make the explanation unreachable exactly when it\nis wanted.\n\nIt *can* refuse about the **subject**, with the same two kinds and the same spellings\n`/v1/pnl` and `/v1/holdings/{symbol}` use, because \"there is no such instrument\" is one\nfact however many endpoints are asked it.\n\n`txns` is top-level for the reason the module docstring gives: a list nested inside an\nobject leaves the 32KB tool-result cap with nothing to trim.",
+        "properties": {
+          "available": {
+            "title": "Available",
+            "type": "boolean"
+          },
+          "symbol": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Symbol"
+          },
+          "txns": {
+            "items": {
+              "$ref": "#/components/schemas/TxnRowOut"
+            },
+            "title": "Txns",
+            "type": "array"
+          },
+          "unavailable_kind": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unavailable Kind"
+          },
+          "unavailable_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unavailable Reason"
+          }
+        },
+        "required": [
+          "symbol",
+          "available",
+          "unavailable_kind",
+          "unavailable_reason",
+          "txns"
+        ],
+        "title": "TxnListOut",
+        "type": "object"
+      },
+      "TxnRowOut": {
+        "description": "One ledger row on the wire. Money is a string; absence is null.\n\n`fold_effect` is a member of `domain/ledger.FOLD_EFFECTS` and `stops_the_fold` is\nderived from it by the same module. Both are on the wire rather than derived in the\nfrontend, because `FOLDABLE_KINDS` is a backend fact and because **two independent\nthings stop the fold**: a kind nobody has written a rule for, and a reversing row whose\nkind has a perfectly good rule that must not be applied. A boolean would collapse those\ninto one sentence, and `reverses_txn_id` beside it is what lets the second one say which\nrow it corrects.\n\n`price` is null for the kinds the schema does not require it on -- `need_px` demands one\nonly for `buy` and `sell` -- and `split_ratio` is null for everything but a `split`. A\n`dividend`'s `price` is the per-share cash amount rather than a price the share traded\nat, which is the reading `domain/ledger` documents and which the demo fixture's own\nguard once got wrong in the other direction.",
+        "properties": {
+          "account_id": {
+            "title": "Account Id",
+            "type": "integer"
+          },
+          "currency": {
+            "title": "Currency",
+            "type": "string"
+          },
+          "fee": {
+            "title": "Fee",
+            "type": "string"
+          },
+          "fold_effect": {
+            "title": "Fold Effect",
+            "type": "string"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "price": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Price"
+          },
+          "quantity": {
+            "title": "Quantity",
+            "type": "string"
+          },
+          "reverses_txn_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reverses Txn Id"
+          },
+          "split_ratio": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Split Ratio"
+          },
+          "stops_the_fold": {
+            "title": "Stops The Fold",
+            "type": "boolean"
+          },
+          "trade_date": {
+            "title": "Trade Date",
+            "type": "string"
+          },
+          "txn_id": {
+            "title": "Txn Id",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "txn_id",
+          "account_id",
+          "trade_date",
+          "kind",
+          "fold_effect",
+          "stops_the_fold",
+          "reverses_txn_id",
+          "quantity",
+          "price",
+          "fee",
+          "currency",
+          "split_ratio"
+        ],
+        "title": "TxnRowOut",
+        "type": "object"
+      },
       "ValidationError": {
         "properties": {
           "ctx": {
@@ -1058,6 +1324,81 @@
         ]
       }
     },
+    "/v1/holdings/{symbol}": {
+      "get": {
+        "description": "The facts `page-holding-detail.md` puts above the fold, for one instrument.\n\n## An unknown symbol is a 200 with a token, not a 404 with a sentence\n\nTwo things make that the right answer rather than the convenient one. The page has to\ndistinguish *never existed* from *not held in this account*, and a 404 carrying that\ndistinction only in `detail` would put the frontend on backend prose -- forbidden\noutright, and prose that is English in a Chinese UI besides. And `check_openapi_drift`\nguards what a handler **declares**: a refusal that lives in a `problem+json` body is\nabsent from `openapi.json`, so `openapi-typescript` hands the BFF `unknown` for exactly\nthe branch the page needs to be type-safe about. That is the defect 7a's run-fetch\nendpoint shipped and Unit 7b-2 closed, and re-opening it here for the sake of a status\ncode would be a poor trade.\n\nThe page still renders a not-found state. It just chooses which one from\n`unavailable_kind`, whose members are `SCOPE_UNAVAILABLE_KINDS` -- the same two tokens\n`GET /v1/pnl?symbol=` already answers with, because \"no such instrument\" is one fact\nhowever many endpoints are asked it.\n\n## The figures are the portfolio's, not a per-holding recomputation\n\n`weight` and `cost_share` are shares of portfolio-wide denominators, so this row is\npicked out of the same valuation `/v1/positions` serves rather than computed alone --\notherwise both would read as 100% here and as their true fraction there, which is two\nnumbers from two computations disagreeing about one holding.",
+        "operationId": "holding_v1_holdings__symbol__get",
+        "parameters": [
+          {
+            "description": "The instrument's display symbol, matched case-insensitively. A symbol this deployment has never had answers 200 with `available: false` and `unknown_symbol`, not 404 -- see the endpoint's own note.",
+            "in": "path",
+            "name": "symbol",
+            "required": true,
+            "schema": {
+              "description": "The instrument's display symbol, matched case-insensitively. A symbol this deployment has never had answers 200 with `available: false` and `unknown_symbol`, not 404 -- see the endpoint's own note.",
+              "maxLength": 32,
+              "minLength": 1,
+              "title": "Symbol",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Scope to one account. Omitted folds each and sums.",
+            "in": "query",
+            "name": "account",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Scope to one account. Omitted folds each and sums.",
+              "title": "Account"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Internal-Token",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Internal-Token"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HoldingOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "The ledger holds a transaction kind with no folding rule, so the position cannot be computed without misstating it. `GET /v1/txn` still answers, and is where the offending row is visible"
+          }
+        },
+        "summary": "One holding's position facts, valued in the whole portfolio's terms",
+        "tags": [
+          "portfolio"
+        ]
+      }
+    },
     "/v1/pnl": {
       "get": {
         "description": "One calculation, two renderings: the baseline series and the contribution bars.\n\n**An unavailable range is a 200, not a 4xx.** `1H` is a legitimate thing to ask for and\nthe answer is that this deployment cannot compute it yet; `available: false` plus a\nreason lets the control that was pressed report why, which is what\n`SegmentedControl`'s dashed segment is for. A 400 would make a client guess whether it\nhad sent a bad request or met a limitation, and an unknown range name answers the same\nway for the same reason -- with a message naming the ranges that do exist.\n\nA day inside the window that could not be stated produces **no point** and is counted\nin `withheld_days`, with the symbols responsible in `incomplete`. Plotting the rest\nwould draw a line that dips wherever a history begins, which reads as a loss.\n\nThe window ends at the last settled session rather than at now, because every point is\na close and today's live price is a different kind of figure. The KPI row is where that\none belongs.",
@@ -1208,6 +1549,88 @@
           }
         },
         "summary": "Current holdings, valued at the last price available",
+        "tags": [
+          "portfolio"
+        ]
+      }
+    },
+    "/v1/txn": {
+      "get": {
+        "description": "The append-only ledger for one instrument, as a reader sees it.\n\n**This endpoint cannot 422 and that is the requirement, not an omission.**\n`page-holding-detail.md`'s acceptance criterion 2 wants a `transfer_in` row shown as\n`no rule` on a page whose figures have been replaced by the fold failure -- so the read\nthat displays the cause must not share a failure mode with the read that reports the\nsymptom. It folds nothing and prices nothing, so there is nothing for it to refuse\nabout except the subject.\n\nEvery row is returned, including the three kinds with no folding rule and any reversing\nrow. Hiding them would turn a loud \"there is no rule for this\" into a silently shorter\nhistory, and this table is the explanation the rest of the product points at.\n\n`fold_effect` is a closed token from `domain/ledger.FOLD_EFFECTS` and `stops_the_fold`\nis derived from it there. Two fields rather than a boolean because two independent\nthings stop the fold: a kind with no rule, and a reversing row whose kind has one that\nmust not be applied. A reader sent to check the transaction kind for the second cause\nwould find nothing wrong with it.\n\nThere is no `as_of` and no paging. The ledger is small by construction -- the demo\nuser's is 34 rows across ten instruments -- and one instrument's slice of it is smaller\nstill; a `limit` would be the first thing to make a reader wonder whether the history\nthey are reading is complete, which is the question this page exists to answer.",
+        "operationId": "txns_v1_txn_get",
+        "parameters": [
+          {
+            "description": "The instrument to read the ledger of, matched case-insensitively. Required: there is no whole-ledger form of this endpoint, because `page-holding-detail.md` is its only consumer and an unbounded export is a different feature with a different size story.",
+            "in": "query",
+            "name": "symbol",
+            "required": true,
+            "schema": {
+              "description": "The instrument to read the ledger of, matched case-insensitively. Required: there is no whole-ledger form of this endpoint, because `page-holding-detail.md` is its only consumer and an unbounded export is a different feature with a different size story.",
+              "maxLength": 32,
+              "minLength": 1,
+              "title": "Symbol",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Scope to one account. Omitted returns every account's rows.",
+            "in": "query",
+            "name": "account",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Scope to one account. Omitted returns every account's rows.",
+              "title": "Account"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Internal-Token",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Internal-Token"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TxnListOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "One instrument's ledger, newest first, with what the fold does to each row",
         "tags": [
           "portfolio"
         ]

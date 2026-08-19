@@ -3,7 +3,7 @@
 `txn` has existed since migration 002 and has had no reader and no writer. This
 is the reader; `scripts/seed_demo_portfolio.py` is the first writer.
 
-One function, deliberately. There is no `insert_txn` here: the only thing writing
+Reads only, deliberately. There is no `insert_txn` here: the only thing writing
 transactions today is a development script seeding simulated holdings, and giving
 it a store function would put an append-only write path into the library before
 anything in the product needs one. The tools are read-only by design and the API
@@ -12,7 +12,9 @@ has no write endpoint.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import date
+from decimal import Decimal
 
 from psycopg import AsyncConnection
 
@@ -122,6 +124,101 @@ async def txns_for(conn: AsyncConnection, *, user_id: int, as_of: date) -> list[
             currency=row["currency"],
             split_ratio=row["split_ratio"],
             is_reversal=row["reverses_txn_id"] is not None,
+        )
+        for row in await cur.fetchall()
+    ]
+
+
+@dataclass(frozen=True, slots=True)
+class LedgerEntry:
+    """One `txn` row as a **reader** sees it, rather than as the fold consumes it.
+
+    Not `domain.Txn`, and the difference is the two id columns. That type's docstring
+    already says why: "the id itself is provenance for a human reading the table; what a
+    fold needs to know is only that this row corrects another one". `/holdings/[symbol]`
+    is that human, so it gets `txn_id` -- which a list of rows also needs as an identity,
+    the lesson `key={row.symbol}` taught when a dual-listed symbol turned out to be two
+    rows with one key -- and `reverses_txn_id`, so a correction can name the row it
+    corrects instead of only admitting to being one.
+
+    `account_id` travels because the combined view shows every account's rows in one
+    table, and a reader looking at two `buy`s of the same instrument on the same day has
+    no other way to tell a second purchase from a second account.
+    """
+
+    txn_id: int
+    account_id: int
+    instrument_id: int
+    kind: str
+    trade_date: date
+    quantity: Decimal
+    price: Decimal | None
+    fee: Decimal
+    currency: str
+    split_ratio: Decimal | None
+    reverses_txn_id: int | None
+
+    @property
+    def is_reversal(self) -> bool:
+        return self.reverses_txn_id is not None
+
+
+async def entries_for_instrument(
+    conn: AsyncConnection,
+    *,
+    user_id: int,
+    instrument_id: int,
+    account_id: int | None = None,
+) -> list[LedgerEntry]:
+    """One instrument's ledger, **newest first**, for a person to read.
+
+    ## This result is ordered for display and must never be folded
+
+    `txns_by_account` and `txns_for` both sort `(trade_date, id)` ascending because that is
+    the only order in which the fold is correct -- `trade_date` cannot separate a same-day
+    buy from a sell, and folding the sell first realizes against a cost basis that does not
+    exist yet. This one sorts the same pair **descending**, because
+    `page-holding-detail.md` asks for reverse chronological, and a caller that handed it to
+    `fold_positions` would get a plausible wrong answer rather than an error. Hence the
+    separate return type: a `list[LedgerEntry]` does not fit `fold_positions`' signature,
+    so the mistake is a type error rather than a silent misstatement.
+
+    ## It is a second read rather than a filter of the first
+
+    The detail page needs this table to answer **while the fold above it is refusing**:
+    acceptance criterion 2 of `page-holding-detail.md` requires a `transfer_in` row shown
+    as `no rule` on a page whose figures are replaced by the fold failure. One fetch
+    serving both could not do that -- the 422 would take the explanation down with the
+    symptom, which is the outcome that spec calls the worst available.
+
+    Every row is returned, including the kinds with no folding rule and the reversals, for
+    the reason `txns_for` documents at length: a store that filtered them would turn a loud
+    "there is no rule for this" into a silently smaller position.
+    """
+    cur = await conn.execute(
+        """
+        SELECT id, account_id, instrument_id, kind, trade_date, quantity, price, fee,
+               currency, split_ratio, reverses_txn_id
+        FROM txn
+        WHERE user_id = %s AND instrument_id = %s
+          AND (%s::bigint IS NULL OR account_id = %s)
+        ORDER BY trade_date DESC, id DESC
+        """,
+        (user_id, instrument_id, account_id, account_id),
+    )
+    return [
+        LedgerEntry(
+            txn_id=row["id"],
+            account_id=row["account_id"],
+            instrument_id=row["instrument_id"],
+            kind=row["kind"],
+            trade_date=row["trade_date"],
+            quantity=row["quantity"],
+            price=row["price"],
+            fee=row["fee"],
+            currency=row["currency"],
+            split_ratio=row["split_ratio"],
+            reverses_txn_id=row["reverses_txn_id"],
         )
         for row in await cur.fetchall()
     ]

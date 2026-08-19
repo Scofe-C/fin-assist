@@ -199,13 +199,14 @@ export default async function Holdings({
                 first; the row count at which it stops being cheaper is the reason this note
                 is here rather than deleted. */}
             <div className="md:hidden">
-              <HoldingCards portfolio={portfolio} rows={rows} t={t} />
+              <HoldingCards portfolio={portfolio} rows={rows} scope={scope} t={t} />
             </div>
             <div className="hidden md:block">
               <HoldingsTable
                 portfolio={portfolio}
                 rows={rows}
                 view={view}
+                scope={scope}
                 hrefFor={(column) => sortHref(PATH, scope, view, column)}
                 t={t}
               />

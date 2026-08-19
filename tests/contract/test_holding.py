@@ -1,0 +1,468 @@
+"""`get_holding` and `get_holding_txns` against real Postgres and Redis.
+
+Three things a pure test cannot see, and all three are the reason this unit exists.
+
+**The detail row is the list row.** `get_holding` picks its position out of the whole
+portfolio's valuation, so `weight` and `cost_share` carry portfolio-wide denominators. A
+per-holding valuation would report both as 100% -- correct arithmetic over the wrong
+denominator, and the failure would be invisible in every single-holding fixture. So the
+assertion is made against `get_portfolio` over the same ledger, on a portfolio with two
+holdings, because with one it is vacuous.
+
+**The transaction table answers while the fold refuses.** `page-holding-detail.md`'s
+acceptance criterion 2 requires a `transfer_in` row shown as `no rule` on a page whose
+figures have been replaced by the fold failure. That is only true if the two reads have
+independent failure modes, which a shared query would destroy -- and a test that never
+inserts an unfoldable row would pass either way.
+
+**The two subject refusals are different rows in the database.** `unknown_symbol` needs a
+symbol no `instrument` row has; `not_held_in_scope` needs one that exists and is held in
+another account. Both halves are asserted in both directions, because a filter that refused
+everything would satisfy either one alone.
+
+Own user, own accounts, own instruments, all rolled back -- user 1 carries the committed
+demo portfolio and a test reading it depends on state it cannot see.
+"""
+
+from __future__ import annotations
+
+from datetime import date
+from decimal import Decimal
+
+import psycopg
+import pytest
+import pytest_asyncio
+
+from app.domain import ledger
+from app.services import portfolio
+
+pytestmark = pytest.mark.asyncio
+
+# Distinct from `test_period_pnl.py`'s 901 and `test_portfolio.py`'s: sharing an id would
+# make two modules' rollbacks the only thing keeping them apart.
+TEST_USER = 902
+
+DAY = date(2026, 3, 2)
+
+
+@pytest_asyncio.fixture
+async def user(conn: psycopg.AsyncConnection) -> int:
+    await conn.execute(
+        """
+        INSERT INTO app_user (id, email, password_hash, base_currency, timezone)
+        VALUES (%s, 'holding-contract-test@localhost', '!', 'USD', 'UTC')
+        ON CONFLICT (id) DO NOTHING
+        """,
+        (TEST_USER,),
+    )
+    return TEST_USER
+
+
+async def account(conn: psycopg.AsyncConnection, name: str) -> int:
+    cur = await conn.execute(
+        """
+        INSERT INTO account (user_id, name, kind, base_currency)
+        VALUES (%s, %s, 'brokerage', 'USD')
+        RETURNING id
+        """,
+        (TEST_USER, name),
+    )
+    row = await cur.fetchone()
+    assert row is not None
+    return row["id"]
+
+
+async def instrument(conn: psycopg.AsyncConnection, symbol: str) -> int:
+    cur = await conn.execute(
+        """
+        INSERT INTO instrument (asset_class, exchange, display_symbol, currency, name)
+        VALUES ('crypto', 'CRYPTO', %s, 'USD', %s)
+        RETURNING id
+        """,
+        (symbol, f"{symbol}, created and rolled back by a test"),
+    )
+    row = await cur.fetchone()
+    assert row is not None
+    return row["id"]
+
+
+async def txn(
+    conn: psycopg.AsyncConnection,
+    instrument_id: int,
+    account_id: int,
+    kind: str,
+    *,
+    quantity: str,
+    price: str | None = None,
+    fee: str = "0",
+    day: date = DAY,
+    reverses: int | None = None,
+) -> int:
+    cur = await conn.execute(
+        """
+        INSERT INTO txn (user_id, account_id, instrument_id, kind, trade_date, quantity,
+                         price, fee, currency, source, reverses_txn_id)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, 'USD', 'manual', %s)
+        RETURNING id
+        """,
+        (
+            TEST_USER,
+            account_id,
+            instrument_id,
+            kind,
+            day,
+            Decimal(quantity),
+            None if price is None else Decimal(price),
+            Decimal(fee),
+            reverses,
+        ),
+    )
+    row = await cur.fetchone()
+    assert row is not None
+    return row["id"]
+
+
+@pytest_asyncio.fixture
+async def two_holdings(conn: psycopg.AsyncConnection, user: int) -> dict[str, int]:
+    """HOLDA in one account, HOLDB in another, plus HOLDC that exists and is not held.
+
+    Two *different* sizes on purpose: the shares this file checks are fractions, and two
+    equal holdings would make a 50% share indistinguishable from several wrong answers.
+    """
+    first, second = await account(conn, "first"), await account(conn, "second")
+    a, b = await instrument(conn, "HOLDA"), await instrument(conn, "HOLDB")
+    unheld = await instrument(conn, "HOLDC")
+    await txn(conn, a, first, "buy", quantity="10", price="100", fee="1")
+    await txn(conn, b, second, "buy", quantity="5", price="60")
+    return {"HOLDA": a, "HOLDB": b, "HOLDC": unheld, "first": first, "second": second}
+
+
+# -- the shares are the portfolio's -------------------------------------------------
+
+
+async def test_the_detail_row_is_byte_for_byte_the_row_the_list_page_renders(
+    conn, redis_client, two_holdings
+):
+    """The claim the whole design rests on, asserted against the list endpoint itself.
+
+    Not against an expected literal. A literal would be satisfied by a second computation
+    that happened to agree today, and what is being claimed is that there **is** no second
+    computation -- so the comparison has to be against the other consumer's own output.
+    """
+    whole = await portfolio.get_portfolio(conn, redis_client, user_id=TEST_USER)
+    listed = {row.symbol: row for row in whole.positions}
+
+    for symbol in ("HOLDA", "HOLDB"):
+        detail = await portfolio.get_holding(
+            conn, redis_client, user_id=TEST_USER, symbol=symbol
+        )
+        assert detail.available, symbol
+        assert detail.position is not None
+        assert detail.position.as_json() == listed[symbol].as_json(), symbol
+
+
+async def test_cost_share_is_a_fraction_of_the_portfolio_and_not_of_the_holding(
+    conn, redis_client, two_holdings
+):
+    """The defect a per-holding valuation would have shipped, named.
+
+    HOLDA cost 1001 (10 at 100 plus a capitalised fee) against HOLDB's 300, so neither share
+    is 1 and neither is 0.5. Valuing one holding alone would answer exactly 1 for both, which
+    reads as "this is your whole portfolio" on a page about one position.
+    """
+    detail = await portfolio.get_holding(conn, redis_client, user_id=TEST_USER, symbol="HOLDA")
+    assert detail.position is not None
+    share = detail.position.cost_share
+    assert share is not None
+    assert Decimal(share) < Decimal("1")
+    # 1001 / 1301, to the scale the serializer uses.
+    assert Decimal(share) == (Decimal("1001") / Decimal("1301")).quantize(Decimal(share))
+
+
+async def test_scoping_to_an_account_changes_the_denominator_and_says_so(
+    conn, redis_client, two_holdings
+):
+    """Scoped to the account holding it alone, HOLDA really is the whole cost basis.
+
+    So the 1 that would have been a defect above is the right answer here, and the pair is
+    what shows the field is a share *of the scope asked about* rather than a constant.
+    """
+    scoped = await portfolio.get_holding(
+        conn,
+        redis_client,
+        user_id=TEST_USER,
+        symbol="HOLDA",
+        account_id=two_holdings["first"],
+    )
+    assert scoped.position is not None
+    assert scoped.position.cost_share == "1"
+
+
+async def test_data_quality_is_about_this_holding_and_not_the_portfolio(
+    conn, redis_client, two_holdings
+):
+    """A reader on HOLDA's page must not be told that HOLDB is unpriced.
+
+    Neither is priced here -- there is no Redis key and no bar for either -- so the
+    interesting half is the denominator: `1/1` or `0/1`, never `0/2`.
+    """
+    detail = await portfolio.get_holding(conn, redis_client, user_id=TEST_USER, symbol="HOLDA")
+    assert detail.data_quality.as_json()["coverage"] in ("0/1", "1/1")
+    assert detail.data_quality.requested == 1
+
+
+# -- the two subject refusals -------------------------------------------------------
+
+
+async def test_a_symbol_no_instrument_has_is_unknown_symbol(conn, redis_client, two_holdings):
+    detail = await portfolio.get_holding(
+        conn, redis_client, user_id=TEST_USER, symbol="NOSUCHTHING"
+    )
+    assert detail.available is False
+    assert detail.unavailable_kind == "unknown_symbol"
+    assert detail.position is None
+    # Nothing is named, because there is nothing to name -- and the symbol that was asked
+    # about goes into `unresolved`, which is what that field is for.
+    assert detail.symbol is None
+    assert detail.data_quality.unresolved == ("NOSUCHTHING",)
+
+
+async def test_an_instrument_held_in_another_account_is_not_held_in_scope(
+    conn, redis_client, two_holdings
+):
+    """The refusal that must not read as "no such symbol".
+
+    Told that their HOLDB does not exist, a reader who has narrowed to `first` goes looking
+    for a data defect. Told it is not held in this scope, they reach for the switcher.
+    """
+    detail = await portfolio.get_holding(
+        conn,
+        redis_client,
+        user_id=TEST_USER,
+        symbol="HOLDB",
+        account_id=two_holdings["first"],
+    )
+    assert detail.available is False
+    assert detail.unavailable_kind == "not_held_in_scope"
+    # The instrument is real, so it is named. That is what lets the page say "HOLDB is not
+    # held in this account" instead of "not found".
+    assert detail.symbol == "HOLDB"
+    assert detail.name is not None
+    assert detail.exchange == "CRYPTO"
+
+
+async def test_the_same_symbol_is_available_under_the_other_scope(
+    conn, redis_client, two_holdings
+):
+    """The other direction, and without it the test above passes with everything refused."""
+    detail = await portfolio.get_holding(
+        conn,
+        redis_client,
+        user_id=TEST_USER,
+        symbol="HOLDB",
+        account_id=two_holdings["second"],
+    )
+    assert detail.available is True
+    assert detail.unavailable_kind is None
+
+
+async def test_an_instrument_that_exists_and_was_never_held_is_also_not_held_in_scope(
+    conn, redis_client, two_holdings
+):
+    """Held nowhere is the same fact as held elsewhere, from this endpoint's position.
+
+    Deliberately not a third kind. The reason string says "it may be held in another
+    account", which is true of both and is a hedge rather than a claim -- and this service
+    cannot tell them apart without reading a scope it was not given.
+    """
+    detail = await portfolio.get_holding(conn, redis_client, user_id=TEST_USER, symbol="HOLDC")
+    assert detail.available is False
+    assert detail.unavailable_kind == "not_held_in_scope"
+
+
+async def test_the_symbol_is_matched_case_insensitively_and_echoed_as_stored(
+    conn, redis_client, two_holdings
+):
+    """A URL gets typed by hand, so `/holdings/holda` has to work.
+
+    Echoing the stored spelling matters for the same reason it does on `/v1/pnl`: a control
+    marks itself active by comparing against this, and `holda` never matches `HOLDA`.
+    """
+    detail = await portfolio.get_holding(conn, redis_client, user_id=TEST_USER, symbol="holda")
+    assert detail.available
+    assert detail.symbol == "HOLDA"
+
+
+# -- the ledger read -----------------------------------------------------------------
+
+
+async def test_the_ledger_is_newest_first(conn, redis_client, two_holdings):
+    """Reverse chronological, and the id breaks a same-day tie.
+
+    The order is the opposite of the fold's, which is why this read has its own return type:
+    handing a `list[LedgerEntry]` to `fold_positions` is a type error rather than a plausible
+    wrong answer.
+    """
+    later = await txn(
+        conn,
+        two_holdings["HOLDA"],
+        two_holdings["first"],
+        "buy",
+        quantity="1",
+        price="150",
+        day=date(2026, 4, 1),
+    )
+    same_day = await txn(
+        conn, two_holdings["HOLDA"], two_holdings["first"], "buy", quantity="2", price="110"
+    )
+
+    result = await portfolio.get_holding_txns(conn, user_id=TEST_USER, symbol="HOLDA")
+    assert result.available
+    ids = [row["txn_id"] for row in result.txns]
+    assert ids[0] == later
+    # Two rows on `DAY`: the later-inserted one comes first, which `trade_date` alone cannot
+    # decide and `id DESC` can.
+    assert ids[1] == same_day
+
+
+async def test_every_row_carries_the_effect_the_fold_would_have(conn, redis_client, two_holdings):
+    """Six kinds, and the effect read off `domain/ledger` rather than restated here."""
+    held, acct = two_holdings["HOLDA"], two_holdings["first"]
+    await txn(conn, held, acct, "sell", quantity="-2", price="120")
+    await txn(conn, held, acct, "dividend", quantity="10", price="0.5")
+    await conn.execute(
+        """
+        INSERT INTO txn (user_id, account_id, instrument_id, kind, trade_date, quantity,
+                         split_ratio, fee, currency, source)
+        VALUES (%s, %s, %s, 'split', %s, 0, 2, 0, 'USD', 'manual')
+        """,
+        (TEST_USER, acct, held, DAY),
+    )
+
+    result = await portfolio.get_holding_txns(conn, user_id=TEST_USER, symbol="HOLDA")
+    effects = {row["kind"]: row["fold_effect"] for row in result.txns}
+    assert effects == {
+        "buy": ledger.INCREASES,
+        "sell": ledger.REDUCES,
+        "dividend": ledger.INCOME_ONLY,
+        "split": ledger.RESCALES,
+    }
+    assert all(row["stops_the_fold"] is False for row in result.txns)
+
+
+async def test_the_ledger_answers_while_the_fold_refuses(conn, redis_client, two_holdings):
+    """Acceptance criterion 2, and the reason these are two endpoints.
+
+    A `transfer_in` has no folding rule, so the figures for this holding cannot be computed
+    -- and the row that caused it has to be visible, flagged, on the same page. One read
+    serving both would 422 and take the explanation down with the symptom, which
+    `page-holding-detail.md` calls the worst possible outcome.
+    """
+    await txn(
+        conn, two_holdings["HOLDA"], two_holdings["first"], "transfer_in", quantity="3"
+    )
+
+    with pytest.raises(ledger.UnfoldableTxnError):
+        await portfolio.get_holding(conn, redis_client, user_id=TEST_USER, symbol="HOLDA")
+
+    # And the same read that would have failed answers in full.
+    result = await portfolio.get_holding_txns(conn, user_id=TEST_USER, symbol="HOLDA")
+    assert result.available
+    offending = [row for row in result.txns if row["kind"] == "transfer_in"]
+    assert len(offending) == 1
+    assert offending[0]["stops_the_fold"] is True
+    assert offending[0]["fold_effect"] == ledger.NO_RULE
+    # The rows that do fold are still reported as folding, so the flag identifies the cause
+    # rather than condemning the whole table.
+    assert any(row["stops_the_fold"] is False for row in result.txns)
+
+
+async def test_a_reversing_row_stops_the_fold_for_its_own_reason(conn, redis_client, two_holdings):
+    """The second, independent cause -- and it must not share the first one's token.
+
+    A reader sent to write a folding rule for `sell` would find one already there. What this
+    row needs is a decision about corrections, which is a different piece of work.
+
+    **The kind is `sell`, and the schema is what forces that.** `txn`'s `sign_in` CHECK ties
+    the sign to the kind, so undoing a purchase cannot be recorded as a `buy` of minus one
+    share -- it is a negative `sell` carrying `reverses_txn_id`. Which is precisely the row
+    `_refuse_unfoldable`'s message is about: folded as an ordinary sale it would report
+    realized P&L for a data-entry fix. The refusal was written against this shape and this is
+    the first test to build it out of real DDL rather than a literal.
+    """
+    original = await txn(
+        conn, two_holdings["HOLDA"], two_holdings["first"], "buy", quantity="1", price="100"
+    )
+    await txn(
+        conn,
+        two_holdings["HOLDA"],
+        two_holdings["first"],
+        "sell",
+        quantity="-1",
+        price="100",
+        reverses=original,
+    )
+
+    result = await portfolio.get_holding_txns(conn, user_id=TEST_USER, symbol="HOLDA")
+    reversal = [row for row in result.txns if row["reverses_txn_id"] is not None]
+    assert len(reversal) == 1
+    assert reversal[0]["fold_effect"] == ledger.REVERSAL
+    assert reversal[0]["fold_effect"] != ledger.NO_RULE
+    assert reversal[0]["reverses_txn_id"] == original
+
+
+async def test_the_ledger_read_is_scoped_to_the_account_asked_about(
+    conn, redis_client, two_holdings
+):
+    """And the unscoped read sees both, or the filter could be dropping everything."""
+    await txn(
+        conn, two_holdings["HOLDA"], two_holdings["second"], "buy", quantity="4", price="105"
+    )
+
+    combined = await portfolio.get_holding_txns(conn, user_id=TEST_USER, symbol="HOLDA")
+    scoped = await portfolio.get_holding_txns(
+        conn, user_id=TEST_USER, symbol="HOLDA", account_id=two_holdings["first"]
+    )
+    assert len(combined.txns) == 2
+    assert len(scoped.txns) == 1
+    assert {row["account_id"] for row in scoped.txns} == {two_holdings["first"]}
+
+
+async def test_the_ledger_refuses_the_same_two_ways_the_holding_does(
+    conn, redis_client, two_holdings
+):
+    """One vocabulary across both endpoints, asserted rather than assumed.
+
+    An empty list would have been the easy answer for the second case and it is false: "this
+    holding's ledger is empty" is not what is true of a symbol held in another account.
+    """
+    unknown = await portfolio.get_holding_txns(conn, user_id=TEST_USER, symbol="NOSUCHTHING")
+    assert unknown.unavailable_kind == "unknown_symbol"
+    assert unknown.txns == ()
+
+    elsewhere = await portfolio.get_holding_txns(
+        conn, user_id=TEST_USER, symbol="HOLDB", account_id=two_holdings["first"]
+    )
+    assert elsewhere.unavailable_kind == "not_held_in_scope"
+    assert elsewhere.available is False
+    assert elsewhere.txns == ()
+
+
+async def test_every_refusal_uses_a_kind_the_closed_set_contains(conn, redis_client, two_holdings):
+    """So a new refusal cannot ship without copy, on either endpoint.
+
+    `unavailableKey` in the frontend falls back to a generic sentence rather than rendering
+    the token, so a kind with no message is a vague sentence nobody wrote rather than a
+    visible bug.
+    """
+    refusals = [
+        await portfolio.get_holding(conn, redis_client, user_id=TEST_USER, symbol="NOPE"),
+        await portfolio.get_holding(conn, redis_client, user_id=TEST_USER, symbol="HOLDC"),
+    ]
+    ledger_refusals = [
+        await portfolio.get_holding_txns(conn, user_id=TEST_USER, symbol="NOPE"),
+        await portfolio.get_holding_txns(conn, user_id=TEST_USER, symbol="HOLDC"),
+    ]
+    for result in (*refusals, *ledger_refusals):
+        assert result.unavailable_kind in portfolio.SCOPE_UNAVAILABLE_KINDS
+        assert result.unavailable_reason

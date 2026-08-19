@@ -132,6 +132,50 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/holdings/{symbol}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * One holding's position facts, valued in the whole portfolio's terms
+         * @description The facts `page-holding-detail.md` puts above the fold, for one instrument.
+         *
+         *     ## An unknown symbol is a 200 with a token, not a 404 with a sentence
+         *
+         *     Two things make that the right answer rather than the convenient one. The page has to
+         *     distinguish *never existed* from *not held in this account*, and a 404 carrying that
+         *     distinction only in `detail` would put the frontend on backend prose -- forbidden
+         *     outright, and prose that is English in a Chinese UI besides. And `check_openapi_drift`
+         *     guards what a handler **declares**: a refusal that lives in a `problem+json` body is
+         *     absent from `openapi.json`, so `openapi-typescript` hands the BFF `unknown` for exactly
+         *     the branch the page needs to be type-safe about. That is the defect 7a's run-fetch
+         *     endpoint shipped and Unit 7b-2 closed, and re-opening it here for the sake of a status
+         *     code would be a poor trade.
+         *
+         *     The page still renders a not-found state. It just chooses which one from
+         *     `unavailable_kind`, whose members are `SCOPE_UNAVAILABLE_KINDS` -- the same two tokens
+         *     `GET /v1/pnl?symbol=` already answers with, because "no such instrument" is one fact
+         *     however many endpoints are asked it.
+         *
+         *     ## The figures are the portfolio's, not a per-holding recomputation
+         *
+         *     `weight` and `cost_share` are shares of portfolio-wide denominators, so this row is
+         *     picked out of the same valuation `/v1/positions` serves rather than computed alone --
+         *     otherwise both would read as 100% here and as their true fraction there, which is two
+         *     numbers from two computations disagreeing about one holding.
+         */
+        get: operations["holding_v1_holdings__symbol__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/pnl": {
         parameters: {
             query?: never;
@@ -190,6 +234,48 @@ export interface paths {
          *     `user_id` in the same statement, so it cannot leak a holding.
          */
         get: operations["positions_v1_positions_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/txn": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * One instrument's ledger, newest first, with what the fold does to each row
+         * @description The append-only ledger for one instrument, as a reader sees it.
+         *
+         *     **This endpoint cannot 422 and that is the requirement, not an omission.**
+         *     `page-holding-detail.md`'s acceptance criterion 2 wants a `transfer_in` row shown as
+         *     `no rule` on a page whose figures have been replaced by the fold failure -- so the read
+         *     that displays the cause must not share a failure mode with the read that reports the
+         *     symptom. It folds nothing and prices nothing, so there is nothing for it to refuse
+         *     about except the subject.
+         *
+         *     Every row is returned, including the three kinds with no folding rule and any reversing
+         *     row. Hiding them would turn a loud "there is no rule for this" into a silently shorter
+         *     history, and this table is the explanation the rest of the product points at.
+         *
+         *     `fold_effect` is a closed token from `domain/ledger.FOLD_EFFECTS` and `stops_the_fold`
+         *     is derived from it there. Two fields rather than a boolean because two independent
+         *     things stop the fold: a kind with no rule, and a reversing row whose kind has one that
+         *     must not be applied. A reader sent to check the transaction kind for the second cause
+         *     would find nothing wrong with it.
+         *
+         *     There is no `as_of` and no paging. The ledger is small by construction -- the demo
+         *     user's is 34 rows across ten instruments -- and one instrument's slice of it is smaller
+         *     still; a `limit` would be the first thing to make a reader wonder whether the history
+         *     they are reading is complete, which is the question this page exists to answer.
+         */
+        get: operations["txns_v1_txn_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -328,6 +414,53 @@ export interface components {
         HTTPValidationError: {
             /** Detail */
             detail?: components["schemas"]["ValidationError"][];
+        };
+        /**
+         * HoldingOut
+         * @description One holding's facts, or a stated refusal about the subject.
+         *
+         *     `position` is `PositionRowOut` -- **the same shape `/v1/positions` serves**, not a
+         *     detail-page variant of it. That is deliberate and it is the whole reason this endpoint
+         *     is cheap: the row is picked out of the whole-portfolio valuation, so `weight` and
+         *     `cost_share` carry their portfolio-wide denominators and every figure on the detail
+         *     page is the identical object the list page rendered. A per-holding valuation would have
+         *     made those two shares 100% by construction while the list showed 12%, and the
+         *     frontend's five display renderings would have needed a second implementation to read a
+         *     second shape.
+         *
+         *     `available` false always carries an `unavailable_kind` from `SCOPE_UNAVAILABLE_KINDS`
+         *     and a `position` of null. It is a **200**, not a 404, for the reason 7a and Unit 7b-2
+         *     both recorded: `check_openapi_drift` guards what a handler *declares*, so a refusal
+         *     living only in a `problem+json` body is absent from `openapi.json` and reaches the BFF
+         *     as `unknown` -- and the frontend would then be distinguishing two causes by reading
+         *     English prose, which this project forbids outright. The page still renders a not-found
+         *     state; it just gets a token to choose it with.
+         *
+         *     `name` and `asset_class` come from `instrument` and survive a refusal of kind
+         *     `not_held_in_scope`: the instrument is real, and naming it is what lets the page say
+         *     "AAPL is not held in this account" rather than "not found".
+         */
+        HoldingOut: {
+            /** As Of */
+            as_of: string | null;
+            /** Asset Class */
+            asset_class: string | null;
+            /** Available */
+            available: boolean;
+            /** Base Currency */
+            base_currency: string;
+            data_quality: components["schemas"]["DataQualityOut"];
+            /** Exchange */
+            exchange: string | null;
+            /** Name */
+            name: string | null;
+            position: components["schemas"]["PositionRowOut"] | null;
+            /** Symbol */
+            symbol: string | null;
+            /** Unavailable Kind */
+            unavailable_kind: string | null;
+            /** Unavailable Reason */
+            unavailable_reason: string | null;
         };
         /**
          * PnlOut
@@ -507,6 +640,78 @@ export interface components {
             seq: number;
             /** Tool */
             tool: string;
+        };
+        /**
+         * TxnListOut
+         * @description One instrument's ledger, newest first, and never a refusal about the fold.
+         *
+         *     This endpoint answers whatever `txn` holds. It cannot 422 and it deliberately does not
+         *     know how to: the rows it exists to display are precisely the rows that make the fold
+         *     refuse, so a shared failure mode would make the explanation unreachable exactly when it
+         *     is wanted.
+         *
+         *     It *can* refuse about the **subject**, with the same two kinds and the same spellings
+         *     `/v1/pnl` and `/v1/holdings/{symbol}` use, because "there is no such instrument" is one
+         *     fact however many endpoints are asked it.
+         *
+         *     `txns` is top-level for the reason the module docstring gives: a list nested inside an
+         *     object leaves the 32KB tool-result cap with nothing to trim.
+         */
+        TxnListOut: {
+            /** Available */
+            available: boolean;
+            /** Symbol */
+            symbol: string | null;
+            /** Txns */
+            txns: components["schemas"]["TxnRowOut"][];
+            /** Unavailable Kind */
+            unavailable_kind: string | null;
+            /** Unavailable Reason */
+            unavailable_reason: string | null;
+        };
+        /**
+         * TxnRowOut
+         * @description One ledger row on the wire. Money is a string; absence is null.
+         *
+         *     `fold_effect` is a member of `domain/ledger.FOLD_EFFECTS` and `stops_the_fold` is
+         *     derived from it by the same module. Both are on the wire rather than derived in the
+         *     frontend, because `FOLDABLE_KINDS` is a backend fact and because **two independent
+         *     things stop the fold**: a kind nobody has written a rule for, and a reversing row whose
+         *     kind has a perfectly good rule that must not be applied. A boolean would collapse those
+         *     into one sentence, and `reverses_txn_id` beside it is what lets the second one say which
+         *     row it corrects.
+         *
+         *     `price` is null for the kinds the schema does not require it on -- `need_px` demands one
+         *     only for `buy` and `sell` -- and `split_ratio` is null for everything but a `split`. A
+         *     `dividend`'s `price` is the per-share cash amount rather than a price the share traded
+         *     at, which is the reading `domain/ledger` documents and which the demo fixture's own
+         *     guard once got wrong in the other direction.
+         */
+        TxnRowOut: {
+            /** Account Id */
+            account_id: number;
+            /** Currency */
+            currency: string;
+            /** Fee */
+            fee: string;
+            /** Fold Effect */
+            fold_effect: string;
+            /** Kind */
+            kind: string;
+            /** Price */
+            price: string | null;
+            /** Quantity */
+            quantity: string;
+            /** Reverses Txn Id */
+            reverses_txn_id: number | null;
+            /** Split Ratio */
+            split_ratio: string | null;
+            /** Stops The Fold */
+            stops_the_fold: boolean;
+            /** Trade Date */
+            trade_date: string;
+            /** Txn Id */
+            txn_id: number;
         };
         /** ValidationError */
         ValidationError: {
@@ -698,6 +903,41 @@ export interface operations {
             };
         };
     };
+    holding_v1_holdings__symbol__get: {
+        parameters: {
+            query?: {
+                /** @description Scope to one account. Omitted folds each and sums. */
+                account?: number | null;
+            };
+            header?: {
+                "X-Internal-Token"?: string | null;
+            };
+            path: {
+                /** @description The instrument's display symbol, matched case-insensitively. A symbol this deployment has never had answers 200 with `available: false` and `unknown_symbol`, not 404 -- see the endpoint's own note. */
+                symbol: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HoldingOut"];
+                };
+            };
+            /** @description The ledger holds a transaction kind with no folding rule, so the position cannot be computed without misstating it. `GET /v1/txn` still answers, and is where the offending row is visible */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     pnl_v1_pnl_get: {
         parameters: {
             query?: {
@@ -763,6 +1003,42 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    txns_v1_txn_get: {
+        parameters: {
+            query: {
+                /** @description The instrument to read the ledger of, matched case-insensitively. Required: there is no whole-ledger form of this endpoint, because `page-holding-detail.md` is its only consumer and an unbounded export is a different feature with a different size story. */
+                symbol: string;
+                /** @description Scope to one account. Omitted returns every account's rows. */
+                account?: number | null;
+            };
+            header?: {
+                "X-Internal-Token"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TxnListOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
             };
         };
     };

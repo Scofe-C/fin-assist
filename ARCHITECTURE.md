@@ -21,8 +21,8 @@ One command brings the whole thing up, identically on Windows and Linux.
 | `postgres` | System of record, job queue, transactional outbox | built |
 | `redis` | Last price and rate-limit token bucket only; `--save ""`, no persistence | built |
 | `migrate` | One-shot `alembic upgrade head`, runs before anything else | built |
-| `web-api` | FastAPI. Read-only REST plus chat SSE. Runs no scheduled work | partial (health, metrics, chat SSE and the first read-only resource, `GET /v1/positions`) |
-| `web-ui` | Next.js App Router. Thin BFF, no business logic | partial (the board and the chat page; four of Block 06's six pages remain) |
+| `web-api` | FastAPI. Read-only REST plus chat SSE. Runs no scheduled work | partial (health, metrics, chat SSE, and five read-only resources: positions, accounts, pnl, holdings and txn) |
+| `web-ui` | Next.js App Router. Thin BFF, no business logic | partial (the board, `/holdings`, the holding detail page and the chat page; `/alerts` and `/reports` remain) |
 | `streamer` | WebSocket ingestion, last price, minute bars | partial (Binance and Finnhub trades; no reconnect proven against a real drop) |
 | `worker` | Poller, alert engine, outbox sender, agent runs | partial (job runtime, alert evaluation, outbox sender) |
 | `mailhog` | Development mail sink, never sends real mail | built |
@@ -114,8 +114,10 @@ app/
     sse.py             SSE framing. Pure, hand-written, no new dependency      built
     v1/chat.py         POST /v1/chat and GET /v1/chat/runs/{id}; the second
                        driver of run_turn, and the first one a person reaches   built
-    v1/positions.py    GET /v1/positions; the first read-only resource, and the
-                       reason `PortfolioOut` exists                            built
+    v1/positions.py    GET /v1/positions, /v1/accounts, /v1/pnl, and
+                       /v1/holdings/{symbol} + /v1/txn -- one module because they
+                       are one resource read five ways. The reason `PortfolioOut`
+                       exists                                                  built
     v1/                the rest of the read-only REST resources                planned
   domain/              pure, zero I/O, import-linter enforced
     money.py           the one Decimal -> string entry point                   built
@@ -127,7 +129,9 @@ app/
                        PricePoint. Owned here because domain may import
                        neither store.Instrument nor services.Quote            built
     ledger.py          fold_positions: buy/sell/split/dividend, and a loud
-                       refusal for the other three kinds and for a reversal   built
+                       refusal for the other three kinds and for a reversal.
+                       `fold_effect` is the same verdict as a closed token a
+                       reader can be shown, and the refusal reads it           built
     valuation.py       value_positions, StalePolicy, coverage_by_cost. The
                        refusal branch reads the freshness verdict rather than
                        recomputing from seconds                              partial
@@ -168,8 +172,10 @@ app/
     ingest_poll.py     daily bars + FX, scoped by instrument_alias. `through`
                        is always yesterday                                partial
                        (no Alpaca, so no equity history)
-    portfolio.py       get_portfolio and get_period_pnl. get_risk_metrics
-                       waits on domain/risk_model, not on data            partial
+    portfolio.py       get_portfolio, get_period_pnl, get_holding and
+                       get_holding_txns. The last two are the detail page's
+                       two independent reads. get_risk_metrics waits on
+                       domain/risk_model, not on data                     partial
     report.py          deterministic facts + LLM narrative                     planned
   providers/           the one abstraction point, because there are >=2 real
                        implementations: Finnhub, Binance, Alpaca, AkShare,
@@ -216,7 +222,9 @@ app/
                        and daily_bar: upsert, daily_closes, latest_daily      built
     instruments.py     id -> exchange, provider symbol -> id, and by_ids --
                        the one read that does not filter is_active           built
-    ledger.py          txns_for: the first reader txn has ever had           built
+    ledger.py          txns_for, txns_by_account, accounts_for, and
+                       entries_for_instrument -- the one read ordered for
+                       display rather than for the fold                        built
     fx.py              upsert_rates, latest, on_date. Had two readers and no
                        rows until Unit 11 gave it a writer                    built
     alerts.py          rule fan-out, state upsert, event append                built
@@ -267,6 +275,9 @@ frontend/
   app/holdings/page.tsx  the full position list: five renderings, URL-held
                        sort and freshness filter, cards below 768, and the
                        Kpis footer over the whole scope                        built
+  app/holdings/[symbol]/  one holding: the facts, the always-present method
+                       note, and the ledger with what the fold does to each
+                       row. No price chart -- no endpoint serves one           partial
   app/chat/page.tsx    the chat surface                                        built
   app/api/health/      BFF health route                                        built
   app/api/chat/        the SSE pipe; the only BFF route, because a read needs
@@ -278,7 +289,7 @@ frontend/
                        SimulatedBanner,
                        Kpis, HoldingsTable, WeightBar, FoldFailure, and
                        HoldingCards -- the same five renderings below 768,
-                       one shape per state                                  built
+                       one shape per state, plus PositionFacts and TxnTable   built
   components/chat/     the answer, the progress trail, the client              built
   components/shell/    section 7's three-column frame at all four widths:
                        the rail (132px, 38px icons from 1024), the Ask rail
@@ -298,11 +309,16 @@ frontend/
                        forbidden decision living in three lines of JSX     built
   lib/holdings-view.ts the sort and the freshness filter as a value read from
                        the URL, so the ordering rule is testable at all        built
+  lib/holding-view.ts  the detail page's four decisions: where a row navigates,
+                       what a screen reader hears on it, which sentence a
+                       refused subject gets, and the Effect column's copy      built
   lib/pnl-view.ts      which window and which subject the P&L block shows,
                        from the URL; the closed refusal vocabulary, and
                        whether a contribution block would be a tautology       built
   lib/server/portfolio.ts  the two reads `/` and `/holdings` share, and the
                        three rules they are made under                         built
+  lib/server/holding.ts  the detail page's two data reads, issued together so
+                       the ledger answers while the fold refuses               built
   lib/table-widths.ts  the holdings column budget: measured `ch` allowances,
                        the symbol floor, and both tier thresholds as sums.
                        A value rather than seven literals in a className,
@@ -329,7 +345,7 @@ One line of responsibility each.
 | `agent_runtime` | Tool loop, budget, context assembly, compaction, replay | partial (loop, budget, context, replay regime A, verification, run persistence, compaction layer 1, and two provider clients behind one unchanged seam; compaction layers 2 and 3 are planned) |
 | `numeric_verify` | Check every number in model output against the tool transcript | partial (L1-L3, the tolerance model, and both halves of the failure path -- one correction retry, then the prose is withheld; L4's async judge waits on Block 08) |
 | `evals` | Frozen, versioned evaluation across three regimes | planned |
-| `web_api` | Read-only REST plus chat SSE; runs no scheduled work | partial (chat SSE, the run-fetch endpoint and `GET /v1/positions`; watchlist, alerts and reports remain, so `FIRING -> ACKED` still has no trigger) |
+| `web_api` | Read-only REST plus chat SSE; runs no scheduled work | partial (chat SSE, the run-fetch endpoint, and positions / accounts / pnl / holdings / txn; watchlist, alerts and reports remain, so `FIRING -> ACKED` still has no trigger) |
 | `ui` | Six pages, two display rules, bilingual copy | partial (three of six pages, now inside section 7's three-column shell: a nav rail with the scope switcher at its top, and an Ask rail reusing `ChatClient` **unchanged** at 320px, which is the claim `page-ask.md` makes about one component at two widths. Both display rules exercised in all five renderings; design tokens, both modes, self-hosted faces, primitives. The palette is three icon buttons rather than a cycle, so follow-the-system is directly selectable, and the write path is measured by submitting the form -- including the transition that **deletes** the cookie. Still absent: the rail's status block, because streamer liveness and tick age have no HTTP surface; and `/holdings`, `/holdings/[symbol]`, `/alerts`, `/reports`, four of which are blocked on endpoints that do not exist rather than on frontend work) |
 
 ## 6. Invariants
@@ -648,7 +664,97 @@ Unit 21   the subject a series is about, and two refusals
           that had been sharing one sentence                    done
 Unit 22   minute bars, and the half of that pair that turned
           out to be a collection problem                        done
+Unit 17   the holding detail page, the ledger a person reads,
+          and the effect column that had two causes             done
 ```
+
+**Unit 17: one holding, and the two reads that must fail independently.**
+`GET /v1/holdings/{symbol}`, `GET /v1/txn?symbol=` and `/holdings/[symbol]`. This is what
+Unit 15 deferred the holdings row's navigation and its single tab stop for -- "a link to a
+route that is not built is worse than no link, because a reader cannot tell a missing page
+from a broken one" -- and both land here with the destination.
+
+**The detail row is the list row, and that is the one design decision with teeth.**
+`HoldingOut.position` is `PositionRowOut`, picked out of the **whole portfolio's** valuation
+rather than computed for one instrument. Two of its fields are shares of portfolio-wide
+denominators, so a per-holding valuation would have reported `weight` and `cost_share` as
+100% on the detail page and as their true fraction on `/holdings` -- one holding, two numbers,
+disagreeing, and invisible in any single-holding fixture. The contract test compares the two
+endpoints' **own output** rather than a literal, because a literal would be satisfied by a
+second computation that happened to agree today; mutation-tested by writing the tempting
+per-holding version, which fails exactly the two tests written for it. The reuse also means
+`lib/board.ts`'s five display renderings work unchanged -- a detail-page row shape would have
+needed a second copy of all of them.
+
+**The transaction table has to answer while the fold is refusing.** `page-holding-detail.md`'s
+acceptance criterion 2 wants a `transfer_in` row shown as `no rule` on a page whose figures
+have been replaced by the fold failure, and that is only satisfiable with two independent
+reads: `get_holding` folds and raises, `get_holding_txns` folds nothing and cannot. One fetch
+serving both would 422 and take the explanation down with the symptom, which that spec names
+as the worst available outcome. They are issued in parallel rather than in sequence, because
+sequencing them is an invitation to add the early return that breaks the criterion.
+
+**The Effect column is a closed set of six because two independent things stop the fold.**
+`domain/ledger.FOLD_EFFECTS`, with `stops_the_fold` derived beside it and `_refuse_unfoldable`
+**reading** `fold_effect` rather than repeating its two tests -- so the sentence a reader is
+shown and the refusal the fold makes are one decision. `no_rule` means nobody has written a
+rule for this kind; `reversal` means the kind has a perfectly good rule that must not be
+applied to a correction. Two different fixes, so two different tokens, which is the split Unit
+21 made for `1H`/`1D` and Unit 13 for `unknown_symbol`/`not_held_in_scope`.
+
+The reversal test comes **first**, and the ordering is the whole correctness: a correction to a
+purchase is itself a `buy`, so asking about the kind first reports *adds to the position* for a
+row the fold refuses outright -- and mutation-testing that inversion fails two tests while
+leaving the fold-agreement test green, which is exactly right. Routing both through one
+producer means they cannot disagree; it takes a different test to say which of them is correct.
+`income_only` is its own member for the hazard `_dividend` documents: a dividend's `quantity`
+is not a position delta, so "adds to the position" would state on the page the defect the fold
+exists to avoid.
+
+**A refused subject is a 200 with a token, not a 404 with a sentence.** Two reasons and neither
+is REST aesthetics. The page has to tell *never existed* from *held in another account*, and a
+404 carrying that only in `detail` would put the frontend on English prose -- forbidden
+outright. And `check_openapi_drift` guards what a handler **declares**, so a refusal living in a
+`problem+json` body is absent from `openapi.json` and arrives at the BFF as `unknown`: the
+defect 7a's run-fetch endpoint shipped and Unit 7b-2 closed. `SCOPE_UNAVAILABLE_KINDS` is
+factored **out of** `UNAVAILABLE_KINDS` rather than duplicated, so `/v1/pnl` and these two
+endpoints spell one concept once; the *copy* is per-page, because "the series could not be drawn
+for NVDA" is the wrong sentence on a page about NVDA.
+
+**One row is one tab stop, and the containing block was measured rather than assumed.** A
+`<tr>` cannot be wrapped in an anchor and a link per cell would make one row eight tab stops
+reading eight fragments, so there is one anchor carrying an `aria-label` and
+`.row-link::after` stretches its hit area against `position: relative` on the `<tr>` -- which
+the CSS spec leaves under-defined for table rows. Hit-tested at 5%, 50% and 90% of the row
+width in Chrome: the anchor at all three, `tabStopsInRow: 1`. It degrades safely, since the
+accessible name does not depend on the rule at all.
+
+**And the probe cried wolf, which is the finding worth keeping.** Its first version hit-tested
+the midpoint of the *last* cell's bounding rect, which falls outside the row, and reported the
+hit area as broken. **Third time the instrument rather than the thing measured was at fault** --
+`measure_layout.py` shipped two false positives of exactly this kind in Unit 15 -- and the cost
+is the same: a check that cries wolf is worse than no check, because the next reader discounts
+the real finding with it.
+
+Three smaller things. `store/ledger.LedgerEntry` exists rather than reusing `domain.Txn`
+because a reader needs the two id columns that type deliberately drops, and because the read is
+ordered **newest first** -- the opposite of the fold's order, so handing it to `fold_positions`
+is a type error rather than a plausible wrong answer. The schema is what forces a reversal's
+shape: `txn`'s `sign_in` CHECK ties the sign to the kind, so undoing a purchase is a negative
+**`sell`** carrying `reverses_txn_id`, which is precisely the row `_refuse_unfoldable`'s message
+describes and the first test to build it out of real DDL. And `data_quality` on a holding is
+scoped to **that** holding: a reader on AAPL's page does not want to be told two of ten
+positions are unpriced when AAPL is one of the eight that are.
+
+Deliberately not built, with reasons rather than silence. The **price chart** with a cost
+baseline and transaction markers needs a bars endpoint that does not exist and that the page
+spec never named; what renders instead is `GET /v1/pnl?symbol=` under its own heading, labelled
+as unrealised P&L -- reuse, not a substitution, and the distinction is that nothing occupies
+the price chart's slot. **Related alerts** is v3 and Unit 18's. And a closed position draws a
+flat zero P&L line, which is *honest* -- `KO` is sold to zero, so its unrealised P&L genuinely
+is zero at every point -- and useless; suppressing it is a new rendering decision needing its
+own function and test, so it is recorded in `page-holding-detail.md` as a decision to take
+rather than taken in passing.
 
 **Unit 22: `1D` from `minute_bar`, and the split from Unit 21 earning its keep.** One
 member of that pair was a data refusal and the other a design refusal; collecting the
@@ -2127,6 +2233,9 @@ in the Block 01 job list).
 | **A minute-bar writer** | Two writers on one row is the hazard: `upsert_minute_bars` is a column-wise merge, so a second `src` covering a window somebody already wrote sums two providers' volume and `tick_count` under one provider's name. The streamer writes `binance` for today and `scripts/backfill_minute_bars.py` writes `binance_rest` for past days, and that script **refuses loudly** rather than merging. `tick_count` takes the venue's own trade count from a REST bar rather than 1, or every minute would claim to be a single print. There is deliberately **no scheduled minute poll** -- `MINUTE_FETCHERS` exists so the backfill walks a registry, and a scheduled version would lift the script and need its own `trading_day` |
 | **A series over time** | `domain/series.py`, and three rules that are each a defect somebody would otherwise ship. The ledger is re-folded **per account, as of every day** -- Unit 13's split defect is not a property of the final fold, and a flat fold's answer depends on the order two accounts' rows arrive in. The closes must be **`raw`**, because the ledger records quantities as traded and a back-adjusted series against a raw-quantity fold applies the corporate action twice. And a day that cannot be stated produces **no point** and is counted: plotted flat it reads as a quiet market, plotted zero as a crash. A weekend is not a gap and a closed position cannot withhold a day |
 | **A range, a scope, or any other reason a window is withheld** | `services/portfolio.UNAVAILABLE_KINDS` and `lib/pnl-view.UNAVAILABLE_KINDS`, which `tests/pnl-view.test.ts` pins against both catalogues -- a kind with no message ships as a vague sentence nobody wrote, because `unavailableKey` falls back rather than rendering the key on the page. Two collapses to avoid, both of which were live: `1H` and `1D` are **not** one refusal (`1D` needs minute bars Alpaca measurably serves, `1H` needs a market trading in the hour and a mixed portfolio cannot have one for both -- one says wait, the other has nothing to wait for), and `unknown_symbol` is **not** `not_held_in_scope` (a data defect versus the account switcher). The kind is the token a client switches on and `unavailable_reason` is the English diagnostic beside it for a `title`; neither is optional, and choosing copy from the *range* instead is what this replaced |
+| **A read of `txn` for a person rather than for the fold** | `store/ledger.entries_for_instrument`, and it is a **second read** rather than a filter of `txns_by_account` for two reasons. It is ordered `(trade_date, id)` **descending**, which is the display order and exactly wrong for folding -- `trade_date` cannot separate a same-day buy from a sell, and a sell folded first realizes against a cost basis that does not exist yet. Hence `LedgerEntry` rather than `domain.Txn`: the shape does not fit `fold_positions`, so the mistake is a type error and not a plausible wrong answer. And it must not share a failure mode with the fold, because `page-holding-detail.md`'s acceptance criterion 2 wants the offending row visible **while** the figures above it are replaced -- one read serving both takes the explanation down with the symptom. It returns every row including the three kinds with no rule and every reversal, for the reason `txns_for` documents: a store that filtered them turns a loud refusal into a silently smaller position |
+| **A refusal about a subject rather than a window** | `services/portfolio.SCOPE_UNAVAILABLE_KINDS`, factored out of `UNAVAILABLE_KINDS` so `/v1/pnl`, `/v1/holdings/{symbol}` and `/v1/txn` spell one concept once -- a second spelling is the shape this file already tracks four times. It is a **200 with a token**, never a 404: the page must tell `unknown_symbol` from `not_held_in_scope`, and a 404 carrying that only in `detail` puts the frontend on English prose *and* leaves the branch absent from `openapi.json`, since `check_openapi_drift` guards what a handler declares. The **copy** is per-page and that asymmetry is deliberate -- `pnl-view.unavailableKey` and `holding-view.holdingUnavailableKey` read the same tokens and write different sentences, because "the series could not be drawn for NVDA" is wrong on a page about NVDA. Held **nowhere** is not a third kind: the reason string hedges with "may be held in another account", which is true either way, and the service cannot tell them apart without a scope it was not given |
+| **A row that is one tab stop** | One anchor per row carrying an `aria-label` from `holding-view.rowAccessibleName`, plus `.row-link::after` in `globals.css` and `position: relative` on the row. Not a link per cell -- that makes one row eight tab stops reading eight fragments -- and not a `<tr>` inside an anchor, which is not valid HTML. The name reads `board.rowState` and **not** the wire's `freshness`: the five renderings are not the four wire states, and the one they differ by is a current price with no FX rate, whose figures are absent for a reason nothing else on the row explains. `ROW_STATE_KEYS` is a `Record<RowState, string>` so a new rendering fails to compile until it has copy, which matters most here because a missing accessible name is heard rather than seen. The containing block is under-defined by the CSS spec for table rows, so **measure it** rather than reason about it -- and hit-test a point inside the *row*, not the midpoint of the last cell's rect, which falls outside it and reported a working hit area as broken |
 | **A subject a figure is about** | It refuses where a *preference* falls back, and the two tolerances must not be unified. `parseRange` ignores an unknown value because a hand-edited URL is not worth a page; `parseSymbol` passes one through, because widening `?symbol=NVDA` to the whole portfolio relabels every number rather than losing a preference -- the rule `board.scopeHref` already applies to `account`. A control that changes one dimension must carry the others: `pnlHref` writes account, symbol and range in that fixed order and only when non-default. The options come from `positions[]` rather than an endpoint, so a control can never offer a symbol the portfolio does not hold, and it renders nothing below two -- a chooser with one option lies about what is behind it. And a per-subject series must be the **same fold over a smaller ledger**, never a second function: the parts summing to the whole at every point is asserted, on real data |
 | **A chart of any kind** | The geometry belongs in `frontend/lib/money.ts` -- `barWidth`, `baseline`, `divergingWidth`, `largestMagnitude` -- because a coordinate out of a decimal string is a number and that file is the only place allowed one. What leaves is text: path data, a percentage, a `y` attribute. This is also why no chart library is used: `lightweight-charts` and `recharts` are installed and unused, and both take a `number[]`, which would put every figure on the page outside the one module that can be reasoned about. Hue is allowed **only** where the value is a direction of money -- the P&L band above and below zero, and a contribution bar -- and nowhere else, per section 2 |
 | Evaluation rhythm | **Nothing.** The state machine uses timestamps, not counters. If behaviour changes, that is a bug |
@@ -2162,7 +2271,7 @@ in the Block 01 job list).
 | A new tool, or a renamed tool | CI catches skill references automatically; bump `toolset_version` |
 | Adding any new defence | **An adversarial test case must land with it.** A defence with no test guarding it does not exist |
 | Any new "cannot compute" case | Confirm it uses a distinct representation, not `0` |
-| `txn.kind`, or a folding rule | `domain/ledger.FOLDABLE_KINDS`. Four of the seven kinds have a rule and the other three **raise**; adding a value to the CHECK constraint without adding a rule turns every portfolio read for a user who has one into an error, which is deliberate -- silently skipping it would understate a holding |
+| `txn.kind`, or a folding rule | `domain/ledger.FOLDABLE_KINDS` **and `FOLD_EFFECTS`**, which are one decision with two consumers: `fold_effect` names what the fold does with a row and `_refuse_unfoldable` reads it, so a wire field saying a row folds cannot disagree with a fold that raises on it. Four of the seven kinds have a rule and the other three **raise**; adding a value to the CHECK without adding a rule turns every portfolio read for a user who has one into an error, which is deliberate -- silently skipping it would understate a holding. Two things not to collapse: **two independent causes** stop the fold and need two tokens (`no_rule` is undecided, `reversal` is a rule that must not be applied -- one needs work, the other needs nothing), and the **reversal test comes first**, because a correction to a purchase is itself a `buy` and asking the kind first reports "adds to the position" for a row the fold refuses. `income_only` is its own member because a dividend's `quantity` is not a position delta. A new effect needs copy in both catalogues, or `foldEffectKey` falls back to a sentence nobody wrote |
 | `coverage` anywhere | Two names, two meanings, and they must not be merged. `data_quality.coverage` is a count string (`"2/5"`) and the frontend compares it as a string on purpose; `coverage_by_cost` is a cost-weighted ratio serialized as a string. An unpriced position that is 1% of the money and one that is 70% read identically on the count. The board's banner derives which rows it is about by filtering `positions[]`, never by parsing the count -- that would put a number parse outside `lib/money.ts`. And `coverage_by_cost` is **null** when a holding's cost basis cannot be stated in the base currency: such a position is missing from `total_cost`, so the ratio came back as exactly 1 -- full coverage, quoted in a banner naming the position it does not cover. The board therefore needs two banner sentences, because the other one's grammar promises a figure |
 | **An instrument in a currency nobody held before** | Four things. `daily_fx` starts doing work, because it reads `active_currencies` over every active instrument rather than an alias list; a contract test that asserted the shipped set was all-USD has to make that state instead of assuming it. `coverage_by_cost` goes null until the first rate lands, which on a fresh clone is up to a day. `total_cost` leaves an unconvertible position out, so it is a partial sum in a field documented as always answerable, and `total_realized` / `total_fees` are summed **unconverted** -- exact only while one currency is in play, and the fix needs each transaction's own rate, which is `get_period_pnl`'s. The demo ledger's EUR row therefore carries no fee and no sell |
 | **Adding any job** | It must be registered in the Block 01 job list, and it must decide whether it carries `trading_day`. `store/jobs.is_kind_done` filters on that column, so a kind leaving it NULL cannot be another kind's prerequisite -- which was true of every scheduled kind until Unit 11 gave `Periodic` a `trading_day` callable |

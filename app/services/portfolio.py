@@ -357,6 +357,44 @@ async def get_portfolio(
     `transfer_in` would be wrong in the user's favour or against it with no way to
     tell which, and the tool layer turns this into a message the model can relay.
     """
+    result, _ = await _value_whole_portfolio(
+        conn,
+        client,
+        user_id=user_id,
+        account_id=account_id,
+        as_of=as_of,
+        policy=policy,
+        now=now,
+    )
+    return _as_dto(result)
+
+
+async def _value_whole_portfolio(
+    conn: AsyncConnection,
+    client: Redis,
+    *,
+    user_id: int,
+    account_id: int | None,
+    as_of: date | None,
+    policy: valuation.StalePolicy | None,
+    now: datetime | None,
+) -> tuple[valuation.ValuationResult, dict[int, instrument_store.Instrument]]:
+    """Fold and value the whole scope, and hand back the instruments as well.
+
+    Extracted so `get_holding` can reach the **same** valuation rather than running a
+    one-row one, which is not a tidying-up: `weight` and `cost_share` have portfolio-wide
+    denominators, so a detail page valuing one position on its own would show a share of
+    itself -- 100%, every time -- beside a list page showing the true 12%. Two figures from
+    two computations, disagreeing, which is the failure the whole three-consumers layering
+    exists to make structurally impossible. Unit 21 made the same argument for the per-symbol
+    P&L series and asserted the parts sum to the whole; the equivalent here is that the
+    detail row **is** the list row, so there is nothing to reconcile.
+
+    The instruments come back beside the result because `InstrumentRef` deliberately carries
+    only the four fields valuation needs -- no `name`, no `asset_class` -- and the detail
+    page's header wants both. Returning the map is cheaper than a second `by_ids` round trip
+    over one id, and it cannot disagree with the one the valuation was built from.
+    """
     moment = now or datetime.now(UTC)
     ledger_date = as_of or moment.date()
     policy = policy or valuation.StalePolicy.for_display()
@@ -385,7 +423,7 @@ async def get_portfolio(
         moment,
         policy,
     )
-    return _as_dto(result)
+    return result, instruments
 
 
 def _ref(instrument: instrument_store.Instrument) -> InstrumentRef:
@@ -546,13 +584,25 @@ DEFAULT_RANGE = "1M"
 # `feed=sip` refuses and that this project will not silently answer from IEX instead. One
 # sentence for both collapses not-collected-yet into cannot-be-collected, which is the
 # missing-versus-zero mistake applied to a refusal.
+#
+# The two members about a *subject* are named separately below, because a second endpoint
+# now refuses for the same two reasons and two spellings of one concept is the shape this
+# module has already been bitten by four times.
+SCOPE_UNAVAILABLE_KINDS = (
+    # An instrument this deployment has never had. A data defect or a typo.
+    "unknown_symbol",
+    # An instrument that exists and has no transactions under the scope asked about. Kept
+    # apart from the above because telling somebody who has narrowed to Retirement that
+    # their MSFT does not exist sends them to hunt a defect instead of to the switcher.
+    "not_held_in_scope",
+)
+
 UNAVAILABLE_KINDS = (
     "unknown_range",
     "intraday_hour",
     "intraday_session",
     "session_unstatable",
-    "unknown_symbol",
-    "not_held_in_scope",
+    *SCOPE_UNAVAILABLE_KINDS,
     "no_transactions",
     "window_before_first_trade",
 )
@@ -1043,3 +1093,389 @@ async def get_period_pnl(
             for item in result.contributions
         ),
     )
+
+
+# -- one holding, and its ledger ------------------------------------------------
+#
+# `page-holding-detail.md` reads two endpoints and not one, and the split is required by
+# its own acceptance criterion 2: a `transfer_in` row must be visible on the transaction
+# table **while the figures above it are replaced by the fold failure**. One read serving
+# both would answer 422 for the whole page, taking the explanation down with the symptom --
+# which that spec names as the worst available outcome, since this table is what the
+# fold-failure state everywhere else refers to.
+#
+# So `get_holding` folds and can refuse; `get_holding_txns` never folds and cannot.
+
+
+class HoldingOut(TypedDict):
+    """One holding's facts, or a stated refusal about the subject.
+
+    `position` is `PositionRowOut` -- **the same shape `/v1/positions` serves**, not a
+    detail-page variant of it. That is deliberate and it is the whole reason this endpoint
+    is cheap: the row is picked out of the whole-portfolio valuation, so `weight` and
+    `cost_share` carry their portfolio-wide denominators and every figure on the detail
+    page is the identical object the list page rendered. A per-holding valuation would have
+    made those two shares 100% by construction while the list showed 12%, and the
+    frontend's five display renderings would have needed a second implementation to read a
+    second shape.
+
+    `available` false always carries an `unavailable_kind` from `SCOPE_UNAVAILABLE_KINDS`
+    and a `position` of null. It is a **200**, not a 404, for the reason 7a and Unit 7b-2
+    both recorded: `check_openapi_drift` guards what a handler *declares*, so a refusal
+    living only in a `problem+json` body is absent from `openapi.json` and reaches the BFF
+    as `unknown` -- and the frontend would then be distinguishing two causes by reading
+    English prose, which this project forbids outright. The page still renders a not-found
+    state; it just gets a token to choose it with.
+
+    `name` and `asset_class` come from `instrument` and survive a refusal of kind
+    `not_held_in_scope`: the instrument is real, and naming it is what lets the page say
+    "AAPL is not held in this account" rather than "not found".
+    """
+
+    symbol: str | None
+    name: str | None
+    exchange: str | None
+    asset_class: str | None
+    available: bool
+    unavailable_kind: str | None
+    unavailable_reason: str | None
+    as_of: str | None
+    base_currency: str
+    data_quality: DataQualityOut
+    position: PositionRowOut | None
+
+
+@dataclass(frozen=True, slots=True)
+class HoldingResult:
+    symbol: str | None
+    name: str | None
+    exchange: str | None
+    asset_class: str | None
+    available: bool
+    unavailable_kind: str | None
+    unavailable_reason: str | None
+    as_of: datetime | None
+    base_currency: str
+    data_quality: DataQuality
+    position: PositionRow | None
+
+    def as_json(self) -> HoldingOut:
+        return {
+            "symbol": self.symbol,
+            "name": self.name,
+            "exchange": self.exchange,
+            "asset_class": self.asset_class,
+            "available": self.available,
+            "unavailable_kind": self.unavailable_kind,
+            "unavailable_reason": self.unavailable_reason,
+            "as_of": self.as_of.isoformat() if self.as_of else None,
+            "base_currency": self.base_currency,
+            "data_quality": self.data_quality.as_json(),
+            "position": self.position.as_json() if self.position else None,
+        }
+
+
+class TxnRowOut(TypedDict):
+    """One ledger row on the wire. Money is a string; absence is null.
+
+    `fold_effect` is a member of `domain/ledger.FOLD_EFFECTS` and `stops_the_fold` is
+    derived from it by the same module. Both are on the wire rather than derived in the
+    frontend, because `FOLDABLE_KINDS` is a backend fact and because **two independent
+    things stop the fold**: a kind nobody has written a rule for, and a reversing row whose
+    kind has a perfectly good rule that must not be applied. A boolean would collapse those
+    into one sentence, and `reverses_txn_id` beside it is what lets the second one say which
+    row it corrects.
+
+    `price` is null for the kinds the schema does not require it on -- `need_px` demands one
+    only for `buy` and `sell` -- and `split_ratio` is null for everything but a `split`. A
+    `dividend`'s `price` is the per-share cash amount rather than a price the share traded
+    at, which is the reading `domain/ledger` documents and which the demo fixture's own
+    guard once got wrong in the other direction.
+    """
+
+    txn_id: int
+    account_id: int
+    trade_date: str
+    kind: str
+    fold_effect: str
+    stops_the_fold: bool
+    reverses_txn_id: int | None
+    quantity: str
+    price: str | None
+    fee: str
+    currency: str
+    split_ratio: str | None
+
+
+class TxnListOut(TypedDict):
+    """One instrument's ledger, newest first, and never a refusal about the fold.
+
+    This endpoint answers whatever `txn` holds. It cannot 422 and it deliberately does not
+    know how to: the rows it exists to display are precisely the rows that make the fold
+    refuse, so a shared failure mode would make the explanation unreachable exactly when it
+    is wanted.
+
+    It *can* refuse about the **subject**, with the same two kinds and the same spellings
+    `/v1/pnl` and `/v1/holdings/{symbol}` use, because "there is no such instrument" is one
+    fact however many endpoints are asked it.
+
+    `txns` is top-level for the reason the module docstring gives: a list nested inside an
+    object leaves the 32KB tool-result cap with nothing to trim.
+    """
+
+    symbol: str | None
+    available: bool
+    unavailable_kind: str | None
+    unavailable_reason: str | None
+    txns: list[TxnRowOut]
+
+
+@dataclass(frozen=True, slots=True)
+class TxnListResult:
+    symbol: str | None
+    available: bool
+    unavailable_kind: str | None
+    unavailable_reason: str | None
+    txns: tuple[TxnRowOut, ...]
+
+    def as_json(self) -> TxnListOut:
+        return {
+            "symbol": self.symbol,
+            "available": self.available,
+            "unavailable_kind": self.unavailable_kind,
+            "unavailable_reason": self.unavailable_reason,
+            "txns": list(self.txns),
+        }
+
+
+async def _resolve_scope_symbol(
+    conn: AsyncConnection, symbol: str
+) -> instrument_store.Instrument | None:
+    """The instrument a URL segment names, or `None`, meaning `unknown_symbol`.
+
+    One helper because three endpoints ask it, matched case-insensitively by
+    `resolve_symbols` -- a person types `aapl` and the table holds `AAPL`, and a URL gets
+    typed by hand more often than a query parameter does.
+    """
+    return (await instrument_store.resolve_symbols(conn, [symbol])).get(symbol)
+
+
+def _scope_refusal(kind: str, reason: str) -> tuple[str, str]:
+    """Validate a scope refusal against the closed set, and return it unchanged.
+
+    Cheap, and it is the guard that makes `SCOPE_UNAVAILABLE_KINDS` closed rather than
+    merely commented: a kind with no catalogue message renders as a vague sentence nobody
+    wrote, because the frontend falls back rather than printing the token on the page.
+    """
+    if kind not in SCOPE_UNAVAILABLE_KINDS:  # pragma: no cover - a programming error
+        raise ValueError(f"unknown scope refusal {kind!r}; expected {SCOPE_UNAVAILABLE_KINDS}")
+    return kind, reason
+
+
+async def get_holding(
+    conn: AsyncConnection,
+    client: Redis,
+    *,
+    user_id: int,
+    symbol: str,
+    account_id: int | None = None,
+    as_of: date | None = None,
+    policy: valuation.StalePolicy | None = None,
+    now: datetime | None = None,
+) -> HoldingResult:
+    """Everything the ledger and the feed know about one instrument's position.
+
+    **The row is picked out of the whole portfolio's valuation rather than computed for one
+    instrument.** See `_value_whole_portfolio`: two fields on it are shares of
+    portfolio-wide denominators, and the point of one calculation with three consumers is
+    that the detail page and the list page cannot disagree, because they are the same
+    object.
+
+    Raises `ledger.UnfoldableTxnError`, uncaught, exactly as `get_portfolio` does -- the
+    page renders the same fold-failure replacement `/holdings` renders, and
+    `get_holding_txns` is what still answers underneath it.
+
+    `data_quality` is scoped to **this** holding rather than passed through from the
+    portfolio: a reader on AAPL's page does not want to be told that two of ten positions
+    are unpriced when AAPL is one of the eight that are. `stale` and `simulated` are
+    filtered to this symbol for the same reason, and `coverage` reads `1/1` or `0/1`.
+    """
+    instrument = await _resolve_scope_symbol(conn, symbol)
+    if instrument is None:
+        kind, reason = _scope_refusal(
+            "unknown_symbol", f"no active instrument is called {symbol!r}"
+        )
+        return HoldingResult(
+            symbol=None,
+            name=None,
+            exchange=None,
+            asset_class=None,
+            available=False,
+            unavailable_kind=kind,
+            unavailable_reason=reason,
+            as_of=None,
+            base_currency=await _base_currency(conn, user_id),
+            # The symbol goes in `unresolved` rather than being absent: that field exists
+            # for a name a caller supplied that resolved to nothing, and this is the first
+            # caller that has ever had one.
+            data_quality=DataQuality(requested=1, answered=0, unresolved=(symbol,)),
+            position=None,
+        )
+
+    result, _instruments = await _value_whole_portfolio(
+        conn,
+        client,
+        user_id=user_id,
+        account_id=account_id,
+        as_of=as_of,
+        policy=policy,
+        now=now,
+    )
+    match = next((row for row in result.rows if row.instrument_id == instrument.id), None)
+    if match is None:
+        kind, reason = _scope_refusal(
+            "not_held_in_scope",
+            f"{instrument.display_symbol} exists but is not held in this scope; it may be "
+            "held in another account",
+        )
+        return HoldingResult(
+            symbol=instrument.display_symbol,
+            name=instrument.name,
+            exchange=instrument.exchange,
+            asset_class=instrument.asset_class,
+            available=False,
+            unavailable_kind=kind,
+            unavailable_reason=reason,
+            as_of=None,
+            base_currency=result.base_currency,
+            data_quality=DataQuality(requested=1, answered=0),
+            position=None,
+        )
+
+    row = _row(match)
+    return HoldingResult(
+        symbol=instrument.display_symbol,
+        name=instrument.name,
+        exchange=instrument.exchange,
+        asset_class=instrument.asset_class,
+        available=True,
+        unavailable_kind=None,
+        # `unavailable_reason` at this level is about the **subject**, never about the
+        # price. A held instrument that could not be valued is an available holding with an
+        # unpriced row, and the row carries its own reason: collapsing the two would make
+        # "no such symbol" and "no FX rate for a symbol you do hold" arrive identically,
+        # which is the same missing-versus-zero collapse in a third place.
+        unavailable_reason=None,
+        as_of=match.price_as_of,
+        base_currency=result.base_currency,
+        data_quality=DataQuality(
+            requested=1,
+            answered=1 if row.market_value is not None else 0,
+            stale=tuple(s for s in result.stale if s == instrument.display_symbol),
+            simulated=tuple(s for s in result.simulated if s == instrument.display_symbol),
+        ),
+        position=row,
+    )
+
+
+async def get_holding_txns(
+    conn: AsyncConnection,
+    *,
+    user_id: int,
+    symbol: str,
+    account_id: int | None = None,
+) -> TxnListResult:
+    """One instrument's ledger, newest first, with what the fold does to each row.
+
+    No fold and no prices, so this answers in every state the page can be in -- including
+    the one it exists for, where the figures above it have been replaced because a row in
+    here has no rule.
+
+    An instrument that exists and has no rows under this scope refuses rather than
+    answering an empty list, and the two are genuinely different: an empty list says "this
+    holding's ledger is empty", which for a symbol held in another account is false.
+    """
+    instrument = await _resolve_scope_symbol(conn, symbol)
+    if instrument is None:
+        kind, reason = _scope_refusal(
+            "unknown_symbol", f"no active instrument is called {symbol!r}"
+        )
+        return TxnListResult(
+            symbol=None,
+            available=False,
+            unavailable_kind=kind,
+            unavailable_reason=reason,
+            txns=(),
+        )
+
+    entries = await ledger_store.entries_for_instrument(
+        conn, user_id=user_id, instrument_id=instrument.id, account_id=account_id
+    )
+    if not entries:
+        kind, reason = _scope_refusal(
+            "not_held_in_scope",
+            f"{instrument.display_symbol} exists but has no transactions in this scope; it "
+            "may be held in another account",
+        )
+        return TxnListResult(
+            symbol=instrument.display_symbol,
+            available=False,
+            unavailable_kind=kind,
+            unavailable_reason=reason,
+            txns=(),
+        )
+
+    return TxnListResult(
+        symbol=instrument.display_symbol,
+        available=True,
+        unavailable_kind=None,
+        unavailable_reason=None,
+        txns=tuple(_txn_row(entry) for entry in entries),
+    )
+
+
+def _txn_row(entry: ledger_store.LedgerEntry) -> TxnRowOut:
+    """Serialize one ledger row, reading the fold's own verdict for the effect.
+
+    The `Txn` is rebuilt rather than the effect being decided from `entry.kind` here,
+    because `fold_effect` takes the type the fold takes and there is then exactly one
+    place that knows a reversal outranks its kind.
+    """
+    effect = ledger.fold_effect(
+        Txn(
+            instrument_id=entry.instrument_id,
+            kind=entry.kind,
+            trade_date=entry.trade_date,
+            quantity=entry.quantity,
+            price=entry.price,
+            fee=entry.fee,
+            currency=entry.currency,
+            split_ratio=entry.split_ratio,
+            is_reversal=entry.is_reversal,
+        )
+    )
+    return {
+        "txn_id": entry.txn_id,
+        "account_id": entry.account_id,
+        "trade_date": entry.trade_date.isoformat(),
+        "kind": entry.kind,
+        "fold_effect": effect,
+        "stops_the_fold": ledger.stops_the_fold(effect),
+        "reverses_txn_id": entry.reverses_txn_id,
+        "quantity": serialize(entry.quantity),
+        "price": _maybe(entry.price),
+        "fee": serialize(entry.fee),
+        "currency": entry.currency,
+        "split_ratio": _maybe(entry.split_ratio),
+    }
+
+
+async def _base_currency(conn: AsyncConnection, user_id: int) -> str:
+    """The reporting currency, for the paths that refuse before valuing anything.
+
+    A refusal still declares one, because the page chooses its currency formatting from it
+    before it knows whether there are any figures -- the same reason a refused `PnlResult`
+    declares a resolution.
+    """
+    user = await user_store.fetch(conn, user_id=user_id)
+    return user["base_currency"] if user else DEFAULT_BASE_CURRENCY

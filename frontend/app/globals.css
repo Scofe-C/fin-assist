@@ -197,3 +197,25 @@ body {
     width: var(--col-w);
   }
 }
+
+/* The whole holdings row navigates to its detail page, from one link and one tab stop.
+
+   `page-holdings.md` asks for both halves: "the whole row navigates" and "the row is a
+   single tab stop with an accessible name combining symbol, quantity, and data state". A
+   `<tr>` cannot be wrapped in an anchor, and putting a link in every cell would make one row
+   eight tab stops reading eight fragments. So there is exactly one anchor, in the symbol
+   cell, carrying an `aria-label` -- and this rule stretches its hit area over the row.
+
+   Outside any cascade layer, like the table rules above, so it wins over Tailwind's
+   utilities regardless of order.
+
+   `position: relative` on a `<tr>` is the containing block this depends on. It is measured
+   in the browser this project measures in rather than assumed, and it degrades in the safe
+   direction: without it the anchor is still a link with the right accessible name, and only
+   the symbol cell is clickable. A row that is a lie for a screen reader would be the
+   dangerous direction, and that half does not depend on this rule at all. */
+.row-link::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}

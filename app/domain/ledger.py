@@ -78,6 +78,69 @@ from app.domain.types import Position, Txn
 # The four kinds with a rule. The rest are named in `types.TXN_KINDS` and refused.
 FOLDABLE_KINDS = frozenset({"buy", "sell", "split", "dividend"})
 
+# What the fold does with one row, as a closed set a reader can be shown.
+#
+# `page-holding-detail.md` puts an **Effect** column on the transaction table -- "what the
+# fold did with it" -- and flags a row with no rule inline rather than hiding it, because
+# that table is the explanation for the fold-failure state elsewhere and hiding the cause
+# while showing the symptom is the worst available outcome.
+#
+# It is a set of six and not a boolean, because **two independent things stop the fold and
+# they need two different sentences**: a `fee` has no rule anybody has written, while a
+# reversing `buy` has a perfectly good rule that must not be applied. One says "this kind is
+# undecided", the other says "this row corrects another one". Collapsing them is the
+# missing-versus-zero mistake applied to a refusal, which this project has now paid for on
+# the two P&L ranges as well.
+#
+# `INCOME_ONLY` earns its own member for the hazard `_dividend` documents: a dividend row
+# carries a non-zero `quantity` that is not a position delta, so an Effect column reading
+# "increases the position" for it would state the exact defect the fold is written to avoid.
+INCREASES = "increases_position"
+REDUCES = "reduces_position"
+RESCALES = "rescales_position"
+INCOME_ONLY = "income_only"
+NO_RULE = "no_rule"
+REVERSAL = "reversal"
+FOLD_EFFECTS = (INCREASES, REDUCES, RESCALES, INCOME_ONLY, NO_RULE, REVERSAL)
+
+_EFFECT_BY_KIND = {
+    "buy": INCREASES,
+    "sell": REDUCES,
+    "split": RESCALES,
+    "dividend": INCOME_ONLY,
+}
+
+
+def fold_effect(txn: Txn) -> str:
+    """Which member of `FOLD_EFFECTS` describes what the fold does with this row.
+
+    **The reversal test comes first, and the order is the whole correctness of this
+    function.** A reversing row carries an ordinary kind -- a correction to a purchase is
+    itself a `buy` -- so asking about the kind first would report `increases_position` for a
+    row `fold_positions` refuses outright, and the transaction table would then contradict
+    the fold-failure page above it.
+
+    This is the one producer: `_refuse_unfoldable` reads it rather than repeating the two
+    tests, so a wire field saying a row is foldable and a fold that raises on it cannot
+    disagree. That shape -- two definitions of one predicate drifting apart -- is tracked
+    four times in ARCHITECTURE's cross-block table, and it is cheaper to route through one
+    function than to add a fifth row.
+    """
+    if txn.is_reversal:
+        return REVERSAL
+    return _EFFECT_BY_KIND.get(txn.kind, NO_RULE)
+
+
+def stops_the_fold(effect: str) -> bool:
+    """Whether a row with this effect makes `fold_positions` raise.
+
+    Derived rather than stored beside the effect, so the two cannot disagree, and named
+    after `page-holding-detail.md`'s own wording for the column it fills.
+    """
+    if effect not in FOLD_EFFECTS:  # pragma: no cover - a programming error
+        raise ValueError(f"unknown fold effect {effect!r}; expected one of {FOLD_EFFECTS}")
+    return effect in (NO_RULE, REVERSAL)
+
 # Quantities and prices are `numeric(38,18)` in Postgres, so eighteen places is
 # the scale the rest of the system already works in.
 _SCALE = Decimal("1E-18")
@@ -194,13 +257,20 @@ def _in_scope(txns: Sequence[Txn], as_of: date) -> Iterable[Txn]:
 
 
 def _refuse_unfoldable(txn: Txn) -> None:
-    if txn.is_reversal:
+    """Raise unless the row has a rule, reading `fold_effect` for the verdict.
+
+    Routed through that function rather than repeating its two tests, so the effect a
+    reader is shown on `/holdings/[symbol]` and the refusal the fold makes are one
+    decision. The two sentences stay separate because the two causes are.
+    """
+    effect = fold_effect(txn)
+    if effect == REVERSAL:
         raise UnfoldableTxnError(
             f"txn for instrument {txn.instrument_id} on {txn.trade_date} reverses another "
             "row, and undoing a reversal has no rule yet. Folding it as an ordinary "
             f"{txn.kind} would report realized P&L for a correction"
         )
-    if txn.kind not in FOLDABLE_KINDS:
+    if effect == NO_RULE:
         raise UnfoldableTxnError(
             f"no folding rule for kind {txn.kind!r} (instrument {txn.instrument_id}, "
             f"{txn.trade_date}). Block 03 defines {sorted(FOLDABLE_KINDS)} and is silent on "

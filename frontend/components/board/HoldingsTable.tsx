@@ -26,6 +26,7 @@ import {
   isShed,
 } from "../../lib/table-widths";
 import { MISSING, ageParts, fmtMoney, fmtPct, fmtQty, fmtSignedMoney } from "../../lib/money";
+import { holdingHref, rowAccessibleName } from "../../lib/holding-view";
 import { Chip } from "../primitives/Chip";
 import { StatusToken } from "../primitives/StatusToken";
 import { WeightBar } from "./WeightBar";
@@ -107,6 +108,7 @@ export function HoldingsTable({
   portfolio,
   rows,
   view,
+  scope,
   hrefFor,
   t,
 }: {
@@ -114,6 +116,12 @@ export function HoldingsTable({
   /** Already filtered and ordered, by `lib/holdings-view.applyView`. */
   rows: readonly PositionRow[];
   view: HoldingsView;
+  /**
+   * The `?account=` in force. Each row's detail link carries it, because moving between two
+   * pages must not silently change what the figures are about -- the rule `scopeHref` already
+   * applies to the nav links and `pnlHref` to the range control.
+   */
+  scope: number | null;
   /** Where a column header points. The page owns it, because it knows its own path. */
   hrefFor: (column: SortColumn) => string;
   t: Translate;
@@ -235,6 +243,7 @@ export function HoldingsTable({
               key={row.exchange + ":" + row.symbol}
               row={row}
               base={portfolio.base_currency}
+              scope={scope}
               simulated={simulated.has(row.symbol)}
               t={t}
             />
@@ -259,11 +268,14 @@ function shedClass(columnKey: string): string {
 function Row({
   row,
   base,
+  scope,
   simulated,
   t,
 }: {
   row: PositionRow;
   base: string;
+  /** The `?account=` in force, carried into the detail link so the scope survives the hop. */
+  scope: number | null;
   /** From `data_quality.simulated`, so the allowlist has exactly one producer. */
   simulated: boolean;
   t: Translate;
@@ -278,12 +290,28 @@ function Row({
   const reason = row.unavailable_reason ?? undefined;
 
   return (
+    // `relative` is the containing block the row-wide hit area needs. See `.row-link` in
+    // globals.css: one anchor and one tab stop per row, never one per cell.
     <tr
-      className={"border-b border-border last:border-0 " + (rowIsGreyed(row) ? "row-stale" : "")}
+      className={
+        "relative border-b border-border last:border-0 " + (rowIsGreyed(row) ? "row-stale" : "")
+      }
       title={reason}
     >
       <td className="mono py-1.5 pr-3">
-        {row.symbol}
+        {/* The row's single tab stop. Its accessible name is built by
+            `holding-view.rowAccessibleName`, which combines the symbol, the quantity and the
+            **display state** -- so a screen reader hears `unavailable` without needing the
+            column that carries it visually. Deliberately not built inline here: a name
+            assembled in JSX is a decision no test can reach, and this project has shipped
+            that defect three times. */}
+        <Link
+          className="row-link hover:text-fg"
+          href={holdingHref(row.symbol, scope)}
+          aria-label={rowAccessibleName(row, t)}
+        >
+          {row.symbol}
+        </Link>
         <span className="label ml-2">{row.exchange}</span>
         {state === "stale" ? (
           // Why it is greyed, not merely that it is: a settled close and a late tick
