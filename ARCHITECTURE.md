@@ -28,7 +28,7 @@ One command brings the whole thing up, identically on Windows and Linux.
 | `redis` | Last price and rate-limit token bucket only; `--save ""`, no persistence | built |
 | `migrate` | One-shot `alembic upgrade head`, runs before anything else | built |
 | `web-api` | FastAPI. Read-only REST plus chat SSE. Runs no scheduled work | partial (health, metrics, chat SSE, seven read-only resources -- positions, accounts, pnl, holdings, txn and the two alert reads -- and one write) |
-| `web-ui` | Next.js App Router. Thin BFF, no business logic | partial (the board, `/holdings`, the holding detail page and the chat page; `/alerts` and `/reports` remain) |
+| `web-ui` | Next.js App Router. Thin BFF, no business logic | partial (the board, `/holdings`, the holding detail page, the chat page and `/alerts`; only `/reports` remains) |
 | `streamer` | WebSocket ingestion, last price, minute bars | partial (Binance and Finnhub trades; no reconnect proven against a real drop) |
 | `worker` | Poller, alert engine, outbox sender, agent runs | partial (job runtime, alert evaluation, outbox sender) |
 | `mailhog` | Development mail sink, never sends real mail | built |
@@ -313,7 +313,7 @@ frontend/
   components/chat/     the answer, the progress trail, the client              built
   components/shell/    section 7's three-column frame at all four widths:
                        the rail (132px, 38px icons from 1024), the Ask rail
-                       (docked from 1024), AskButton below it, AskHeader's
+                       (docked from 1280), AskButton below it, AskHeader's
                        expand/collapse pair, the palette control, 5 icons,
                        and BrandToggle -- the wordmark is the rail's own
                        control, in the corner above the rail            built
@@ -372,7 +372,7 @@ One line of responsibility each.
 | `numeric_verify` | Check every number in model output against the tool transcript | partial (L1-L3, the tolerance model, and both halves of the failure path -- one correction retry, then the prose is withheld; L4's async judge waits on Block 08) |
 | `evals` | Frozen, versioned evaluation across three regimes | planned |
 | `web_api` | REST plus chat SSE; runs no scheduled work | partial (chat SSE, the run-fetch endpoint, positions / accounts / pnl / holdings / txn / alerts, and the alert acknowledgement -- **the first write**, so `FIRING -> ACKED` has a trigger at last. Watchlist, reports and rule creation remain) |
-| `ui` | Six pages, two display rules, bilingual copy | partial (four of six pages, now inside section 7's three-column shell: a nav rail with the scope switcher at its top, and an Ask rail reusing `ChatClient` **unchanged** at 320px, which is the claim `page-ask.md` makes about one component at two widths. Both display rules exercised in all five renderings; design tokens, both modes, self-hosted faces, primitives. The palette is three icon buttons rather than a cycle, so follow-the-system is directly selectable, and the write path is measured by submitting the form -- including the transition that **deletes** the cookie. Still absent: the rail's status block, because streamer liveness and tick age have no HTTP surface; and `/holdings`, `/holdings/[symbol]`, `/alerts`, `/reports`, four of which are blocked on endpoints that do not exist rather than on frontend work) |
+| `ui` | Six pages, two display rules, bilingual copy | partial (**five** of six pages, now inside section 7's three-column shell: a nav rail with the scope switcher at its top, and an Ask rail reusing `ChatClient` **unchanged** at 320px, which is the claim `page-ask.md` makes about one component at two widths -- docked from **1280**, moved up from 1024 in Unit 24 because that band overlapped text rather than scrolling as the brief had accepted, so the claim is now exercised over a narrower range. Both display rules exercised in all five renderings; design tokens, both modes, self-hosted faces, primitives. The palette is three icon buttons rather than a cycle, so follow-the-system is directly selectable, and the write path is measured by submitting the form -- including the transition that **deletes** the cookie. Still absent: the rail's status block, because streamer liveness and tick age have no HTTP surface; alert rule creation and deletion, blocked on a design decision about whether a rule belongs to a user or an account; and `/reports`, which waits on Block 07's facts schema and `services/report.py`) |
 
 ## 6. Invariants
 
@@ -863,6 +863,7 @@ carries no link, because there is nothing further to say.
 | **Where a price came from** | `PricePoint.source` (the tier) **and** `.provider` (the writer), passed at **all three** tiers of `services/market.price_points`; `data_quality.simulated` has one producer; a replay source marks its ticks at load | [why](DEPENDENCIES.md#where-a-price-came-from) |
 | **A surface that expands, or a rail that collapses** | A panel's control belongs in its own corner and never inside the panel: `shell/BrandToggle` and `shell/AskHeader`. Both hidden below 1024, and both directions go through `board.scopeHref` | [why](DEPENDENCIES.md#a-surface-that-expands-or-a-rail-that-collapses) |
 | **Anything a reader can press** | `--control-edge`, never `--border`; `frontend/tests/tokens.test.ts` fails if either leaves 3.0 / 2.0; `ghost` is for table row actions only; a `<Link>` acting as a control wears `buttonClass()` | [why](DEPENDENCIES.md#anything-a-reader-can-press) |
+| **Which provider answers by default** | Three places state it and must agree: `settings.llm_provider`, `.env.example` and `compose.dev.yml`'s `${LLM_PROVIDER:-...}`. The default has to answer inside `PRESETS["chat"].max_wall_ms`, which the loop now enforces mid-request | [why](DEPENDENCIES.md#which-provider-answers-by-default) |
 | **A holdings column allowance, or either rail's width** | `frontend/lib/table-widths.ts` and `frontend/tests/table-widths.test.ts`; the container query in `app/globals.css` carries the same figure; set a new allowance from `measure_layout.py --fit` in **both** locales | [why](DEPENDENCIES.md#a-holdings-column-allowance-or-either-rails-width) |
 | **Hiding a table column** | Never `display: none` on the cell -- every later cell shifts one column left. Take the `<col>` width to zero and hide the cell's *content* | [why](DEPENDENCIES.md#hiding-a-table-column) |
 | **A rendering decision inside a component** | Move it to a pure function in `frontend/lib/` with a test **before** adding a second consumer; `vitest.config.ts` is node-only on purpose, so a decision in JSX is a decision with no possible test | [why](DEPENDENCIES.md#a-rendering-decision-inside-a-component) |

@@ -202,7 +202,40 @@ defects sharing one set of symptoms, and every option for the second one -- shed
 third column in that band, dock the Ask rail from 1280 instead of 1024, switch to
 cards on the container rather than the viewport -- changes
 `docs/blocks-frontend/FRONTEND_BRIEF.md`. A change that contradicts the brief
-changes the brief first, so this unit measures and reports and stops.
+changes the brief first, so this unit measured, reported, and stopped for review.
+
+**Both decisions came back, and both are now built.**
+
+*Undock the Ask rail through 1024-1280.* The brief changed first: Unit 14 had written
+this band down as a consequence to accept -- "that band scrolls about a hundred pixels",
+and closing it "not worth making on this evidence" -- and the evidence was wrong about
+the symptom, which is the whole reason the decision moved. It does not scroll; it
+overlaps, with the overflow unreachable. Two consequences were not optional and both
+would have been quiet defects: the floating Ask control had to become `xl:hidden` rather
+than `lg:hidden`, or the band it is now the only route into would have had no way to Ask
+at all, and `<main>`'s bottom padding had to move with it, or that control would sit on
+top of the last row through the same band.
+
+With the container no longer squeezed, the symbol floor could be what the cell needs, so
+`SYMBOL_MIN_CH` went 14 -> 16 -- the value Unit 14 had and reverted, restored on
+`--fit`'s own answer of 15.71ch. `TIER_FULL_PX` moved 975 -> 992 and the container query
+with it. Two tests changed rather than one: `TIGHTEST_REAL_CONTAINER_PX` had been
+subtracting a 38px nav rail at 1280, where the rail is actually 132px, so it modelled a
+width that never coincides with a docked Ask rail and was 94px looser than the layout.
+
+Measured after, eight widths from 1023 to 1920 in **both** locales, plus all four pages:
+**no overlapping text and no unreachable overflow anywhere**, and every table now fits
+its container exactly rather than approximately. The symbol column gets 332-553px where
+it needs 132.
+
+*Default provider to DeepSeek.* Three places state that default and each overrides the
+next, so all three moved together. A test named
+`test_the_default_provider_is_unchanged_so_a_deployment_keeps_working` failed, which is
+exactly what it was for -- and it was right to change, because the property it was
+protecting had stopped following from the name it asserted: since the wall budget is
+enforced mid-request, a default chain led by a model slower than the budget is a default
+that cannot finish a turn. It now asserts the property and keeps Gemini's chain reachable
+and priced beside it.
 
 ## Unit 23: volatility, the anomaly score, and an absence that must not borrow another's name
 

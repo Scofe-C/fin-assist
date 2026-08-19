@@ -827,6 +827,40 @@ the first place, and `secondary` is the brief's stated default. A `<Link>` that
 acts as a control wears `buttonClass()` rather than hand-rolled classes, so
 section 5's numbers have one home
 
+## Which provider answers by default
+
+Three places state it and they must agree, because each overrides the next:
+`settings.llm_provider`'s Python default, `.env.example`'s `LLM_PROVIDER=` line, and
+`compose.dev.yml`'s `${LLM_PROVIDER:-...}`. The compose entry deliberately repeats the
+settings default rather than being left unset -- an `environment:` key beats `env_file`,
+so an empty value there would blank out a provider chosen in `.env`, which is the one
+place somebody would set it permanently.
+
+**The default has to be a provider that can finish a turn.** That became a real
+constraint rather than a truism when the loop started enforcing the wall budget
+mid-request: `PRESETS["chat"].max_wall_ms` is 45,000, and a model that answers in 60
+seconds no longer answers late, it ends the turn as `budget_exceeded`. So a default
+chain whose first entry is slower than the budget is a default that cannot work, and
+"the default is unchanged so a deployment keeps working" stops being the safe assertion.
+
+Measured, same client and payload and endpoint, "Say hi" with the five tool definitions
+attached: `gemini-3.7-flash` 43.74s (45.05 / 45.65 / 61.90 on repeats),
+`gemini-3.5-flash` 1.13s, `gemini-3.5-flash-lite` 0.66s, `deepseek-v4-flash` 0.94s. Not
+the payload -- the tool block is 5,932 bytes, and one of those 45-second runs carried no
+tools and 11 input tokens. The default is `deepseek` on that evidence.
+
+Two things this does **not** mean. It is not a judgement about either provider's
+suitability: `LLM_PROVIDER=gemini` still resolves to its own three-model chain, and
+`LLM_MODEL=gemini-3.5-flash` puts Gemini comfortably inside the budget. And it changes
+nothing about the product boundary -- both remain development and demo surfaces, for the
+reasons under "no real portfolio goes to a model tier that may train on it", where paying
+is shown not to be the axis.
+
+The fallback chain does not solve this on its own: it triggers on 429 and 5xx, and a slow
+success is neither. A test asserts the property (the default answers inside the budget)
+rather than the name, and a second one prices every provider's default chain, because a
+default is the one configuration nobody checks by hand.
+
 ## A holdings column allowance, or either rail's width
 
 `frontend/lib/table-widths.ts`, and `frontend/tests/table-widths.test.ts` must

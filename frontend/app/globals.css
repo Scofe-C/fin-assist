@@ -180,7 +180,7 @@ body {
   min-width: var(--table-min-shed);
 }
 
-@container content (min-width: 975px) {
+@container content (min-width: 992px) {
   .shed-cell {
     padding-left: 0.75rem; /* pl-3, restated rather than read from a Tailwind internal */
   }

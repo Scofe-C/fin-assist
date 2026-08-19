@@ -41,8 +41,21 @@ import {
 /** The narrowest content column the layout is designed to put a table in. */
 const NARROWEST_TABLE_CONTAINER_PX = TIER_TABLE_PX;
 
-/** A 1280px viewport with both rails docked and section 7's 38px icon rail. */
-const TIGHTEST_REAL_CONTAINER_PX = 1280 - 38 - 320 - 32 - 26;
+/**
+ * The narrowest content column the shell can actually produce, at the one viewport
+ * where it happens: 1280px, where **both** rails dock at once.
+ *
+ * The nav rail is 132px here, not the 38px this constant used to subtract. 38px is
+ * section 7's icon rail for the 1024-1280 band, and Tailwind's `xl:` boundary is 1280
+ * inclusive -- so at exactly 1280 the rail is already at full width while the Ask rail
+ * has just appeared. Subtracting 38 modelled a width that never coincides with a docked
+ * Ask rail, and it made this bound 94px looser than the layout.
+ *
+ * Since Unit 24 the Ask rail no longer docks below 1280 at all, so 1279px is a container
+ * roughly 300px wider and this is unambiguously the tightest case. Then `main`'s px-4
+ * (32) and the section's own inset (26).
+ */
+const TIGHTEST_REAL_CONTAINER_PX = 1280 - 132 - 320 - 32 - 26;
 
 describe("the column budget adds up", () => {
   it("fits every column, plus the symbol floor, inside its own tier threshold", () => {
@@ -72,10 +85,26 @@ describe("the column budget adds up", () => {
   });
 
   it("never lets the symbol column go below its measured floor", () => {
-    // 13.33ch measured for BTCUSDT + CRYPTO + the simulated chip. A value below that is
-    // the original defect in slower motion: not zero, but still too narrow, which is what
-    // 74px at a 1600px viewport was -- 14 overlapping pairs rather than 24.
-    expect(SYMBOL_MIN_CH).toBeGreaterThanOrEqual(14);
+    // 15.71ch (132px) measured by `--fit` in `en` against a settled market, taken as 16.
+    // A value below it is the original defect in slower motion: not zero, but still too
+    // narrow -- at 14 the freshness chip overlapped the quantity column at 1023, 1024 and
+    // 1100, five pairs per width, with the overflow unreachable.
+    //
+    // The 13.33ch this replaces was measured on a crypto row, which carries no freshness
+    // chip, and on the `simulated` label rather than the widest one. The cell holds symbol
+    // + exchange + a chip whose English label runs from `stale` (5) to `last minute bar`
+    // (15), so the floor is a function of the longest and had been set from a short one.
+    expect(SYMBOL_MIN_CH).toBeGreaterThanOrEqual(16);
+  });
+
+  it("sizes the symbol floor from the locale that needs more, not from either one", () => {
+    // `en` measured 132px = 15.71ch and `zh` 112px = 13.33ch for the same cell, and the
+    // English overlap never appeared in Chinese. A floor set from the narrower locale is
+    // a floor that is correct in one language, which is how this column got to 14.
+    const EN_MEASURED_CH = 132 / CH_PX;
+    const ZH_MEASURED_CH = 112 / CH_PX;
+    expect(SYMBOL_MIN_CH).toBeGreaterThanOrEqual(Math.ceil(EN_MEASURED_CH));
+    expect(EN_MEASURED_CH).toBeGreaterThan(ZH_MEASURED_CH);
   });
 
   it("declares a positive allowance for every fixed column", () => {

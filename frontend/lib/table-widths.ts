@@ -83,21 +83,37 @@ export type ColumnWidth = {
  * chip allowed onto a second line as the page already renders it. Taken as 14, the
  * measurement rounded up.
  *
- * It was 16 for a paragraph, on the reasoning that a ticker longer than this ledger's
- * seven characters should also fit -- `page-portfolio.md`'s banner example names `6098.HK`
- * and `TSMC34`. Measuring the consequence is what settled it: two extra `ch` put the shed
- * tier at 731px against the 716px container a 1100px viewport gives, so the table scrolled
- * 15px in the middle of the brief's own icon-rail band. The headroom was worth less than
- * the scroll it caused, and it was never needed for the stated reason: this is a **floor**
- * on a column that declares no width and therefore still absorbs everything the fixed
- * columns leave -- 553px of it at 1920. A longer ticker at the floor **wraps**, which is
- * what the 13.33ch measurement already allows for; it does not overflow.
+ * It was 16, went to 14, and is 16 again -- and the round trip is the lesson rather than
+ * an embarrassment, so it is written down. Unit 14 cut it to 14 because two extra `ch` put
+ * the shed tier at 731px against the ~716px container a 1100px viewport then gave, so the
+ * table scrolled in the middle of the brief's own icon-rail band. That measurement was
+ * real. The inference was not: the floor was blamed for a container that was already too
+ * narrow at **any** floor value, because the shed tier needs 714px and that band gave
+ * 608-684px. Unit 24 undocked the Ask rail through 1024-1280, which is what actually
+ * closed the band, and with the container no longer squeezed the floor can be what the
+ * cell needs.
  *
- * What stops the column collapsing to zero, which is the defect this unit fixes, is that
- * the table carries a `min-width` of this plus the fixed total, so a container narrower
- * than that scrolls instead of crushing the column out of existence.
+ * 16 is `scripts/measure_layout.py --fit`'s own answer: **132px = 15.71ch**, taken as 16.
+ * The 13.33ch it replaces was measured on a crypto row, which carries no freshness chip at
+ * all, and on the `simulated` label (9 characters) rather than the widest one. The cell is
+ * symbol + exchange + a chip whose English label is one of `stale` (5), `simulated` (9),
+ * `live tick` (9), `settled close` (13) or `last minute bar` (15), so the floor is a
+ * function of the longest and was set from a short one. In Chinese the same cell measures
+ * 112px = 13.33ch and never overflowed, which is why `--fit` has to be run in both
+ * locales and the wider answer taken per column.
+ *
+ * This is still a **floor** on a column that declares no width, so it absorbs everything
+ * the fixed columns leave -- 553px of it at 1920 -- and a longer ticker at the floor
+ * **wraps** rather than overflowing.
+ *
+ * What stops the column collapsing to zero is that the table carries a `min-width` of this
+ * plus the fixed total, so a container narrower than that scrolls instead of crushing the
+ * column out of existence. Worth knowing that this was measured **not** working in the
+ * 1024-1100 band: the cell overflowed with `overflow-x: visible` and nothing scrolled. The
+ * band is closed by the rail change rather than by this line, so that remains an open
+ * question about the wrapper and not a claim this comment should make.
  */
-export const SYMBOL_MIN_CH = 14;
+export const SYMBOL_MIN_CH = 16;
 
 /** In `<colgroup>` order. The symbol column is not here: it declares no width. */
 export const FIXED_COLUMNS: readonly ColumnWidth[] = [

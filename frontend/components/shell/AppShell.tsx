@@ -70,10 +70,13 @@ export function AppShell({
           width it has rather than from the width of the window, because a viewport media
           query cannot tell those two apart.
 
-          `pb-20` below 1024, because that is where the Ask control floats over the bottom
-          right corner. Rendering it found the last holding sitting underneath it; a fixed
-          control does not reserve its own space, so the scroll container has to. */}
-      <main className="content-column min-w-0 flex-1 px-4 pt-4 pb-20 lg:pb-4">{children}</main>
+          `pb-20` below **1280**, because that is where the Ask control floats over the
+          bottom right corner. Rendering it found the last holding sitting underneath it;
+          a fixed control does not reserve its own space, so the scroll container has to.
+          The threshold moved with the rail: it was `lg:pb-4`, and leaving it there would
+          have put the floating control on top of the last row through the whole
+          1024-1280 band -- the same defect, in the band that just gained the control. */}
+      <main className="content-column min-w-0 flex-1 px-4 pt-4 pb-20 xl:pb-4">{children}</main>
 
       {/* Below 1024 the Ask panel leaves the flow, per section 7, and is reached as a
           floating control rather than a docked column. It is deliberately outside the
@@ -85,17 +88,27 @@ export function AppShell({
       {chat === undefined || collapsed.chat ? null : (
         <aside
           aria-label={t("nav.chat")}
-          // 320px, docked from 1024 up. Section 7's table keeps the Ask rail docked
-          // through the 1024-1280 band and collapses the *nav* rail to icons there
-          // instead -- "Ask collapses before the nav rail" is about the 768-1024 band,
-          // where it leaves the flow entirely for a drawer.
+          // 320px, docked from **1280** up, which Unit 24 moved from 1024 after
+          // measuring what the 1024-1280 band actually did. Section 7 used to keep the
+          // rail docked through that band; it now says the rail leaves the flow there
+          // too, and the reason is that the band was not paying the cost the brief had
+          // accepted. Unit 14 recorded it as "scrolls about a hundred pixels". Measured
+          // at 1023, 1024 and 1100 against a settled market it does not scroll: five
+          // pairs of overlapping text per width, the freshness chip painted over the
+          // quantity column, and the overflow unreachable under `overflow-x: visible`.
           //
-          // This was `xl:block`, so the rail vanished at 1279 and came back at 1280, and
-          // the nav rail kept its full width in a band the brief gives to icons. That is
-          // the inversion the reported layout complaint was about: the content column got
-          // *narrower* as the window got wider, which is why a table that fitted at 1279
-          // collapsed at 1280.
-          className="hidden w-[320px] shrink-0 border-l border-border px-3 py-4 lg:block"
+          // This was `lg:block` for a reason that has since been fixed elsewhere. As
+          // `xl:block` it once vanished at 1279 and returned at 1280 while the *nav*
+          // rail kept its full width in a band the brief gives to icons -- so the
+          // content column got narrower as the window got wider. That inversion was the
+          // nav rail being visible from 1024 and sized only from 1280; `NavRail` now
+          // declares `lg:w-[38px] xl:w-[132px]`, so it is sized in both bands and the
+          // inversion does not come back with this line.
+          //
+          // A rail appearing at 1280 still narrows the content column at that boundary,
+          // and that is inherent to docking anything rather than a defect: the tier is
+          // decided by the container, so the table sheds a column instead of overflowing.
+          className="hidden w-[320px] shrink-0 border-l border-border px-3 py-4 xl:block"
         >
           {chat}
         </aside>

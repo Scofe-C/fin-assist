@@ -46,8 +46,12 @@ export function AskButton({ scope, t }: { scope: number | null; t: Translate }) 
       // neither is used anywhere else: this is the one control that has to float above
       // content rather than take space from it, which is what "leaves the flow" means.
       //
-      // `lg:hidden` because from 1024 up the rail is docked and this would be a second
-      // control for a panel already on screen.
+      // `xl:hidden` because from 1280 up the rail is docked and this would be a second
+      // control for a panel already on screen. It was `lg:hidden`, matching a rail that
+      // docked from 1024; Unit 24 moved the rail to 1280, and leaving this at `lg`
+      // would have left the whole 1024-1280 band with no route to the Ask panel at all
+      // -- a feature removed by a layout change, which is the one thing a disappearing
+      // rail must not do.
       className={buttonClass(
         "secondary",
         // `bg-surface` rather than the variant's `bg-transparent`. A floating control
@@ -55,7 +59,7 @@ export function AskButton({ scope, t }: { scope: number | null; t: Translate }) 
         // it -- rendering this found a holding's gain showing through the label. It is
         // the one place a variant's fill is overridden, and the reason is that section
         // 5's variants describe controls in the flow.
-        "bg-surface fixed right-4 bottom-4 z-10 shadow-sm lg:hidden",
+        "bg-surface fixed right-4 bottom-4 z-10 shadow-sm xl:hidden",
       )}
     >
       <ExpandIcon />
