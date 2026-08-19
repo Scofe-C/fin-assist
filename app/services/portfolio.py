@@ -1556,6 +1556,12 @@ class RiskMetricsOut(TypedDict):
     window_days: int
     window_start: str
     common_days: int
+    # The loss quantile `var95_1d` and `es95_1d` are taken at, as a fraction. A field
+    # rather than something a reader infers from those two names, because the name is not
+    # a value: `numeric_verify` harvests leaf values, so the 95 in "1-day 95%
+    # value-at-risk" had no source in the result and a correct answer was withheld over
+    # it. Every other parameter of this block is already explicit; this one was not.
+    var_confidence: str
     unadjusted: list[str]
     data_quality: DataQualityOut
     instruments: list[InstrumentRiskOut]
@@ -1595,6 +1601,11 @@ class RiskMetricsResult:
     `unadjusted` names the symbols whose returns came from the `raw` series because no
     `back` series exists for them -- see `_return_series` for why that is a substitution
     worth stating and not one worth hiding.
+
+    `var_confidence` is a field rather than a constant `as_json` reaches for, and that is
+    the same rule `FxConversion` follows by carrying its rate's date: a result states the
+    parameter it was computed under, so a reader is never re-deriving it from a module
+    default that may since have moved.
     """
 
     as_of: date
@@ -1602,6 +1613,7 @@ class RiskMetricsResult:
     window_days: int
     window_start: date
     common_days: int
+    var_confidence: Decimal
     unadjusted: tuple[str, ...]
     data_quality: DataQuality
     instruments: tuple[InstrumentRisk, ...]
@@ -1614,6 +1626,7 @@ class RiskMetricsResult:
             "window_days": self.window_days,
             "window_start": self.window_start.isoformat(),
             "common_days": self.common_days,
+            "var_confidence": serialize(self.var_confidence),
             "unadjusted": list(self.unadjusted),
             "data_quality": self.data_quality.as_json(),
             "instruments": [i.as_json() for i in self.instruments],
@@ -1786,6 +1799,7 @@ async def get_risk_metrics(
         window_days=window_days,
         window_start=start,
         common_days=risk.common_days,
+        var_confidence=risk_model.VAR_CONFIDENCE_RATIO,
         unadjusted=unadjusted,
         # `answered` counts the holdings a sigma could be stated for, which is the
         # question this DTO is about -- not how many could be priced, which is

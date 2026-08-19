@@ -430,6 +430,9 @@ async def test_every_number_crosses_into_json_as_a_string(conn, redis_client, tw
         assert metric["value"] is None or isinstance(metric["value"], str), metric["metric"]
     # And the counts stay integers -- a count is not money and a string would be worse.
     assert isinstance(payload["common_days"], int)
+    # The confidence level is a fraction and so goes out as a string like the rest of
+    # them, which is the whole reason it can be harvested at all.
+    assert payload["var_confidence"] == "0.95"
     assert all(isinstance(r["n_obs"], int) for r in payload["instruments"])
 
 
@@ -443,7 +446,7 @@ async def test_the_tool_is_registered_and_answers_through_the_registry(
 
     registry = default_registry(conn, redis_client, TEST_USER, MemoryTurnStore())
     assert "get_risk_metrics" in {d["name"] for d in registry.definitions()}
-    assert TOOLSET_VERSION == "5"
+    assert TOOLSET_VERSION == "6"
 
     outcome = await registry.invoke("get_risk_metrics", {})
     assert not outcome.is_error, outcome.payload

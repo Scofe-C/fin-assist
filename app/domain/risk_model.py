@@ -206,6 +206,21 @@ def _out(value: float) -> Decimal:
     return Decimal(repr(value)).quantize(_QUANTUM)
 
 
+# The confidence level as something a caller may put on the wire, converted through the
+# one exit above rather than by whoever needs it. It exists because the level was
+# reachable only by reading `var95_1d`'s *name*: `VAR_CONFIDENCE` never left this module,
+# so a tool result carried `var95_1d` and `es95_1d` with the 95 encoded in a key and
+# nowhere in a value.
+#
+# That is not merely untidy. `numeric_verify` harvests leaf values, not key substrings, so
+# a model writing "1-day 95% value-at-risk" -- the standard phrasing, and the phrasing this
+# tool's own description invites -- wrote a number with no source and had a correct answer
+# withheld. Every other parameter of the block (`window_days`, `common_days`, `n_obs`) is
+# already an explicit field; this was the one that was not, and the fix is to make it one
+# rather than to teach the verifier a special case.
+VAR_CONFIDENCE_RATIO = _out(VAR_CONFIDENCE)
+
+
 @dataclass(frozen=True, slots=True)
 class VolEstimate:
     """One instrument's conditional volatility, or an explicit absence of one.

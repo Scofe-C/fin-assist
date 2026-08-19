@@ -44,13 +44,17 @@ MAX_SYMBOLS = 25
 # "1" was the two-tool set; adding `context_retrieve` made it "2"; adding
 # `get_positions` makes it "3". "4" was not a new tool at all -- Unit 18 changed
 # `get_alert_status`'s *shape*, making `state` nullable and adding `capability`, which
-# is exactly as much of a break as an added name. "5" adds `get_risk_metrics`.
+# is exactly as much of a break as an added name. "5" adds `get_risk_metrics`. "6" is
+# another shape change to that same tool and not a new name: `var_confidence` joins the
+# result, because the confidence level was reachable only through `var95_1d`'s *name* and
+# a name is not a value -- a model writing the standard "1-day 95% value-at-risk" had the
+# 95 reported as fabricated and a correct answer withheld.
 #
 # It has to move for a mechanical reason as well as a bookkeeping one: tool
 # definitions render at the very front of the cached prefix, so a new tool
 # invalidates every prefix, and an evaluation run against toolset 2 is not
 # comparable with one against toolset 3.
-TOOLSET_VERSION = "5"
+TOOLSET_VERSION = "6"
 
 
 def _symbols_arg(args: Mapping[str, Any]) -> list[str]:
@@ -350,7 +354,11 @@ def risk_metrics_tool(conn: AsyncConnection, client: Redis, user_id: int) -> Too
             "`simple_return` are the same move two ways -- quote `simple_return` when "
             "writing a percentage, because a log return of -0.05 is a 4.88 percent fall "
             "and not a 5 percent one. `var95_1d` and `es95_1d` are POSITIVE fractions of "
-            "loss, so 0.02 means a 2 percent loss. Four different absences, which must "
+            "loss, so 0.02 means a 2 percent loss. `var_confidence` is the confidence "
+            "level both are taken at, as a fraction: quote it from there when writing a "
+            "phrase like '1-day 95% value-at-risk', because the 95 in the metric names is "
+            "part of a name and not a figure this result states anywhere else. Four "
+            "different absences, which must "
             "never be treated as the same thing or as zero: `sigma_unavailable` says why "
             "an instrument has no volatility (`insufficient_history` means wait for data, "
             "`no_variation` means its price never moved in the window); "

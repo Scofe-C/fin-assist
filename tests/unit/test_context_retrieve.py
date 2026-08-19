@@ -214,6 +214,15 @@ async def test_the_tool_is_in_the_default_set_and_the_version_names_that_set():
     name tuple rather than on the version -- the pair working in the other direction
     from the case above, which is why both halves are in one assertion.
 
+    Unit 24 bumped it to 6 with the names unchanged again, and this time the shape
+    change was one added field: `get_risk_metrics` now states `var_confidence`. That
+    is worth a prefix invalidation for a reason the field's own comment gives -- the
+    confidence level existed only inside `var95_1d`'s name, and `numeric_verify`
+    harvests leaf values rather than key substrings, so a model writing "1-day 95%
+    value-at-risk" had a correct answer withheld. A cached prefix built against the
+    old shape describes a result that no longer arrives, which is the same reason
+    Unit 18's field addition moved it.
+
     `None` for the connection and the Redis client is safe because nothing here
     invokes a handler; the tools only close over them.
     """
@@ -227,7 +236,7 @@ async def test_the_tool_is_in_the_default_set_and_the_version_names_that_set():
             "get_quote",
             "get_risk_metrics",
         ),
-        "5",
+        "6",
     )
     assert "context_retrieve" in registry.names, "registered before compaction fires"
 

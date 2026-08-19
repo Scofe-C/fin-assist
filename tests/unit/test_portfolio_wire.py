@@ -18,11 +18,21 @@ from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import get_type_hints
 
-from app.domain import staleness
+from app.domain import risk_model, staleness
+from app.domain.money import serialize
 from app.domain.types import InstrumentRef, Position, PricePoint
 from app.domain.valuation import FxTable, StalePolicy, value_positions
-from app.services.market import DataQualityOut
-from app.services.portfolio import PortfolioOut, PositionRowOut, _as_dto
+from app.services.market import DataQuality, DataQualityOut
+from app.services.portfolio import (
+    InstrumentRisk,
+    InstrumentRiskOut,
+    MetricOut,
+    PortfolioOut,
+    PositionRowOut,
+    RiskMetricsOut,
+    RiskMetricsResult,
+    _as_dto,
+)
 
 NOW = datetime(2026, 8, 17, 12, 0, tzinfo=UTC)
 
@@ -177,3 +187,109 @@ def test_an_empty_ledger_is_an_empty_portfolio_and_not_a_failure():
     # this is the one place where zero is the honest answer.
     assert payload["total_value"] == "0"
     assert payload["total_cost"] == "0"
+
+
+# -- the risk block ----------------------------------------------------------
+#
+# `RiskMetricsOut` had no drift guard at all, and the reason it was missing is the
+# reason it is needed. `DEPENDENCIES.md#any-endpoints-response-shape` asks for a
+# `TypedDict` beside the `as_json()` that produces it *and* a recursing key-set
+# test; the TypedDict landed in Unit 23 with the note that no endpoint returns it
+# yet, and the test was never written because there was no handler to annotate.
+# But the *tool* is a reader, so the shape is already a contract with a consumer --
+# Unit 24 added `var_confidence` to it, and nothing would have failed had the field
+# been declared and not emitted.
+
+
+def risk_block() -> dict[str, object]:
+    """One instrument and one metric, both carrying the absences.
+
+    The metric is an unavailable one on purpose: `MetricOut` emits a fixed key set for
+    a stated figure and a withheld one alike, and the withheld row is the one whose
+    keys are easiest to forget, exactly as with the unpriced position above.
+    """
+    return RiskMetricsResult(
+        as_of=date(2026, 8, 18),
+        base_currency="USD",
+        window_days=250,
+        window_start=date(2025, 8, 18),
+        common_days=240,
+        var_confidence=risk_model.VAR_CONFIDENCE_RATIO,
+        unadjusted=("BTCUSDT",),
+        data_quality=DataQuality(requested=1, answered=1, stale=(), unresolved=()),
+        instruments=(
+            InstrumentRisk(
+                symbol="AAPL",
+                exchange="XNAS",
+                adjust_kind="back",
+                vol=risk_model.VolEstimate(
+                    instrument_id=1,
+                    estimator="ewma",
+                    sigma_daily=Decimal("0.01065000"),
+                    sigma_annual=Decimal("0.16905000"),
+                    sigma_unavailable=None,
+                    n_obs=240,
+                    converged=True,
+                    fallback_from=None,
+                    garch_unavailable="not_implemented",
+                ),
+                move=risk_model.Anomaly(
+                    instrument_id=1,
+                    log_return=Decimal("-0.01200000"),
+                    simple_return=Decimal("-0.01192800"),
+                    sigma_daily=Decimal("0.01065000"),
+                    z_score=Decimal("-1.12676000"),
+                    percentile=Decimal("0.13000000"),
+                    n_obs=240,
+                ),
+            ),
+        ),
+        metrics=(
+            risk_model.Metric(
+                metric="beta_vs_benchmark",
+                value=None,
+                unavailable_kind="no_benchmark",
+                n_obs=None,
+                n_holdings=None,
+                window_days=None,
+            ),
+        ),
+    ).as_json()
+
+
+def test_the_risk_wire_type_declares_exactly_what_as_json_produces():
+    assert set(risk_block()) == set(get_type_hints(RiskMetricsOut))
+
+
+def test_the_nested_risk_types_are_declared_too():
+    """Three levels, because a top-level assertion would guard ten keys and leave
+    twenty-five unguarded -- the same argument this module's docstring makes about
+    `PositionRowOut`."""
+    payload = risk_block()
+
+    assert set(payload["data_quality"]) == set(get_type_hints(DataQualityOut))
+    for row in payload["instruments"]:
+        assert set(row) == set(get_type_hints(InstrumentRiskOut))
+    for metric in payload["metrics"]:
+        assert set(metric) == set(get_type_hints(MetricOut))
+
+
+def test_the_confidence_level_of_the_loss_quantiles_is_a_value_and_not_a_name():
+    """The defect this field exists for, asserted as the property rather than the
+    literal.
+
+    `var95_1d` and `es95_1d` carry the level in their *names*. `numeric_verify`
+    harvests leaf values and never key substrings, so before this field the level was
+    absent from the result and a model writing the standard "1-day 95%
+    value-at-risk" had that 95 reported as fabricated and a correct answer withheld.
+
+    Asserted against `risk_model` rather than against `"0.95"` so that changing the
+    quantile changes one constant: a hard-coded string here would let the field and
+    the arithmetic disagree, which is worse than the absence it replaced.
+    """
+    payload = risk_block()
+
+    assert payload["var_confidence"] == serialize(risk_model.VAR_CONFIDENCE_RATIO)
+    assert Decimal(payload["var_confidence"]) == Decimal("0.95")
+    # A string like every other decimal on this boundary, never a float.
+    assert isinstance(payload["var_confidence"], str)
