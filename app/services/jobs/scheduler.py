@@ -46,11 +46,18 @@ from app.logging_setup import get_logger
 # **Unit 26b weakened the bars half, and the weakening is on purpose.** The fetch
 # bound is now per instrument -- `market_clock.last_settled_session`, because the
 # venues in one run do not close together -- and a stamp is one column, so the two
-# can no longer be the same value. `settled_utc_day` is the run's *upper* bound: no
-# instrument in the run was polled past it, so `is_kind_done('daily_bars', D)` still
-# means "the nightly run whose data day is D has completed", which is the only claim
-# anything makes of it. What it never meant, and must not start meaning, is "a bar
-# for D exists" -- on a Monday the US tape's newest bar is Friday's and always was.
+# can no longer be the same value.
+#
+# What the stamp means is "the nightly run whose data day is D has completed", which
+# is the only claim anything makes of it: `is_kind_done` is a prerequisite check for
+# a dependent kind and has no production caller yet. It has never meant "a bar for D
+# exists" -- on a Monday the US tape's newest bar is Friday's and always was.
+#
+# **It is not an upper bound over the per-instrument bounds, and calling it one would
+# be wrong at any hour but this one.** At 00:00 UTC every venue's last close is
+# behind us, so D-1 sits at or above all of them. Move the schedule to 22:00 UTC and
+# XNAS's bound becomes *today* while this still answers D-1 -- a run reaching past
+# its own stamp. Nothing breaks today; the sentence to keep honest is this one.
 from app.services.ingest_poll import fx_through as fx_data_day
 from app.services.ingest_poll import settled_utc_day as bars_data_day
 from app.services.jobs.registry import lookup

@@ -348,9 +348,15 @@ def test_counting_refuses_where_the_capture_cannot_speak():
 def test_the_horizon_itself_is_countable():
     """`end` is exclusive, so a range ending the morning after the horizon holds
     no day past it. Refusing that would make the capture's own last day
-    uncountable, which is not a claim the data supports."""
+    uncountable, which is not a claim the data supports.
+
+    The exact count, not "no exception": a test whose only assertion is `>= 0`
+    passes for a function that always answers zero, and would have passed with
+    the coverage check deleted. XSHG's horizon is 2026-12-31, a Thursday the
+    A-share calendar trades, so the answer is one."""
     horizon = market_clock.calendar_data.VALID_THROUGH["XSHG"]
-    assert market_clock.sessions_between("XSHG", horizon, horizon + timedelta(days=1)) >= 0
+    assert horizon == date(2026, 12, 31)
+    assert market_clock.sessions_between("XSHG", horizon, horizon + timedelta(days=1)) == 1
 
 
 # -- settlement --------------------------------------------------------------
