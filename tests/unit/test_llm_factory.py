@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import pytest
 
-from app.agent.budget import PRICING
+from app.agent.budget import PRICING, Usage, cost_of
 from app.agent.llm.deepseek import DeepSeekClient
 from app.agent.llm.factory import PROVIDERS, build_client, models_for
 from app.agent.llm.gemini import GeminiClient
@@ -106,16 +106,44 @@ def test_an_unknown_provider_names_the_ones_that_exist():
 # -- building the client --------------------------------------------------------
 
 
-def test_the_default_provider_is_unchanged_so_a_deployment_keeps_working():
-    """`LLM_PROVIDER` and both model settings gained defaults in this unit. The
-    chain a deployment that configures none of them gets has to be the chain it got
-    before."""
-    assert settings().llm_provider == "gemini"
+def test_the_default_provider_answers_inside_the_chat_wall_budget():
+    """This test used to pin the default to `gemini` so a deployment kept working. It
+    fired when Unit 24 changed the default, which is exactly what it is for -- and the
+    reason it was right to change is a measurement, so the assertion now carries the
+    property rather than the name.
+
+    Same client, same payload, same endpoint, "Say hi" with the five tool definitions
+    attached: `gemini-3.7-flash` 43.74s (45.05 / 45.65 / 61.90 on repeats),
+    `gemini-3.5-flash` 1.13s, `gemini-3.5-flash-lite` 0.66s, `deepseek-v4-flash` 0.94s.
+    `PRESETS["chat"].max_wall_ms` is 45,000 and the loop now enforces it *mid-request*,
+    so a default chain led by `gemini-3.7-flash` ends every chat turn as
+    `budget_exceeded` instead of answering late. A default that cannot finish a turn is
+    not a working deployment, which is the same thing the old test was protecting.
+
+    Gemini is unchanged as a *configuration*: `LLM_PROVIDER=gemini` still resolves to its
+    own three-model chain, and that is asserted below so the switch cannot quietly break
+    the other provider.
+    """
+    assert settings().llm_provider == "deepseek"
     assert models_for(settings().llm_provider, settings().model_chain) == (
+        "deepseek-v4-flash",
+    )
+    # The chain that was the default before, still intact and still reachable.
+    assert models_for("gemini", ()) == (
         "gemini-3.7-flash",
         "gemini-3.5-flash",
         "gemini-3.5-flash-lite",
     )
+
+
+def test_every_default_chain_is_priced_so_a_switch_cannot_open_an_unpriced_run():
+    """`Budget` prices the whole chain before the run opens, so a provider whose default
+    chain has an unpriced entry fails at startup rather than after a 429. Asserted over
+    both providers because the default moved between them in Unit 24, and a default is
+    the one configuration nobody checks by hand."""
+    for provider in ("gemini", "deepseek"):
+        for model in models_for(provider, ()):
+            cost_of(Usage(input_tokens=1), model)
 
 
 def test_an_unset_model_means_the_providers_default_and_not_an_empty_chain():

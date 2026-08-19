@@ -73,7 +73,22 @@ class Settings(BaseSettings):
     # -- the model --
     # Which provider answers. Everything else about the model is either this
     # provider's default or an explicit override below.
-    llm_provider: Literal["gemini", "deepseek"] = "gemini"
+    #
+    # `deepseek` and not `gemini`, and the reason is measured rather than
+    # preferred. Same client, same payload, same endpoint, "Say hi" with the five
+    # tool definitions attached: `gemini-3.7-flash` 43.74s (45.05 / 45.65 / 61.90
+    # on repeats), `gemini-3.5-flash` 1.13s, `gemini-3.5-flash-lite` 0.66s,
+    # `deepseek-v4-flash` 0.94s. `PRESETS["chat"].max_wall_ms` is 45,000, so the
+    # first entry of Gemini's default chain cannot finish a turn inside the
+    # budget -- and since Unit 24 the loop enforces that budget mid-request, so
+    # every such turn ends `budget_exceeded` rather than answering late.
+    #
+    # This is a default, not a judgement about the provider: `LLM_PROVIDER=gemini`
+    # still works, and a Gemini chain led by `gemini-3.5-flash` would be well
+    # inside the budget. Both remain development and demo surfaces only -- see
+    # ARCHITECTURE.md, product boundaries, where paying is shown not to be the
+    # axis.
+    llm_provider: Literal["gemini", "deepseek"] = "deepseek"
     # Empty means "whatever this provider ships as its default chain", which is
     # what makes switching provider one variable instead of three. A named model
     # here is honoured and checked against the provider, so a chain left pointing

@@ -28,7 +28,7 @@ x-backend-env: &backend-env
     # `environment:` entry takes precedence over `env_file` -- so an empty value
     # here would blank out a provider chosen in `.env`, which is the one place
     # somebody would reasonably put it permanently.
-    LLM_PROVIDER: ${LLM_PROVIDER:-gemini}
+    LLM_PROVIDER: ${LLM_PROVIDER:-deepseek}
 
 # Bounded logs, applied to every service including the infrastructure ones.
 #
