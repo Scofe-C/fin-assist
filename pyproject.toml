@@ -20,11 +20,19 @@ dependencies = [
 ]
 
 # Deliberately not pulled in yet:
-#   exchange-calendars  -> drags in pandas + numpy: measured +198MB, which
-#                          breaks the <400MB backend image budget. It is needed
-#                          by market_clock, which has no caller until the daily
-#                          job chain exists; the budget gets settled there.
 #   numpy / arch        -> risk_model's concern (Block 03).
+#
+# exchange-calendars is no longer on that list, and it is not a runtime
+# dependency either. It drags in pandas + numpy for a measured +198MB, and
+# Block 01 originally settled that by accepting the cost and raising the image
+# budget. Unit 26a overturns that: the library runs once, in the `calendars`
+# group below, and `scripts/capture_exchange_calendar.py` materialises its
+# answers into `app/domain/calendar_data.py`. Nothing imports it at runtime, so
+# the backend image does not move. What the original decision was really
+# protecting against -- a hand-written calendar rotting silently, because
+# A-share holidays are announced yearly with no derivable rule -- is answered
+# instead by `valid_through`: past the captured horizon `market_clock` refuses
+# loudly rather than extrapolating.
 #
 # httpx became a runtime dependency in Unit 6e, moved out of the dev group where
 # it had been sitting for the test client. That move is the whole point: the
@@ -45,6 +53,15 @@ dependencies = [
 # changing.
 
 [dependency-groups]
+# Not installed by default and never installed by CI or the image: `uv sync`
+# takes `dev` only, and the Dockerfile builds with `--no-dev`. Run it on demand:
+#   uv run --group calendars python scripts/capture_exchange_calendar.py --write
+# It exists so the capture is reproducible by somebody who is not holding the
+# ad-hoc `--with` command line that produced it the first time.
+calendars = [
+    "exchange-calendars==4.13.2",
+]
+
 dev = [
     "pytest==9.1.1",
     "pytest-asyncio==1.4.0",
