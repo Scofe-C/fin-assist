@@ -9,7 +9,8 @@ The first probe of `feed=sip` came back 403 and the message is the part that mat
 "subscription does not permit querying **recent** SIP data". Measured across three
 windows -- 2020, a fortnight ending a month ago, and one ending yesterday -- SIP answers
 200 for all three, and 403 only for a window reaching into today. So daily history takes
-`sip`, because `ingest_poll`'s bar window is always `yesterday()` and IEX would have
+`sip`, because `ingest_poll`'s bar window never reaches into a running session, and
+IEX would have
 recorded about 2.5% of the volume and a close a few cents off the tape (AAPL on
 2026-08-17: 305.59 on 38.4M shares consolidated, 305.655 on IEX alone).
 
@@ -63,7 +64,8 @@ NAME = "alpaca"
 BARS_URL = "https://data.alpaca.markets/v2/stocks/{symbol}/bars"
 
 # The consolidated tape. Free on this subscription for settled days and 403 for a window
-# reaching into today -- see the module docstring. `ingest_poll` asks for `yesterday()`.
+# reaching into today -- see the module docstring. `ingest_poll` asks only as far as
+# the venue's last settled session.
 FEED = "sip"
 # The always-available feed, about 2.5% of volume. Kept as a name because the capture
 # script records both, and deliberately **not** used as a fallback.

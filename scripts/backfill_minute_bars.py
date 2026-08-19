@@ -201,7 +201,7 @@ def parse_sessions(args: argparse.Namespace) -> list[date]:
     """
     if args.session:
         return [date.fromisoformat(args.session)]
-    newest = ingest_poll.yesterday() - timedelta(days=1)
+    newest = ingest_poll.settled_utc_day() - timedelta(days=1)
     return [newest - timedelta(days=i) for i in range(args.sessions - 1, -1, -1)]
 
 

@@ -31,9 +31,9 @@ from app.logging_setup import get_logger
 # day, so each kind takes the rule its own fetch actually uses.
 #
 # **Two rules, and they are deliberately not one.** `daily_bucket` fires at 00:00 UTC
-# and `poll_daily_bars` fetches `through = yesterday`, because a bar for today does not
-# exist until the session closes. `poll_daily_fx` fetches `through = today`, because a
-# daily reference rate is published mid-session and is final when it appears. They were
+# and `poll_daily_bars` stops at each venue's last settled session, because a bar for a
+# running session does not exist yet. `poll_daily_fx` fetches `through = today`, because
+# a daily reference rate is published mid-session and is final when it appears. They were
 # briefly conflated here -- `daily_fx` carried `bars_data_day` while fetching through
 # today, so a run that had delivered 08-18 was stamped 08-17 -- which is the exact
 # mistake this unit exists to fix, made one file away from the fix.
@@ -42,8 +42,17 @@ from app.logging_setup import get_logger
 # this codebase has been bitten by four times -- and this direction is the only safe
 # one: `app.services.jobs.__init__` imports the handlers for their side effect, so
 # `ingest_poll` importing back would meet a half-initialised module.
+#
+# **Unit 26b weakened the bars half, and the weakening is on purpose.** The fetch
+# bound is now per instrument -- `market_clock.last_settled_session`, because the
+# venues in one run do not close together -- and a stamp is one column, so the two
+# can no longer be the same value. `settled_utc_day` is the run's *upper* bound: no
+# instrument in the run was polled past it, so `is_kind_done('daily_bars', D)` still
+# means "the nightly run whose data day is D has completed", which is the only claim
+# anything makes of it. What it never meant, and must not start meaning, is "a bar
+# for D exists" -- on a Monday the US tape's newest bar is Friday's and always was.
 from app.services.ingest_poll import fx_through as fx_data_day
-from app.services.ingest_poll import yesterday as bars_data_day
+from app.services.ingest_poll import settled_utc_day as bars_data_day
 from app.services.jobs.registry import lookup
 from app.store import jobs as job_store
 from app.store.db import connection
@@ -87,7 +96,7 @@ def twice_daily_bucket(now: datetime) -> str:
     restart, a provider outage -- recover the next morning instead of a day later.
 
     The cadence is only half the change and the smaller half. `poll_daily_fx` bounded
-    its window at `yesterday()`, so a second run a day would have re-fetched exactly
+    its window at D-1, so a second run a day would have re-fetched exactly
     the same settled series and upserted nothing at all -- a schedule change that
     provably does nothing. `ingest_poll.fx_through` is the other half.
     """

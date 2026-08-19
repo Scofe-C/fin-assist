@@ -144,7 +144,7 @@ def test_the_lunch_break_is_not_a_session():
 def test_a_moment_in_another_offset_is_normalised_before_the_day_is_taken():
     """08:30 on the 19th in Tokyo is 23:30 on the 18th in UTC, and the session
     lookup keys off the UTC date. Reading `.date()` off the caller's own offset
-    would ask for the wrong day -- the same normalisation `ingest_poll.yesterday`
+    would ask for the wrong day -- the same normalisation `ingest_poll.settled_utc_day`
     does and `services/alerts` did not."""
     tokyo = timezone(timedelta(hours=9))
     late_in_tokyo = datetime(2026, 8, 19, 8, 30, tzinfo=tokyo)

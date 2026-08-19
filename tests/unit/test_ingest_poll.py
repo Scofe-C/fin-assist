@@ -21,11 +21,49 @@ def stored(day: date) -> LatestClose:
     )
 
 
-def test_yesterday_is_the_utc_date_minus_one():
-    """The whole reason today is never written: daily_bucket fires at 00:00 UTC,
-    which is 20:00 ET -- twenty-one hours before the US close."""
+def test_the_venue_agnostic_day_is_the_utc_date_minus_one():
+    """`settled_utc_day` is what is left of the old `yesterday()` after Unit 26b
+    took the fetch bound away from it: the rule for callers that have no exchange
+    to ask about, which is the job stamp and the two portfolio `as_of` defaults."""
     just_after_midnight = datetime(2026, 8, 18, 0, 0, 3, tzinfo=UTC)
-    assert ingest_poll.yesterday(just_after_midnight) == END
+    assert ingest_poll.settled_utc_day(just_after_midnight) == END
+
+
+def test_the_fetch_bound_is_the_venues_own_last_close():
+    """The bound the poller actually uses, and the reason it is not one value.
+
+    Same instant, two venues, two answers. Monday 00:00 UTC: Binance has closed
+    Sunday like every other day, while the US tape's last close was Friday's --
+    so a single bound either asks Alpaca for two days that do not exist or stops
+    Binance a day short. This is the request-shape half of the change; no bar
+    moves, because a provider asked about a shut day returns nothing either way.
+    """
+    monday_midnight = datetime(2026, 8, 17, 0, 0, tzinfo=UTC)
+    assert ingest_poll._fetch_bound("CRYPTO", monday_midnight) == date(2026, 8, 16)
+    assert ingest_poll._fetch_bound("XNAS", monday_midnight) == date(2026, 8, 14)
+
+
+def test_the_fetch_bound_never_reaches_into_a_running_session():
+    """The invariant the whole rule exists for. 18:00Z is inside the US summer
+    session, so today's candle is partial and today must not be asked for; 21:00Z
+    is after the close, and the same rule now lets today through on its own --
+    which the UTC stand-in could not have done at any hour."""
+    mid_session = datetime(2026, 8, 19, 18, 0, tzinfo=UTC)
+    after_close = datetime(2026, 8, 19, 21, 0, tzinfo=UTC)
+    assert ingest_poll._fetch_bound("XNAS", mid_session) == date(2026, 8, 18)
+    assert ingest_poll._fetch_bound("XNAS", after_close) == date(2026, 8, 19)
+
+
+def test_an_uncovered_venue_falls_back_rather_than_stopping_the_poll():
+    """XSHE keys both staleness tables and has no captured calendar. A missing
+    calendar must not mean a missing bar: the fallback is the same D-1 UTC bound
+    the whole poller used before, which has never written a wrong row -- only
+    asked about days that have none."""
+    monday_midnight = datetime(2026, 8, 17, 0, 0, tzinfo=UTC)
+    assert ingest_poll._fetch_bound("XSHE", monday_midnight) == date(2026, 8, 16)
+    assert ingest_poll._fetch_bound("XSHE", monday_midnight) == ingest_poll.settled_utc_day(
+        monday_midnight
+    )
 
 
 def test_a_fresh_instrument_gets_a_bounded_catch_up_not_a_backfill():
@@ -70,6 +108,7 @@ def test_a_provider_bar_keeps_its_own_as_of_and_adjust_kind():
 
 # -- the FX window, which is not the bar window --------------------------------
 
+
 def test_fx_asks_through_today_and_bars_through_yesterday():
     """The two day rules must not be merged, and this is the assertion that says so.
 
@@ -83,8 +122,10 @@ def test_fx_asks_through_today_and_bars_through_yesterday():
 
     now = datetime(2026, 8, 18, 14, 58, tzinfo=UTC)
     assert ingest_poll.fx_through(now) == date(2026, 8, 18)
-    assert ingest_poll.yesterday(now) == date(2026, 8, 17)
-    assert ingest_poll.fx_through(now) != ingest_poll.yesterday(now)
+    assert ingest_poll.settled_utc_day(now) == date(2026, 8, 17)
+    assert ingest_poll.fx_through(now) != ingest_poll.settled_utc_day(now)
+    # And not the bar poller's rule either, which is the third value in play.
+    assert ingest_poll.fx_through(now) != ingest_poll._fetch_bound("XNAS", now)
 
 
 def test_a_rate_for_a_settled_day_is_stamped_end_of_that_day():
@@ -114,6 +155,7 @@ def test_todays_rate_is_never_stamped_in_the_future():
     assert stamped <= now, "an as_of in the future is a claim about an unobserved rate"
     # And the boring half: the clamp must not drag a settled date forward to now.
     assert ingest_poll.rate_observed_at(date(2026, 8, 17), now) < now
+
 
 def test_every_registered_bar_source_can_be_asked_for_its_headers():
     """A fetcher without a header rule would raise on the first poll of its source."""

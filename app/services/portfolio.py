@@ -983,7 +983,7 @@ async def get_period_pnl(
             symbol=scope_symbol,
         )
 
-    end = through or ingest_poll.yesterday()
+    end = through or ingest_poll.settled_utc_day()
     by_account = await ledger_store.txns_by_account(
         conn, user_id=user_id, as_of=end, account_id=account_id
     )
@@ -1720,12 +1720,17 @@ async def get_risk_metrics(
 ) -> RiskMetricsResult:
     """Volatility, the latest move and the portfolio block, for one scope.
 
-    `as_of` defaults to the **last settled session** rather than today, through the same
-    `ingest_poll.yesterday` stand-in the bar poller uses. Two reasons, and the second is
-    the one that would otherwise be a defect: a bar for today does not exist until the
-    session closes, so a window ending today is a window whose last point is missing for
-    every equity; and Unit 20 already fixed this rule for the P&L series, where mixing a
-    settled close with a live tick put two kinds of figure in one series.
+    `as_of` defaults to yesterday in UTC rather than today, through
+    `ingest_poll.settled_utc_day`. Two reasons, and the second is the one that would
+    otherwise be a defect: a bar for today does not exist until the session closes, so a
+    window ending today is a window whose last point is missing for every equity; and
+    Unit 20 already fixed this rule for the P&L series, where mixing a settled close with
+    a live tick put two kinds of figure in one series.
+
+    Deliberately **not** the bar poller's rule any more. Since Unit 26b that one is
+    `market_clock.last_settled_session`, asked per instrument -- and a portfolio spans
+    venues, so there is no exchange here to ask it about. Venue-agnostic and one day
+    conservative is the honest answer for a scope that is not a venue.
 
     **The weights come from the portfolio's own valuation, not from a second one.** That is
     what makes a concentration here agree with the weights `/holdings` renders --
@@ -1739,7 +1744,7 @@ async def get_risk_metrics(
     figures about a portfolio the user does not have.
     """
     moment = now or datetime.now(UTC)
-    end = as_of or ingest_poll.yesterday(moment)
+    end = as_of or ingest_poll.settled_utc_day(moment)
     start = end - timedelta(days=window_days)
 
     valued, instruments = await _value_whole_portfolio(

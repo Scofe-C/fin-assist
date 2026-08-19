@@ -35,7 +35,7 @@ import pytest_asyncio
 
 from app.domain import ledger
 from app.services import portfolio
-from app.services.ingest_poll import yesterday
+from app.services.ingest_poll import settled_utc_day
 from app.store.bars import DailyBar, upsert_daily_bars
 
 pytestmark = pytest.mark.asyncio
@@ -554,9 +554,9 @@ async def test_the_market_figures_are_in_the_base_currency(conn, redis_client, f
     # `DAY` (five months back, chosen elsewhere in this file to stay inside one partition) is
     # refused for display and every assertion below became unreachable. The first version of
     # this test skipped on exactly that and reported green, which is the guard-with-a-vacuous-
-    # test shape ARCHITECTURE tracks repeatedly. `yesterday()` is the bar poller's own `through`
+    # test shape ARCHITECTURE tracks repeatedly. `settled_utc_day()` is one UTC day back
     # and its month has a partition, because the backfill wrote into it.
-    recent = yesterday()
+    recent = settled_utc_day()
     await upsert_daily_bars(
         conn,
         [

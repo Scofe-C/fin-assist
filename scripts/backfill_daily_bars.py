@@ -72,7 +72,7 @@ def host_url() -> str:
 async def backfill(*, years: int, symbols: list[str] | None, extend: bool, dry_run: bool) -> int:
     conn = await AsyncConnection.connect(host_url(), row_factory=dict_row, autocommit=False)
     try:
-        through = ingest_poll.yesterday()
+        through = ingest_poll.settled_utc_day()
         start = binance_rest.days_back(through, years)
         print(f"window {start} .. {through}  ({years}y)")
 

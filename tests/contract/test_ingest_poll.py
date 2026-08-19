@@ -72,9 +72,7 @@ async def test_bars_land_against_the_aliased_instrument(conn, two_aliased, monke
 
     assert result.written == 2
     assert result.ok
-    stored = await ingest_poll.latest_daily(
-        conn, sorted(two_aliased.values()), adjust_kind=RAW
-    )
+    stored = await ingest_poll.latest_daily(conn, sorted(two_aliased.values()), adjust_kind=RAW)
     assert {(b.bar_date, b.close) for b in stored.values()} == {(END, Decimal("100"))}
 
 
@@ -244,3 +242,49 @@ async def test_fx_skips_when_every_instrument_is_already_in_the_base_currency(co
 
     assert result.written == 0
     assert result.skipped == ["no foreign currency to convert"]
+
+
+async def test_the_fetch_window_ends_on_each_instruments_own_last_session(conn, monkeypatch):
+    """The wiring, which the unit tests of `_fetch_bound` cannot see.
+
+    Every other test here passes `through=`, so none of them reaches the calendar
+    at all -- and the piece most likely to be wrong is not the rule but the read
+    that gets an exchange to it. Two instruments on one source and two venues:
+    if `by_ids` were dropped, or the lookup missed, both would land on the same
+    bound and this is the only place that would notice.
+
+    Monday 00:00 UTC. Binance closed Sunday like every other day; the US tape's
+    last close was Friday's. One source, one run, two windows.
+    """
+    venues = {}
+    for symbol, exchange, asset_class in (
+        ("TESTC", "CRYPTO", "crypto"),
+        ("TESTD", "XNAS", "equity"),
+    ):
+        cur = await conn.execute(
+            """
+            INSERT INTO instrument (asset_class, exchange, display_symbol, currency, name)
+            VALUES (%s, %s, %s, 'USD', 'contract test') RETURNING id
+            """,
+            (asset_class, exchange, symbol),
+        )
+        instrument_id = (await cur.fetchone())["id"]
+        await conn.execute(
+            "INSERT INTO instrument_alias (src, provider_symbol, instrument_id) VALUES (%s,%s,%s)",
+            (TEST_SRC, symbol, instrument_id),
+        )
+        venues[symbol] = instrument_id
+
+    asked: dict[str, tuple[date, date]] = {}
+
+    async def fetch(client, symbol, start, end):
+        asked[symbol] = (start, end)
+        return []
+
+    only_source(monkeypatch, fetch)
+    monday_midnight = datetime(2026, 8, 17, 0, 0, tzinfo=UTC)
+    result = await ingest_poll.poll_daily_bars(conn, now=monday_midnight)
+
+    assert result.ok
+    assert asked["TESTC"][1] == date(2026, 8, 16), "the continuous venue settled Sunday"
+    assert asked["TESTD"][1] == date(2026, 8, 14), "the US tape last closed on Friday"

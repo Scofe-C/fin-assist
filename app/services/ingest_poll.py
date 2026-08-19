@@ -6,12 +6,13 @@ the Unit 11 plan for why it stays that way).
 
 Two rules the whole module is built around.
 
-**`through` is yesterday for bars and today for rates**, and the two must not be
-merged. For a *bar*, `daily_bucket` is UTC, so the day is enqueued at 00:00 UTC --
-20:00 ET, twenty-one hours before the US close. Never writing today's date drops
-Binance's in-progress candle and Alpaca's partial session bar by construction, and
-means "which market has closed?" needs no answer, which is the only honest posture
-in a codebase with no `market_clock`.
+**`through` is the venue's last settled session for bars and today for rates**,
+and the two must not be merged. For a *bar*, the bound is now asked of
+`market_clock` per instrument, which is what Unit 26b replaced the UTC D-1
+stand-in with: the venues in one run do not close together, and a source is not a
+venue. Never reaching into a running session still holds -- it is now guaranteed
+by the session's own close time rather than by refusing to answer "which market
+has closed?" at all.
 
 A daily reference *rate* is not a candle and has no partial state: the ECB fixes
 once per working day and Frankfurter serves that fixing from the moment it appears.
@@ -34,6 +35,7 @@ from datetime import UTC, date, datetime, time, timedelta
 
 from psycopg import AsyncConnection
 
+from app.domain import market_clock
 from app.logging_setup import get_logger
 from app.providers import alpaca, binance_rest, frankfurter
 from app.providers.base import RAW, ProviderBar, rest_client
@@ -99,15 +101,52 @@ class PollResult:
         return not self.failures
 
 
-def yesterday(now: datetime | None = None) -> date:
+def settled_utc_day(now: datetime | None = None) -> date:
+    """Yesterday in UTC. **Not a `market_clock` stand-in**, and the rename says so.
+
+    It was one -- `yesterday()` was the bar poller's `through`, and Unit 26b moved
+    that to `_fetch_bound` below, which asks the calendar. What is left are the
+    callers that cannot ask: `job.trading_day` is one column and a run now covers
+    several venues with different last sessions, and `services/portfolio`'s two
+    `as_of` defaults are for a portfolio that spans venues, where "the exchange"
+    does not exist to be named. Handing those a per-exchange rule would mean
+    choosing an exchange on their behalf.
+
+    So this is deliberately venue-agnostic and deliberately conservative: D-1 UTC
+    is a day by which no market anywhere still has a session running, which is the
+    only claim its remaining callers need. A reader tidying up should not fold it
+    into `last_settled_session` -- that would be adding a parameter to a function
+    whose value is not having one, which is the mistake Unit 26a-2 recorded.
+    """
     return (now or datetime.now(UTC)).astimezone(UTC).date() - timedelta(days=1)
+
+
+def _fetch_bound(exchange: str, now: datetime) -> date:
+    """How far forward to ask a provider for bars on this venue.
+
+    The last session that has **closed**, so a running session's partial candle
+    is never requested. That is `market_clock.last_settled_session`, and it is a
+    different question from `trading_day_of`: mid-session the two differ by a day,
+    and taking the wrong one is how a partial candle gets stored as a close.
+
+    An uncovered venue falls back to `settled_utc_day`, which is exactly what the
+    whole poller did before Unit 26b. The fallback is safe rather than merely
+    tolerable: a bound later than the venue's last session only widens a request
+    into days that have no bars, which is what every run has always done on a
+    Monday morning -- it has never written a wrong row, only asked a pointless
+    question. Refusing to poll an instrument because its calendar is missing would
+    be the worse failure by far.
+    """
+    if market_clock.covers(exchange, now.astimezone(UTC).date()) != market_clock.COVERED:
+        return settled_utc_day(now)
+    return market_clock.last_settled_session(exchange, now)
 
 
 def fx_through(now: datetime | None = None) -> date:
     """How far forward to ask an FX provider for rates: **today**, not yesterday.
 
-    A different day rule from `yesterday()` and deliberately not sharing it, because
-    the two answer different questions. A daily *bar* for today does not exist until
+    A different day rule from `settled_utc_day()` and deliberately not sharing it,
+    because the two answer different questions. A daily *bar* for today does not exist until
     the session closes, so asking for it gets a partial candle or nothing. A daily
     reference *rate* for today is published mid-session and is final when it appears:
     the ECB fixes once per working day and Frankfurter serves it from that moment.
@@ -115,15 +154,19 @@ def fx_through(now: datetime | None = None) -> date:
     Measured rather than reasoned about, which is what settled it. At 14:58 UTC on
     2026-08-18 `GET /v1/latest?base=EUR&symbols=USD` answered
     `{"date":"2026-08-18","rate":1.1576}` while `fx_rate`'s newest row was
-    2026-08-17 at 1.1593 -- so `through = yesterday()` was refusing a published rate
-    that was already available, and every foreign-currency holding was valued one
+    2026-08-17 at 1.1593 -- so a `through` of D-1 was refusing a published rate that
+    was already available, and every foreign-currency holding was valued one
     publication late.
 
-    This is the third calendar stand-in for the absent `market_clock`, and it goes
-    with the other two when that module lands. It is listed separately in
-    ARCHITECTURE.md's cross-block table for the reason the others are: aliasing them
-    to one name would imply they move together, and this one is precisely the case
-    where they do not.
+    **It was never a `market_clock` stand-in, and Unit 26b's finding is that the
+    list was wrong to carry it.** The ECB fixes on TARGET working days, which is a
+    payment-system calendar and not an exchange calendar -- it has no sessions, no
+    venue and no half-days, and it is not what `market_clock` captures. So this
+    function is not waiting on anything. Building a TARGET calendar would be a
+    separate capture with a separate horizon, wanted by nobody today.
+
+    A reader who spots this beside the two real day rules and reaches to unify
+    them: that is the whole reason the paragraph is here.
     """
     return (now or datetime.now(UTC)).astimezone(UTC).date()
 
@@ -172,9 +215,16 @@ async def poll_daily_bars(
     *,
     through: date | None = None,
     catchup_days: int = CATCHUP_DAYS,
+    now: datetime | None = None,
 ) -> PollResult:
-    """Fetch and store every missing daily bar up to `through` (default yesterday)."""
-    end = through or yesterday()
+    """Fetch and store every missing daily bar up to each instrument's last session.
+
+    `through` overrides that for every instrument at once, which is what a
+    backfill and the tests want: one bound, stated, with no calendar in the way.
+    Left unset the bound is per instrument, because the venues in one run do not
+    close together -- Binance never stops and the US tape was last open on Friday.
+    """
+    moment = now or datetime.now(UTC)
     result = PollResult()
 
     # One client per source rather than one for the run: two sources now need different
@@ -190,7 +240,9 @@ async def poll_daily_bars(
             result.skipped.append(f"{src}: no credential configured")
             continue
         async with rest_client(headers=headers) as client:
-            await _poll_one_source(conn, client, src, aliases, end, catchup_days, result)
+            await _poll_one_source(
+                conn, client, src, aliases, through, moment, catchup_days, result
+            )
 
     for src in sorted(await _aliased_sources_without_fetcher(conn)):
         result.skipped.append(f"{src}: no fetcher in this build")
@@ -203,7 +255,8 @@ async def _poll_one_source(
     client: object,
     src: str,
     aliases: dict[str, int],
-    end: date,
+    through: date | None,
+    moment: datetime,
     catchup_days: int,
     result: PollResult,
 ) -> None:
@@ -211,8 +264,17 @@ async def _poll_one_source(
     # Scoped to this source: how far *its* history reaches. A row from another
     # writer is data, not evidence that this provider has been polled.
     stored = await latest_daily(conn, sorted(aliases.values()), adjust_kind=RAW, src=src)
+    # Per instrument rather than per source, because a source is not a venue: one
+    # Alpaca key serves XNAS and XNYS today and there is nothing stopping it
+    # serving a venue on another calendar tomorrow. The exchange is on the
+    # instrument, so it is read from there rather than mapped from the source
+    # name -- the source-to-exchange mapping this pipeline does not carry is the
+    # same one `health/stream_status.py` is still waiting on.
+    venues = await instrument_store.by_ids(conn, sorted(aliases.values()))
 
     for symbol, instrument_id in sorted(aliases.items()):
+        venue = venues.get(instrument_id)
+        end = through or _fetch_bound(venue.exchange if venue else "", moment)
         start = _resume_from(stored.get(instrument_id), end, catchup_days)
         if start > end:
             continue
