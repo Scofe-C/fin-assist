@@ -88,6 +88,42 @@ with no producer is a null nobody can explain.
 `Metric` enforces that exactly one of `value` and `unavailable_kind` is set, because a row
 with both lets a renderer show a figure beside a sentence explaining its absence.
 
+**The table could not hold the reason until Unit 27.** Migration 011 got the
+missing-is-not-zero half right -- `value` is nullable, paired with `n_obs` -- and had
+no column for *which* absence, so all four collapsed into one NULL. That is the Unit
+23 lesson one layer down: `insufficient_history` means wait for the backfill,
+`weights_withheld` means go and look at a price feed, `no_benchmark` means no amount
+of waiting helps, and sending somebody to do one when they needed another is the
+whole cost. Migration 022 adds `unavailable_reason` and `n_holdings`, with **no
+CHECK** for the same reason 011 put none on `metric`, so `store/portfolio_metric` is
+where the value-xor-reason invariant is preserved on the way in and re-asserted on
+the way out.
+
+**There is a fifth absence, and it is not in `METRIC_UNAVAILABLE_KINDS`.** A metric
+can have **no row at all**, which means `compute_portfolio_metric` never ran for
+that day -- the scheduler is stateless and nothing replays a backlog. That says
+"look at the queue" where every stored reason says something about the data, so it
+gets its own token (`services/alerts.NO_METRIC_ROW`) rather than borrowing
+`insufficient_history`, the nearest existing word and the wrong one. `on_date`
+therefore **omits the key** rather than returning a row of nulls: an absent row and
+a row saying "absent" are different claims, and only the second is evidence the job
+ran.
+
+**Two reads, and the evaluator must use the narrower one.** `on_date` answers for a
+specific day and `latest` answers "the best figure there is". The evaluator reads the
+day it is evaluating, because a threshold crossed last Tuesday and not since is not a
+threshold crossed today -- reading the newest row would make a stalled job look like
+a steady signal. Same split `latest_daily` grew a `src` parameter for.
+
+**The window stored is not the window designed.** Block 07 section 1.2 gives each
+metric its own window; `get_risk_metrics` has one, `RISK_WINDOW_DAYS = 365` calendar
+days, argued in place because a trading-day count is a per-exchange fact and this
+portfolio holds both a 24-hour pair and a US equity. What is stored is what was
+computed, and the consequence has to be said out loud: a correlation over ~250
+sessions is a **smoother** estimate than one over 60, so a threshold cannot be
+carried across from the design doc unexamined. Measured on the demo ledger,
+`avg_pairwise_corr` is about 0.27 against section 1.3's example threshold of 0.75.
+
 **Two counts, not one.** `n_obs` counts observations (dates in the shared window) and
 `n_holdings` counts positions. One field carried both for a commit, which put "41" meaning
 days on one row and "9" meaning holdings on the next with nothing on the wire saying which
@@ -1201,19 +1237,198 @@ carries `trading_day`. `store/jobs.is_kind_done` filters on that column, so a
 kind leaving it NULL cannot be another kind's prerequisite -- which was true of
 every scheduled kind until Unit 11 gave `Periodic` a `trading_day` callable
 
+## Evaluation rhythm
+
+The state machine is rhythm-independent and Unit 27 is the first thing to check it
+rather than restate it. `condition_met_since` is a timestamp, so `sustain_seconds:
+259200` means three days at any cadence; a test drives the same rule at a daily and
+at a minute rhythm and asserts it fires at the same **instant**, not after the same
+number of readings. If that ever stops holding, a counter has appeared somewhere.
+
+What is *not* rhythm-independent is a rule's own durations, and this is a property of
+the rule rather than of the machine.
+
+**A duration that is an exact multiple of the cadence loses to jitter.** Both
+`sustain_seconds` and `cooldown_minutes` are compared against wall-clock instants,
+and `daily_bucket` does not fire at the same second every day. With
+`cooldown_minutes: 1440` -- Block 07 section 1.5's own value -- a run twenty seconds
+earlier than yesterday's sees 23h59m50s elapsed, decides the cooldown has not passed,
+and sends nothing. The rule is still firing and goes quiet for a day, and the symptom
+reads as a broken state machine.
+
+`max_per_trading_day` is checked **first** and is already the once-a-day control, so
+a daily rule's cooldown only has to be short enough not to fight it. The seeded demo
+rule uses 1380 minutes, and a test pins the reason so nobody tidies it up to a round
+1440.
+
+**`sustain_seconds: 0` does not mean "fires on the first evaluation".** `OK ->
+PENDING` starts the window and `PENDING -> FIRING` is a separate transition, so two
+evaluations are needed whatever the window says -- at a daily cadence, two days. At a
+minute rhythm this is invisible, which is why it went unnoticed until there was a
+daily one. Migration 016 met the same shape from the other side, choosing
+`sustain_seconds = 60` so its acceptance would read as three minute evaluations.
+
+## A job with a prerequisite
+
+`is_kind_done` existed from Unit 11 and had **no production caller** until Unit 27;
+`scheduler.py` said so in prose. Block 01 section 7's "re-enqueue 15 minutes later,
+at most 4 times, then dead" existed only in a `store/jobs.py` docstring, and
+nothing implemented it.
+
+**Raise `PrerequisiteNotReady`, not a bare exception.** A bare raise lands in
+`runner`'s generic clause and logs "job failed" at WARNING, escalating to ERROR on
+the last attempt -- so a daily chain waiting forty minutes for `daily_bars` reads
+exactly like a handler that is broken, in the log an operator opens first. Block 01
+splits transient from permanent precisely so "retry everything" cannot hide a
+structural break; letting "waiting" hide inside "failed" reintroduces the same
+conflation one level down. So there is a third outcome: same backoff, same
+`dead` terminal state, INFO while it waits and ERROR once it gives up -- because a
+chain that never completed *is* a gap in `portfolio_metric` and not something to
+find out about later.
+
+**The doc's numbers were amended rather than implemented.** `runner`'s existing
+backoff is `2^attempts` minutes capped at an hour, so five attempts span about 62
+minutes -- close enough to 15x4 that a second mechanism would be a parallel path
+maintained for one job's benefit. An explicit self re-enqueue was considered and
+rejected for two failure modes it would have introduced: `store/jobs.enqueue` is
+`ON CONFLICT DO NOTHING`, so re-enqueuing under the same daily bucket returns None
+and the chain stops **silently**; and `meta.attempts` is per job *row*, so it
+resets on every re-enqueue and cannot count the waits.
+
+**Both kinds must stamp `trading_day` with the same function.** `is_kind_done` is
+an equality match, so a dependent that derived the day even slightly differently
+would never see its prerequisite as done -- and the symptom is not an error, it is
+a job that waits out its attempts and dies *every single day* while the log says
+only "waiting". `daily_bars`, `compute_portfolio_metric` and `evaluate_trend_alerts`
+all use `ingest_poll.settled_utc_day`, and a unit test asserts they share the
+function rather than the value.
+
+**Depend on the nearest link, not the furthest.** `evaluate_trend_alerts` waits on
+`compute_portfolio_metric` and not on `daily_bars`. Depending on the further-upstream
+kind would let it run on a day whose bars arrived and whose metrics did not, which
+produces "no row" -- a different absence, with a different fix, from a metric that
+was computed and declined.
+
+**`JobMeta.trading_day` was typed `object | None`**, which was survivable while no
+handler read it and stopped being so the moment two of them had to pass it to a
+function whose whole job is comparing it to a date column.
+
 ## `metric_threshold` gaining an evaluator
 
-Three stand-ins expire together, and this row is what links them to the trigger.
-`POST /v1/alerts/{rule_key}/instruments/{symbol}/ack` **requires** a symbol and
-has no encoding for its absence, because a portfolio-scoped rule keeps one
-`alert_state` row with a NULL instrument and an omitted symbol meaning "that
-one" would make an absence carry a value; it is safe today only because no
-portfolio-scoped rule can reach `FIRING`. So a portfolio-scoped ack needs its
-**own route**, not a nullable segment. `frontend/lib/alerts-view.parseSelection`
-refuses a half-selection for the same reason and will need the same second
-shape. And `domain/alert_engine.PORTFOLIO_SCOPED_TYPES` stops being the only
-reason such a rule renders as `no_type_evaluator`, so that row's chip becomes a
-real state for the first time
+Unit 27 is the trigger, so this row is now a record of what the three stand-ins
+cost rather than a prediction of it. All three expired, and they were cheap -- the
+services had taken an optional instrument since Unit 18, so what was missing was
+two routes, a URL shape and a form field.
+
+**The ack route.** `POST /v1/alerts/{rule_key}/instruments/{symbol}/ack` requires a
+symbol and has no encoding for its absence. A path segment reading `portfolio`
+would put "the whole portfolio" into the space of instrument symbols -- so an
+instrument displayed as `PORTFOLIO` would address this rule, and, worse, the
+absence of an instrument would be spelled exactly like an instrument. Hence
+`POST /v1/alerts/{rule_key}/portfolio/ack` and `GET .../portfolio`, two routes
+rather than a nullable segment. `services/alerts.acknowledge_alert` and
+`get_alert_detail` needed no change at all: both already took `int | None` and
+`str | None`, and `get_alert_detail` already matched the NULL-instrument row.
+
+**The URL shape.** `frontend/lib/alerts-view.Selection` became a discriminated
+union -- `{scope: "instrument", rule, symbol}` or `{scope: "portfolio", rule}` --
+rather than a symbol that may be null. The discriminant is the whole point: a
+consumer that forgets one shape gets a type error instead of a lookup that
+silently matches the wrong rows. `parseSelection` still refuses a bare `?rule=`,
+because the scope must be **written down** to count; reading a missing symbol as
+"the portfolio one" is the sentinel hazard this project has paid for twice.
+
+Getting `isSelected` wrong here has a specific shape worth naming. Ignore the
+symbol for a portfolio selection and every instrument row of that rule lights up
+at once -- the same class of error as `events_for` needing `IS NOT DISTINCT FROM`
+rather than `=`. Both directions are asserted, plus a round-trip property: the
+href `alertHref` writes must parse back into a selection that matches the row it
+came from. Neither function alone can be wrong in a way a test of one would catch.
+
+**And `PORTFOLIO_SCOPED_TYPES` stopped being a refusal.** It is now only what it
+says -- the fan-out rule -- and the refusal moved to where it belongs.
+
+### What the row did not predict, and what it cost
+
+**`capability` had no room for a metric.** It was a two-question decision table,
+type then reference, and a `metric_threshold` spec carries no `ref` at all. Adding
+the type to `EVALUATED_RULE_TYPES` therefore made the *second* question answer
+`no_reference_evaluator` -- reporting a missing reference for a rule whose
+reference is not the problem, which is the identical failure the type-before-
+reference ordering was written to avoid, one branch further in. So there is a third
+question and a fifth verdict, `no_metric_evaluator`, and the closed set is now six.
+
+`EVALUATED_METRICS` is deliberately **not** derived from
+`risk_model.PORTFOLIO_METRICS`. They answer different questions: that tuple is the
+storage vocabulary -- every member gets a `portfolio_metric` row, two of them
+always carrying a reason instead of a value -- and this one is the set an evaluator
+can read a *number* out of. Deriving one from the other would make a metric
+evaluable the moment somebody widened the table's vocabulary, which is exactly the
+drift `capability` exists to refuse: a verdict must move only when code moves.
+
+**`evaluability` was asking the calendar about a portfolio.** It composes code
+capability with venue calendar coverage, and `market_clock.covers()` needs an
+exchange a portfolio does not have -- the same reason `get_risk_metrics` dates its
+window with the venue-agnostic `settled_utc_day` rather than
+`last_settled_session`. The page had been passing `NO_CALENDAR_FOR_EXCHANGE` in
+for such a rule, with a comment observing it could never decide anything *because
+the rule was refused on its type first*. That protection is exactly what an
+evaluator removes: the fabricated token would have begun answering "needs a trading
+calendar" about a rule that needs no calendar.
+
+So `calendar_coverage` is `str | None`, and **None iff portfolio-scoped** is
+asserted rather than defaulted. A default would have let the next caller pass
+`COVERED` and be believed.
+
+**A metric needs a unit before it needs a mail.** `_METRIC_RENDERING` carries one
+flag and one label per metric, and the flag is the part that cannot be guessed:
+`top1_weight` is a share of the portfolio and reads as 27%, while `hhi` is a
+Herfindahl index and 0.17 is the number people quote -- rendering it as 17% is a
+category error that produces a plausible figure nobody can reconcile. Multiplying
+by 100 because it is right for the first metric wired up is how a unit becomes a
+bug, and it is the same asymmetry that made Block 07 choose `hysteresis_abs` over a
+percentage band in the first place. The set is asserted equal to
+`EVALUATED_METRICS` at import, because the lookup happens while building a mail --
+after the event row is written and after the state has moved, which is the most
+expensive place in the chain for a `KeyError`.
+
+**The comparator collapses four onto two, and the caller normalises.** The schema
+admits `gt|lt|gte|lte`; the engine has one comparison and it is inclusive. So the
+strict and non-strict forms are not distinguished -- the over-warning direction,
+which is the side this codebase takes wherever it has the choice, and close to
+unreachable on a figure quantized to eight places. A falling comparator negates
+**both** value and threshold; `hysteresis_abs` is not passed to the normaliser at
+all, because a band is a width and not a position. Negating it would make recovery
+easier to reach than firing, so a rule would resolve in the evaluation that fired
+it.
+
+The negated value is what `alert_state.last_notified_metric` and
+`alert_event.observed_metric` store, which keeps a stored value and a threshold
+directly comparable. It is **not** what the mail prints: telling somebody their
+correlation is -0.30 because the rule was written with `lt` is a number that
+contradicts every other place they can see it. Both pairs are therefore passed to
+the renderer separately rather than one being recovered from the other.
+
+**A metric is not a price.** `alert_event.observed_price` is NULL for a portfolio
+metric. Putting the metric there would place two different kinds of number in one
+column, and a reader would have no way to tell which.
+
+**And three reads could not be reused.** `store/alerts.minute_rule_targets` joins
+`watchlist` and `instrument` and types all four instrument fields as required,
+because every consumer dereferences all four -- so widening them would push a None
+check into the staleness threshold, the trading-day lookup and the mail's symbol
+and currency, and the first one forgotten is a mail addressed about "None".
+`load_states` filters `instrument_id IS NOT NULL`, as its own docstring promises.
+`states_for` keeps the NULL row and looks like the answer, and is worse than either:
+it returns `StateRow`, a **display** type that deliberately drops
+`last_notified_metric`, so feeding it to the engine would silently reset the
+renotification floor to zero on every evaluation and mail on every run past the
+cooldown. A display type is not an engine input.
+
+`upsert_state`, `record_event`, `events_for` and `status_of` all worked unchanged --
+`alert_state`'s conflict target is `UNIQUE NULLS NOT DISTINCT` and the reads already
+used `IS NOT DISTINCT FROM`. Only their `instrument_id: int` annotations were wrong,
+which is the kind of lie that costs nothing until somebody trusts it.
 
 ## An exchange, or the captured calendar's horizon
 

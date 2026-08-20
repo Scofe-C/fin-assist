@@ -7,6 +7,7 @@ status; this is the record behind it. Newest first, in the order the units ran.
 Nothing here is a rule. The rules live in `ARCHITECTURE.md` section 6, and the
 per-change checks in its section 8; this file is why they say what they say.
 
+- [Unit 27: the portfolio metric a rule can be about, and a duration that is a round multiple of a day](#unit-27-the-portfolio-metric-a-rule-can-be-about-and-a-duration-that-is-a-round-multiple-of-a-day)
 - [Unit 26b: counting sessions, and a stand-in that was three rules sharing a name](#unit-26b-counting-sessions-and-a-stand-in-that-was-three-rules-sharing-a-name)
 - [Unit 26a-2: the calendar decides what can be evaluated](#unit-26a-2-the-calendar-decides-what-can-be-evaluated)
 - [Unit 26a: sessions, captured once rather than depended on](#unit-26a-sessions-captured-once-rather-than-depended-on)
@@ -31,6 +32,263 @@ per-change checks in its section 8; this file is why they say what they say.
 - [Unit 7a: the surface, and what a real client changed](#unit-7a-the-surface-and-what-a-real-client-changed)
 - [Unit 6e: the provider, and what only running it could tell us](#unit-6e-the-provider-and-what-only-running-it-could-tell-us)
 - [Unit 6d: the seam that keeps reappearing](#unit-6d-the-seam-that-keeps-reappearing)
+
+## Unit 27: the portfolio metric a rule can be about, and a duration that is a round multiple of a day
+
+Block 07 section 1, and the first unit whose design doc was mostly already built.
+`portfolio_metric` had existed since migration 011 with **no reader and no writer at
+all**; `renotify_on_worsening_by` and `last_notified_metric` had been in the FSM
+since Unit 18; `schemas/alert_rule.v1.json` already admitted `metric_threshold` with
+`hysteresis_abs`; `services/alerts` already mapped both field names; `store/outbox`
+already had the 20-second narrative window section 1.6 designs. What was missing was
+a writer, a reader, and two jobs.
+
+So the unit is small in outline -- give the table both halves at once, and let the
+existing state machine fire on a portfolio-scoped rule -- and the interesting part is
+what that exposed. Writer and reader had to land together: a `portfolio_metric`
+writer with no evaluator is the Unit 6b shape this project has now named three times,
+and a table of derived numbers nothing consults is the worst version of it, because
+the rows look like evidence.
+
+### What the design doc got wrong, measured rather than argued
+
+**The doc's own example rule can never fire on this data.** Section 1.3 uses
+`avg_pairwise_corr gt 0.75`. Run against the seeded ledger it is **0.270** -- nine
+holdings across five equity sectors, three USD coins and one EUR coin. Seeding that
+rule would have produced a demo that looked wired and had never run, which is the
+mirror image of Unit 11's finding, where a seeded reference of 61250.10 sat so far
+below spot that a 5% drawdown was unreachable. The seeded rule is
+`top1_weight gt 0.20`, measured at **0.274**, chosen on structural headroom rather
+than on a point estimate: nine holdings give an equal-weight floor of 0.111, and
+`fixtures/portfolio/demo_txns.jsonl` asserts lopsidedness as a design property that
+Unit 19 kept true against real prices.
+
+**The window stored is not the window designed.** Section 1.2 gives each metric its
+own window -- 60 trading days for correlation, 250 for VaR. `get_risk_metrics` has
+one, `RISK_WINDOW_DAYS = 365` calendar days, argued in place because a trading-day
+count is a per-exchange fact and this portfolio holds both a 24-hour pair and a US
+equity. The row records the window actually used (`common_days` came out at 249), and
+the consequence is stated rather than smoothed over: a correlation over ~250 sessions
+is a smoother estimate than one over 60, so no threshold survives the move unexamined.
+
+**`daily_risk_model` is not in the chain.** The doc has
+`daily_bars -> daily_risk_model -> compute_portfolio_metric`. The middle job persists
+`vol_estimate` rows, and `get_risk_metrics` computes volatility from `daily_bar` on
+the fly -- so building it here would have been a second writer with no reader in the
+same unit that was avoiding exactly that. It belongs to report cold-start (section
+2.5), where it has one.
+
+**Block 01's prerequisite mechanism did not exist.** `is_kind_done` was written in
+Unit 11 and had no production caller; the "re-enqueue 15 minutes later, at most 4
+times" sentence lived only in a docstring. What shipped reuses `runner`'s existing
+backoff -- 2/4/8/16/32 minutes, about 62 minutes over five attempts, close enough
+that a second mechanism would be a parallel path for one job's benefit -- and the
+doc's numbers were amended rather than implemented. An explicit self re-enqueue was
+rejected for two failure modes it would have added: `enqueue` is
+`ON CONFLICT DO NOTHING`, so re-enqueuing under the same daily bucket returns None
+and the chain stops **silently**, and `meta.attempts` is per job row and resets on
+every re-enqueue, so it cannot count waits.
+
+What did get built is a third outcome. Raising a bare exception lands in `runner`'s
+generic clause and logs "job failed" at WARNING -- so a chain waiting forty minutes
+for `daily_bars` reads exactly like a handler that is broken, in the log an operator
+opens first. `PrerequisiteNotReady` retries identically and logs at INFO, escalating
+to ERROR only once it gives up, because a chain that never completed *is* a gap in
+`portfolio_metric`.
+
+### What a daily rhythm exposed in a machine that is rhythm-independent
+
+Block 07 section 1.4's proudest claim is that keying the FSM on
+`condition_met_since` rather than on a counter means one state machine serves both
+rhythms. The claim holds, and this is the first unit to check it rather than restate
+it: the same rule driven at a daily and at a minute rhythm fires at the same
+**instant**, not after the same number of readings.
+
+Two things follow from the durations being wall-clock, and neither is a defect in the
+machine:
+
+**A duration that is an exact multiple of the cadence loses to jitter.**
+`cooldown_minutes: 1440` is the doc's value. A daily bucket does not fire at the same
+second every day, so a run twenty seconds earlier than yesterday's sees 23h59m50s
+elapsed, decides the cooldown has not passed, and sends nothing -- the rule is still
+firing and goes quiet for a day, and the symptom reads as a broken state machine.
+`max_per_trading_day` is checked **first** and is already the once-a-day control, so
+the cooldown only has to be short enough not to fight it. The seeded rule uses 1380,
+and a test pins the reason so nobody rounds it back up.
+
+**`sustain_seconds: 0` does not mean "fires on the first evaluation".** `OK ->
+PENDING` and `PENDING -> FIRING` are separate transitions whatever the window says,
+so two evaluations are needed -- at a daily cadence, two days. The seed migration's
+first draft claimed otherwise and was wrong; the claim is now a test. Migration 016
+met the same shape from the other side, choosing `sustain_seconds = 60` so its
+acceptance would read as three minute evaluations.
+
+### `capability` had no room for a metric
+
+The verdict function was a two-question decision table -- type, then reference -- and
+a `metric_threshold` spec carries no `ref` at all. Adding the type to
+`EVALUATED_RULE_TYPES` therefore made the *second* question answer
+`no_reference_evaluator`: a missing reference reported for a rule whose reference is
+not the problem, which is the identical failure the type-before-reference ordering
+was written to avoid, one branch further in.
+
+So there is a third question, a fifth verdict (`no_metric_evaluator`), and the closed
+set is six. `EVALUATED_METRICS` is deliberately **not** derived from
+`PORTFOLIO_METRICS`: one is what can be stored -- every member gets a row, two of
+them always carrying a reason -- and the other is what an evaluator can read a number
+out of. Deriving one from the other would make a metric evaluable the moment somebody
+widened the table's vocabulary, which is the drift `capability` exists to refuse.
+
+**And `evaluability` was asking the calendar about a portfolio.** It composes code
+capability with venue coverage, and `market_clock.covers()` needs an exchange a
+portfolio does not have. The page had been passing `NO_CALENDAR_FOR_EXCHANGE` for
+such a rule, with a comment observing it could never decide anything *because the
+rule was refused on its type first*. That is exactly the protection an evaluator
+removes: the fabricated token would have started answering "needs a trading calendar"
+about a rule that needs no calendar. `calendar_coverage` is now `str | None` and
+**None iff portfolio-scoped** is asserted rather than defaulted, because a default
+would let the next caller pass `COVERED` and be believed.
+
+### Two absences that are not one, and a fifth that is not in the closed set
+
+Migration 011 got missing-is-not-zero right and had no column for *which* absence, so
+`METRIC_UNAVAILABLE_KINDS`' four reasons collapsed into one NULL --
+`insufficient_history` means wait, `weights_withheld` means go and look at a price
+feed, `no_benchmark` means no amount of waiting helps. Migration 022 adds
+`unavailable_reason` and `n_holdings`.
+
+There is also a fifth absence that is not in that set and must not borrow from it: a
+metric can have **no row at all**, meaning the job never ran for that day. That sends
+a reader to the queue where every stored reason sends them to the data, so `on_date`
+omits the key rather than returning a row of nulls. An absent row and a row saying
+"absent" are different claims, and only the second is evidence the job ran.
+
+### Three reads that could not be reused, and one that looked reusable and was worse
+
+`minute_rule_targets` joins `watchlist` and `instrument` and types all four instrument
+fields as required, because every consumer dereferences all four -- widening them
+would push a None check into the staleness threshold, the trading-day lookup and the
+mail's symbol and currency, and the first one forgotten is a mail addressed about
+"None". `load_states` filters `instrument_id IS NOT NULL`, as its docstring promises.
+
+`states_for` keeps the NULL row and looks like the answer. It is worse than either:
+it returns `StateRow`, a **display** type that deliberately drops
+`last_notified_metric`, so feeding it to the engine would silently reset the
+renotification floor to zero on every evaluation and mail on every run past the
+cooldown. A display type is not an engine input.
+
+`upsert_state`, `record_event`, `events_for` and `status_of` all worked unchanged --
+the conflict target is `UNIQUE NULLS NOT DISTINCT` and the reads already used
+`IS NOT DISTINCT FROM`. Only their `instrument_id: int` annotations were wrong, which
+is the kind of lie that costs nothing until somebody trusts it.
+
+### Four smaller things the mail turned up
+
+The drawdown renderer could not be reused, and a branch inside it would have been
+four `if instrument is None` checks in a function whose body is one sentence and a
+table. Writing the second renderer turned up four things:
+
+- **A metric needs a unit before it needs a mail.** `top1_weight` is a share and
+  reads as 27%; `hhi` is a Herfindahl index and 0.17 is the number people quote, so
+  rendering it as 17% is a category error producing a plausible figure nobody can
+  reconcile. Multiplying by 100 because it was right for the first metric wired up
+  is how a unit becomes a bug -- the same asymmetry that made section 1.3 choose
+  `hysteresis_abs` over a percentage band.
+- **The mail prints the un-normalised number.** An `lt` rule negates both sides for
+  the engine, which keeps `last_notified_metric` and a threshold directly comparable.
+  Telling somebody their correlation is -0.30 is a number that contradicts every
+  other place they can see it, so both pairs are passed separately.
+- **`Observed` was the label on two different rows** -- the value and the timestamp --
+  so a percentage and an instant read as one field. The second is `As of` now.
+- **`sustain_seconds // 86400` renders a one-hour window as "0 day(s)"**, which is
+  also what a rule with no window printed. Two different facts, one sentence; the
+  line is omitted when there is no window and rendered in the largest unit that does
+  not round it away.
+
+The old renderer also had `percent = (reading.severity or Decimal(0)) * 100` -- a
+missing number becoming a zero in a rendered sentence, unreachable today because
+`decide` only notifies on a severity it compared. It is an assert now rather than an
+`or`, on the grounds that a mail is the one artefact a person keeps.
+
+### The acceptance is two tests, and saying which is which is the point
+
+`test_alert_delivery.py` can refuse to enqueue anything and wait for the worker's own
+scheduler, because a minute bucket arrives inside a three-minute run and the
+scheduler deciding to run is one of the seams. A daily bucket does not arrive inside
+a test, and waiting until tomorrow is not a test. So the claim splits: one test that
+the scheduler produces both new kinds **and stamps them with a trading day**, and one
+that drives the two handlers directly through firing, exactly one mail, the trace
+chain and the ack. Neither half alone is the acceptance.
+
+**The mail half was wrong the first time, and passed.** It counted total messages for
+the demo user's address and found a mail from an hour earlier -- so it drove the whole
+chain, checked none of it, and finished in half a second. `test_alert_delivery.py` can
+count totals because its scenario invents an address per run; this one mails the
+seeded user, whose address is shared with every previous run and with the manual
+runbook. It records the message ids first and counts only new ones, and now takes 49
+seconds, which is the outbox's own 20-second narrative window plus the sender's
+30-second cadence.
+
+A contract test made the same class of mistake in the other direction: it asserted
+which of two rows was newest, on a developer database that had by then acquired a
+genuine row from the nightly chain dated after the test's own. Its dates are in 2099
+now, because deleting the real rows would make the next manual check of the demo
+silently wrong.
+
+### Measured
+
+Driven against the live stack rather than reasoned about:
+
+- `portfolio_metric` has eight rows for one day, each with a value **or** a reason.
+  Six real: `avg_pairwise_corr` 0.270, `hhi` 0.170, `top1_weight` 0.274,
+  `portfolio_sigma_ann` 0.184, `var95_1d` 0.0195, `es95_1d` 0.0288, over 249 common
+  days. Two `no_benchmark`.
+- The seeded rule reached `PENDING` then `FIRING` across two evaluations, queued one
+  mail, and MailHog received exactly one, whose subject reads "Largest single holding
+  is above its threshold (27.43%)" rather than anything about a reference.
+- `alert_event` carries `observed_price` NULL and `observed_metric` 0.27427825 on both
+  transitions, with `instrument_id` NULL -- a metric is not a price, and putting it in
+  the price column would place two kinds of number in one field.
+- One `X-Trace-Id` greps out both transitions and the mail.
+- The ack answers over HTTP on its own route: `acknowledged`, then
+  `already_acknowledged`, then `unknown_rule` for a key that does not exist. Posting
+  the **form's own action id with no `Next-Action` header** returns 303 to
+  `?rule=...&scope=portfolio&ack=acknowledged`, and the state is `ACKED`.
+
+### Deliberately not built
+
+- **No `enrich_alert_narrative`.** Section 1.6's LLM increment is explicitly the
+  omissible half, and it needs a job kind and the `alert_enrich@` prompt namespace.
+  Its 20-second outbox window already exists, which is what makes deferring it safe
+  rather than merely cheap.
+- **No `vol_estimate` persistence.** See above; it belongs to report cold-start.
+- **No per-account metrics.** `portfolio_metric`'s primary key is
+  `(user_id, metric_date, metric)`, so a per-account row has nowhere to go. A
+  per-account trend alert needs a column before it needs a job.
+- **No rule creation.** Still blocked on whether a rule belongs to a user or to an
+  account. The demo rule arrives by migration, which is migration 016's precedent.
+- **`beta_vs_benchmark` and `benchmark_sigma_percentile` stay unimplemented**, and
+  they are the live cases for the new verdict rather than a gap in it: `SPY` is an
+  instrument row with no bar alias, so no amount of waiting produces a benchmark
+  series.
+
+### Found and left
+
+- **`scripts/check_skills.py`'s tool-name drift check is dead.** It imports
+  `TOOL_NAMES` from `app.agent.tools`, which exports nothing, so
+  `load_toolset_names()` returns None and the gate reports "toolset registry absent"
+  although Block 03's registry has existed since Unit 8. The message is honest and the
+  condition is wrong. Block 05's to fix, and the gate is skipped entirely until then.
+- **`fixtures/portfolio/demo_txns.jsonl`'s header is stale.** `what_it_folds_to` says
+  BTCUSDT 0.63 (it folds to 0.47) and ETHUSDT 5.5 (3.5), and omits MSFT, so its
+  "AAPL 33% / BTC 20% / NVDA 14%" is not reproducible -- measured `top1_weight` is
+  0.274. The *property* it asserts still holds and is what the seeded threshold rests
+  on, but the numbers should not be cited.
+- **`README.md`'s "What is not built yet" is stale in about six places** -- REST
+  providers (Units 11/19), `/v1/alerts` and the ack (18), risk metrics (23), "four of
+  six pages" is now one, trading-day counting (26b). Only the two bullets this unit
+  falsified were corrected; a tracked file claiming less than the code does wants its
+  own pass rather than a rewrite smuggled inside a feature unit.
 
 ## Unit 26b: counting sessions, and a stand-in that was three rules sharing a name
 

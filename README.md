@@ -341,18 +341,15 @@ Designed in full, not yet implemented:
   `ingest_poll`. The websocket half of `providers/` is built; nothing polls yet,
   which is why `fetch_prev_close` does not exist and the reference price a
   drawdown is measured against is seeded by hand (migration 016).
-- **Three of the four rule types.** `vol_normalized_drop` needs `risk_model`,
-  `cost_basis` could now be wired to the ledger, `trailing_high_n` needs daily bars, and
-  `metric_threshold` is Block 07. Only `drawdown_from_ref(prev_close)` is
-  evaluated today; the others are recognised and skipped with a log line rather
-  than silently ignored.
-- **Period P&L, and every risk metric.** `get_period_pnl`, `get_risk_metrics`,
-  volatility, drawdown and `portfolio_metric` all need daily history, and
-  `daily_bar` holds one seeded row. Current valuation works; anything with a
-  *period* in it does not. What is reachable today was measured rather than
-  assumed: `data-api.binance.vision` serves BTCUSDT daily bars keylessly, Finnhub's
-  free tier answers 403 for candles, and Alpaca -- the designed US-equity source --
-  needs a key that is not set.
+- **Two of the four rule types, and parts of the two that work.**
+  `vol_normalized_drop` and `limit_proximity` have no evaluator -- the second needs
+  an A-share spot feed. `drawdown_from_ref` is refused on two of its four
+  references, `cost_basis` and `trailing_high_n`. `metric_threshold` is refused on
+  two of its eight metrics, `beta_vs_benchmark` and `benchmark_sigma_percentile`,
+  because a benchmark series needs a source and `SPY` has no bar alias to backfill
+  from. Everything unimplemented is recognised and skipped with a log line rather
+  than silently ignored, and the skip names **which** of five reasons it is,
+  because they are five different fixes.
 - **Most of the read-only REST resources.** `/v1/chat` and `/v1/positions` exist;
   `/v1/watchlist`, `/v1/alerts` and the rest do not, so `FIRING -> ACKED` is a
   transition the state machine accepts and nothing can trigger. The ack is a

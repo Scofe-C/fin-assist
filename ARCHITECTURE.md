@@ -30,7 +30,7 @@ One command brings the whole thing up, identically on Windows and Linux.
 | `web-api` | FastAPI. Read-only REST plus chat SSE. Runs no scheduled work | partial (health, metrics, chat SSE, seven read-only resources -- positions, accounts, pnl, holdings, txn and the two alert reads -- and one write) |
 | `web-ui` | Next.js App Router. Thin BFF, no business logic | partial (the board, `/holdings`, the holding detail page, the chat page and `/alerts`; only `/reports` remains) |
 | `streamer` | WebSocket ingestion, last price, minute bars | partial (Binance and Finnhub trades; no reconnect proven against a real drop) |
-| `worker` | Poller, alert engine, outbox sender, agent runs | partial (job runtime, alert evaluation, outbox sender) |
+| `worker` | Poller, alert engine, outbox sender, agent runs | partial (job runtime, alert evaluation on both rhythms, the first prerequisite chain, outbox sender) |
 | `mailhog` | Development mail sink, never sends real mail | built |
 | `pgweb` | Development table browser. Bound to `127.0.0.1` only, unlike everything else here: an unauthenticated database console reachable from the LAN is a different class of exposure from a health endpoint | built |
 
@@ -153,7 +153,8 @@ app/
                        dependency at all                                    partial
                        (no GARCH: `arch` measured +221MB, and its absence is a
                         named reason rather than a fallback that never ran)
-    alert_engine.py    the alert state machine                                 built
+    alert_engine.py    the alert state machine, and the sign convention a
+                       comparator is normalised into before it reaches it      built
     market_clock.py    sessions and the trading day, resolved from a captured
                        calendar: coverage, a day's sessions, continuity, which
                        session an instant is in, which trading day it belongs
@@ -173,14 +174,19 @@ app/
     stream_sources.py  replay / null sources + the QuoteProvider adapter       built
     jobs/
       registry.py      handler + Pydantic payload model per job kind           built
-      runner.py        dequeue, revalidate, split failures, back off           built
+      runner.py        dequeue, revalidate, split failures **three** ways, back
+                       off. Waiting on a prerequisite is not failing            built
       scheduler.py     stateless bucket functions                              built
       handlers/        ensure_partitions, evaluate_alerts, send_outbox,
-                       daily_bars, daily_fx                                    partial
+                       daily_bars, daily_fx, and the first two kinds with a
+                       prerequisite -- compute_portfolio_metric and
+                       evaluate_trend_alerts                                   partial
     partitions.py      the I/O half: create the months a write needs, report
                        DEFAULT. One owner, because three callers were growing
                        their own copy                                          built
-    alerts.py          load, evaluate, persist, queue the mail                 built
+    alerts.py          load, evaluate, persist, queue the mail -- on two
+                       rhythms, and the daily one is a second function rather
+                       than a branch                                           built
     outbox.py          transactional outbox sender, the only SMTP caller       built
     market.py          quote + alert-status DTOs with the as_of envelope, and
                        the shared four-tier price read both it and portfolio
@@ -252,6 +258,9 @@ app/
                        display rather than for the fold                        built
     fx.py              upsert_rates, latest, on_date. Had two readers and no
                        rows until Unit 11 gave it a writer                    built
+    portfolio_metric.py  upsert_metrics, on_date, latest. Writer and reader in
+                       one change: a table of derived numbers nothing consults
+                       is worse than an absent one                              built
     alerts.py          rule fan-out, **compare-and-set** state upsert, event
                        append, and the rule-first reads a page needs: current
                        rules, the T1 set, states, latest events, one timeline    built
@@ -265,9 +274,10 @@ app/
   tracing.py           W3C traceparent, propagated into job payloads           built
   settings.py          fail loud at startup and name the missing variable      built
 
-migrations/versions/   001-021: 26 tables, 5 DOMAIN types, partitions, seed,
+migrations/versions/   001-023: 26 tables, 5 DOMAIN types, partitions, seed,
                        eleven instruments the demo ledger holds ten of, the
-                       account dimension, and the alpaca bar aliases          built
+                       account dimension, the alpaca bar aliases, the reason a
+                       portfolio metric has no value, and one trend rule       built
 schemas/               alert_rule.v1.json (one of four types consumed)         partial
 scripts/               seven gates + check_all.py, and seven developer tools
                        that are deliberately not gates                         built
@@ -373,7 +383,7 @@ One line of responsibility each.
 | `ingest_poll` | REST polling with an explicit fallback chain | partial (crypto dailies, US equity dailies in both adjustments, and FX; still not a fallback *chain* -- three sources that each own their instruments is not two sources that can answer for the same one) |
 | `ledger` | Fold transactions into positions; average-cost method | partial (four of seven `txn` kinds; the other three and a reversal raise rather than skip) |
 | `valuation` | Value positions, period P&L, FX conversion at historical rates | partial (current valuation with an explicit refusal where no rate exists, and period P&L in `domain/series.py` -- each day converted at **that day's** rate. What remains is realized P&L at each transaction's own rate) |
-| `risk_model` | Volatility, drawdown, anomaly scoring. Three components, zero prediction | partial (EWMA volatility, the anomaly score, and six of the eight portfolio metrics **implemented** -- how many a given call can state depends on its data, and each refusal carries its own reason from one of three closed sets. No GARCH, because `arch` costs a measured 221MB against the 198MB this project already refused; no drawdown, which has no consumer until the `drawdown-diagnosis` skill; and the two unimplemented metrics are `beta_vs_benchmark` and `benchmark_sigma_percentile`, because `SPY` is an instrument row with no `instrument_alias` and so no source to backfill from) |
+| `risk_model` | Volatility, drawdown, anomaly scoring. Three components, zero prediction | partial (EWMA volatility, the anomaly score, and six of the eight portfolio metrics **implemented** -- and since Unit 27 **persisted** once a day, so a metric has a history and a threshold can be asked "for how long" -- how many a given call can state depends on its data, and each refusal carries its own reason from one of three closed sets. No GARCH, because `arch` costs a measured 221MB against the 198MB this project already refused; no drawdown, which has no consumer until the `drawdown-diagnosis` skill; and the two unimplemented metrics are `beta_vs_benchmark` and `benchmark_sigma_percentile`, because `SPY` is an instrument row with no `instrument_alias` and so no source to backfill from) |
 | `alert_engine` | The alert state machine, its rule evaluation, and what this build can evaluate at all | partial (the machine is complete and `ACKED` finally has a producer; one of four rule types is evaluated, on two of its four references -- and `capability` now says which of three reasons refuses the rest) |
 | `outbox` | Transactional outbox; exactly-once-observable notification | built |
 | `report` | Deterministic facts plus regenerable narrative | planned |
@@ -717,6 +727,9 @@ Unit 26a-2 the calendar decides what can be evaluated, and
           the trading day stops being the UTC date           done
 Unit 26b  counting sessions, and a stand-in that turned
           out to be three different rules sharing a name     done
+Unit 27   the portfolio metric a rule can be about, the
+          first prerequisite chain, and a duration that is
+          a round multiple of a day                         done
 ```
 
 Each unit's own record -- what it built, the defects it found, and what it
@@ -762,14 +775,27 @@ discovering it later:
   not the one claimed. `latest_daily` now takes a `src`, because a price consumer
   wants the best close there is while a poller wants how far its own history
   reaches, and one read was answering both.
-- **Only `drawdown_from_ref` is evaluated**, and of its four references only
-  `prev_close` and `day_open` -- and as of Unit 26a-2 both are read on any venue
-  the captured calendar covers, rather than `day_open` being refused wherever the
-  day had sessions. Everything unimplemented is recognised and skipped
-  with a log line rather than silently ignored, and the skip is decided before
-  any read: capability does not depend on data, and a rule that came back
-  `unsupported` or `INSUFFICIENT_DATA` depending on whether a price happened to
-  be in Redis would send an operator to fix a feed that was never the problem.
+- **Two of four rule types are evaluated.** `drawdown_from_ref` on two of its
+  four references -- `prev_close` and `day_open`, and as of Unit 26a-2 both are
+  read on any venue the captured calendar covers, rather than `day_open` being
+  refused wherever the day had sessions. And, since Unit 27, `metric_threshold`
+  on six of its eight metrics, on a **daily** rhythm with its own job chain; the
+  other two need a benchmark series and `SPY` has no bar alias.
+
+  Everything unimplemented is recognised and skipped with a log line rather than
+  silently ignored, and the skip is decided before any read: capability does not
+  depend on data, and a rule that came back `unsupported` or `INSUFFICIENT_DATA`
+  depending on whether a price happened to be in Redis would send an operator to
+  fix a feed that was never the problem.
+
+  The daily path has its own acceptance and it is deliberately **two** tests
+  rather than one. A minute bucket arrives inside a three-minute run, so the
+  existing acceptance can refuse to enqueue anything and wait for the scheduler --
+  the scheduler deciding to run is one of the seams. A daily bucket does not, so
+  `tests/e2e/test_trend_delivery.py` splits the claim: one test that the scheduler
+  produces both kinds *and stamps them with a trading day*, and one that drives
+  the two handlers directly through firing, exactly one mail, and the ack. Neither
+  half alone is the acceptance, and saying which is which is the point.
 - **"Across six processes" is really across two.** `web-api` and `web-ui` are
   not on the alert path, and ticks carry no trace of their own -- the chain runs
   from the evaluation job through the transition to the mail.
@@ -863,7 +889,7 @@ carries no link, because there is nothing further to say.
 |---|---|---|
 | `alert_rule` schema | The `evaluate_alerts` job; the alerts page; `services/alerts._rule_from_spec`, which maps each type's threshold and hysteresis field names onto the engine's one pair | -- |
 | **A second writer on `alert_state`** | `store/alerts.upsert_state` -- pass `expect` and act on the return; the `continue` must skip the `alert_event` append and the `outbox` insert too | [why](DEPENDENCIES.md#a-second-writer-on-alert_state) |
-| **A rule type, a reference, or anything that changes what can be evaluated** | `domain/alert_engine.capability` and `evaluability`, and the closed **five**; `EVALUATED_RULE_TYPES` and `EVALUATED_REFERENCES`; `CALENDAR_VERDICTS`, which must cover every `market_clock` coverage token; `services/alerts._SKIP_MESSAGES`, which is read inside a log call so a gap kills the job rather than the target; copy in both catalogues. Deliberately **not** `store/alerts.MINUTE_RULE_TYPES` | [why](DEPENDENCIES.md#a-rule-type-a-reference-or-anything-that-changes-what-can-be-evaluated) |
+| **A rule type, a reference, or anything that changes what can be evaluated** | `domain/alert_engine.capability` and `evaluability`, and the closed **six**; `EVALUATED_RULE_TYPES`, `EVALUATED_REFERENCES` and `EVALUATED_METRICS`; `CALENDAR_VERDICTS`, which must cover every `market_clock` coverage token; `services/alerts._SKIP_MESSAGES`, which is read inside a log call so a gap kills the job rather than the target; copy in both catalogues. Deliberately **not** `store/alerts.MINUTE_RULE_TYPES` | [why](DEPENDENCIES.md#a-rule-type-a-reference-or-anything-that-changes-what-can-be-evaluated) |
 | **A chip, a state, or any other thing `/alerts` renders** | `frontend/lib/alerts-view.CHIP_TREATMENTS` as a value, and `frontend/tests/alerts-view.test.ts`; glyphs live in `frontend/messages/` | [why](DEPENDENCIES.md#a-chip-a-state-or-any-other-thing-alerts-renders) |
 | **A client island on a server-rendered page** | Pass `messages`, never a `Translate` function; a server component may import a *component* from a client module and nothing else. Shared values go in `lib/` | [why](DEPENDENCIES.md#a-client-island-on-a-server-rendered-page) |
 | **A live figure on a page that otherwise ships no client JavaScript** | Decide it knowingly; the island owns the clock and nothing else. The arithmetic takes `now` in `lib/alerts-view.ts`; instant parsing is `money.secondsUntil` / `secondsSince` | [why](DEPENDENCIES.md#a-live-figure-on-a-page-that-otherwise-ships-no-client-javascript) |
@@ -887,7 +913,7 @@ carries no link, because there is nothing further to say.
 | **A row that is one tab stop** | One anchor per row named by `holding-view.rowAccessibleName`, `.row-link::after` in `globals.css`, `ROW_STATE_KEYS` for the copy. Measure the containing block, and hit-test a point inside the row | [why](DEPENDENCIES.md#a-row-that-is-one-tab-stop) |
 | **A subject a figure is about** | `parseSymbol` refuses where `parseRange` falls back; `pnlHref` carries every other dimension; the options come from `positions[]`; a per-subject series is the same fold over a smaller ledger | [why](DEPENDENCIES.md#a-subject-a-figure-is-about) |
 | **A chart of any kind** | The geometry lives in `frontend/lib/money.ts` -- `barWidth`, `baseline`, `divergingWidth`, `largestMagnitude`. No chart library, and hue only where the value is a direction of money | [why](DEPENDENCIES.md#a-chart-of-any-kind) |
-| Evaluation rhythm | **Nothing.** The state machine uses timestamps, not counters. If behaviour changes, that is a bug | -- |
+| Evaluation rhythm | **Nothing** in the state machine -- it uses timestamps, not counters, and Unit 27 exercised that at a daily rhythm. But a **rule's own durations** are wall-clock, so an exact multiple of the cadence loses to jitter: `cooldown_minutes: 1440` on a daily rule silently skips a day, and `max_per_trading_day` is checked first and is already that control | [why](DEPENDENCIES.md#evaluation-rhythm) |
 | Adding or removing a provider | The `instrument_alias.src`, `daily_bar.src` and `minute_bar.src` value sets; the fallback chain; and `domain/types.MARKET_SOURCES`, which is an **allowlist** on purpose | [why](DEPENDENCIES.md#adding-or-removing-a-provider) |
 | Aliasing one instrument to a second live feed | Two writers then share a `minute_bar` row, and `src`, `tick_count` and `volume` stop describing one feed. The seed keeps one feed per instrument | [why](DEPENDENCIES.md#aliasing-one-instrument-to-a-second-live-feed) |
 | **Anything a turn waits on** | The limit has to be enforced where the time is spent, not only between rounds: `core` wraps the model call in `asyncio.timeout(budget.remaining_ms / 1000)`, and a deadline reached mid-request is `budget_exceeded` and never `model_error` | [why](DEPENDENCIES.md#anything-a-turn-waits-on) |
@@ -920,7 +946,7 @@ carries no link, because there is nothing further to say.
 | `agent_run.outcome` values | `services/chat._status`; a new outcome that is not `completed` reads as `failed` by default, which is right for a stop and wrong for anything else | [why](DEPENDENCIES.md#agent_runoutcome-values) |
 | **A statistic rather than an amount** | `app/domain/risk_model.py` is the only file `scripts/check_no_float_money.py` allowlists; enter with `float(x)` once and leave with `Decimal(repr(x))`, quantized to `RATIO_PLACES` | [why](DEPENDENCIES.md#a-statistic-rather-than-an-amount) |
 | **A second volatility estimator** | `risk_model.ESTIMATORS`, `GARCH_UNAVAILABLE_KINDS` and `SIGMA_UNAVAILABLE_KINDS` -- three separate absences on one row, and `vol_estimate.fallback_from` is none of them | [why](DEPENDENCIES.md#a-second-volatility-estimator) |
-| **A portfolio-level metric** | `risk_model.PORTFOLIO_METRICS` and `METRIC_UNAVAILABLE_KINDS`; `portfolio_metric` carries no CHECK, so this is the constraint | [why](DEPENDENCIES.md#a-portfolio-level-metric) |
+| **A portfolio-level metric** | `risk_model.PORTFOLIO_METRICS` and `METRIC_UNAVAILABLE_KINDS`; `portfolio_metric` carries no CHECK, so this is the constraint -- and neither does `unavailable_reason`, so a row must carry a value **or** a reason and the writer is what keeps that true. `EVALUATED_METRICS` and `_METRIC_RENDERING` decide whether a rule may be *about* it | [why](DEPENDENCIES.md#a-portfolio-level-metric) |
 | A price source | `domain/types.PRICE_SOURCES` and how `domain/staleness.freshness` judges it -- a settled close takes the **day** rule `close_within_window`. `price_points` orders the tiers by which answer is better, and `staleLabelKey` needs a label | [why](DEPENDENCIES.md#a-price-source) |
 | A display tier, or a `freshness` state | `frontend/lib/board.rowState` and its three readers `rowIsGreyed`, `pnlCell`, `asOfKind`. **Five** renderings, not the four wire states, and the greying belongs to the whole `<tr>` | [why](DEPENDENCIES.md#a-display-tier-or-a-freshness-state) |
 | `portfolio_metric` metrics | The `metric` value set; `metric_threshold` rules; the `risk` section of facts | -- |
@@ -932,11 +958,12 @@ carries no link, because there is nothing further to say.
 | `coverage` anywhere | Two names and two meanings: `data_quality.coverage` is a count string compared as a string, `coverage_by_cost` is a cost-weighted ratio that goes **null** | [why](DEPENDENCIES.md#coverage-anywhere) |
 | **An instrument in a currency nobody held before** | `daily_fx` starts doing work; `coverage_by_cost` goes null until the first rate; `total_cost` becomes a partial sum, and `total_realized` / `total_fees` are summed **unconverted** | [why](DEPENDENCIES.md#an-instrument-in-a-currency-nobody-held-before) |
 | **Adding any job** | The Block 01 job list, and whether the kind carries `trading_day` -- `store/jobs.is_kind_done` filters on that column, so a kind leaving it NULL cannot be another kind's prerequisite | [why](DEPENDENCIES.md#adding-any-job) |
+| **A job with a prerequisite** | Raise `PrerequisiteNotReady`, never a bare exception: `runner` splits failures **three** ways now, and waiting must not read as broken in the log an operator opens first. Both kinds must stamp `trading_day` with the **same** function, or `is_kind_done` never matches and the dependent dies daily saying only "waiting" | [why](DEPENDENCIES.md#a-job-with-a-prerequisite) |
 | A new prompt purpose | Register the `prompt_version` namespace | -- |
 | **A new `DOMAIN`** | Confirm the name does not collide with a `pg_catalog` type | -- |
 | Health endpoint contract | Compose `healthcheck` and `depends_on`. If `/healthz` starts checking dependencies, one dependency failure becomes a cascading restart | -- |
 | Probe semantics | A streamer probe must use tick age, not just a heartbeat | -- |
-| **`metric_threshold` gaining an evaluator** | Three stand-ins expire together: a portfolio-scoped ack needs its **own** route, `alerts-view.parseSelection` a second shape, and `domain/alert_engine.PORTFOLIO_SCOPED_TYPES` stops being the reason such a rule refuses | [why](DEPENDENCIES.md#metric_threshold-gaining-an-evaluator) |
+| **A portfolio-scoped rule type, or a metric gaining an evaluator** | `capability`'s **third** question and the closed **six**; `EVALUATED_METRICS`, which is not derived from `PORTFOLIO_METRICS` -- one is what can be stored, the other what can be read a number out of. `evaluability`'s `calendar_coverage` is `None` **iff** the rule is portfolio-scoped, asserted rather than defaulted. `_METRIC_RENDERING` needs a unit, because a share is a percentage and an index is not | [why](DEPENDENCIES.md#metric_threshold-gaining-an-evaluator) |
 | **An exchange, or the captured calendar's horizon** | `scripts/capture_exchange_calendar.py`'s `EXCHANGES`; both `staleness` threshold tables; `agent/context.MARKET_CLOCK_EXCHANGES`; and a case in `tests/session_cases.py`, which is the only thing exercising a two-session day at all | [why](DEPENDENCIES.md#an-exchange-or-the-captured-calendars-horizon) |
 | **`market_clock` landing** | **One stand-in remains of six**, and it is not waiting on this module: `staleness.CLOSE_MAX_AGE_DAYS`, blocked because `close_within_window` takes an **age in seconds** and a session count needs a date pair. Of the rest -- `REFERENCE_MAX_AGE_DAYS` is `REFERENCE_MAX_MISSED_SESSIONS`, counted by `sessions_between`; `ingest_poll.yesterday` **split** into `_fetch_bound` (per instrument) and `settled_utc_day` (venue-agnostic, explicitly **not** a stand-in); and `ingest_poll.fx_through` never was one -- TARGET working days are a payment-system calendar, not an exchange calendar | [why](DEPENDENCIES.md#market_clock-landing) |
 
