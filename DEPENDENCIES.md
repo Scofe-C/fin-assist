@@ -170,6 +170,138 @@ simulation over *today's* weights. That is not a backtest and the distinction is
 constant weights: a realised path would be a P&L curve over time, which is on this project's
 Do Not list.
 
+## A facts field, or anything that changes what a report can state
+
+`facts` is frozen at `facts_ready` and never rewritten, so a field's meaning is
+fixed for every document already in the archive. That is what makes the version
+rule load-bearing rather than bureaucratic: **A/B comparison of two narratives is
+valid inside one major version**, and `prev_period` is the first code that enforces
+it -- a stored predecessor under a different major is refused with
+`facts_version_incomparable` rather than quietly compared.
+
+The practical consequence for a change: **adding an optional field is free**
+(minor bump, comparability preserved), and **shipping a field whose semantics later
+change is not** (major bump, every prior report becomes incomparable). This is the
+whole argument for `facts_version 1.0.0` carrying every section of the schema with
+five of them marked unavailable, rather than omitting the five. An absent key and a
+key that never existed are indistinguishable to a reader; a named refusal is not,
+and filling it in later costs a minor bump.
+
+`FACT_UNAVAILABLE_KINDS` is **composed by splat** from
+`risk_model.METRIC_UNAVAILABLE_KINDS` and `performance.TWR_UNAVAILABLE_KINDS`,
+never restated. A domain module must not import a services tuple -- import-linter
+forbids it and the layering says why -- so each pure module owns its own absences
+and the service folds them together. A unit test asserts the composition rather
+than the resulting literal, which is what keeps a token added in `domain/` from
+going missing on the wire.
+
+Two pairs must never be collapsed, and both were nearly one token:
+
+- **`metric_not_computed` against `insufficient_history`.** The first means no
+  `portfolio_metric` row exists and sends a reader to the job queue; the second
+  means a row exists and declined, and sends them to wait for data.
+  `store/portfolio_metric` keeps them apart by returning a mapping that **omits**
+  a metric with no row rather than filling in a null, and the distinction has to
+  survive the trip onto the page or that design does nothing.
+- **`not_implemented` against `not_applicable_to_period_kind`.** "Write the code"
+  against "nothing to do, the schema says so on purpose". A weekly report withholds
+  `var95_1d` by choice, and reporting that as `not_implemented` would put a
+  permanent item on somebody's backlog.
+
+## A second writer on `report`
+
+Block 02 section 9 makes `report.facts` immutable once `status` reaches
+`facts_ready`, and says outright that the guard is the application layer -- no
+CHECK, no trigger, one write path. So `store/report.freeze_facts` **is** the
+constraint, and anything creating a row with its own `INSERT` removes it.
+
+The freeze is a `WHERE` clause on the upsert's `DO UPDATE`, not a read-then-write,
+and the difference is not theoretical: `periods_closed_on` returns a bounded
+catch-up list, so a recovering queue can legitimately hold several `agent_report`
+jobs at once. A read-then-write races there, and the loser overwrites a document
+somebody may already have been sent.
+
+`pending` and `failed` rows are overwritten on purpose. The freeze point is
+`facts_ready`, not row creation, and a period that failed to compute has nothing
+anybody could have read.
+
+**Act on the return.** `freeze_facts` gives back `(report_id, wrote)`, and `wrote`
+being False is the ordinary answer on a catch-up run rather than an error. It is a
+value and not a swallowed no-op because the caller has a decision to make with it:
+an already-frozen report does not need a narrative job queued behind it.
+
+One thing `report.facts` being `jsonb NOT NULL` decides for you: "a failed report"
+and "no report row" are different states and the caller must choose deliberately. A
+period whose *frame* is unknowable -- an unfoldable ledger, a period outside the
+captured calendar -- gets **no row**, because an archive entry that cannot say
+which period it describes is worse than a gap. A period that is knowable but partly
+unstatable gets a row with reason tokens. An archive with holes against an archive
+with lies.
+
+## A reporting period's bounds, or a new period kind
+
+The bounds are Gregorian -- Monday to Sunday, the first to the last of the month --
+and `domain/report_period` touches the captured calendar in exactly one function,
+`sessions_count`. A structural test asserts that, because the failure mode is
+silent.
+
+The argument is `UNIQUE (user_id, period_kind, period_start)`. A session-derived
+`period_start` is a fact about `app/domain/calendar_data.py`, and that file is a
+**capture**: re-run `scripts/capture_exchange_calendar.py` with a corrected holiday
+and the first session of some week moves by a day. The unique key would then admit
+a *second* row for the same week, and the archive would hold two documents claiming
+one period with no rule for which one a reader was sent. A Gregorian bound cannot
+move.
+
+Nothing is lost, because the session information a reader wants is
+`period.sessions_count`, which section 2.3 puts in `facts` precisely so the
+boundary is auditable after the fact. A period says which days it spans **and** how
+many of them the market was open.
+
+That decision also settles the trigger, and this is the part worth copying if a
+third period kind ever arrives. Because the bounds are arithmetic, "has this period
+closed" is one comparison -- `period.end <= trading_day` -- rather than a calendar
+lookup. It cannot raise `CalendarUnavailable` while deciding whether to do any work
+at all; a month-end that is also a Friday closes two periods with no branch; and a
+period the scheduler slept through **stays closed**, so a bounded look-back
+produces it the moment the chain recovers.
+
+Do not confuse that date with `meta.trading_day`. The latter is
+`ingest_poll.settled_utc_day`, a venue-agnostic poller bookkeeping stamp meaning
+"the nightly run whose data day is D has completed", and it is used for exactly one
+thing: `is_kind_done`, where it **must** match the stamp
+`compute_portfolio_metric` was given or the prerequisite never fires and the job
+dies daily saying only "waiting". Which periods closed is a calendar question about
+a date. Two questions, two functions, and `ARCHITECTURE.md` already records that
+`trading_day_of` and `last_settled_session` differ by a day mid-session -- this is
+the same shape one layer up.
+
+## Reading `portfolio_metric` from anywhere that is not the evaluator
+
+Three reads now, and picking the wrong one is a bug that looks like missing data.
+
+- **`on_date`** -- one exact day. Right for `evaluate_trend_alerts`, which must
+  read the day it is evaluating: a threshold crossed a week ago and not since is
+  not a threshold crossed today.
+- **`latest`** -- the newest row of all, whatever day it came from. Right for a
+  page that wants the best answer there is.
+- **`on_or_before`** -- the newest row per metric dated at or before a day. Right
+  for a **report**, and neither of the others will do.
+
+A monthly period ends on a Gregorian bound, so its last day lands on a weekend
+roughly two months in seven, and `compute_portfolio_metric` writes nothing for a
+day the market did not settle. `on_date` would therefore report
+`metric_not_computed` for most monthly reports -- and send an operator to inspect a
+job queue that was working perfectly. `latest` fails in the opposite direction: a
+report about July must not quote a figure computed in September, because a
+historical document that silently refreshes is not a document.
+
+The stored row is also deliberately preferred over recomputing from
+`get_risk_metrics`. That stored row is the one `evaluate_trend_alerts` fired on, and
+recomputing against a `daily_bar` table that has since been backfilled produces a
+report whose risk figures disagree with the alert mail the reader already received.
+
+
 ## A second writer on `alert_state`
 
 `store/alerts.upsert_state` takes an `expect` and **returns whether it

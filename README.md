@@ -13,8 +13,8 @@ versioned evaluation + a single agent whose cost is accountable.**
 > runtime, database schema, alerting, the ledger and the agent exist and run:
 > `POST /v1/chat` streams a real turn whose numbers are checked before they are
 > published, and `GET /v1/positions` feeds a board that says how old every figure
-> is. Four of the six pages and most of the read-only REST surface are designed but
-> not built.
+> is. Four of the six pages are built and two are not; reports have their figures
+> but not yet their prose.
 > See [ARCHITECTURE.md](ARCHITECTURE.md) for the full target structure with every
 > unbuilt part marked, and the *What is not built yet* section below for the short
 > version.
@@ -296,7 +296,7 @@ postgres reporting its own errors. Lines stating no level at all are excluded fr
 
 ### Engineering gates
 
-`uv run python scripts/check_all.py` runs thirteen checks in about 35 seconds and
+`uv run python scripts/check_all.py` runs fourteen checks in about 55 seconds and
 reports `PASS` / `FAIL` / `SKIP` as three distinct outcomes:
 
 | Gate | Enforces |
@@ -337,10 +337,18 @@ and takes about three minutes, and a gate that slow stops being run.
 
 Designed in full, not yet implemented:
 
-- **REST providers.** Alpaca, AkShare and Frankfurter, and with them
-  `ingest_poll`. The websocket half of `providers/` is built; nothing polls yet,
-  which is why `fetch_prev_close` does not exist and the reference price a
-  drawdown is measured against is seeded by hand (migration 016).
+- **AkShare, and a fallback *chain*.** Alpaca, Frankfurter and Binance's REST
+  klines all poll on a schedule (Units 11 and 19), so `ingest_poll` exists and the
+  database holds three years of daily bars in both adjustment series. AkShare is
+  still unscheduled -- no module, no dependency, no code. And what is there is not
+  yet a fallback *chain*: three sources that each own their own instruments is not
+  two sources that can answer for the same one.
+
+  `fetch_prev_close` is also still unwritten. The websocket feeds push trades and
+  never yesterday's close, so `drawdown_from_ref(prev_close)` reads its reference
+  off `daily_bar` and reports `INSUFFICIENT_DATA` when the poller has not run --
+  which is honest, but it means the reference arrives on the nightly rhythm rather
+  than at the open.
 - **Two of the four rule types, and parts of the two that work.**
   `vol_normalized_drop` and `limit_proximity` have no evaluator -- the second needs
   an A-share spot feed. `drawdown_from_ref` is refused on two of its four
@@ -350,31 +358,51 @@ Designed in full, not yet implemented:
   from. Everything unimplemented is recognised and skipped with a log line rather
   than silently ignored, and the skip names **which** of five reasons it is,
   because they are five different fixes.
-- **Most of the read-only REST resources.** `/v1/chat` and `/v1/positions` exist;
-  `/v1/watchlist`, `/v1/alerts` and the rest do not, so `FIRING -> ACKED` is a
-  transition the state machine accepts and nothing can trigger. The ack is a
-  *write*, which is why the alerts page and its endpoints land together.
+- **Watchlist, preferences and report endpoints.** `/v1/positions`,
+  `/v1/accounts`, `/v1/pnl`, `/v1/holdings/{symbol}`, `/v1/txn`, the three
+  `/v1/alerts` reads and the two acknowledgement writes, plus `/v1/chat` and its
+  run fetch, are all live -- so `FIRING -> ACKED` has had a trigger since Unit 18.
+  `/v1/watchlist`, `/v1/preferences` and `/v1/reports` do not exist, and rule
+  creation and deletion are blocked on a design decision about whether a rule
+  belongs to a user or to an account.
 - **Multi-turn chat.** One question, one answer, one `conversation` row. History
   loading and the frozen preference snapshot land together, because a snapshot
   frozen for a thread with a single turn cannot be observed to be frozen.
-- **The rest of the agent.** Three tools over data that already exists, plus
-  `context_retrieve`. No skills, no summarizing compaction, no evaluation harness,
-  and `numeric_verify`'s L4 async judge waits on Block 08. **Both providers are
+- **The rest of the agent.** Four tools over data that already exists, plus
+  `context_retrieve`. No skills, no evaluation harness, and `numeric_verify`'s L4
+  async judge waits on Block 08. Of the three compaction layers, 1 and 3 are in;
+  the absent one is 2, the reversible summary, whose hard part is that a summary
+  must restate no number. **Both providers are
   demo surfaces only**, for unrelated reasons and neither of them the price:
   Google's terms say unpaid content is used to improve its products and may be
   read by human reviewers, and DeepSeek -- which has no free tier at all -- says
   in its privacy policy that inputs train its models. So both drivers run as the
   seeded user and never a real portfolio.
-- **Four of the six pages.** `/` (the board) and `/chat` are built. A single
-  holding, alerts, reports and settings are not, and none of them is blocked on
-  design -- each waits on the endpoints it would read. No chart library is used yet:
-  the net-worth series needs daily history the database does not have, and a
-  two-slice allocation donut is a worse bar.
-- **`market_clock` counting trading days.** Sessions landed in Unit 26a, captured
-  once from `exchange-calendars` into `app/domain/calendar_data.py` rather than
-  depended on at runtime -- the library costs a measured +198MB and the image did
-  not move off 320MB. What is not there is trading-day *counting*, so the four
-  calendar-day stand-ins it would retire are still standing.
+- **Two of the six pages.** `/` (the board), one holding's detail, `/alerts` and
+  `/chat` are built, inside the three-column shell, and `/holdings` exists beside
+  them. `/reports` and `/settings` are not: the first waits on this block's
+  remaining half, the second on the preference writes.
+
+  No chart library is used, and that is now a refusal rather than a gap. The P&L
+  series, the allocation bar and the contribution bars are all hand-built from the
+  geometry in `frontend/lib/money.ts`, which is what keeps the one module allowed a
+  JS number the only one that has one.
+- **The report narrative, its delivery, and `backfill_reports`.** Unit 29a built
+  the facts half: a `report` row per week or month that has closed, frozen at
+  `facts_ready`, carrying **every** section of the Block 07 schema -- five of them
+  as a named refusal rather than a number, because this build has no benchmark
+  series, no drawdown evaluator, no root finder for a money-weighted return, and no
+  FX attribution. What is missing is everything downstream: the `report@1` prompt,
+  the fixed narrative pipeline, the email, the manual backfill, and the page.
+
+- **One calendar-day stand-in, of the six there were.** Counting landed in Unit
+  26b, so `REFERENCE_MAX_AGE_DAYS` became `REFERENCE_MAX_MISSED_SESSIONS` and the
+  poller stops at each venue's own last close. What remains is
+  `staleness.CLOSE_MAX_AGE_DAYS`, and it is not waiting on the calendar:
+  `close_within_window` takes an **age in seconds**, and no number of seconds
+  becomes a session count without the bar's own date and a `now`. XSHE also keys
+  both threshold tables and has no captured calendar at all, so the calendar-day
+  rule survives underneath as the uncovered-venue fallback whatever else changes.
 
 The hard gate before chat could go in front of anyone was `numeric_verify` plus
 replay regime A, and both are in place in the sense that matters: the checks run

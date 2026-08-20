@@ -1044,6 +1044,122 @@ async def get_period_pnl(
             symbol=scope_symbol,
         )
 
+    return await _window_series(
+        conn,
+        label=range_name,
+        by_account=by_account,
+        base_currency=base_currency,
+        scope_symbol=scope_symbol,
+        start=start,
+        end=end,
+    )
+
+
+async def get_window_pnl(
+    conn: AsyncConnection,
+    *,
+    user_id: int,
+    account_id: int | None = None,
+    start: date,
+    end: date,
+    symbol: str | None = None,
+    label: str | None = None,
+) -> PnlResult:
+    """The same series over an arbitrary `[start, end]` rather than a named range.
+
+    `get_period_pnl` answers the six windows a chart offers, and it derives `start`
+    by subtracting a day count from `end`. A report period is neither -- July is
+    July, not "the last 31 days" -- so this is the entry point Block 07 section 2
+    reads through.
+
+    **It does not clamp to the first transaction, and that is the whole difference.**
+    `get_period_pnl` moves `start` forward to the first trade date because a run of
+    zeros ahead of the first purchase reads as a portfolio that was flat rather
+    than absent, which is a *chart* decision. A report must not: clamping would put
+    the opening purchase's flow on the opening day, where the return chain treats
+    it as capital that was already there. `facts.period.partial` is the field that
+    tells a reader what the leading zeros mean, and it exists so this function does
+    not have to lie about the window it was asked for.
+
+    One implementation, two entry points. A second series function would be free to
+    disagree with the chart, which is exactly the disagreement `ARCHITECTURE.md`
+    section 3 is built to make impossible.
+    """
+    if end < start:
+        raise ValueError(f"a window ends after it starts: {start} .. {end}")
+
+    user = await user_store.fetch(conn, user_id=user_id)
+    base_currency = user["base_currency"] if user else DEFAULT_BASE_CURRENCY
+    window = label or f"{start.isoformat()}..{end.isoformat()}"
+
+    scope_symbol: str | None = None
+    scope_id: int | None = None
+    if symbol is not None:
+        match = (await instrument_store.resolve_symbols(conn, [symbol])).get(symbol)
+        if match is None:
+            return _unavailable(
+                window,
+                base_currency,
+                "unknown_symbol",
+                f"no active instrument is called {symbol!r}",
+                symbol=symbol,
+            )
+        scope_symbol, scope_id = match.display_symbol, match.id
+
+    by_account = await ledger_store.txns_by_account(
+        conn, user_id=user_id, as_of=end, account_id=account_id
+    )
+    if scope_id is not None:
+        by_account = {
+            account: kept
+            for account, txns in by_account.items()
+            if (kept := [txn for txn in txns if txn.instrument_id == scope_id])
+        }
+        if not by_account:
+            return _unavailable(
+                window,
+                base_currency,
+                "not_held_in_scope",
+                f"{scope_symbol} exists but is not held in this scope; it may be held in "
+                "another account",
+                symbol=scope_symbol,
+            )
+
+    if not any(by_account.values()):
+        return _unavailable(
+            window,
+            base_currency,
+            "no_transactions",
+            "there are no transactions in this scope, so there is no period to compute over",
+            symbol=scope_symbol,
+        )
+
+    return await _window_series(
+        conn,
+        label=window,
+        by_account=by_account,
+        base_currency=base_currency,
+        scope_symbol=scope_symbol,
+        start=start,
+        end=end,
+    )
+
+
+async def _window_series(
+    conn: AsyncConnection,
+    *,
+    label: str,
+    by_account: Mapping[object, Sequence[Txn]],
+    base_currency: str,
+    scope_symbol: str | None,
+    start: date,
+    end: date,
+) -> PnlResult:
+    """The arithmetic half, shared by the named-range and arbitrary-window entries.
+
+    Everything above it is scope resolution and range policy, which differ; from
+    here down the two callers are the same computation and must stay so.
+    """
     days = series_domain.calendar_days(start, end)
     held = sorted({txn.instrument_id for txns in by_account.values() for txn in txns})
     instruments = await instrument_store.by_ids(conn, held)
@@ -1068,7 +1184,7 @@ async def get_period_pnl(
     )
 
     return PnlResult(
-        range=range_name,
+        range=label,
         symbol=scope_symbol,
         resolution=DAILY_RESOLUTION,
         available=True,

@@ -1,0 +1,817 @@
+"""Report facts: the deterministic half of Block 07 section 2.
+
+`facts` is a frozen jsonb document describing one week or one month. It is the
+report's core value and the narrative is an increment on it -- a `facts_ready`
+report with no prose is a readable report, which is why `report.status` has that
+value at all.
+
+## Why this is a service and not `domain/facts.py`
+
+The unit's approved plan put the assembler in `domain/`. It cannot go there. Its
+inputs are `PnlResult` (`app.services`), `StoredMetric` and `PeriodEvent`
+(`app.store`), and both import-linter contracts in `pyproject.toml` forbid
+`app.domain` from importing either package. Passing thirty loose primitives to
+dodge the type imports would produce a signature nobody could call correctly and
+would strand the reason tokens away from the code that emits them.
+
+The positive argument is the stronger one: every wire and jsonb shape in this
+codebase is built by a `services/*.as_json()`. `domain/` returns dataclasses of
+`Decimal` and never a serialized document. `facts` is a serialized document. The
+arithmetic that has no I/O in it lives in `domain/performance.py` and
+`domain/report_period.py`, and this module loads, calls, and serializes -- the
+same three steps every other service here performs.
+
+## Every section is present, and an absent one says why
+
+`facts_version 1.0.0` carries **every** section of section 2.1's schema. A section
+this build cannot compute carries `{"available": false, "reason": "<token>"}` --
+the exact shape section 2.5 already specifies for a backfilled `alerts` block --
+and never `0`, never an omitted key, never a placeholder.
+
+That is the project's missing-is-not-zero rule applied to a schema rather than to
+a figure, and it also happens to be the version-safe choice: adding a real value
+later is a **minor** bump and stays A/B comparable, while shipping a field whose
+semantics later change forces a **major** one and destroys comparability across
+every report already written.
+
+Five sections ship unavailable in 1.0.0 and each has its own blocker, not one
+shared excuse:
+
+- `benchmark` and `risk_context` -- `SPY` is an `instrument` row with no
+  `instrument_alias`, so there is no source to backfill a benchmark series from.
+  The same reason `beta_vs_benchmark` has no evaluator.
+- `risk.max_drawdown` -- not implemented in `risk_model`; it has no consumer until
+  the `drawdown-diagnosis` skill.
+- `value.mwr` -- needs a root finder for the internal rate of return, which
+  section 5 still lists as an open question with untested boundary cases.
+- `pnl.fx_effect` -- `valuation` still lacks realized P&L at each transaction's
+  own rate, which is the decomposition this field is the visible half of.
+- `data_quality.stale_instruments` -- see the note on `_data_quality`.
+
+## `dividends` and `fees` are memo lines
+
+`pnl.total` is `realized + unrealized_change`. It is **not**
+`realized + unrealized_change + dividends - fees`: `ledger._dividend` adds
+`quantity * price - fee` straight into `realized_pnl` and `_sell` subtracts the
+fee from it, so both figures are already inside `realized`. They are printed
+because a reader wants to know what a period paid out and what it cost, and
+adding them to anything double-counts. Anything rendering these owes that
+sentence to whoever reads the output.
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Mapping, Sequence
+from datetime import UTC, date, datetime, time, timedelta
+from decimal import Decimal
+from typing import Any, Literal, TypedDict
+
+from psycopg import AsyncConnection
+
+from app.domain import performance, report_period, risk_model
+from app.domain import series as series_domain
+from app.domain.money import serialize
+from app.domain.report_period import Period
+from app.domain.types import RAW, InstrumentRef
+from app.services.portfolio import PnlResult, get_window_pnl
+from app.store import alerts as alert_store
+from app.store import bars as bar_store
+from app.store import fx as fx_store
+from app.store import instruments as instrument_store
+from app.store import jobs as job_store
+from app.store import ledger as ledger_store
+from app.store import portfolio_metric as metric_store
+from app.store import report as report_store
+from app.store import users as user_store
+
+log = logging.getLogger(__name__)
+
+# Bumped by the rules in section 2.2: a new optional field is a minor bump and
+# stays A/B comparable; changing what a field means, or removing one, is a major
+# bump and breaks comparability with every report already written.
+FACTS_VERSION = "1.0.0"
+
+# The job whose completion proves alerting was observing a period. Named rather
+# than inlined because it is a cross-module claim: if `evaluate_alerts` is ever
+# renamed, every historical report silently starts saying alerting was never on.
+ALERT_OBSERVER_KIND = "evaluate_alerts"
+
+# Coverage is a ratio here and it is **not** `services/market.DataQuality.coverage`,
+# which is a count string like "2/3" that the frontend compares as a string. Two
+# fields, one name, unrelated meanings -- `ARCHITECTURE.md` section 8 already has a
+# row about exactly this collision. Four places because a coverage figure is read
+# as a percentage and eight would be noise.
+#
+# It is measured over the period's **sessions**, not its calendar days. The first
+# version divided by calendar days and was useless: `domain/series` carries a close
+# forward over weekends and across gaps of up to seven days, so the ratio sat at
+# 1.0000 for a month that was missing a fortnight of bars. `page-reports.md` calls
+# the coverage header this page's most important element and states it as "N of 21
+# trading days" -- a figure that cannot fall below one is not that.
+COVERAGE_PLACES = Decimal("1E-4")
+
+# How many attribution rows a weekly report carries at each end of the **signed**
+# ranking -- the five best and the five worst. Monthly carries them all (section 2.2
+# point 5). One schema, an optional length, not two schemas.
+WEEKLY_ATTRIBUTION_ENDS = 5
+
+# Every reason a facts section can be absent. Composed by splat rather than
+# restated, so a token added to one of the two domain tuples cannot go missing
+# here -- and a test asserts the composition rather than the literal list.
+#
+# Pairs that must never be collapsed, each because the fix differs:
+#   not_implemented           write the code
+#   not_applicable_to_period_kind   nothing to do; the schema says so on purpose
+#   metric_not_computed       look at the job queue
+#   insufficient_history      wait for data
+#   no_benchmark              waiting never helps; there is no source
+#   no_prior_period           wait, or backfill
+#   facts_version_incomparable  nothing, ever -- section 2.2's A/B rule
+FACT_UNAVAILABLE_KINDS: tuple[str, ...] = (
+    *risk_model.METRIC_UNAVAILABLE_KINDS,
+    *performance.TWR_UNAVAILABLE_KINDS,
+    "no_transactions",
+    "window_before_first_trade",
+    "unknown_symbol",
+    "not_held_in_scope",
+    "not_implemented",
+    "not_applicable_to_period_kind",
+    "metric_not_computed",
+    "system_not_running_in_period",
+    "not_meaningful_for_closed_period",
+    "no_sessions_in_period",
+    "single_currency_portfolio",
+    "no_prior_period",
+    "facts_version_incomparable",
+)
+
+
+class Unavailable(TypedDict):
+    """A section or figure that could not be stated, and the reason it could not.
+
+    `available` is `False` and never absent, so a consumer can branch on one key
+    without knowing which sections are optional. There is deliberately no `value`
+    key alongside it: a shape carrying both invites a reader to check the wrong one.
+    """
+
+    available: Literal[False]
+    reason: str
+
+
+def unavailable(reason: str) -> Unavailable:
+    """Build a refusal, refusing an unknown reason.
+
+    A programming error rather than a data condition, so it raises -- the same
+    treatment `services/portfolio._unavailable` gives its own closed set. A typo
+    that reached the wire would render as the token itself, which is worse than a
+    blank because it looks deliberate.
+    """
+    if reason not in FACT_UNAVAILABLE_KINDS:
+        raise ValueError(
+            f"unknown facts reason {reason!r}; expected one of {FACT_UNAVAILABLE_KINDS}"
+        )
+    return {"available": False, "reason": reason}
+
+
+# -- the shape -----------------------------------------------------------------
+#
+# A `TypedDict` per section, so `ARCHITECTURE.md` section 8's "any endpoint's
+# response shape" row has something to check against. `facts` is nested deeper than
+# anything else on this API, which is precisely the case the recursing key-set test
+# was written for -- a flat comparison would pass while a nested section quietly
+# lost a key.
+
+Figure = str | Unavailable
+
+
+class PeriodFacts(TypedDict):
+    kind: str
+    start: str
+    end: str
+    calendar: str
+    sessions_count: int
+    partial: bool
+
+
+class DataQualityFacts(TypedDict):
+    coverage: Figure
+    stale_instruments: Unavailable
+    fx_as_of: str | Unavailable
+    missing_bars: list[str]
+
+
+class ValueFacts(TypedDict):
+    start: Figure
+    end: Figure
+    net_flow: Figure
+    twr: Figure
+    mwr: Unavailable
+
+
+class PnlFacts(TypedDict):
+    total: Figure
+    realized: Figure
+    unrealized_change: Figure
+    dividends: Figure
+    fees: Figure
+    fx_effect: Unavailable
+
+
+AttributionRow = TypedDict(
+    "AttributionRow",
+    # `return` is a Python keyword, so this one section needs the functional form.
+    # Renaming the field would be the easier fix and the wrong one: section 2.1
+    # fixes the wire name and the schema is the contract.
+    {"symbol": str, "contribution": str, "weight_avg": Figure, "return": Figure},
+)
+
+
+class RiskFacts(TypedDict):
+    portfolio_sigma_ann: Figure
+    max_drawdown: Unavailable
+    var95_1d: Figure
+    hhi: Figure
+    top1_weight: Figure
+    avg_pairwise_corr: Figure
+
+
+class AlertsFired(TypedDict):
+    available: Literal[True]
+    fired: int
+    by_rule: list[dict[str, Any]]
+    unresolved: list[dict[str, Any]]
+
+
+class PositionsFacts(TypedDict):
+    opened: list[dict[str, Any]]
+    closed: list[dict[str, Any]]
+    count_end: int
+
+
+class PrevPeriodFacts(TypedDict):
+    twr: Figure
+    pnl_total: Figure
+    hhi: Figure
+    portfolio_sigma_ann: Figure
+
+
+class FactsV1(TypedDict):
+    facts_version: str
+    period: PeriodFacts
+    base_currency: str
+    data_quality: DataQualityFacts
+    value: ValueFacts
+    pnl: PnlFacts
+    attribution: list[AttributionRow]
+    benchmark: Unavailable
+    risk: RiskFacts
+    risk_context: Unavailable
+    alerts: AlertsFired | Unavailable
+    positions: PositionsFacts
+    prev_period: PrevPeriodFacts | Unavailable
+
+
+# -- assembly ------------------------------------------------------------------
+
+
+async def build_facts(
+    conn: AsyncConnection, *, user_id: int, period: Period, account_id: int | None = None
+) -> FactsV1:
+    """Compute one period's facts. Deterministic given the database.
+
+    Deterministic is the requirement rather than a nice property: `facts` is frozen
+    at `facts_ready` and two narratives can only be compared if the figures under
+    them did not move. Nothing here reads a clock, a live price or Redis.
+
+    That last exclusion is deliberate and easy to get wrong. `get_portfolio` accepts
+    an `as_of`, and its own docstring says that bound applies to **the ledger, not
+    the prices** -- it reads `market.price_points(now=...)` and `fx.latest()`. Using
+    it here would value July's holdings at today's price. Every period-end figure
+    comes from the daily series instead.
+    """
+    user = await user_store.fetch(conn, user_id=user_id)
+    base_currency = user["base_currency"] if user else "USD"
+
+    # One calendar day before the period, so the opening valuation is the close of
+    # the day before it started -- which is what an opening value is -- and so the
+    # first day's flows land inside the first sub-period rather than outside it.
+    opening = period.start - timedelta(days=1)
+
+    pnl = await get_window_pnl(
+        conn,
+        user_id=user_id,
+        account_id=account_id,
+        start=opening,
+        end=period.end,
+        label=f"{period.kind}:{period.start.isoformat()}",
+    )
+    first_trade = await ledger_store.first_trade_date(
+        conn, user_id=user_id, account_id=account_id
+    )
+    inputs = await _load_inputs(
+        conn, user_id=user_id, account_id=account_id, base_currency=base_currency, window=(
+            opening,
+            period.end,
+        )
+    )
+
+    session_days = report_period.sessions_in(period)
+    days = series_domain.calendar_days(opening, period.end)
+    flows, unconvertible = performance.daily_flows(
+        inputs.by_account, inputs.rates, base_currency, days
+    )
+    points = _points_of(pnl)
+    twr = performance.linked_twr(
+        points,
+        flows,
+        expect_first=opening,
+        expect_last=period.end,
+        fx_incomplete=bool(unconvertible),
+    )
+
+    metrics = await metric_store.on_or_before(conn, user_id, period.end)
+
+    return {
+        "facts_version": FACTS_VERSION,
+        "period": _period_facts(period, first_trade, len(session_days)),
+        "base_currency": base_currency,
+        "data_quality": _data_quality(pnl, session_days, inputs),
+        "value": _value_facts(points, flows, twr, pnl),
+        "pnl": await _pnl_facts(pnl, points, flows, inputs, base_currency, days),
+        "attribution": _attribution(pnl, period, inputs, base_currency, days, opening),
+        "benchmark": unavailable("no_benchmark"),
+        "risk": _risk_facts(metrics, period),
+        "risk_context": unavailable("no_benchmark"),
+        "alerts": await _alerts_facts(conn, user_id, period),
+        "positions": _positions_facts(inputs, opening, period.end),
+        "prev_period": await _prev_period(conn, user_id, period),
+    }
+
+
+class _Inputs:
+    """The four loads the pure functions need, fetched once and passed around.
+
+    A plain object rather than a dataclass because it is internal plumbing and
+    never leaves this module. What it is *not* is a second copy of what
+    `get_window_pnl` loads internally: that call returns a DTO of strings, and the
+    flow and weight arithmetic needs the `Decimal` ledger behind it.
+    """
+
+    __slots__ = ("by_account", "closes", "instruments", "rates")
+
+    def __init__(
+        self,
+        by_account: Mapping[object, Sequence[Any]],
+        instruments: Mapping[int, InstrumentRef],
+        closes: Mapping[int, Mapping[date, Decimal]],
+        rates: Mapping[str, Mapping[date, Decimal]],
+    ) -> None:
+        self.by_account = by_account
+        self.instruments = instruments
+        self.closes = closes
+        self.rates = rates
+
+
+async def _load_inputs(
+    conn: AsyncConnection,
+    *,
+    user_id: int,
+    account_id: int | None,
+    base_currency: str,
+    window: tuple[date, date],
+) -> _Inputs:
+    start, end = window
+    by_account = await ledger_store.txns_by_account(
+        conn, user_id=user_id, as_of=end, account_id=account_id
+    )
+    held = sorted({txn.instrument_id for txns in by_account.values() for txn in txns})
+    rows = await instrument_store.by_ids(conn, held)
+    instruments = {
+        i: InstrumentRef(
+            instrument_id=i,
+            symbol=row.display_symbol,
+            exchange=row.exchange,
+            currency=row.currency,
+        )
+        for i, row in rows.items()
+    }
+    # Reach back by the carry-forward window so the opening day has something to
+    # carry from, exactly as `get_period_pnl` does for the same reason.
+    lookback = start - timedelta(days=series_domain.CARRY_FORWARD_DAYS)
+    closes = await bar_store.daily_closes(conn, held, lookback, end, adjust_kind=RAW)
+    published = await fx_store.rates_between(conn, lookback, end)
+    rates = {
+        currency: by_day
+        for (currency, quote), by_day in published.items()
+        if quote == base_currency
+    }
+    return _Inputs(by_account, instruments, {i: dict(p) for i, p in closes.items()}, rates)
+
+
+def _points_of(pnl: PnlResult) -> list[series_domain.SeriesPoint]:
+    """The wire's string points, read back as the Decimals the arithmetic needs.
+
+    Round-tripping rather than recomputing, so the return the report states is
+    chained over exactly the series a chart of the same window would draw. A second
+    series computed here could disagree with the first, which is the disagreement
+    `ARCHITECTURE.md` section 3 exists to make impossible.
+    """
+    return [
+        series_domain.SeriesPoint(
+            day=point.day,
+            market_value=Decimal(point.market_value),
+            cost_basis=Decimal(point.cost_basis),
+            unrealized=Decimal(point.unrealized),
+        )
+        for point in pnl.points
+    ]
+
+
+def _period_facts(period: Period, first_trade: date | None, sessions: int) -> PeriodFacts:
+    """The frame every other number hangs off.
+
+    `partial` is true when the period begins before this user had any history at
+    all (section 2.5). It is what tells a reader that the leading zeros in a series
+    mean *absent* rather than *flat* -- which is the whole reason `get_window_pnl`
+    is allowed not to clamp its window forward.
+    """
+    return {
+        "kind": period.kind,
+        "start": period.start.isoformat(),
+        "end": period.end.isoformat(),
+        "calendar": period.calendar,
+        "sessions_count": sessions,
+        "partial": first_trade is None or period.start < first_trade,
+    }
+
+
+def _data_quality(
+    pnl: PnlResult, session_days: Sequence[date], inputs: _Inputs
+) -> DataQualityFacts:
+    """What the document is built from, stated before any figure is read.
+
+    **Coverage is over sessions, not calendar days.** The distinction is the whole
+    usefulness of the figure: `domain/series` carries a close forward across
+    weekends and over gaps of up to seven days, so a calendar-day ratio reads 1.0000
+    for a month missing a fortnight of bars. `page-reports.md` calls the coverage
+    header this page's most important element and writes it as "N of 21 trading
+    days"; a ratio that cannot fall below one would make that header a decoration.
+
+    `stale_instruments` is unavailable on **every** report, not only on backfilled
+    ones as section 2.5 anticipated, and the reason is that a frozen staleness list
+    has nothing to refer to. Facts value a period that has ended, at settled
+    closes; there is no current price anywhere in the document. A `[]` frozen in
+    July would read to a reader in September as "everything was fresh", which is a
+    claim nobody made. Staleness is a property of a live quote and this document
+    contains none.
+    """
+    stated = {point.day for point in pnl.points}
+    covered = sum(1 for day in session_days if day in stated)
+    coverage: Figure = (
+        serialize((Decimal(covered) / Decimal(len(session_days))).quantize(COVERAGE_PLACES))
+        if session_days
+        else unavailable("no_sessions_in_period")
+    )
+    used = [day for by_day in inputs.rates.values() for day in by_day]
+    return {
+        "coverage": coverage,
+        "stale_instruments": unavailable("not_meaningful_for_closed_period"),
+        "fx_as_of": max(used).isoformat() if used else unavailable("single_currency_portfolio"),
+        "missing_bars": list(pnl.incomplete),
+    }
+
+
+def _value_facts(
+    points: Sequence[series_domain.SeriesPoint],
+    flows: Sequence[performance.DayFlow],
+    twr: performance.TwrResult,
+    pnl: PnlResult,
+) -> ValueFacts:
+    """Opening and closing value, what moved in or out, and the return.
+
+    A boundary that could not be valued withholds that boundary **and** the return.
+    A chain over a shorter window is a different quantity wearing this one's label,
+    and `page-reports.md`'s coverage rule forbids exactly that trade.
+    """
+    opening: Figure = (
+        serialize(points[0].market_value) if points else unavailable(_series_refusal(pnl))
+    )
+    closing: Figure = (
+        serialize(points[-1].market_value) if points else unavailable(_series_refusal(pnl))
+    )
+    net = sum((flow.net for flow in flows), Decimal(0))
+    linked: Figure = (
+        serialize(twr.twr)
+        if twr.twr is not None
+        else unavailable(str(twr.unavailable_kind))
+    )
+    return {
+        "start": opening,
+        "end": closing,
+        "net_flow": serialize(net),
+        "twr": linked,
+        "mwr": unavailable("not_implemented"),
+    }
+
+
+def _series_refusal(pnl: PnlResult) -> str:
+    """Why the series has no points, translated into a facts token.
+
+    `PnlResult` carries the page's vocabulary and this document carries its own.
+    They overlap and are not the same set, so the mapping is explicit rather than a
+    pass-through -- a token this schema has never heard of would reach a renderer
+    with no message key and print itself.
+    """
+    kind = pnl.unavailable_kind
+    if kind in FACT_UNAVAILABLE_KINDS:
+        return str(kind)
+    return "insufficient_valuations"
+
+
+async def _pnl_facts(
+    pnl: PnlResult,
+    points: Sequence[series_domain.SeriesPoint],
+    flows: Sequence[performance.DayFlow],
+    inputs: _Inputs,
+    base_currency: str,
+    days: Sequence[date],
+) -> PnlFacts:
+    """The period's result, split the way section 2.1 splits it.
+
+    `total` is `realized + unrealized_change`. `dividends` and `fees` are memo
+    lines that are already inside `realized` -- see the module docstring. Nothing
+    downstream may add them.
+    """
+    realized, missing = performance.realized_change(
+        inputs.by_account, inputs.instruments, inputs.rates, base_currency, days
+    )
+    unrealized_change: Figure
+    if len(points) >= 2:
+        change = points[-1].unrealized - points[0].unrealized
+        unrealized_change = serialize(change)
+    else:
+        change = None
+        unrealized_change = unavailable(_series_refusal(pnl))
+
+    if realized is None:
+        realized_out: Figure = unavailable("fx_rate_missing")
+        total: Figure = unavailable("fx_rate_missing")
+    elif change is None:
+        realized_out = serialize(realized)
+        total = unavailable(_series_refusal(pnl))
+    else:
+        realized_out = serialize(realized)
+        total = serialize(realized + change)
+    if missing:
+        log.info("realised figure refused", extra={"currencies": list(missing)})
+
+    return {
+        "total": total,
+        "realized": realized_out,
+        "unrealized_change": unrealized_change,
+        "dividends": serialize(sum((flow.dividends for flow in flows), Decimal(0))),
+        "fees": serialize(sum((flow.fees for flow in flows), Decimal(0))),
+        "fx_effect": unavailable("not_implemented"),
+    }
+
+
+def _attribution(
+    pnl: PnlResult,
+    period: Period,
+    inputs: _Inputs,
+    base_currency: str,
+    days: Sequence[date],
+    opening: date,
+) -> list[AttributionRow]:
+    """Which holdings moved the number, ranked, with their weight and own return.
+
+    Weekly reports carry the five best and five worst contributors; monthly carry
+    every row (section 2.2 point 5). One schema with an optional length rather than
+    two schemas, which is that section's own instruction.
+
+    `contribution` comes from the series and `return` is the instrument's **market**
+    return over the window -- two different questions, and the second is deliberately
+    not a return on the position. A position opened mid-period has no single
+    denominator, so a position return would be undefined exactly where a reader most
+    wants a number.
+
+    A holding sold inside the period is absent, because `domain/series` ranks
+    unrealised contribution and a sold holding moved the realised figure instead.
+    Not a gap in the document: `positions.closed` carries it with its realised
+    result.
+    """
+    weights = performance.attribution_weights(
+        inputs.by_account, inputs.instruments, inputs.closes, inputs.rates, base_currency, days
+    )
+    by_symbol = {ref.symbol: i for i, ref in inputs.instruments.items()}
+
+    rows: list[AttributionRow] = []
+    for item in pnl.contributions:
+        instrument_id = by_symbol.get(item.symbol)
+        ref = inputs.instruments.get(instrument_id) if instrument_id is not None else None
+        moved = (
+            performance.instrument_period_return(
+                inputs.closes.get(instrument_id, {}),
+                inputs.rates,
+                ref.currency,
+                base_currency,
+                opening,
+                period.end,
+            )
+            if ref is not None and instrument_id is not None
+            else None
+        )
+        weight = weights.get(instrument_id) if instrument_id is not None else None
+        rows.append(
+            {
+                "symbol": item.symbol,
+                "contribution": item.amount,
+                "weight_avg": serialize(weight) if weight is not None else unavailable(
+                    "weights_withheld"
+                ),
+                "return": serialize(moved) if moved is not None else unavailable(
+                    "insufficient_valuations"
+                ),
+            }
+        )
+
+    return _trim_weekly(rows) if period.kind == "weekly" else rows
+
+
+def _trim_weekly(rows: list[AttributionRow]) -> list[AttributionRow]:
+    """The five best and the five worst contributors, in the order they arrived.
+
+    By **signed** contribution, not by the magnitude ranking the rows arrive in.
+    `domain/series` sorts contributions by absolute size, which is right for a chart
+    answering "what moved the number today"; taking the head and tail of that list
+    gives the five biggest movers and the five *smallest*, while section 2.2 point 5
+    asks for the five best and the five worst.
+
+    The difference is not cosmetic. On a week where the losses were small and steady,
+    slicing a magnitude ranking drops every detractor and keeps two holdings that
+    barely moved -- which is precisely the week a reader wants the detractors for.
+
+    Emitted in arrival order, so one ranking rule governs the list a reader sees
+    whichever period kind produced the report.
+    """
+    if len(rows) <= WEEKLY_ATTRIBUTION_ENDS * 2:
+        return rows
+    by_signed = sorted(rows, key=lambda row: Decimal(row["contribution"]), reverse=True)
+    keep = {row["symbol"] for row in by_signed[:WEEKLY_ATTRIBUTION_ENDS]}
+    keep |= {row["symbol"] for row in by_signed[-WEEKLY_ATTRIBUTION_ENDS:]}
+    return [row for row in rows if row["symbol"] in keep]
+
+
+def _risk_facts(metrics: Mapping[str, Any], period: Period) -> RiskFacts:
+    """The stored metrics, each carrying its own absence.
+
+    Read from `portfolio_metric` rather than recomputed. The stored row is the one
+    `evaluate_trend_alerts` fired on, and recomputing against a `daily_bar` table
+    that has since been backfilled would produce a report whose risk figures
+    disagree with the alert mail the reader already received.
+
+    Three absences and they are three different things:
+      a row with a value            the figure
+      a row with a reason           that reason -- the metric declined, and why
+      no row at all                 `metric_not_computed` -- the job did not run
+    `store/portfolio_metric`'s module docstring exists for exactly that split and
+    this is where it reaches a reader.
+    """
+
+    def figure(name: str) -> Figure:
+        stored = metrics.get(name)
+        if stored is None:
+            return unavailable("metric_not_computed")
+        if stored.value is None:
+            return unavailable(str(stored.unavailable_reason))
+        return serialize(stored.value)
+
+    # Section 2.2 point 5: a one-day value at risk is too noisy to be worth stating
+    # over a week. Its own token, because "we chose not to" and "we could not" send
+    # a reader to completely different places.
+    var95: Figure = (
+        unavailable("not_applicable_to_period_kind")
+        if period.kind == "weekly"
+        else figure("var95_1d")
+    )
+    return {
+        "portfolio_sigma_ann": figure("portfolio_sigma_ann"),
+        "max_drawdown": unavailable("not_implemented"),
+        "var95_1d": var95,
+        "hhi": figure("hhi"),
+        "top1_weight": figure("top1_weight"),
+        "avg_pairwise_corr": figure("avg_pairwise_corr"),
+    }
+
+
+async def _alerts_facts(
+    conn: AsyncConnection, user_id: int, period: Period
+) -> AlertsFired | Unavailable:
+    """What alerting did, or the statement that it was not watching.
+
+    **`available: false` is not `fired: 0`**, and this is the third independent
+    place this codebase has had to say so. Zero is a measurement; unavailable is
+    the absence of one, and a narrative that reads the first as "a quiet month" is
+    right, while reading the second that way is a hallucination.
+
+    The claim is evidence rather than a caller's assertion. A flag passed in by the
+    enqueuer would be right for backfill and wrong for the case that actually
+    matters: a scheduled report for a week the queue slept through would declare
+    `available: true, fired: 0` and look exactly like a quiet week. Asking the job
+    log instead makes it a fact about what ran.
+    """
+    observed_from = await job_store.earliest_done_at(conn, ALERT_OBSERVER_KIND)
+    start = datetime.combine(period.start, time.min, tzinfo=UTC)
+    end = datetime.combine(period.end + timedelta(days=1), time.min, tzinfo=UTC)
+    if observed_from is None or observed_from > start:
+        return unavailable("system_not_running_in_period")
+
+    inside = await alert_store.events_between(conn, user_id=user_id, start=start, end=end)
+    fired = [event for event in inside if event.to_state == "FIRING"]
+    by_rule: dict[str, int] = {}
+    for event in fired:
+        by_rule[event.rule_key] = by_rule.get(event.rule_key, 0) + 1
+
+    # Read from the beginning of time rather than from the period, because a rule
+    # that entered FIRING before the window and never transitioned inside it is
+    # still firing at its end. Scoping this to the period would produce an empty
+    # list that reads as "nothing outstanding" -- a wrong claim rather than a
+    # missing one, which is the failure this whole section is about.
+    history = await alert_store.events_between(
+        conn, user_id=user_id, start=datetime.min.replace(tzinfo=UTC), end=end
+    )
+    newest: dict[tuple[str, str | None], str] = {}
+    for event in history:
+        newest[(event.rule_key, event.symbol)] = event.to_state
+
+    return {
+        "available": True,
+        "fired": len(fired),
+        "by_rule": [
+            {"rule_key": rule, "fired": count} for rule, count in sorted(by_rule.items())
+        ],
+        "unresolved": [
+            {"rule_key": rule, "symbol": symbol}
+            for (rule, symbol), state in sorted(
+                newest.items(), key=lambda item: (item[0][0], item[0][1] or "")
+            )
+            if state == "FIRING"
+        ],
+    }
+
+
+def _positions_facts(inputs: _Inputs, opening: date, end: date) -> PositionsFacts:
+    """What opened, what closed, and how many holdings were left standing."""
+    opened, closed, count_end = performance.position_diff(
+        inputs.by_account, inputs.instruments, opening, end
+    )
+    return {
+        "opened": [
+            {"symbol": item.symbol, "quantity_end": serialize(item.quantity_end)}
+            for item in opened
+        ],
+        "closed": [
+            {"symbol": item.symbol, "realized_change": serialize(item.realized_change)}
+            for item in closed
+        ],
+        "count_end": count_end,
+    }
+
+
+async def _prev_period(
+    conn: AsyncConnection, user_id: int, period: Period
+) -> PrevPeriodFacts | Unavailable:
+    """Four figures from the period before, read off its **stored** facts.
+
+    Not recomputed. `/reports` is an archive, and a comparison block that disagreed
+    with the document sitting one row above it in that same archive is the exact
+    failure the one-calculation rule exists to prevent. It is also the only place
+    in this system where section 2.2's "A/B comparison is valid within one major
+    version" has teeth: a stored row under a different major is refused rather than
+    quietly compared.
+    """
+    previous = report_period.previous_period(period)
+    stored = await report_store.by_period(
+        conn,
+        user_id=user_id,
+        period_kind=previous.kind,
+        period_start=previous.start,
+    )
+    if stored is None:
+        return unavailable("no_prior_period")
+    if stored.facts_version.split(".")[0] != FACTS_VERSION.split(".")[0]:
+        return unavailable("facts_version_incomparable")
+
+    facts = stored.facts
+    value = facts.get("value", {})
+    pnl = facts.get("pnl", {})
+    risk = facts.get("risk", {})
+    return {
+        "twr": value.get("twr", unavailable("no_prior_period")),
+        "pnl_total": pnl.get("total", unavailable("no_prior_period")),
+        "hhi": risk.get("hhi", unavailable("no_prior_period")),
+        "portfolio_sigma_ann": risk.get(
+            "portfolio_sigma_ann", unavailable("no_prior_period")
+        ),
+    }

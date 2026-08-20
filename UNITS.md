@@ -7,6 +7,7 @@ status; this is the record behind it. Newest first, in the order the units ran.
 Nothing here is a rule. The rules live in `ARCHITECTURE.md` section 6, and the
 per-change checks in its section 8; this file is why they say what they say.
 
+- [Unit 29a: the report facts, a denominator that was wrong by a factor of ten, and a boundary that must not move](#unit-29a-the-report-facts-a-denominator-that-was-wrong-by-a-factor-of-ten-and-a-boundary-that-must-not-move)
 - [Unit 28: the alert narrative, and a prompt that asked for two things nothing checks](#unit-28-the-alert-narrative-and-a-prompt-that-asked-for-two-things-nothing-checks)
 - [Unit 27: the portfolio metric a rule can be about, and a duration that is a round multiple of a day](#unit-27-the-portfolio-metric-a-rule-can-be-about-and-a-duration-that-is-a-round-multiple-of-a-day)
 - [Unit 26b: counting sessions, and a stand-in that was three rules sharing a name](#unit-26b-counting-sessions-and-a-stand-in-that-was-three-rules-sharing-a-name)
@@ -33,6 +34,252 @@ per-change checks in its section 8; this file is why they say what they say.
 - [Unit 7a: the surface, and what a real client changed](#unit-7a-the-surface-and-what-a-real-client-changed)
 - [Unit 6e: the provider, and what only running it could tell us](#unit-6e-the-provider-and-what-only-running-it-could-tell-us)
 - [Unit 6d: the seam that keeps reappearing](#unit-6d-the-seam-that-keeps-reappearing)
+
+## Unit 29a: the report facts, a denominator that was wrong by a factor of ten, and a boundary that must not move
+
+Block 07 section 2's first half. A `report` row per week or month that has closed,
+carrying a frozen `facts` document, and the daily job that writes them. No model
+call anywhere in it: the prose, its delivery, the manual backfill and the page are
+the gates after this one.
+
+The tables have existed since migration 008 and nothing had ever written to them.
+`report.status` has had a `facts_ready` value, and Block 02 section 9 has had a
+paragraph explaining that it is the report's core value rather than a degradation,
+for as long as there has been a schema. This unit is the first code for which that
+is true.
+
+### The design decision that had to come first
+
+Two documents describe `/reports` and they describe **two different products**.
+`docs/blocks/06-frontend.md` line 152, `ARCHITECTURE.md` section 5 and Block 07
+section 2 all describe an archive of periodic documents. `page-reports.md`
+describes a live period explorer with a `1M 3M YTD 1Y Since-hold Custom` selector,
+no narrative and nothing stored.
+
+They are not two views of one page, and the thing that settles it is not taste:
+`report` carries `CHECK (period_kind IN ('weekly','monthly'))` and
+`UNIQUE (user_id, period_kind, period_start)`, so `3M`, `YTD`, `Custom` and
+`Since hold` have **no representation in the table at all**. The archive shipped;
+`page-reports.md` was rewritten with its original text kept as an appendix, per
+00-index rule 4. Three rules from it survived unchanged and are the best things in
+the new spec: the coverage header, `available:false` is not `fired: 0`, and an
+export that must carry its own coverage statement.
+
+### The approved plan was wrong about the return, by a factor of ten
+
+The plan specified `r = (MV_end - flow) / MV_start - 1`. It is right on every case
+you would try by hand -- a flat month, a full liquidation, a position opened from
+nothing -- and wrong on exactly the case Block 07 section 2.2 point 2 names as the
+**entire reason** this project computes two return figures:
+
+```
+MV_start 100k, a 900k purchase, everything gains 1%  ->  MV_end 1,010k
+    plan:  (1010 - 900) / 100 - 1  =  +9%
+    truth:                            +1%
+```
+
+and the error compounds through the linked product. The correct form prices against
+capital at work: `C = MV_prev + gross_inflow`, `G = MV - MV_prev - net_flow`,
+`r = G / C`. `gross_inflow` is **not** `max(net, 0)` -- a day holding both a buy and
+a sale has more capital at work than the net says, and a position opened and closed
+on one day has capital at work on a day whose net flow is nearly zero.
+
+The first test in `test_performance.py` asserts both the right answer and the wrong
+one, because an assertion pinning only the correct value would still pass if
+somebody later "simplified" the denominator into a formula that happens to agree on
+the fixture.
+
+### Three more things the plan had to be corrected on
+
+**The assembler cannot live in `domain/`.** Its inputs are `PnlResult`
+(`app.services`), `StoredMetric` and `PeriodEvent` (`app.store`), and both
+import-linter contracts forbid it. The positive argument is the stronger one: every
+wire and jsonb shape in this codebase is built by a `services/*.as_json()`, and
+`domain/` returns dataclasses of `Decimal` and never a serialized document. So
+`domain/` got two narrower pure modules -- `performance.py` and `report_period.py`
+-- and the assembly went to `services/report.py`.
+
+**A period's bounds are Gregorian, and the reason is a unique key.** The tempting
+definition of a weekly period is "first session to last session of the trading
+week", which is what section 2.3's phrase suggests. But `period_start` is a
+component of `UNIQUE (user_id, period_kind, period_start)`, and a session-derived
+start is a fact about `calendar_data.py` -- a **capture**. Re-run
+`scripts/capture_exchange_calendar.py` with a corrected holiday and the first
+session of some week moves by a day, and the unique key cheerfully admits a second
+document for the same week with no rule for which one a reader was sent. Nothing is
+lost by choosing Monday-to-Sunday, because the session information a reader wants
+is `period.sessions_count`, which section 2.3 puts in `facts` precisely so the
+boundary is auditable afterwards. A structural test asserts the boundary functions
+touch no calendar, because that failure mode is otherwise silent and surfaces as a
+duplicate row months later.
+
+That decision also replaced the trigger. Because the bounds are arithmetic, "has
+this period closed" is one comparison -- `period.end <= trading_day` -- which
+cannot raise `CalendarUnavailable` while deciding whether to do any work, produces
+both periods on a month-end Friday with no branch, and leaves a period the
+scheduler slept through **still closed**, so a bounded look-back produces it the
+moment the chain recovers. Four `market_clock` predicates written earlier in the
+unit (`closes_week`, `closes_month`, `week_bounds`, `month_bounds`) were
+**reverted**: under this design they have no caller, which is the shape this
+codebase has named three times.
+
+**One daily kind, not a weekly bucket and a monthly one.** A bucket function maps
+`now` to a string and the scheduler enqueues every kind on every tick, so a weekly
+bucket does not mean "runs on Friday" -- it means the dedupe key changes at the ISO
+week boundary and the job runs on Monday at 00:00 UTC. Section 2.4's schedule is not
+expressible as a bucket at all. The decisive argument is worse than that: a
+weekly-bucketed job that exhausts its retries goes `dead` and the bucket does not
+recur for seven days, so **the week's report is gone permanently** with nothing that
+will ever notice.
+
+### Two dates that must not be merged
+
+`meta.trading_day` is `ingest_poll.settled_utc_day` -- a venue-agnostic poller
+bookkeeping stamp meaning "the nightly run whose data day is D has completed", not
+"a bar for D exists". It is used for exactly one thing here, `is_kind_done`, where
+it **must** be the same function `compute_portfolio_metric` was stamped with or the
+prerequisite never matches and the job dies every day while the log says only
+"waiting". Which periods closed is a calendar question about a date, answered by
+`report_period` without touching the capture. Two questions, two calls, and a test
+pins that they stay apart -- the Unit 26b shape one layer up.
+
+### Two defects found by looking at the output rather than at the tests
+
+Both were found after the suite was green, by printing real facts for two months
+and reading them.
+
+**`data_quality.coverage` was measured over calendar days and could not fall below
+one.** `domain/series` carries a close forward across weekends and over gaps of up
+to seven days, so the ratio read `1.0000` for a month missing a fortnight of bars.
+`page-reports.md` calls the coverage header this page's most important element and
+writes it as "N of 21 trading days" -- a figure that cannot move is not that.
+Coverage is now measured over the period's **sessions**: `report_period.sessions_in`
+returns the open days, `sessions_count` is its length (one implementation), and
+`sessions_between` stays as an independent counter so the test comparing them has
+something to check. A period the market never opened in gets
+`no_sessions_in_period` rather than a zero. Measured after: a period before the
+demo ledger begins now reads `coverage "0"`, `partial true`, and a `twr` refused as
+`insufficient_valuations`.
+
+**The weekly attribution trim kept the wrong five.** Section 2.2 point 5 asks for
+the top five and bottom five, and `domain/series` hands over contributions ranked by
+**absolute** size -- right for the chart it was built for. Slicing the head and tail
+of a magnitude ranking gives the five biggest movers and the five *smallest*. On a
+week of small steady losses that drops every detractor and keeps two holdings that
+barely moved, which is precisely the week a reader wants the detractors for. It is
+now selected by signed contribution and emitted in arrival order, and the test
+asserts the naive version's failure directly so a future simplification fails there
+rather than in a report somebody reads.
+
+### Three absences that had to stay three
+
+`facts_version 1.0.0` carries **every** section of section 2.1's schema, with an
+uncomputable one carrying `{"available": false, "reason": "<token>"}` -- the shape
+section 2.5 already specifies for a backfilled `alerts` block. Never `0`, never an
+omitted key. That is missing-is-not-zero applied to a schema rather than a figure,
+and it is also the version-safe choice: adding a real value later is a **minor**
+bump and stays A/B comparable, while shipping a field whose meaning later changes
+forces a major one and destroys comparability with every report already written.
+
+`FACT_UNAVAILABLE_KINDS` is **composed by splat** from
+`risk_model.METRIC_UNAVAILABLE_KINDS` and `performance.TWR_UNAVAILABLE_KINDS`, and a
+test asserts the composition rather than the resulting list -- a domain module must
+not import a services tuple, so each pure module owns its own absences and the
+service folds them together.
+
+The pairs that were nearly one token, each because the fix differs:
+
+- `metric_not_computed` against `insufficient_history`. No row exists, versus a row
+  that exists and declined. One sends a reader to the job queue and the other to
+  wait for data. `store/portfolio_metric` keeps them apart by **omitting** a metric
+  with no row rather than filling in a null, and that distinction had to survive the
+  trip onto the wire or the design does nothing.
+- `not_implemented` against `not_applicable_to_period_kind`. "Write the code"
+  against "nothing to do, the schema says so". A weekly report withholds `var95_1d`
+  by choice, and calling that `not_implemented` would put a permanent item on
+  somebody's backlog.
+- `no_prior_period` against `facts_version_incomparable`. Wait or backfill, against
+  nothing ever. The second is the **first executable consumer** of section 2.2's A/B
+  rule: a stored predecessor under a different major is refused rather than quietly
+  compared.
+
+### `dividends` and `fees` are memo lines, and the docstring has to say so
+
+`pnl.total` is `realized + unrealized_change`. It is not
+`realized + unrealized_change + dividends - fees`: `ledger._dividend` adds
+`quantity * price - fee` straight into `realized_pnl` and `_sell` subtracts the fee
+from it, so both are already inside `realized`. They are printed because a reader
+wants to know what a period paid out and what it cost, and adding them
+double-counts. This is the highest-probability hallucination in the whole schema and
+it is answered in the module docstring rather than left to chance -- the next gate's
+prompt has to repeat it.
+
+### A third read on `portfolio_metric`, because two were both wrong here
+
+`on_date` is the evaluator's read and asks for one exact day; `latest` is a page's
+and asks for the newest row of all. A report needs neither. A monthly period ends on
+a Gregorian bound, so its last day lands on a closed day roughly two months in seven
+and `compute_portfolio_metric` writes nothing for it -- an exact read would report
+`metric_not_computed` for most monthly reports and send an operator to inspect a job
+queue that was working perfectly. `latest` fails the other way: a report about July
+must not quote a figure computed in September, because a historical document that
+silently refreshes is not a document. `on_or_before` is the third, and the stored row
+is preferred over recomputing because it is the row `evaluate_trend_alerts` fired on
+-- recomputing against a since-backfilled `daily_bar` produces a report whose risk
+figures disagree with the alert mail the reader already received.
+
+### The isolation lesson, met again on the third table
+
+`report` acquired its first production writer here, which is the moment Unit 27 and
+Unit 28 both learned that a table stops being private. The first version of the
+contract tests scoped themselves to a period in 2019, reasoning that
+`periods_closed_on` looks back only four periods and could never reach it. Two
+things were wrong. 2019 is before the captured calendar's `VALID_FROM`, so
+`build_facts` refuses it outright -- correctly, and three tests failed. And "no
+scheduled run reaches it" is not "nothing reaches it": every period inside the
+capture is reachable by `backfill_reports`, so a date chosen for being unlikely is a
+date some future run may legitimately write, and a fixture deleting it would destroy
+a real archive row. The tests own a **fixture user** now. Isolation by construction
+rather than by a date nobody is expected to use.
+
+### Found and left
+
+- **`facts.alerts` with `fired > 0` has no test.** The available branch is covered
+  and asserts that a quiet period reports **zero** as a measurement -- which matters,
+  because a schema that only ever produced the refusal would satisfy every
+  "is not zero" test in the suite while telling a reader nothing. But the only
+  `alert_event` rows in the demo database fall inside a week that began before
+  `evaluate_alerts` first ran, so the count is always zero. Producing a non-zero one
+  needs an `alert_rule` and events for the fixture user. Not faked.
+- **`pnl.total` carries the ledger's precision noise** -- `-12180.853878859999999984`.
+  It comes from `Position.realized_pnl`, which `ledger._divide` lands on an
+  eighteen-place scale, and it is the same figure `PortfolioOut.total_realized`
+  already exposes. `facts` holds full precision on purpose and display scale is the
+  renderer's job, but the next gate has to decide it rather than inherit it.
+- **`_append_repair` hard-codes "Correct it using only values present in the tool
+  results above"** (`core.py:643`). Wrong for a toolless pipeline, and report is the
+  first driver that can actually reach that branch -- chat has never hit it under
+  `PRESETS["chat"]`, and `alert_enrich`'s budget of 1 was set so it cannot. Left
+  because the fix is a `TurnContext` field with no caller until the next gate, which
+  is the shape this codebase has named three times.
+- **`report` budget's correction round may not fit.** `factory.py` records
+  `deepseek-v4-flash` at 115.0s for one round against `max_wall_ms` of 180,000, so
+  Block 04's mandated retry has about 65s for a second round. It must be measured on
+  a real report turn rather than reasoned about, and `max_wall_ms` must **not** be
+  raised past `store/jobs.STALE_LOCK` -- the reaper would re-run the same paid turn.
+
+### Deliberately not built
+
+- **`schemas/report_facts.v1.json`.** Promised by the plan and withdrawn. There is
+  no `jsonschema` dependency and `schemas/alert_rule.v1.json` is documentation only,
+  so a second unvalidated definition of the shape would drift from the `FactsV1`
+  TypedDict that is the real contract. The recursing key-set test is the enforcement.
+- **Any migration.** The tables have existed since 008 and nothing here needed a
+  column. The `facts_version`-in-the-unique-key question is named in
+  `store/report.py` as the thing that would need one, so it is a decision rather than
+  a surprise.
+- **The narrative, its delivery, `backfill_reports`, the endpoints and the page.**
+  The next three gates.
 
 ## Unit 28: the alert narrative, and a prompt that asked for two things nothing checks
 

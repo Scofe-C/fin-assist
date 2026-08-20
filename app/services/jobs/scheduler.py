@@ -166,6 +166,12 @@ SCHEDULE: tuple[Periodic, ...] = (
         trading_day=bars_data_day,
     ),
     Periodic(
+        "agent_report",
+        daily_bucket,
+        "freeze the facts for every reporting period that closed on this day",
+        trading_day=bars_data_day,
+    ),
+    Periodic(
         "evaluate_trend_alerts",
         daily_bucket,
         "portfolio-scoped alert rules, against the day's metrics",

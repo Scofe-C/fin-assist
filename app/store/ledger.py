@@ -163,6 +163,35 @@ class LedgerEntry:
         return self.reverses_txn_id is not None
 
 
+async def first_trade_date(
+    conn: AsyncConnection, *, user_id: int, account_id: int | None = None
+) -> date | None:
+    """The earliest `trade_date` in scope, or None for a ledger with nothing in it.
+
+    A read of its own rather than `min(txn.trade_date for ...)` off a loaded fold,
+    because the caller that needs it most is the one whose fold **refused**. A
+    report whose P&L came back `no_transactions` or `window_before_first_trade`
+    still owes a `period` block, and `period.partial` -- whether the period starts
+    before this user had any history at all -- is precisely what explains the
+    refusal. Deriving it from the path that failed would leave the explanation
+    unavailable exactly when it is wanted.
+
+    Reversals are included. A reversal has a `trade_date` and it corrects a row
+    that had one; neither changes when this user's history begins.
+    """
+    cur = await conn.execute(
+        """
+        SELECT min(trade_date) AS first_trade
+        FROM txn
+        WHERE user_id = %s
+          AND (%s::int IS NULL OR account_id = %s)
+        """,
+        (user_id, account_id, account_id),
+    )
+    row = await cur.fetchone()
+    return row["first_trade"] if row else None
+
+
 async def entries_for_instrument(
     conn: AsyncConnection,
     *,

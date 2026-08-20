@@ -221,3 +221,37 @@ async def is_kind_done(conn: AsyncConnection, kind: str, trading_day: date) -> b
         (kind, trading_day),
     )
     return await cur.fetchone() is not None
+
+
+async def earliest_done_at(conn: AsyncConnection, kind: str) -> datetime | None:
+    """When this job kind first ran to completion, or None if it never has.
+
+    Evidence for a claim that is otherwise a caller's assertion. A report covering
+    a period says whether alerting was observing it, and the honest answer is not
+    "the enqueuer told me so" -- a scheduled report for a week the queue slept
+    through would then declare `available: true, fired: 0`, which is the exact
+    hallucination Block 07 section 2.5 forbids. Asking the job log makes the claim
+    a fact about what ran.
+
+    **It is the enqueue time, not a completion time**, and the name says `at`
+    rather than `finished` for that reason: `job` has `created_at`, `run_after`
+    and `locked_at`, and no column records when a handler returned. The gap is a
+    scheduler tick plus a handler, so for a question measured in whole days this
+    is exact enough -- and rounding it the wrong way would be the safe direction
+    anyway, since `created_at` is never later than the run it belongs to.
+
+    One caveat, recorded because nothing enforces it: this depends on `job` rows
+    surviving. There is no pruner today. If one is ever written it must not delete
+    the earliest done row per kind, or every historical report silently loses its
+    ability to say that alerting was running.
+    """
+    cur = await conn.execute(
+        """
+        SELECT min(created_at) AS first_done
+        FROM job
+        WHERE kind = %s AND state = 'done'
+        """,
+        (kind,),
+    )
+    row = await cur.fetchone()
+    return row["first_done"] if row else None

@@ -30,7 +30,7 @@ One command brings the whole thing up, identically on Windows and Linux.
 | `web-api` | FastAPI. Read-only REST plus chat SSE. Runs no scheduled work | partial (health, metrics, chat SSE, seven read-only resources -- positions, accounts, pnl, holdings, txn and the two alert reads -- and one write) |
 | `web-ui` | Next.js App Router. Thin BFF, no business logic | partial (the board, `/holdings`, the holding detail page, the chat page and `/alerts`; only `/reports` remains) |
 | `streamer` | WebSocket ingestion, last price, minute bars | partial (Binance and Finnhub trades; no reconnect proven against a real drop) |
-| `worker` | Poller, alert engine, outbox sender, agent runs | partial (job runtime, alert evaluation on both rhythms, the first prerequisite chain, outbox sender, and -- since Unit 28 -- **agent runs**: the alert narrative is the first model call made outside an HTTP request) |
+| `worker` | Poller, alert engine, outbox sender, agent runs | partial (job runtime, alert evaluation on both rhythms, the first prerequisite chain, outbox sender, and -- since Unit 28 -- **agent runs**: the alert narrative is the first model call made outside an HTTP request. Unit 29a added `agent_report`, which shares that job runtime and makes no model call at all: it computes a period's figures and freezes them, and the prose is a separate kind) |
 | `mailhog` | Development mail sink, never sends real mail | built |
 | `pgweb` | Development table browser. Bound to `127.0.0.1` only, unlike everything else here: an unauthenticated database console reachable from the LAN is a different class of exposure from a health endpoint | built |
 
@@ -147,7 +147,21 @@ app/
     series.py          unrealised P&L per day and per minute, and each holding's
                        contribution
                        to its change. Re-folds per account per day, and
-                       withholds a day it cannot state                          built
+                       withholds a day it cannot state. Three rules it owned
+                       privately are public since Unit 29 because
+                       `performance.py` reads under them: `value_on`, `rate_on`
+                       and `value_as_of`                                        built
+    performance.py     the period arithmetic a report is made of: external flows
+                       from a ledger with no cash account, the linked
+                       time-weighted return, realised change converted per day,
+                       the position diff and the attribution weights. The
+                       denominator is **capital at work**, not the opening value
+                       -- the naive form is wrong by a factor of ten on exactly
+                       the case that makes TWR and MWR differ                    built
+    report_period.py   which week or month a report is about, and when one has
+                       closed. Bounds are **Gregorian**, not session-derived, so
+                       a re-captured calendar cannot move a `period_start` that
+                       is part of `report`'s unique key                          built
     risk_model.py      EWMA volatility, the anomaly score, and the portfolio
                        block. The only float zone, and it has no third-party
                        dependency at all                                    partial
@@ -181,6 +195,9 @@ app/
                        enrich_alert_narrative -- the only handler that opens an
                        agent run, and the only one whose failure is recorded
                        rather than raised,
+                       agent_report -- one daily kind that writes every period
+                       that has closed, with a bounded catch-up so a week the
+                       queue slept through is not lost,
                        daily_bars, daily_fx, and the first two kinds with a
                        prerequisite -- compute_portfolio_metric and
                        evaluate_trend_alerts                                   partial
@@ -210,7 +227,13 @@ app/
                        six of Block
                        03's seven, each having arrived with the data it needed.
                        `get_bars` is the one left and has no reader       partial
-    report.py          deterministic facts + LLM narrative                     planned
+    report.py          `build_facts`: every section of Block 07 section 2.1,
+                       with an uncomputable one carrying its own reason token
+                       rather than a zero or an absent key. Owns
+                       `FACTS_VERSION` and `FACT_UNAVAILABLE_KINDS`, which is
+                       **composed** from the two domain tuples rather than
+                       restated                                              partial
+                       (facts only; the narrative is the next gate)
   providers/           the one abstraction point, because there are >=2 real
                        implementations: Finnhub, Binance, Alpaca, Frankfurter.
                        AkShare is **not** among them -- no module, no
@@ -259,28 +282,40 @@ app/
   store/               Postgres and Redis access
     db.py              psycopg3 async pool                                     built
     redis.py           Redis client lifecycle                                  built
-    jobs.py            enqueue / dequeue / mark / reap / depth                 built
+    jobs.py            enqueue / dequeue / mark / reap / depth, and
+                       `earliest_done_at`, which is how a report proves alerting
+                       was watching instead of asserting it                     built
     lastprice.py       Lua compare-and-set, put / get                          built
     bars.py            minute-bar upsert, reference-price reads, last_close,
                        and daily_bar: upsert, daily_closes, latest_daily      built
     instruments.py     id -> exchange, provider symbol -> id, and by_ids --
                        the one read that does not filter is_active           built
-    ledger.py          txns_for, txns_by_account, accounts_for, and
+    ledger.py          txns_for, txns_by_account, accounts_for,
                        entries_for_instrument -- the one read ordered for
-                       display rather than for the fold                        built
+                       display rather than for the fold -- and
+                       `first_trade_date`, which the report path needs on the
+                       branch where the fold **refused**                       built
     fx.py              upsert_rates, latest, on_date. Had two readers and no
                        rows until Unit 11 gave it a writer                    built
-    portfolio_metric.py  upsert_metrics, on_date, latest. Writer and reader in
-                       one change: a table of derived numbers nothing consults
-                       is worse than an absent one                              built
+    portfolio_metric.py  upsert_metrics, on_date, latest, and `on_or_before` --
+                       three reads, three callers, and none of them
+                       interchangeable. Writer and reader in one change: a table
+                       of derived numbers nothing consults is worse than an
+                       absent one                                               built
     alerts.py          rule fan-out, **compare-and-set** state upsert, event
-                       append, and the rule-first reads a page needs: current
-                       rules, the T1 set, states, latest events, one timeline    built
+                       append, the rule-first reads a page needs -- current
+                       rules, the T1 set, states, latest events, one timeline --
+                       and `events_between`, which a report reads because
+                       `alert_state` holds the state *now* and a report is about
+                       a window that ended                                      built
     outbox.py          enqueue / claim / mark, the dedup key, and the
                        compare-and-set that merges a narrative into a mail only
                        while that mail can still change                        built
     partitions.py      pure DDL builders, shared with migration 003            built
     agent_runs.py      open a run, append tool calls, settle it                built
+    report.py          freeze the facts, read them back. The freeze is a `WHERE`
+                       clause on an upsert and there is no CHECK behind it, so
+                       this module is the whole of Block 02's immutability rule  built
     conversations.py   conversation + message, and reading one run back        built
     users.py           the first reader base_currency and timezone have had    built
   health/              heartbeat, readiness, exec probe, stream status         built
@@ -400,13 +435,13 @@ One line of responsibility each.
 | `risk_model` | Volatility, drawdown, anomaly scoring. Three components, zero prediction | partial (EWMA volatility, the anomaly score, and six of the eight portfolio metrics **implemented** -- and since Unit 27 **persisted** once a day, so a metric has a history and a threshold can be asked "for how long" -- how many a given call can state depends on its data, and each refusal carries its own reason from one of three closed sets. No GARCH, because `arch` costs a measured 221MB against the 198MB this project already refused; no drawdown, which has no consumer until the `drawdown-diagnosis` skill; and the two unimplemented metrics are `beta_vs_benchmark` and `benchmark_sigma_percentile`, because `SPY` is an instrument row with no `instrument_alias` and so no source to backfill from) |
 | `alert_engine` | The alert state machine, its rule evaluation, and what this build can evaluate at all | partial (the machine is complete and `ACKED` finally has a producer; one of four rule types is evaluated, on two of its four references -- and `capability` now says which of three reasons refuses the rest) |
 | `outbox` | Transactional outbox; exactly-once-observable notification | built (and since Unit 28 the 20-second window has something to wait for. The narrative is merged by a compare-and-set on `state`, so a paragraph that arrives after the mail is **dropped and logged** rather than forced -- the design's one otherwise-silent failure mode) |
-| `report` | Deterministic facts plus regenerable narrative | planned |
+| `report` | Deterministic facts plus regenerable narrative | partial (**facts built**: every section of the 2.1 schema present, five of them carrying a reason token because this build has no producer -- no benchmark series, no drawdown evaluator, no IRR solver, no FX attribution, and a staleness list that has nothing to refer to in a closed period. Frozen at `facts_ready` by a compare-and-set. The narrative, its delivery and `backfill_reports` are the next gates) |
 | `agent_tools` | Validate, call, serialize. No calculation | partial (four tools over data that exists, plus `context_retrieve`. `get_period_pnl` is served by `/v1/pnl` rather than by a tool of its own; `get_instrument_history`, `get_news`, `get_user_preferences` and `search_instruments` remain) |
 | `agent_runtime` | Tool loop, budget, context assembly, compaction, replay | partial (loop, budget, context, replay regime A, verification, run persistence, compaction layers 1 and 3, and two provider clients behind one unchanged seam, chosen per `trigger` rather than per deployment -- `chat` gets the one that answers while somebody waits and `report` the one whose reasoning is worth 180 seconds, measured on a turn rather than on a smoke test. A fourth trigger, `alert_enrich`, is the first turn **nobody asked for**, and it is held to the same audit standard for that reason rather than a lower one: a real `agent_run`, a priced budget, an `llm_trace`. Its budget writes "no tool calls" as `max_tool_calls=1`, because 0 is already violated at the loop's first checkpoint -- and that same off-by-one makes the correction retry unaffordable, which is the behaviour Block 07 asks for. Layer 3 **is** `context_retrieve` -- that is Block 04 section 4's own numbering -- so the one absent layer is 2, the reversible summary, whose hard part is that a summary must restate no number) |
 | `numeric_verify` | Check every number in model output against the tool transcript | partial (L1-L3, the tolerance model, and both halves of the failure path -- one correction retry, then the prose is withheld; L4's async judge waits on Block 08. Two entry points now, and the second is not a reuse of the first: `verify` grounds a number in a tool transcript through `renderings`, which admits x100, x0.01, both signs and both roundings, while `verify_within` grounds it in a string a person is about to read, where a scale change is a different number rather than a rendering choice. Also the first code anywhere on the product boundary -- a phrase set refusing direction, recommendation and forecast -- deliberately narrow, and narrowed twice by tests that caught it refusing correct sentences) |
 | `evals` | Frozen, versioned evaluation across three regimes | planned |
 | `web_api` | REST plus chat SSE; runs no scheduled work | partial (chat SSE, the run-fetch endpoint, positions / accounts / pnl / holdings / txn / alerts, and the alert acknowledgement -- **the first write**, so `FIRING -> ACKED` has a trigger at last. Watchlist, reports and rule creation remain) |
-| `ui` | Six pages, two display rules, bilingual copy | partial (**five** of six pages, now inside section 7's three-column shell: a nav rail with the scope switcher at its top, and an Ask rail reusing `ChatClient` **unchanged** at 320px, which is the claim `page-ask.md` makes about one component at two widths -- docked from **1280**, moved up from 1024 in Unit 24 because that band overlapped text rather than scrolling as the brief had accepted, so the claim is now exercised over a narrower range. Both display rules exercised in all five renderings; design tokens, both modes, self-hosted faces, primitives. The palette is three icon buttons rather than a cycle, so follow-the-system is directly selectable, and the write path is measured by submitting the form -- including the transition that **deletes** the cookie. Still absent: the rail's status block, because streamer liveness and tick age have no HTTP surface; alert rule creation and deletion, blocked on a design decision about whether a rule belongs to a user or an account; and `/reports`, which waits on Block 07's facts schema and `services/report.py`) |
+| `ui` | Six pages, two display rules, bilingual copy | partial (**five** of six pages, now inside section 7's three-column shell: a nav rail with the scope switcher at its top, and an Ask rail reusing `ChatClient` **unchanged** at 320px, which is the claim `page-ask.md` makes about one component at two widths -- docked from **1280**, moved up from 1024 in Unit 24 because that band overlapped text rather than scrolling as the brief had accepted, so the claim is now exercised over a narrower range. Both display rules exercised in all five renderings; design tokens, both modes, self-hosted faces, primitives. The palette is three icon buttons rather than a cycle, so follow-the-system is directly selectable, and the write path is measured by submitting the form -- including the transition that **deletes** the cookie. Still absent: the rail's status block, because streamer liveness and tick age have no HTTP surface; alert rule creation and deletion, blocked on a design decision about whether a rule belongs to a user or an account; and `/reports`, which no longer waits on the facts -- Unit 29a built them and froze them -- but on the narrative, the endpoints that would serve either, and a renderer for the closed set of reason tokens a withheld section carries) |
 
 ## 6. Invariants
 
@@ -758,6 +793,9 @@ Unit 27   the portfolio metric a rule can be about, the
 Unit 28   the alert narrative, a paragraph that may
           introduce no number, and a prompt that asked
           for two things nothing checks                     done
+Unit 29a  the report facts, a return whose denominator
+          was wrong by a factor of ten, and a period
+          boundary that must not move                      done
 ```
 
 Each unit's own record -- what it built, the defects it found, and what it
@@ -925,6 +963,10 @@ carries no link, because there is nothing further to say.
 | **An alert's identity, in a URL or anywhere else** | The (rule, instrument) **pair**, never a surrogate id; `frontend/lib/alerts-view.parseSelection`; `events_for` matches the NULL instrument with `IS NOT DISTINCT FROM` | [why](DEPENDENCIES.md#an-alerts-identity-in-a-url-or-anywhere-else) |
 | **Which rules a user has, and what state they are in** | One producer: `services/alerts.get_alerts` is rule-first and `services/market.get_alert_status` narrows it. Changing the tool's shape bumps `TOOLSET_VERSION` | [why](DEPENDENCIES.md#which-rules-a-user-has-and-what-state-they-are-in) |
 | **A count or a duration a renderer prints** | Absence and zero are different claims and JSX loses one of them: `fired_today` is nullable and never `0`. `firedTodayLabel` and `subjectKey` own the choice; a frozen sentence ships with `last_reason_at` | [why](DEPENDENCIES.md#a-count-or-a-duration-a-renderer-prints) |
+| **A facts field, or anything that changes what a report can state** | `services/report.FACTS_VERSION` and `FACT_UNAVAILABLE_KINDS`, which is **composed** from `risk_model.METRIC_UNAVAILABLE_KINDS` and `performance.TWR_UNAVAILABLE_KINDS` rather than restated; the `FactsV1` TypedDict tree and its recursing key-set test; a message key in **both** catalogues before the token can render. Adding an optional field is a **minor** bump and stays A/B comparable; changing a field's meaning or removing one is **major** and breaks it | [why](DEPENDENCIES.md#a-facts-field-or-anything-that-changes-what-a-report-can-state) |
+| **A second writer on `report`** | `store/report.freeze_facts` -- one statement, and the freeze is a `WHERE` clause on its `DO UPDATE`. There is no CHECK and no trigger, so a caller issuing its own `INSERT` silently removes Block 02's immutability rule. **Act on the returned `wrote`**: an already-frozen period is the ordinary answer on a catch-up run | [why](DEPENDENCIES.md#a-second-writer-on-report) |
+| **A reporting period's bounds, or a new period kind** | `domain/report_period.py`. Bounds are **Gregorian and touch no calendar**, because `period_start` is part of `UNIQUE (user_id, period_kind, period_start)` and a session-derived bound moves when the capture is re-run -- admitting a second document for one July. `sessions_count` is the only thing here that reads the capture, and `PERIOD_CALENDAR` is a closed map that refuses an unknown base currency | [why](DEPENDENCIES.md#a-reporting-periods-bounds-or-a-new-period-kind) |
+| **Reading `portfolio_metric` from anywhere that is not the evaluator** | Three reads, three callers, none interchangeable: `on_date` (the evaluator's exact day), `latest` (a page's best answer), `on_or_before` (a report's, because a Gregorian period end lands on a closed day about two months in seven). An exact read in a report says `metric_not_computed` and sends somebody to a job queue that was working | [why](DEPENDENCIES.md#reading-portfolio_metric-from-anywhere-that-is-not-the-evaluator) |
 | **`outbox.payload` fields** | `services/outbox.build_message`, and `store/outbox.NARRATIVE_STATUSES` -- the payload is `jsonb` with no CHECK, so that tuple is the only constraint there is. A second writer on a queued row uses `attach_narrative`'s compare-and-set and **acts on the return**: a mail is not editable after it is sent | [why](DEPENDENCIES.md#outboxpayload-fields) |
 | Adding an `outbox` channel beyond email | `services/outbox.build_message`, and that channel's own length cap and markup flavour | [why](DEPENDENCIES.md#adding-an-outbox-channel-beyond-email) |
 | `daily_bar` / `adjust_kind` | `risk_model` inputs; the `drawdown-diagnosis` skill; `adjust_kind` as a **required keyword** at every reader; `services/partitions.ensure_months` before any bulk write | [why](DEPENDENCIES.md#daily_bar--adjust_kind) |

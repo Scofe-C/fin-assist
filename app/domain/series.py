@@ -161,7 +161,7 @@ class PnlSeries:
     incomplete: tuple[str, ...]
 
 
-def _as_of(
+def value_as_of(
     by_day: Mapping[date, Decimal], day: date, *, carry_days: int = CARRY_FORWARD_DAYS
 ) -> Decimal | None:
     """The value for `day`, or the most recent one within `carry_days` before it.
@@ -177,10 +177,15 @@ def _as_of(
     return None
 
 
-def _rate(
+def rate_on(
     fx: Mapping[str, Mapping[date, Decimal]], currency: str, base: str, day: date
 ) -> Decimal | None:
     """The rate to convert `currency` into `base` on `day`, or None.
+
+    Public since Unit 29, because `domain/performance.py` converts a flow at its
+    own trade date and must use this rule rather than a second copy of it. The
+    carry-forward window and the identity case are both rules, and two copies of a
+    rule drift.
 
     The identity is 1 and needs no table. Everything else is the **period's** rate rather
     than today's, which is the invariant `fx_rate.rate_date` exists for and the single
@@ -191,7 +196,7 @@ def _rate(
     published = fx.get(currency)
     if published is None:
         return None
-    return _as_of(published, day)
+    return value_as_of(published, day)
 
 
 def positions_on(
@@ -212,22 +217,55 @@ def positions_on(
     return merge_positions(fold_positions(txns, day) for txns in txns_by_account.values())
 
 
-def _value(
+@dataclass(frozen=True, slots=True)
+class DayValuation:
+    """One day's totals in the base currency, or a refusal carrying its cause.
+
+    `market`, `cost` and the two per-instrument maps are all-or-nothing together: a day
+    this portfolio cannot be fully valued on has no partial reading, because a total
+    missing one holding is not a smaller total, it is a different quantity. `missing` is
+    filled on **both** paths -- a caller needs to name the instruments whether or not the
+    day survived.
+
+    Two per-instrument maps rather than one, and they are not redundant. `unrealized`
+    drives the contribution chart, which ranks by how much a holding *moved*; `value`
+    drives an attribution weight, which is a holding's share of the total. Deriving
+    either from the other needs the cost basis back, so both are returned rather than
+    reconstructed by whoever asked second.
+    """
+
+    market: Decimal | None
+    cost: Decimal | None
+    unrealized_by_instrument: Mapping[int, Decimal] | None
+    value_by_instrument: Mapping[int, Decimal] | None
+    missing: frozenset[str]
+
+    @property
+    def stated(self) -> bool:
+        """Whether this day can be reported at all."""
+        return self.market is not None
+
+
+def value_on(
     positions: Mapping[int, Position],
     instruments: Mapping[int, InstrumentRef],
     closes: Mapping[int, Mapping[date, Decimal]],
     fx: Mapping[str, Mapping[date, Decimal]],
     base: str,
     day: date,
-) -> tuple[Decimal, Decimal, dict[int, Decimal], set[str]] | tuple[None, None, None, set[str]]:
-    """One day's market value, cost basis and per-instrument unrealised, or a refusal.
+) -> DayValuation:
+    """One day's market value, cost basis and per-instrument figures, or a refusal.
 
-    The fourth element is the set of symbols that could not be stated, and it is filled on
-    both paths: a caller needs to name them whether or not this day survived.
+    Public since Unit 29 because a second caller arrived: `domain/performance.py` needs
+    a holding's share of the total on each day of a report period, and reimplementing
+    this loop there would have had to re-derive three rules that are easy to get subtly
+    wrong -- the `quantity == 0` skip, the seven-day carry-forward, and the
+    all-or-nothing withhold. One implementation, two callers.
     """
     market = Decimal(0)
     cost = Decimal(0)
-    per_instrument: dict[int, Decimal] = {}
+    unrealized: dict[int, Decimal] = {}
+    values: dict[int, Decimal] = {}
     missing: set[str] = set()
 
     for instrument_id, position in positions.items():
@@ -240,8 +278,8 @@ def _value(
         if instrument is None:
             missing.add(f"instrument:{instrument_id}")
             continue
-        close = _as_of(closes.get(instrument_id, {}), day)
-        rate = _rate(fx, instrument.currency, base, day)
+        close = value_as_of(closes.get(instrument_id, {}), day)
+        rate = rate_on(fx, instrument.currency, base, day)
         if close is None or rate is None:
             missing.add(instrument.symbol)
             continue
@@ -249,11 +287,12 @@ def _value(
         basis = position.cost_basis * rate
         market += value
         cost += basis
-        per_instrument[instrument_id] = value - basis
+        unrealized[instrument_id] = value - basis
+        values[instrument_id] = value
 
     if missing:
-        return None, None, None, missing
-    return market, cost, per_instrument, missing
+        return DayValuation(None, None, None, None, frozenset(missing))
+    return DayValuation(market, cost, unrealized, values, frozenset())
 
 
 def unrealized_series(
@@ -282,19 +321,26 @@ def unrealized_series(
 
     for day in days:
         positions = positions_on(txns_by_account, day)
-        market, cost, per_instrument, missing = _value(
-            positions, instruments, closes, fx, base_currency, day
-        )
-        incomplete |= missing
-        if market is None or cost is None or per_instrument is None:
+        valued = value_on(positions, instruments, closes, fx, base_currency, day)
+        incomplete |= valued.missing
+        if (
+            valued.market is None
+            or valued.cost is None
+            or valued.unrealized_by_instrument is None
+        ):
             withheld.append(day)
             continue
         points.append(
-            SeriesPoint(day=day, market_value=market, cost_basis=cost, unrealized=market - cost)
+            SeriesPoint(
+                day=day,
+                market_value=valued.market,
+                cost_basis=valued.cost,
+                unrealized=valued.market - valued.cost,
+            )
         )
         if first_per_instrument is None:
-            first_per_instrument = per_instrument
-        last_per_instrument = per_instrument
+            first_per_instrument = dict(valued.unrealized_by_instrument)
+        last_per_instrument = dict(valued.unrealized_by_instrument)
         last_positions = positions
 
     contributions = _contributions(

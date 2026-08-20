@@ -154,6 +154,44 @@ async def on_date(
     return {row["metric"]: StoredMetric(**row) for row in await cur.fetchall()}
 
 
+async def on_or_before(
+    conn: AsyncConnection, user_id: int, day: date
+) -> Mapping[str, StoredMetric]:
+    """The newest stored row per metric dated at or before `day`, keyed by metric.
+
+    The read a **report** wants, and neither of its two neighbours will do.
+
+    `on_date` asks for one exact day, which is right for an evaluator and wrong
+    here: a reporting period ends on a Gregorian bound, so a monthly report's last
+    day lands on a weekend roughly two months in seven, and `compute_portfolio_metric`
+    writes nothing for a day the market did not settle. An exact read would make
+    most monthly reports carry no risk section at all -- and it would report that
+    absence as `metric_not_computed`, sending somebody to look at a job queue that
+    was working perfectly.
+
+    `latest` asks for the newest row of all, which is right for a page and wrong
+    here in the opposite direction: a report about July must not quote a figure
+    computed in September. A historical document that silently refreshes is not a
+    document.
+
+    A metric with no row at all is still **absent from the mapping**, exactly as in
+    `on_date` -- "never computed" and "computed and declined" stay distinguishable,
+    which is what `unavailable_reason` exists for.
+    """
+    cur = await conn.execute(
+        """
+        SELECT DISTINCT ON (metric)
+               metric, metric_date, value, unavailable_reason, n_obs, n_holdings,
+               window_days, computed_at
+        FROM portfolio_metric
+        WHERE user_id = %s AND metric_date <= %s
+        ORDER BY metric, metric_date DESC
+        """,
+        (user_id, day),
+    )
+    return {row["metric"]: StoredMetric(**row) for row in await cur.fetchall()}
+
+
 async def latest(conn: AsyncConnection, user_id: int, metric: str) -> StoredMetric | None:
     """The most recent stored row for one metric, whatever day it is from.
 

@@ -562,6 +562,58 @@ async def events_for(
     return [EventRow(**row) for row in await cur.fetchall()]
 
 
+@dataclass(frozen=True, slots=True)
+class PeriodEvent:
+    """One transition inside a reporting window, named the way a report names things.
+
+    Not `EventRow`. That one answers a timeline panel and carries `trace_id`,
+    which is the whole point of the block it feeds; this one answers "what did
+    alerting do last month" and carries the rule and the subject instead. A report
+    that printed a trace id would be quoting an operator's tool at a reader.
+    """
+
+    rule_key: str
+    symbol: str | None
+    from_state: str
+    to_state: str
+    occurred_at: datetime
+
+
+async def events_between(
+    conn: AsyncConnection, *, user_id: int, start: datetime, end: datetime
+) -> list[PeriodEvent]:
+    """Every transition this user's alerts made in `[start, end)`, oldest first.
+
+    Half-open, like every other range in this codebase, so two adjacent periods
+    partition the log rather than double-counting the instant between them.
+
+    Read from `alert_event` rather than from `alert_state`, and the difference
+    matters for a report specifically: `alert_state` holds the state *now*, and a
+    report is about a window that ended. There is no stored end-of-period state, so
+    the append-only log is the only auditable source for what happened inside one.
+
+    A portfolio-scoped rule has no instrument and `symbol` is None -- the same
+    NULL this table matches with `IS NOT DISTINCT FROM` everywhere else. The LEFT
+    JOIN is what keeps those rows in the answer; an inner join would silently drop
+    every trend alert from every report.
+    """
+    cur = await conn.execute(
+        """
+        SELECT r.rule_key, i.display_symbol AS symbol,
+               e.from_state, e.to_state, e.occurred_at
+        FROM alert_event e
+        JOIN alert_rule r ON r.id = e.alert_rule_id
+        LEFT JOIN instrument i ON i.id = e.instrument_id
+        WHERE r.user_id = %s
+          AND e.occurred_at >= %s
+          AND e.occurred_at < %s
+        ORDER BY e.occurred_at, e.id
+        """,
+        (user_id, start, end),
+    )
+    return [PeriodEvent(**row) for row in await cur.fetchall()]
+
+
 async def status_of(
     conn: AsyncConnection, alert_rule_id: int, instrument_id: int | None
 ) -> Status | None:

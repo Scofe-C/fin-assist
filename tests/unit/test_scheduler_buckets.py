@@ -130,6 +130,13 @@ def test_only_the_kinds_something_can_depend_on_carry_a_trading_day():
     because `evaluate_trend_alerts` depends on `compute_portfolio_metric` in turn.
     `evaluate_alerts`, `send_outbox` and `ensure_partitions` stay None: nothing
     waits for any of them.
+
+    Unit 29 added `agent_report`, which reads `is_kind_done` for
+    `compute_portfolio_metric` and so needs the same stamp. Worth noting what the
+    stamp is **not** used for there: which reporting periods have closed is a
+    calendar question answered by `domain/report_period` from the date alone, and
+    keeping the two apart is what stops a poller bookkeeping value from deciding
+    when a month ended.
     """
     carried = {p.kind for p in scheduler.SCHEDULE if p.trading_day is not None}
     assert carried == {
@@ -137,6 +144,7 @@ def test_only_the_kinds_something_can_depend_on_carry_a_trading_day():
         "daily_fx",
         "compute_portfolio_metric",
         "evaluate_trend_alerts",
+        "agent_report",
     }
 
 
