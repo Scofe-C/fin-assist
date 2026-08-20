@@ -13,8 +13,9 @@ versioned evaluation + a single agent whose cost is accountable.**
 > runtime, database schema, alerting, the ledger and the agent exist and run:
 > `POST /v1/chat` streams a real turn whose numbers are checked before they are
 > published, and `GET /v1/positions` feeds a board that says how old every figure
-> is. Four of the six pages are built and two are not; reports have their figures
-> but not yet their prose.
+> is. All six pages are built: `/reports` closed the list in Unit 29c, with a
+> report's figures, its written summary, a printable view and a CSV. What reports
+> still lack is delivery -- nothing puts one in an inbox yet.
 > See [ARCHITECTURE.md](ARCHITECTURE.md) for the full target structure with every
 > unbuilt part marked, and the *What is not built yet* section below for the short
 > version.
@@ -378,27 +379,30 @@ Designed in full, not yet implemented:
   read by human reviewers, and DeepSeek -- which has no free tier at all -- says
   in its privacy policy that inputs train its models. So both drivers run as the
   seeded user and never a real portfolio.
-- **Two of the six pages.** `/` (the board), one holding's detail, `/alerts` and
-  `/chat` are built, inside the three-column shell, and `/holdings` exists beside
-  them. `/reports` and `/settings` are not: the first waits on this block's
-  remaining half, the second on the preference writes.
+- **`/settings`.** All six pages of the design's own list are built -- the board,
+  `/holdings`, one holding's detail, `/chat`, `/alerts` and `/reports` -- inside the
+  three-column shell. `/settings` is not among those six and waits on Block 07
+  section 3's preference writes, which have a schema and no writer.
 
   No chart library is used, and that is now a refusal rather than a gap. The P&L
   series, the allocation bar and the contribution bars are all hand-built from the
   geometry in `frontend/lib/money.ts`, which is what keeps the one module allowed a
   JS number the only one that has one.
-- **The report's endpoints, its page, its email and `backfill_reports`.** Units 29a
-  and 29b built the document: a `report` row per week or month that has closed,
-  frozen at `facts_ready` with **every** section of the Block 07 schema -- five of
-  them as a named refusal rather than a number, because this build has no benchmark
-  series, no drawdown evaluator, no root finder for a money-weighted return and no
-  FX attribution -- and then a written summary on top of it, checked figure by
-  figure against the rendered table and published under a pointer that cannot move
-  once set.
+- **The report email, and `backfill_reports`.** Units 29a to 29c built the document
+  and every way of reading it: a `report` row per week or month that has closed,
+  frozen with **every** section of the Block 07 schema -- five of them as a named
+  refusal rather than a number, because this build has no benchmark series, no
+  drawdown evaluator, no root finder for a money-weighted return and no FX
+  attribution -- a written summary checked figure by figure against the rendered
+  table, three endpoints, the `/reports` archive, one report, a printable view and a
+  CSV.
 
-  What is missing is every way of reaching it. There is no `/v1/reports`, no
-  `/reports` page, no CSV or printable export, no mail, and no manual backfill. A
-  report exists, is complete, and today only `pgweb` can show you one.
+  What is missing is delivery. Nothing enqueues a report mail on any path, which is
+  deliberate: Block 07 section 2.6 says a report with no narrative must still send
+  its numbers, so the mail belongs to the job that freezes the figures rather than
+  to the one that writes the prose, and settling that is the next gate's work.
+  `backfill_reports` -- twelve months of history on demand, sending nothing -- is
+  the other half of it.
 
 - **One calendar-day stand-in, of the six there were.** Counting landed in Unit
   26b, so `REFERENCE_MAX_AGE_DAYS` became `REFERENCE_MAX_MISSED_SESSIONS` and the

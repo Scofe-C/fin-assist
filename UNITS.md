@@ -7,6 +7,7 @@ status; this is the record behind it. Newest first, in the order the units ran.
 Nothing here is a rule. The rules live in `ARCHITECTURE.md` section 6, and the
 per-change checks in its section 8; this file is why they say what they say.
 
+- [Unit 29c: the report surface, the first resource with a surrogate id, and four defects only rendering it could find](#unit-29c-the-report-surface-the-first-resource-with-a-surrogate-id-and-four-defects-only-rendering-it-could-find)
 - [Unit 29b: the report narrative, one string three consumers share, and two sentences that named a channel the pipeline does not have](#unit-29b-the-report-narrative-one-string-three-consumers-share-and-two-sentences-that-named-a-channel-the-pipeline-does-not-have)
 - [Unit 29a: the report facts, a denominator that was wrong by a factor of ten, and a boundary that must not move](#unit-29a-the-report-facts-a-denominator-that-was-wrong-by-a-factor-of-ten-and-a-boundary-that-must-not-move)
 - [Unit 28: the alert narrative, and a prompt that asked for two things nothing checks](#unit-28-the-alert-narrative-and-a-prompt-that-asked-for-two-things-nothing-checks)
@@ -35,6 +36,178 @@ per-change checks in its section 8; this file is why they say what they say.
 - [Unit 7a: the surface, and what a real client changed](#unit-7a-the-surface-and-what-a-real-client-changed)
 - [Unit 6e: the provider, and what only running it could tell us](#unit-6e-the-provider-and-what-only-running-it-could-tell-us)
 - [Unit 6d: the seam that keeps reappearing](#unit-6d-the-seam-that-keeps-reappearing)
+
+## Unit 29c: the report surface, the first resource with a surrogate id, and four defects only rendering it could find
+
+Block 07 section 2's third gate. Three read endpoints, the `/reports` archive, one
+report, a printable view, and a four-column CSV that goes out through the second
+BFF route this frontend has. `/reports` was the last of the design's six pages.
+
+No migration, no new service, and the backend half was almost entirely typing: the
+`FactsV1` tree Unit 29a built is the response shape, and `store/report`'s three
+reads already existed.
+
+### The first `/v1` resource addressed by a surrogate id, and why that is a decision
+
+`alerts.py` refuses one on purpose, and its docstring gives the reason: resolving a
+rule key **requires** a user id, because `alert_rule` is
+`UNIQUE (user_id, rule_key) WHERE is_current`, so the scope is in the statement or
+the statement does not run. `/v1/reports/{report_id}` cannot inherit that. A
+`bigserial` needs no user to resolve, so `WHERE id = %s` looks complete while being
+unscoped -- exactly the shape Unit 18 was avoiding.
+
+Taking it anyway, because the alternative is three path segments nobody would type
+and a URL that changes if a period's `period_end` is ever corrected. What moves is
+where the guarantee lives: `store/report.fetch` and `list_for_user` both carry
+`AND user_id = %s` in the SQL, and `test_gates.py` cannot see that. It can only see
+that the handler takes no `user_id` parameter. So `test_reports_api.py` points the
+endpoint at another user's report and asserts the refusal, and the refusal is
+deliberately **indistinguishable** from an id that never existed -- telling "not
+yours" from "no such report" would turn the endpoint into a way of counting somebody
+else's archive.
+
+### A refusal is a 200 on two routes and a 404 on the third
+
+The JSON routes keep Unit 17's rule: `check_openapi_drift` guards what a handler
+*declares*, so a branch living in a `problem+json` body is absent from
+`openapi.json`, reaches the BFF as `unknown`, and leaves the page telling causes
+apart by reading English prose.
+
+The CSV route is a 404 and the asymmetry is the decision rather than the oversight.
+A spreadsheet renders no token, and there is no four-column arrangement of "this
+report does not exist" that a reader would rather have than a status code. Asserted
+from both sides in one test, so it reads as a choice; and the BFF route forwards the
+upstream status **unchanged**, because normalising the 404 into a 200 would produce
+a downloaded file containing nothing.
+
+### `facts` is declared all the way down, and this is the case that rule was written for
+
+`ReportOut.facts` is typed `FactsV1 | None`, not `dict[str, object]`. FastAPI
+validates a response against the declared type and silently drops what the type does
+not name: thirteen sections and sixty leaves would have arrived as nothing, with the
+endpoint still answering 200, `openapi.json` carrying no schema, and
+`openapi-typescript` emitting `{[key: string]: unknown}`.
+
+The cross-block row asks for a key-set test that **recurses**, and this is what it
+meant: a top-level check would have guarded six keys out of seventy and passed.
+
+### The CSV is not `render_facts`, and the difference is deliberate
+
+Four columns -- section, field, value, `unavailable_reason` -- rather than one wide
+row, because a report is a tree and a wide row needs a column per leaf: sixty of
+them, most empty on any given period, and a new one whenever the schema grows.
+
+Two properties worth stating because both are easy to "fix" wrongly:
+
+**`unavailable_reason` is its own column and never a value in `value`.** A
+spreadsheet reading `not_implemented` in a numeric column turns it into text or into
+an error, and either way "cannot be computed" has become a number's neighbour. This
+is missing-is-not-zero surviving one format further than the page.
+
+**It carries full precision where the page rounds.** `render_facts` quantizes,
+because it is what a reader and `verify_within` share; this is an export of the
+frozen document, and a lossy export in a format whose entire purpose is further
+arithmetic is the wrong trade. A reader comparing screen to spreadsheet will find
+the screen rounder, which is what a display and a data export are for -- asserted
+rather than left to be discovered.
+
+### The sentinel rule, for the third time and in a third language
+
+`withheldByReason` asked `"available" in block` to decide whether a section had
+refused. `Unavailable` is `{available: false, reason}` and `AlertsFired` is
+`{available: true, fired, ...}`, so the key is on **both** -- and an alerts section
+that fired three times came back as withheld, carrying a `reason` of `undefined`
+that then rendered through the unknown-token fallback.
+
+Caught on the first run of a test written for something else, which is the only
+reason it is in this section rather than in production. The fix is `isRefusal`,
+which asks what `available` **is**. ARCHITECTURE section 6 already says a marker for
+absence must never be compared as if it were a value, and names the two places this
+project has paid for it: `NO_SEQ = -1` compared arithmetically in Python, and the
+same fix landing a second time in the Lua that Redis runs. This is the third, and
+"the key exists" is not the comparison.
+
+### Four defects that only rendering it could find
+
+The gates were green and 12 checks passed before any of these existed. Each was
+found by rebuilding the UI against eight real reports the actual job wrote, opening
+the page, and reading it.
+
+**Two panels titled the same thing.** The header panel and the table panel both took
+`reports.title`, so the page read "Reports / Reports". The table panel is now titled
+by the filter in force -- "All 8", "Month 4" -- which says what the table below is
+showing rather than repeating the resource.
+
+**`+0.00 USD` on fees and dividends.** `signed` was applied to the whole P&L block.
+Three of its six fields are directions of money; the other two are memo lines with a
+fixed sign by definition, and colouring a fee green for being positive says it
+helped. Worse on a period with neither, where the `+` asserts a direction on a zero.
+
+**A previous period's own refusals were explained nowhere.** `withheldByReason`
+asked only whether the whole `prev_period` block had refused, so a previous period
+whose HHI was never computed showed `unavailable` in that panel with the reason
+absent from the page. It walks the block's fields now -- and they are the only
+figures on the page describing a *different* document, so they carry a qualifier:
+`prev_period.hhi` and `risk.hhi` share a label, and in a list of what a report cannot
+say, the same words twice for two documents is worse than silence.
+
+**`period,partial,False` in the CSV.** `str(False)` is Python's spelling and nobody
+else's. The source is `jsonb`, where the value is `true`, and a spreadsheet reading
+`False` gets a string while `false` is a value it understands.
+
+Three of the four have tests. The fourth is a panel title, and its guard is the
+comment saying what it read as.
+
+### Rendering, measured rather than assumed
+
+`measure_layout.py` at 375, 768, 1024 and 1440, on both pages, in both locales: no
+overlapping text and no unreachable overflow anywhere. Both pages ship **zero client
+JavaScript**, like `/` and `/holdings` and unlike `/alerts` -- nothing on a report is
+live, because a report is frozen by definition, so there is no figure whose staleness
+a reader could be misled by.
+
+The printable view is a route rather than a print stylesheet. A stylesheet would
+have to hide the nav rail, the Ask rail, the scope switcher, both download controls
+and the back link -- five `@media print` rules nothing exercises, in a file whose
+failures are invisible until somebody prints. It shares `ReportBody` with the detail
+page, because a printable view that computed its own figures is a second place for
+the display rules to live, and the failure mode is a paper version that quietly
+disagrees with the screen.
+
+### Found and left
+
+- **`fmtSignedMoney` renders `+0.00` for zero.** Pre-existing, shared with
+  `/holdings` and the holding detail page, and a `+` on a zero asserts a direction
+  that is not there. Not fixed here: it is a one-line change to a module four pages
+  read, and it deserves its own decision rather than riding in on a report gate.
+- **The narrative renders in English inside the Chinese UI.** Correct and worth
+  naming: `report@1` is an English prompt and model prose is data rather than UI
+  copy, which is the same treatment `StatusToken`'s `title` gives the backend's own
+  diagnostics. A Chinese narrative is a second prompt namespace and a second set of
+  evaluations, not a translation.
+- **`?account=` is carried and does not filter.** `agent_report` calls `build_facts`
+  with `account_id` left at `None`, so one report covers every account. Filtering
+  the archive by scope would invent a dimension the stored document does not have.
+  The scope still travels so that moving between pages keeps it -- the same shape
+  `/alerts` has, for a different underlying reason.
+- **No end-to-end test opens either page.** `tests/e2e/test_board.py` is the
+  precedent and this gate did not extend it; what stands in is
+  `measure_layout.py` against a live stack, which is a developer tool rather than a
+  gate, and it was run rather than skipped.
+
+### Deliberately not built
+
+- **A `?period=` explorer.** `page-reports.md`'s original selector -- `1M 3M YTD 1Y
+  Since-hold Custom` -- has no representation in `report`, whose `period_kind` CHECK
+  admits two values. What that selector wanted already exists on `/` as the P&L
+  range, computed live. Unit 29a settled this and 29c is where it stops being a
+  paragraph and becomes a page.
+- **PDF export.** `page-reports.md` refuses it outright and the image budget is the
+  reason. The browser already has a PDF exporter and it is the one the reader chose.
+- **Pagination.** A weekly plus a monthly report is about 64 rows a year, so
+  `limit=100` is years of history in one page and a cursor would be scaffolding for
+  a scale this resource cannot reach.
+- **The mail and `backfill_reports`.** The last gate.
 
 ## Unit 29b: the report narrative, one string three consumers share, and two sentences that named a channel the pipeline does not have
 

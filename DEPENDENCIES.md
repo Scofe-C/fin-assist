@@ -1242,6 +1242,35 @@ figure is a real shape; and a group containing an **unresolvable** ref is kept
 whole and fails, or a fabricated citation would be excused by standing beside a
 disagreement.
 
+## A BFF route that is not the chat pipe
+
+There are two, and the rule they are exceptions to is worth restating: **a read gets
+a Server Component and no route**, because a Server Component can call FastAPI
+directly with `INTERNAL_API_TOKEN` and never expose it. Every JSON read on every
+page in this application works that way.
+
+The chat pipe earns a route because only the browser can start a streaming POST.
+The CSV download earns one because the response is a **file** -- a
+`Content-Disposition` a browser has to receive from a URL a person clicked -- and a
+server component has no way to send one. A direct `<a href="/v1/reports/1/csv">`
+would either 401 or require shipping the token to the client, which is what
+`import "server-only"` at the top of `lib/server/api.ts` exists to prevent.
+
+**It adds a token and forwards the status unchanged.** That second half is the part
+a future edit is likely to break. `/v1/reports/{id}` answers a missing report with a
+**200 and a token**, because a page has to tell `unknown_report` from an unreachable
+API without reading English prose; `/v1/reports/{id}/csv` answers **404**, because a
+spreadsheet renders no token and there is no four-column arrangement of "this report
+does not exist" anybody would rather have. That asymmetry is decided in
+`api/v1/reports.py` and this handler must not repair it -- normalising the 404 into
+a 200 with an empty body would produce a downloaded file containing nothing, which
+is the one outcome worse than an error.
+
+The CSV itself is serialized in Python, in `services/report.facts_csv`, so the
+format has a test that needs no browser and no running Next. Rendering it in the
+route handler would put the one part of this feature a spreadsheet can break into
+the layer this project tests least.
+
 ## Any endpoint's response shape
 
 Declare it as a `TypedDict` beside the `as_json()` that produces it --
@@ -1517,6 +1546,54 @@ previous heading -- plausible, mis-labelled, and much harder to notice than a
 collision. Take the `<col>`'s width to zero and hide the cell's *content*; the
 width is what `table-fixed` actually reclaims, and hiding content alone leaves
 the colgroup still holding the space
+
+## A report field a page renders
+
+Three seams, and each one compiles perfectly while rendering nothing.
+
+**The reason sets are mirrored, not derived.** `frontend/lib/reports-view.ts`
+restates `services/report.FACT_UNAVAILABLE_KINDS` and `REPORT_UNAVAILABLE_KINDS` by
+hand. That is not laziness: `api-types.ts` is generated from `openapi.json`, where
+a `Figure` is `string | Unavailable` and `Unavailable.reason` is a bare `string`, so
+the tuple's membership is a Python constant that does not survive the schema.
+`frontend/tests/reports-view.test.ts` pins both against **both** message catalogues,
+which is the only thing standing between a new token and a blank cell.
+
+They stay two sets for Unit 23's reason. A facts token means the report is fine and
+one section of it is thin; `unknown_report` means there is nothing to open. Merging
+them would let the page say "not implemented in this build" where the honest answer
+is that the document does not exist.
+
+**`figureFormat` decides ratio against amount, because nothing in the type does.**
+Both are decimal strings on the wire. A ratio through `fmtMoney` reads `0.08 USD` --
+a very small amount of money rather than an 8.48% return -- and there is no type
+error, no failing test and nothing visually alarming about it. So the decision is a
+value with a test rather than a `fmtPct` chosen inline in each of three components.
+
+**Ask `isRefusal`, never `"available" in x`.** `Unavailable` is
+`{available: false, reason}` and `AlertsFired` is `{available: true, fired, ...}`,
+so a presence check is true of both -- and an alerts section that fired three times
+reads as withheld, with a `reason` of `undefined` that then renders through the
+unknown-token fallback. Caught by a test on the first run, and it is the same
+sentinel rule this project has now paid for three times: once in Python where
+`NO_SEQ = -1` was compared arithmetically, once in the Lua that Redis runs, and once
+here. A marker needs an explicit branch at every comparison site, and "the key
+exists" is not the comparison.
+
+Two smaller things a change here has to keep:
+
+- **Withheld figures are grouped by cause, not repeated per field.** A real report
+  withholds eleven figures for six reasons; five risk metrics share
+  `metric_not_computed` and three unrelated fields share `not_implemented`. Listed
+  flat, the page says the same sentence five times and hides that they are one
+  thing to fix. `withheldByReason` also walks `prev_period`'s **own** fields when
+  that block is present -- found by rendering a real report, where a previous
+  period's uncomputed HHI showed `unavailable` with the reason nowhere on the page.
+- **Only three figures on the page are signed.** `total`, `realized` and
+  `unrealized_change` are directions of money; dividends and fees are magnitudes
+  with a fixed sign by definition, and `+0.00 USD` on a period with neither asserts
+  a direction on a zero. Colour encodes the direction of money and nothing else, so
+  widening the signed set is widening what colour means.
 
 ## A rendering decision inside a component
 
