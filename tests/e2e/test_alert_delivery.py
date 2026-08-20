@@ -40,7 +40,7 @@ import pytest
 from app.domain.alert_engine import State
 from app.tracing import trace_id_of
 
-from .conftest import BREACHED, REFERENCE, PriceFeed, Scenario
+from .conftest import BREACHED, REFERENCE, PriceFeed, Scenario, mail_to_address
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.slow, pytest.mark.e2e]
 
@@ -89,18 +89,11 @@ async def state_reaching(
     return row["state"] if row and row["state"] == wanted else None
 
 
-async def mail_to(client: httpx.AsyncClient, address: str) -> list[dict]:
-    """Every message MailHog holds for one address.
-
-    Scoped by recipient rather than counting the whole inbox: the dev stack's own
-    seeded rule delivers mail to the same sink, and this run's address is unique
-    to it.
-    """
-    response = await client.get(
-        "/api/v2/search", params={"kind": "to", "query": address, "limit": 50}
-    )
-    response.raise_for_status()
-    return response.json()["items"]
+# Moved to `conftest.mail_to_address` when the trend acceptance needed it too.
+# Kept as a local alias rather than updating every call site, because the name reads
+# better at the call sites here and two definitions of "one mail" is the thing being
+# avoided, not two names for one definition.
+mail_to = mail_to_address
 
 
 async def test_one_drawdown_produces_exactly_one_mail_across_the_stack(

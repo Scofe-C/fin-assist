@@ -62,6 +62,7 @@ from app.store import lastprice
 DEFAULT_DB = "postgresql://fin:fin@localhost:5432/fin"
 DEFAULT_REDIS = "redis://localhost:6379/0"
 DEFAULT_MAILHOG = "http://localhost:8025"
+DEFAULT_API = "http://localhost:8000"
 
 # Fixed so a crashed run leaves exactly one row to reclaim rather than a new one
 # every time. app_user.id has no sequence, which makes choosing it our problem;
@@ -105,6 +106,28 @@ def redis_url() -> str:
 
 def mailhog_url() -> str:
     return os.environ.get("MAILHOG_URL") or DEFAULT_MAILHOG
+
+
+def api_url() -> str:
+    return os.environ.get("TEST_API_URL") or DEFAULT_API
+
+
+async def mail_to_address(client: httpx.AsyncClient, address: str) -> list[dict]:
+    """Every message MailHog holds for one address.
+
+    Scoped by recipient rather than counting the whole inbox: the dev stack's own
+    seeded rules deliver mail to the same sink, so a total count would be a count
+    of somebody else's alerts as well.
+
+    Here rather than in one test module because two acceptance tests need it, and
+    the second one copying it is how two helpers drift into disagreeing about what
+    "one mail" means.
+    """
+    response = await client.get(
+        "/api/v2/search", params={"kind": "to", "query": address, "limit": 50}
+    )
+    response.raise_for_status()
+    return response.json()["items"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -159,6 +182,32 @@ async def mailhog() -> AsyncIterator[httpx.AsyncClient]:
     except httpx.HTTPError as exc:
         await client.aclose()
         pytest.skip(f"e2e needs MailHog at {mailhog_url()}: {exc}")
+    try:
+        yield client
+    finally:
+        await client.aclose()
+
+
+@pytest_asyncio.fixture
+async def api() -> AsyncIterator[httpx.AsyncClient]:
+    """The real `web-api`, with the internal token the middleware requires.
+
+    A write over HTTP is the only way to exercise the ack the way a person does --
+    `services/alerts.acknowledge_alert` is covered in the contract tier, and what
+    this adds is the route, the token check and the response shape a client reads.
+    """
+    token = os.environ.get("INTERNAL_API_TOKEN")
+    if not token:
+        pytest.skip("e2e needs INTERNAL_API_TOKEN to reach web-api")
+    client = httpx.AsyncClient(
+        base_url=api_url(), timeout=10, headers={"X-Internal-Token": token}
+    )
+    try:
+        response = await client.get("/healthz")
+        response.raise_for_status()
+    except httpx.HTTPError as exc:
+        await client.aclose()
+        pytest.skip(f"e2e needs web-api at {api_url()}: {exc}")
     try:
         yield client
     finally:
