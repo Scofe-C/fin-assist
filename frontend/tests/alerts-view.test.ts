@@ -55,6 +55,7 @@ function row(overrides: Partial<AlertRow> = {}): AlertRow {
     rule_version: 1,
     rule_type: "drawdown_from_ref",
     reference: "prev_close",
+    metric: null,
     threshold: "0.05",
     hysteresis: "0.01",
     sustain_seconds: 60,
@@ -414,21 +415,59 @@ describe("attention ordering", () => {
 });
 
 describe("the selection in the URL", () => {
-  it("needs both halves", () => {
-    // The identity of an alert is the pair. A `rule` with no `symbol` would have to mean
-    // "the portfolio-scoped one", which makes an absence carry a value -- the sentinel
-    // hazard this project has paid for in Python and in Lua.
-    expect(parseSelection("dd", "BTCUSDT")).toEqual({ rule: "dd", symbol: "BTCUSDT" });
-    expect(parseSelection("dd", undefined)).toBeNull();
+  it("addresses an instrument alert by the pair", () => {
+    // The identity of an instrument-scoped alert is the (rule, symbol) pair, and half
+    // a pair is not an address.
+    expect(parseSelection("dd", "BTCUSDT")).toEqual({
+      scope: "instrument",
+      rule: "dd",
+      symbol: "BTCUSDT",
+    });
     expect(parseSelection(undefined, "BTCUSDT")).toBeNull();
     expect(parseSelection("dd", "")).toBeNull();
+  });
+
+  it("addresses a portfolio alert by the rule plus an explicit scope", () => {
+    // A portfolio-scoped rule has no instrument, so the rule alone identifies it.
+    // Unit 27 gave `metric_threshold` an evaluator, and a row that can reach FIRING
+    // and cannot be opened is a row nobody can acknowledge.
+    expect(parseSelection("conc", undefined, "portfolio")).toEqual({
+      scope: "portfolio",
+      rule: "conc",
+    });
+  });
+
+  it("does not read a missing symbol as meaning the portfolio one", () => {
+    // The half that keeps the absence from becoming a value. A truncated URL carrying
+    // only `?rule=` is no selection at all -- the scope has to be written down. This
+    // is the sentinel hazard this project has paid for in Python and in Lua, and the
+    // reason the union has a discriminant rather than a nullable symbol.
+    expect(parseSelection("dd", undefined)).toBeNull();
+    expect(parseSelection("dd", undefined, "")).toBeNull();
+    expect(parseSelection("dd", undefined, "PORTFOLIO")).toBeNull();
+    expect(parseSelection("dd", undefined, "instrument")).toBeNull();
+  });
+
+  it("prefers the symbol when both are somehow present", () => {
+    // A hand-edited URL can carry both. The symbol wins because it is the more
+    // specific claim, and because the alternative -- refusing outright -- would make a
+    // stray parameter unrecoverable by editing the one that matters.
+    expect(parseSelection("dd", "BTCUSDT", "portfolio")).toEqual({
+      scope: "instrument",
+      rule: "dd",
+      symbol: "BTCUSDT",
+    });
   });
 
   it("passes an unknown pair through rather than defaulting it", () => {
     // A subject refuses where a preference falls back. The detail read answers
     // `unknown_rule` or `not_paired_with_symbol`, which are sentences a reader who
     // hand-edited a URL should actually see.
-    expect(parseSelection("nope", "NOSUCH")).toEqual({ rule: "nope", symbol: "NOSUCH" });
+    expect(parseSelection("nope", "NOSUCH")).toEqual({
+      scope: "instrument",
+      rule: "nope",
+      symbol: "NOSUCH",
+    });
   });
 
   it("ignores a repeated parameter rather than picking one", () => {
@@ -436,14 +475,27 @@ describe("the selection in the URL", () => {
   });
 
   it("matches the selected row case-insensitively", () => {
-    const selection = { rule: "dd", symbol: "btcusdt" };
+    const selection = { scope: "instrument", rule: "dd", symbol: "btcusdt" } as const;
     expect(isSelected(row(), selection)).toBe(true);
     expect(isSelected(row({ rule_key: "other" }), selection)).toBe(false);
     expect(isSelected(row({ symbol: "AAPL" }), selection)).toBe(false);
   });
 
-  it("never selects a portfolio-scoped row, which has no address", () => {
-    expect(isSelected(row({ symbol: null }), { rule: "dd", symbol: "BTCUSDT" })).toBe(false);
+  it("matches a portfolio row on the rule alone", () => {
+    const selection = { scope: "portfolio", rule: "conc" } as const;
+    expect(isSelected(row({ rule_key: "conc", symbol: null }), selection)).toBe(true);
+    expect(isSelected(row({ rule_key: "other", symbol: null }), selection)).toBe(false);
+  });
+
+  it("never matches one shape of selection against the other shape of row", () => {
+    // Both directions, because getting either wrong lights up the wrong row. Ignoring
+    // the symbol for a portfolio selection would select every instrument row of the
+    // same rule -- the same class of error as `events_for` needing
+    // `IS NOT DISTINCT FROM` rather than `=`.
+    const portfolio = { scope: "portfolio", rule: "dd" } as const;
+    const instrument = { scope: "instrument", rule: "dd", symbol: "BTCUSDT" } as const;
+    expect(isSelected(row({ symbol: "BTCUSDT" }), portfolio)).toBe(false);
+    expect(isSelected(row({ symbol: null }), instrument)).toBe(false);
   });
 });
 
@@ -460,8 +512,29 @@ describe("links carry the scope", () => {
     expect(listHref(3)).toBe("/alerts?account=3");
   });
 
-  it("gives a portfolio-scoped row no selection to link to", () => {
-    expect(alertHref(row({ symbol: null }), 2)).toBe("/alerts?account=2");
+  it("addresses a portfolio-scoped row by its scope", () => {
+    // This used to return the bare list, which was the page's honest way of saying the
+    // row could not be opened. It can be now.
+    expect(alertHref(row({ symbol: null }), 2)).toBe("/alerts?account=2&rule=dd&scope=portfolio");
+    expect(alertHref(row({ symbol: null }), null)).toBe("/alerts?rule=dd&scope=portfolio");
+  });
+
+  it("round-trips: the href it writes is a selection that matches the row", () => {
+    // The property the two functions have to share, asserted rather than assumed. A
+    // link that does not select the row it came from is indistinguishable from a
+    // broken link, and neither function alone can be wrong in a way a test of one
+    // would catch.
+    for (const r of [row(), row({ symbol: null, rule_key: "conc" })]) {
+      const href = alertHref(r, 2);
+      const params = new URLSearchParams(href.slice(href.indexOf("?")));
+      const parsed = parseSelection(
+        params.get("rule") ?? undefined,
+        params.get("symbol") ?? undefined,
+        params.get("scope") ?? undefined,
+      );
+      expect(parsed).not.toBeNull();
+      expect(isSelected(r, parsed)).toBe(true);
+    }
   });
 });
 

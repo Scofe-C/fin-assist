@@ -211,6 +211,82 @@ async def ack(
     return {"outcome": result.outcome, "reason": result.reason, "alert": detail["alert"]}
 
 
+@router.get(
+    "/alerts/{rule_key}/portfolio",
+    summary="One portfolio-scoped alert and its event timeline",
+)
+async def portfolio_alert_detail(
+    rule_key: Annotated[str, _RULE_KEY],
+    limit: Annotated[int, Query(ge=1, le=200)] = EVENT_LIMIT,
+) -> AlertDetailOut:
+    """The detail panel for a rule that is about the portfolio rather than a holding.
+
+    Its own path rather than the instrument route with a sentinel symbol. A path
+    like `/alerts/{key}/instruments/portfolio` would make "the whole portfolio" a
+    value in the space of instrument symbols, so an instrument that happened to be
+    displayed as `PORTFOLIO` would address this rule -- and, more importantly, the
+    absence of an instrument would be spelled the same way as an instrument. That is
+    the sentinel hazard this codebase has paid for twice, and a second path costs
+    one route.
+
+    The service already answers this: `get_alert_detail` takes `symbol: str | None`
+    and matches the NULL-instrument row when it is None. Only the route was
+    missing, which is why a portfolio rule has been renderable on `/alerts` since
+    Unit 18 and not selectable.
+    """
+    pool = get_pool()
+    async with pool.connection() as conn:
+        return await get_alert_detail(
+            conn, DEMO_USER, rule_key=rule_key, symbol=None, limit=limit
+        )
+
+
+@router.post(
+    "/alerts/{rule_key}/portfolio/ack",
+    summary="Acknowledge a firing portfolio-scoped alert",
+)
+async def portfolio_ack(rule_key: Annotated[str, _RULE_KEY]) -> AckOut:
+    """FIRING -> ACKED for a portfolio-scoped alert.
+
+    The instrument ack's twin, minus the instrument resolution. There is no
+    `t1_instrument_id` lookup and no `not_paired_with_symbol` outcome, because there
+    is nothing to pair: a portfolio-scoped rule keeps exactly one `alert_state` row
+    whether or not the watchlist has anything in it. So `unknown_rule` is the only
+    refusal this route can produce before the domain gets its say.
+
+    Everything else is deliberately identical -- one connection, the traceparent off
+    the request so the chain from the metric job through the mail to the button
+    survives, and the row read back after the write rather than the response being
+    built from what the domain computed.
+    """
+    traceparent = current() or new_traceparent()
+    pool = get_pool()
+    async with pool.connection() as conn:
+        rule = await alert_store.current_rule(conn, DEMO_USER, rule_key)
+        if rule is None:
+            return {
+                "outcome": "unknown_rule",
+                "reason": f"no current rule is called {rule_key!r}",
+                "alert": None,
+            }
+
+        result = await acknowledge_alert(
+            conn,
+            user_id=DEMO_USER,
+            alert_rule_id=rule.alert_rule_id,
+            # None is the portfolio row. `acknowledge_alert` has taken
+            # `int | None` since Unit 18; this is the first caller to pass None.
+            instrument_id=None,
+            rule_version=rule.version,
+            traceparent=traceparent,
+        )
+        detail = await get_alert_detail(
+            conn, DEMO_USER, rule_key=rule_key, symbol=None, limit=1
+        )
+
+    return {"outcome": result.outcome, "reason": result.reason, "alert": detail["alert"]}
+
+
 # Re-exported so `tests/unit/test_gates.py` can assert the closed set without
 # importing a service module, the same way `positions.py` re-exports
 # `KNOWN_SCOPE_REFUSALS`.

@@ -222,7 +222,17 @@ USER_SCOPED_ENDPOINTS = {
     # Unit 18. `alerts.py` carries the same `DEMO_USER` and the API's **first write**, and a
     # `user_id` parameter is worse on a write than on a read: it would let one caller
     # acknowledge another user's alert, which is a different class of thing from reading one.
-    "alerts.py": {"alerts", "alert_detail", "ack"},
+    # Unit 27 added the portfolio-scoped pair. Read deliberately, which is what this
+    # map is for: `portfolio_ack` is a second write, and it resolves *less* than the
+    # instrument ack does -- no symbol to look up -- so `DEMO_USER` is the only thing
+    # standing between a rule key and somebody else's alert.
+    "alerts.py": {
+        "alerts",
+        "alert_detail",
+        "ack",
+        "portfolio_alert_detail",
+        "portfolio_ack",
+    },
 }
 
 

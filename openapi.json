@@ -288,6 +288,17 @@
             ],
             "title": "Max Per Trading Day"
           },
+          "metric": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Metric"
+          },
           "notification": {
             "anyOf": [
               {
@@ -456,6 +467,7 @@
           "rule_version",
           "rule_type",
           "reference",
+          "metric",
           "threshold",
           "hysteresis",
           "sustain_seconds",
@@ -1895,6 +1907,144 @@
           }
         },
         "summary": "Acknowledge a firing alert",
+        "tags": [
+          "alerts"
+        ]
+      }
+    },
+    "/v1/alerts/{rule_key}/portfolio": {
+      "get": {
+        "description": "The detail panel for a rule that is about the portfolio rather than a holding.\n\nIts own path rather than the instrument route with a sentinel symbol. A path\nlike `/alerts/{key}/instruments/portfolio` would make \"the whole portfolio\" a\nvalue in the space of instrument symbols, so an instrument that happened to be\ndisplayed as `PORTFOLIO` would address this rule -- and, more importantly, the\nabsence of an instrument would be spelled the same way as an instrument. That is\nthe sentinel hazard this codebase has paid for twice, and a second path costs\none route.\n\nThe service already answers this: `get_alert_detail` takes `symbol: str | None`\nand matches the NULL-instrument row when it is None. Only the route was\nmissing, which is why a portfolio rule has been renderable on `/alerts` since\nUnit 18 and not selectable.",
+        "operationId": "portfolio_alert_detail_v1_alerts__rule_key__portfolio_get",
+        "parameters": [
+          {
+            "description": "The rule's key, as written. Unique per user among current versions.",
+            "in": "path",
+            "name": "rule_key",
+            "required": true,
+            "schema": {
+              "description": "The rule's key, as written. Unique per user among current versions.",
+              "maxLength": 200,
+              "minLength": 1,
+              "title": "Rule Key",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 200,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Internal-Token",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Internal-Token"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AlertDetailOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "One portfolio-scoped alert and its event timeline",
+        "tags": [
+          "alerts"
+        ]
+      }
+    },
+    "/v1/alerts/{rule_key}/portfolio/ack": {
+      "post": {
+        "description": "FIRING -> ACKED for a portfolio-scoped alert.\n\nThe instrument ack's twin, minus the instrument resolution. There is no\n`t1_instrument_id` lookup and no `not_paired_with_symbol` outcome, because there\nis nothing to pair: a portfolio-scoped rule keeps exactly one `alert_state` row\nwhether or not the watchlist has anything in it. So `unknown_rule` is the only\nrefusal this route can produce before the domain gets its say.\n\nEverything else is deliberately identical -- one connection, the traceparent off\nthe request so the chain from the metric job through the mail to the button\nsurvives, and the row read back after the write rather than the response being\nbuilt from what the domain computed.",
+        "operationId": "portfolio_ack_v1_alerts__rule_key__portfolio_ack_post",
+        "parameters": [
+          {
+            "description": "The rule's key, as written. Unique per user among current versions.",
+            "in": "path",
+            "name": "rule_key",
+            "required": true,
+            "schema": {
+              "description": "The rule's key, as written. Unique per user among current versions.",
+              "maxLength": 200,
+              "minLength": 1,
+              "title": "Rule Key",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Internal-Token",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Internal-Token"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AckOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Acknowledge a firing portfolio-scoped alert",
         "tags": [
           "alerts"
         ]

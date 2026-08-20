@@ -7,6 +7,7 @@
   "alerts.ack.unknown": "知晓返回了本版本无法识别的结果。",
   "alerts.ack.unknown_rule": "该规则已不存在。",
   "alerts.capability.no_calendar_for_day": "交易日历没有覆盖到这一天",
+  "alerts.capability.no_metric_evaluator": "这个组合指标还没有求值实现",
   "alerts.capability.no_reference_evaluator": "这个参考价还没有求值实现",
   "alerts.capability.no_type_evaluator": "这类规则还没有求值实现",
   "alerts.capability.reference_needs_clock": "需要交易日历",

@@ -171,6 +171,70 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/alerts/{rule_key}/portfolio": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * One portfolio-scoped alert and its event timeline
+         * @description The detail panel for a rule that is about the portfolio rather than a holding.
+         *
+         *     Its own path rather than the instrument route with a sentinel symbol. A path
+         *     like `/alerts/{key}/instruments/portfolio` would make "the whole portfolio" a
+         *     value in the space of instrument symbols, so an instrument that happened to be
+         *     displayed as `PORTFOLIO` would address this rule -- and, more importantly, the
+         *     absence of an instrument would be spelled the same way as an instrument. That is
+         *     the sentinel hazard this codebase has paid for twice, and a second path costs
+         *     one route.
+         *
+         *     The service already answers this: `get_alert_detail` takes `symbol: str | None`
+         *     and matches the NULL-instrument row when it is None. Only the route was
+         *     missing, which is why a portfolio rule has been renderable on `/alerts` since
+         *     Unit 18 and not selectable.
+         */
+        get: operations["portfolio_alert_detail_v1_alerts__rule_key__portfolio_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/alerts/{rule_key}/portfolio/ack": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Acknowledge a firing portfolio-scoped alert
+         * @description FIRING -> ACKED for a portfolio-scoped alert.
+         *
+         *     The instrument ack's twin, minus the instrument resolution. There is no
+         *     `t1_instrument_id` lookup and no `not_paired_with_symbol` outcome, because there
+         *     is nothing to pair: a portfolio-scoped rule keeps exactly one `alert_state` row
+         *     whether or not the watchlist has anything in it. So `unknown_rule` is the only
+         *     refusal this route can produce before the domain gets its say.
+         *
+         *     Everything else is deliberately identical -- one connection, the traceparent off
+         *     the request so the chain from the metric job through the mail to the button
+         *     survives, and the row read back after the write rather than the response being
+         *     built from what the domain computed.
+         */
+        post: operations["portfolio_ack_v1_alerts__rule_key__portfolio_ack_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/chat": {
         parameters: {
             query?: never;
@@ -467,6 +531,8 @@ export interface components {
             last_reason_at: string | null;
             /** Max Per Trading Day */
             max_per_trading_day: number | null;
+            /** Metric */
+            metric: string | null;
             /** Notification */
             notification: string | null;
             /** Notification Due At */
@@ -1107,6 +1173,76 @@ export interface operations {
                 rule_key: string;
                 /** @description Display symbol, matched case-insensitively. The canonical spelling is echoed back. */
                 symbol: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AckOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    portfolio_alert_detail_v1_alerts__rule_key__portfolio_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+            };
+            header?: {
+                "X-Internal-Token"?: string | null;
+            };
+            path: {
+                /** @description The rule's key, as written. Unique per user among current versions. */
+                rule_key: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AlertDetailOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    portfolio_ack_v1_alerts__rule_key__portfolio_ack_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Internal-Token"?: string | null;
+            };
+            path: {
+                /** @description The rule's key, as written. Unique per user among current versions. */
+                rule_key: string;
             };
             cookie?: never;
         };

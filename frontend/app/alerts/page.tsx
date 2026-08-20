@@ -69,7 +69,11 @@ export default async function Alerts({
   const accountsResult = await fetchJson<Account[]>("/v1/accounts");
   const accounts = accountsResult.ok ? accountsResult.data : [];
   const scope = scopeFromParam(params.account, accounts);
-  const selection = parseSelection(params.rule, params.symbol);
+  // `params.scope` is the third argument and not a fourth shape of the same thing:
+  // it says which *kind* of alert `?rule=` addresses, where `params.account` says
+  // which account the figures are about. Two different words called scope, and the
+  // page reads both -- so this is the one place worth naming the difference.
+  const selection = parseSelection(params.rule, params.symbol, params.scope);
 
   // Issued together. The list does not depend on the detail's answer and both are needed for
   // one paint above 1024, so sequencing them would double the latency -- and it keeps the
@@ -77,7 +81,7 @@ export default async function Alerts({
   // `unknown_rule` must not take the list down with it.
   const [listResult, detailResult] = await Promise.all([
     readAlerts(),
-    selection === null ? Promise.resolve(null) : readAlertDetail(selection.rule, selection.symbol),
+    selection === null ? Promise.resolve(null) : readAlertDetail(selection),
   ]);
 
   const switcher = <ScopeSwitcher accounts={accounts} current={scope} t={t} basePath="/alerts" />;

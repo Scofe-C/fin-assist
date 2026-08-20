@@ -170,10 +170,17 @@ function isChipState(state: string): state is ChipKind {
 }
 
 /**
- * The four no-evaluator labels. One treatment, four sentences, four fixes.
+ * The five no-evaluator labels. One treatment, five sentences, five fixes.
  *
  * `page-alerts.md`'s original list put a rule *type* and a *reference* under one label,
  * so two things needing entirely different work read identically.
+ *
+ * `no_metric_evaluator` arrived with Unit 27 and is the sibling of
+ * `no_reference_evaluator`, not a duplicate of it: a portfolio-scoped rule names a
+ * metric where an instrument-scoped one names a reference. Its live cases are
+ * `beta_vs_benchmark` and `benchmark_sigma_percentile`, and what makes it a separate
+ * sentence is that its fix is not collectable work -- there is no benchmark series
+ * because `SPY` has no bar alias, so waiting achieves nothing.
  *
  * The last two are the pair most likely to be re-merged by somebody tidying up, and they
  * are the furthest apart in practice. `reference_needs_clock` means this venue has no
@@ -185,6 +192,7 @@ function isChipState(state: string): state is ChipKind {
 export const CAPABILITY_KEYS: Record<string, string> = {
   no_type_evaluator: "alerts.capability.no_type_evaluator",
   no_reference_evaluator: "alerts.capability.no_reference_evaluator",
+  no_metric_evaluator: "alerts.capability.no_metric_evaluator",
   reference_needs_clock: "alerts.capability.reference_needs_clock",
   no_calendar_for_day: "alerts.capability.no_calendar_for_day",
 };
@@ -411,31 +419,58 @@ export const TRACE_KEYS = [
   "alerts.trace.copied",
 ] as const;
 
-/** Which row the detail panel is showing, from the URL. */
-export type Selection = { rule: string; symbol: string } | null;
+/**
+ * Which alert the URL has selected, if any.
+ *
+ * A discriminated union rather than a symbol that may be null, and the discriminant
+ * is the whole point. An instrument-scoped alert is identified by the (rule, symbol)
+ * **pair**; a portfolio-scoped one is identified by the rule alone, because there is
+ * no instrument for the pair's second half. Writing the second as
+ * `{ rule, symbol: null }` would make "no instrument" a value in the space of
+ * symbols -- and every consumer would then have to remember that null means
+ * portfolio rather than missing, which is the sentinel hazard this project has paid
+ * for twice.
+ *
+ * So the two shapes are told apart by `scope`, and a consumer that forgets to
+ * handle one gets a type error rather than a silently wrong lookup.
+ */
+export type Selection =
+  | { scope: "instrument"; rule: string; symbol: string }
+  | { scope: "portfolio"; rule: string }
+  | null;
 
 /**
- * Read the selection out of the query.
+ * Read the selection out of the URL. `?rule=` plus `?symbol=`, or `?rule=` plus
+ * `?scope=portfolio`.
  *
- * Both halves are required. A `rule` with no `symbol` cannot address an alert -- the
- * identity is the pair -- and treating a missing symbol as "the portfolio-scoped one"
- * would make an absence carry a value, which is the sentinel hazard this project has paid
- * for twice. So a half-selection is no selection, and the page shows the list.
+ * A `rule` with no `symbol` used to be no selection at all, on the reasoning that
+ * the identity is the pair and half a selection is not one. That was right while a
+ * portfolio-scoped rule could not be selected: `metric_threshold` had no evaluator,
+ * so the row existed and pointed nowhere. Unit 27 gave it one, and a row that can
+ * fire and cannot be opened is a row nobody can acknowledge.
  *
- * Unlike `parseRange`, an unknown pair is passed **through** rather than dropped: the
- * detail read answers with `unknown_rule` or `not_paired_with_symbol`, which are sentences
- * a reader who hand-edited a URL should see. Same asymmetry as `parseSymbol` -- a
- * preference may be silently defaulted, a subject may not.
+ * It still is not read as "the portfolio one" by omission. The scope is stated
+ * explicitly, so a truncated URL carrying only `?rule=` is still no selection --
+ * an absence must be written down to count, never fallen into.
+ *
+ * Unlike `parseRange`, an unknown selection is passed **through** rather than
+ * dropped: the detail read answers with `unknown_rule` or `not_paired_with_symbol`,
+ * which are sentences a reader who hand-edited a URL should see. Same asymmetry as
+ * `parseSymbol` -- a preference may be silently defaulted, a subject may not.
  */
 export function parseSelection(
   rule: string | string[] | undefined,
   symbol: string | string[] | undefined,
+  scope?: string | string[] | undefined,
 ): Selection {
   const one = (value: string | string[] | undefined): string | null =>
     typeof value === "string" && value.length > 0 ? value : null;
   const r = one(rule);
+  if (r === null) return null;
   const s = one(symbol);
-  return r !== null && s !== null ? { rule: r, symbol: s } : null;
+  if (s !== null) return { scope: "instrument", rule: r, symbol: s };
+  if (one(scope) === "portfolio") return { scope: "portfolio", rule: r };
+  return null;
 }
 
 /**
@@ -443,10 +478,15 @@ export function parseSelection(
  *
  * Through `scopeHref`, because losing `?account=` on a round trip silently changes what
  * the figures are about -- the rule the nav rail and the holdings sort already follow.
+ *
+ * A portfolio row used to land back on the bare list here, which was this page's
+ * honest way of saying it could not be opened. It carries `scope=portfolio` now.
  */
 export function alertHref(row: AlertRow, accountId: number | null): string {
-  if (row.symbol === null) return scopeHref("/alerts", accountId);
-  const query = new URLSearchParams({ rule: row.rule_key, symbol: row.symbol });
+  const query =
+    row.symbol === null
+      ? new URLSearchParams({ rule: row.rule_key, scope: "portfolio" })
+      : new URLSearchParams({ rule: row.rule_key, symbol: row.symbol });
   const base = scopeHref("/alerts", accountId);
   return `${base}${base.includes("?") ? "&" : "?"}${query.toString()}`;
 }
@@ -457,13 +497,25 @@ export function listHref(accountId: number | null): string {
 }
 
 /**
- * Whether a row is the selected one. Compared on the pair, case-insensitively on the
- * symbol, because the backend echoes the canonical spelling and a hand-typed URL may not.
+ * Whether a row is the selected one.
+ *
+ * The comparison is per shape, and the shapes never match each other: a portfolio
+ * row cannot be selected by a symbol and an instrument row cannot be selected by
+ * the rule alone. Were the second half of the pair ignored for a portfolio row, one
+ * rule's instrument rows would all light up when its portfolio row was selected --
+ * which is the same class of error as `events_for` needing
+ * `IS NOT DISTINCT FROM` rather than `=`.
+ *
+ * The symbol is compared case-insensitively, because the backend echoes the
+ * canonical spelling and a hand-typed URL may not.
  */
 export function isSelected(row: AlertRow, selection: Selection): boolean {
   if (selection === null) return false;
-  if (row.symbol === null) return false;
+  if (row.symbol === null) {
+    return selection.scope === "portfolio" && row.rule_key === selection.rule;
+  }
   return (
+    selection.scope === "instrument" &&
     row.rule_key === selection.rule &&
     row.symbol.toUpperCase() === selection.symbol.toUpperCase()
   );

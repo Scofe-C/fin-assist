@@ -48,12 +48,25 @@ export function AckForm({
 }) {
   // The caller decides whether to render this at all, via `canAcknowledge`. Guarding here
   // as well would put the same rule in two places, and the two would eventually disagree.
-  if (row.symbol === null) return null;
-
+  //
+  // The `row.symbol === null` early return was that second guard, and it was correct
+  // until Unit 27: a portfolio-scoped rule could not fire, so a form for one could
+  // never be needed. It can fire now, and refusing to render its form would leave a
+  // FIRING alert nobody can answer.
   return (
     <form action={acknowledgeAlert}>
       <input type="hidden" name="rule" value={row.rule_key} />
-      <input type="hidden" name="symbol" value={row.symbol} />
+      {/*
+        One of the two, never both and never a placeholder. A portfolio alert is
+        addressed by its rule alone, so it submits `scope` and no symbol -- which is
+        what lets the action tell "no instrument" from "the symbol did not make it
+        into the post".
+      */}
+      {row.symbol === null ? (
+        <input type="hidden" name="scope" value="portfolio" />
+      ) : (
+        <input type="hidden" name="symbol" value={row.symbol} />
+      )}
       {accountId === null ? null : (
         <input type="hidden" name="account" value={String(accountId)} />
       )}

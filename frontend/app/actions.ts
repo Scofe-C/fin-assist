@@ -154,13 +154,23 @@ export async function acknowledgeAlert(formData: FormData): Promise<void> {
   const rule = one("rule");
   const symbol = one("symbol");
   const account = one("account");
-  if (rule === null || symbol === null) return;
+  if (rule === null) return;
+  // A form with no symbol is the portfolio-scoped ack, and it has to be told apart
+  // from a form that lost its symbol. `scope` is submitted explicitly by the form
+  // rather than inferred from the absence, so a truncated post is still refused --
+  // the same rule `parseSelection` follows for the URL.
+  const portfolio = one("scope") === "portfolio";
+  if (symbol === null && !portfolio) return;
 
-  const result = await postAck(rule, symbol);
+  const result = await postAck(rule, portfolio ? undefined : (symbol ?? undefined));
   const query = new URLSearchParams();
   if (account !== null) query.set("account", account);
   query.set("rule", rule);
-  query.set("symbol", symbol);
+  if (portfolio) {
+    query.set("scope", "portfolio");
+  } else if (symbol !== null) {
+    query.set("symbol", symbol);
+  }
   // `ok: false` is a transport failure rather than an outcome the API reported, and the two
   // must not read alike: the API answering "not firing" is an answer, and the API not
   // answering is not. `fetchJson`'s discriminated union exists for exactly this reason.

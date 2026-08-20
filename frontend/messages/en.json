@@ -7,6 +7,7 @@
   "alerts.ack.unknown": "The acknowledgement returned an outcome this build does not recognise.",
   "alerts.ack.unknown_rule": "That rule no longer exists.",
   "alerts.capability.no_calendar_for_day": "The trading calendar does not reach this day",
+  "alerts.capability.no_metric_evaluator": "No evaluator for this portfolio metric",
   "alerts.capability.no_reference_evaluator": "No evaluator for this reference",
   "alerts.capability.no_type_evaluator": "No evaluator for this rule type",
   "alerts.capability.reference_needs_clock": "Needs a trading calendar",

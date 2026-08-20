@@ -34,11 +34,24 @@ export async function readAlerts(): Promise<ApiResult<Alerts>> {
  * containing a slash would otherwise address a different route entirely, and one containing
  * a `?` would turn the rest into a query string.
  */
-export async function readAlertDetail(
-  rule: string,
-  symbol: string,
-): Promise<ApiResult<AlertDetail>> {
-  const path = `/v1/alerts/${encodeURIComponent(rule)}/instruments/${encodeURIComponent(symbol)}`;
+/**
+ * One alert's detail, for either shape of selection.
+ *
+ * It takes the `Selection` rather than a rule and a symbol because the two shapes
+ * address two different paths -- `/instruments/{symbol}` and `/portfolio` -- and
+ * choosing between them from a nullable symbol at the call site is how a sentinel
+ * gets built by accident. The union already carries the discriminant; this reads it.
+ */
+export async function readAlertDetail(selection: {
+  scope: "instrument" | "portfolio";
+  rule: string;
+  symbol?: string;
+}): Promise<ApiResult<AlertDetail>> {
+  const rule = encodeURIComponent(selection.rule);
+  const path =
+    selection.scope === "portfolio"
+      ? `/v1/alerts/${rule}/portfolio`
+      : `/v1/alerts/${rule}/instruments/${encodeURIComponent(selection.symbol ?? "")}`;
   return fetchJson<AlertDetail>(path);
 }
 
@@ -56,8 +69,22 @@ export async function readAlertDetail(
  * the failure would be invisible rather than harmful -- which is precisely why it is worth
  * being explicit about rather than trusting.
  */
-export async function postAck(rule: string, symbol: string): Promise<ApiResult<AckResult>> {
-  const path = `/v1/alerts/${encodeURIComponent(rule)}/instruments/${encodeURIComponent(symbol)}/ack`;
+/**
+ * Acknowledge one alert. Same two paths as the detail read, for the same reason.
+ *
+ * `symbol` is optional rather than nullable so a portfolio ack is *written* as the
+ * absence of a symbol rather than as a symbol that is absent. The two read alike in
+ * a call and behave differently in a type.
+ */
+export async function postAck(
+  rule: string,
+  symbol?: string,
+): Promise<ApiResult<AckResult>> {
+  const key = encodeURIComponent(rule);
+  const path =
+    symbol === undefined
+      ? `/v1/alerts/${key}/portfolio/ack`
+      : `/v1/alerts/${key}/instruments/${encodeURIComponent(symbol)}/ack`;
   let response: Response;
   try {
     response = await fetch(apiUrl(path), {
