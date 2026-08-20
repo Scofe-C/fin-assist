@@ -272,6 +272,29 @@ Driven against the live stack rather than reasoned about:
   instrument row with no bar alias, so no amount of waiting produces a benchmark
   series.
 
+### A downgrade that made a row unreadable
+
+Testing the migration pair's downgrade -- which had been written and never run --
+turned up the one defect in this unit that a green suite could not have found.
+
+Dropping `unavailable_reason` and re-adding it leaves any NULL-`value` row with a
+NULL reason, and that pair is exactly what `StoredMetric` refuses to construct. So
+the row does not become uninformative, it becomes **unreadable**: `on_date` raises
+instead of answering, for the whole day. Measured on the developer database, where
+the two `no_benchmark` rows came back stripped.
+
+Nothing produces such a row on a fresh deployment, because the table had no writer
+before this unit -- which is exactly why it would have gone unnoticed until
+somebody experimented with a downgrade. 022's upgrade now backfills
+`reason_not_recorded`, deliberately **not** a member of
+`METRIC_UNAVAILABLE_KINDS`: it says something about this table's history rather
+than about the data, and re-running the job replaces it with the truth. Naming the
+state is what tells a reader that is worth doing.
+
+The general shape is worth keeping: *adding a nullable column can create a state an
+existing reader rejects*, and the reader is the thing to check when writing the
+migration, not the schema.
+
 ### Found and left
 
 - **`scripts/check_skills.py`'s tool-name drift check is dead.** It imports

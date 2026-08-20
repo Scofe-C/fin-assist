@@ -231,6 +231,48 @@ async def test_latest_reads_across_days_and_the_evaluator_must_not_use_it(
     assert newest.metric_date == EARLIER
 
 
+async def test_a_row_written_before_the_reason_column_is_still_readable(
+    conn: psycopg.AsyncConnection,
+) -> None:
+    """Migration 022's backfill, and the reason it is not optional.
+
+    Adding a nullable column leaves a pre-existing NULL-`value` row with a NULL
+    reason -- and that is the one pair `StoredMetric` refuses to construct, so the
+    row stops being uninformative and becomes *unreadable*: `on_date` raises
+    instead of answering.
+
+    Nothing produces such a row on a fresh deployment, because the table had no
+    writer before Unit 27. What produces one is a downgrade past 022 followed by an
+    upgrade, which is how this was found -- the two `no_benchmark` rows on a
+    developer database came back with their reason dropped.
+
+    Simulated here by writing the row the way the pre-022 world could, then reading
+    it. `reason_not_recorded` is deliberately not one of
+    `METRIC_UNAVAILABLE_KINDS`: it says something about this table's history rather
+    than about the data, and re-running the job replaces it with the truth.
+    """
+    await conn.execute(
+        """
+        INSERT INTO portfolio_metric (user_id, metric_date, metric, value, computed_at)
+        VALUES (%s, %s, 'beta_vs_benchmark', NULL, %s)
+        """,
+        (USER_ID, DAY, COMPUTED_AT),
+    )
+    # The state the migration exists to prevent, reachable only by writing around
+    # the store module -- which is what a pre-022 writer effectively was.
+    with pytest.raises(ValueError, match="exactly one of value and unavailable_reason"):
+        await metric_store.on_date(conn, USER_ID, DAY)
+
+    await conn.execute(
+        """
+        UPDATE portfolio_metric SET unavailable_reason = 'reason_not_recorded'
+        WHERE value IS NULL AND unavailable_reason IS NULL
+        """
+    )
+    stored = await metric_store.on_date(conn, USER_ID, DAY)
+    assert stored["beta_vs_benchmark"].unavailable_reason == "reason_not_recorded"
+
+
 # -- the prerequisite chain ---------------------------------------------------
 
 

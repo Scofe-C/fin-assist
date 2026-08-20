@@ -34,6 +34,22 @@ the closed set it has to agree with lives too.
 `not_enough_holdings` with `n_holdings=1` says what would have to change; a bare
 reason says neither. `risk_model.Metric` already carries both.
 
+## The upgrade backfills, because otherwise it writes a row nothing can read
+
+Adding a nullable column leaves any pre-existing NULL-`value` row with a NULL
+reason -- and that pair is exactly what `store/portfolio_metric.StoredMetric`
+refuses to construct, so such a row becomes unreadable rather than merely
+uninformative. Nothing can produce one on a fresh deployment, since the table had
+no writer at all before this unit; what produces one is a developer downgrading
+past this revision and upgrading again, which was measured rather than imagined.
+
+So the upgrade names the state instead of leaving it: `reason_not_recorded` is a
+fifth absence, distinct from the four in `METRIC_UNAVAILABLE_KINDS` because it says
+something about *this table's history* rather than about the data -- the row was
+written before there was anywhere to put the reason. Re-running
+`compute_portfolio_metric` for that day replaces it with the truth, and the token
+is what tells a reader that is worth doing.
+
 Revision ID: 022_portfolio_metric_reason
 Revises: 021_seed_alpaca_alias
 """
@@ -51,6 +67,14 @@ depends_on = None
 def upgrade() -> None:
     op.execute("ALTER TABLE portfolio_metric ADD COLUMN unavailable_reason text")
     op.execute("ALTER TABLE portfolio_metric ADD COLUMN n_holdings int")
+    # Any row that predates the column. See the module docstring: a NULL value
+    # beside a NULL reason is the one pair the reader refuses, so leaving it would
+    # turn a historical row into an exception at read time.
+    op.execute("""
+        UPDATE portfolio_metric
+        SET unavailable_reason = 'reason_not_recorded'
+        WHERE value IS NULL AND unavailable_reason IS NULL
+    """)
     op.execute("""
         COMMENT ON COLUMN portfolio_metric.unavailable_reason IS
           'Why value is NULL, from domain/risk_model.METRIC_UNAVAILABLE_KINDS. '
