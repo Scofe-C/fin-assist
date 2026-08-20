@@ -52,6 +52,7 @@ from psycopg import AsyncConnection
 from app.domain import market_clock, report_period
 from app.domain.ledger import UnfoldableTxnError
 from app.services import report as report_service
+from app.services.jobs.handlers import report_narrative as narrative_handler
 from app.services.jobs.registry import EmptyPayload, JobMeta, PrerequisiteNotReady, register
 from app.store import jobs as job_store
 from app.store import report as report_store
@@ -156,6 +157,28 @@ async def handle(conn: AsyncConnection, payload: EmptyPayload, meta: JobMeta) ->
             )
             if wrote:
                 written += 1
+                # The prose is a second kind, enqueued here and in this same
+                # transaction: the figures being frozen and the request to write
+                # about them commit together or not at all, which is the outbox
+                # argument applied to a job rather than to a mail.
+                #
+                # Only on the branch that actually froze. An already-frozen period
+                # is the ordinary answer on a catch-up run, and re-requesting a
+                # narrative for it would spend a paid turn to produce a second
+                # version nobody asked for -- `publish` would refuse to deliver it
+                # anyway.
+                #
+                # `idempotency_key` is the report's own identity rather than a
+                # bucket string. `UNIQUE (kind, idempotency_key)` then makes "one
+                # narrative request per report" structural, in the same way the
+                # scheduler's buckets make "one run per tick" structural.
+                await job_store.enqueue(
+                    conn,
+                    narrative_handler.KIND,
+                    {"report_id": report_id, "user_id": user_id},
+                    meta.traceparent,
+                    idempotency_key=f"report:{report_id}",
+                )
             else:
                 skipped += 1
             log.info(

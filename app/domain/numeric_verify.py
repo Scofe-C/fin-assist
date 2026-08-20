@@ -1350,7 +1350,9 @@ _DIRECTIONAL_RE = re.compile(
 )
 
 
-def verify_within(text: str, source: str) -> VerificationResult:
+def verify_within(
+    text: str, source: str, *, source_name: str = "notification body"
+) -> VerificationResult:
     """Check that `text` introduces no number absent from `source`.
 
     Reports; never rewrites, exactly as `verify` does. Three ways to fail, and
@@ -1368,6 +1370,13 @@ def verify_within(text: str, source: str) -> VerificationResult:
     `numbers_annotated` is always zero and `annotation_coverage` is therefore
     meaningless on this path rather than bad. Annotations are forbidden here, so
     the ratio measures compliance with a rule that does not apply.
+
+    `source_name` names the document in the finding, and it exists because that
+    finding does not stop here. `describe_failures` joins it verbatim into the one
+    correction message `run_turn` sends, so a caller grounding against a report's
+    figures table would be told to go and look at a "notification body" that was
+    never in the conversation. The default is Unit 28's noun, so the alert path's
+    bytes do not move.
     """
     clean, annotations = split_annotations(text)
     numbers = extract_numbers(clean)
@@ -1380,7 +1389,7 @@ def verify_within(text: str, source: str) -> VerificationResult:
     allowed = {abs(number.value) for number in extract_numbers(source)}
 
     findings: list[Finding] = [
-        Finding("L1", "fail", number.raw, "this figure is not in the notification body")
+        Finding("L1", "fail", number.raw, f"this figure is not in the {source_name}")
         for number in numbers
         if abs(number.value) not in allowed
     ]

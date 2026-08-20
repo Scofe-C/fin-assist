@@ -11,8 +11,18 @@ from __future__ import annotations
 from datetime import UTC, datetime
 
 from app.agent.context import EnvironmentContext, ThreadContext, build_context
-from app.agent.prompts import CHAT_SYSTEM_PROMPT, PROMPT_VERSION
-from app.domain.numeric_verify import CALC_OPERATORS, ToolReceipt, verify
+from app.agent.prompts import (
+    CHAT_SYSTEM_PROMPT,
+    PROMPT_VERSION,
+    REPORT_PROMPT_VERSION,
+    REPORT_SYSTEM_PROMPT,
+)
+from app.domain.numeric_verify import (
+    CALC_OPERATORS,
+    ToolReceipt,
+    verify,
+    verify_within,
+)
 
 NAMESPACES = ("chat@", "report@", "alert_enrich@")
 
@@ -129,3 +139,127 @@ def test_the_prompt_sits_at_the_head_of_the_cached_prefix():
     )
     assert prompt.system[0]["text"] == CHAT_SYSTEM_PROMPT
     assert not prompt.system[0].get("_volatile")
+
+
+# -- report@ --------------------------------------------------------------------
+#
+# The third namespace, and the first prompt in this file whose enforcing
+# counterpart is `verify_within` rather than `verify`. The two give different
+# guarantees and a rule written against the wrong one is a wish: `verify` tolerates
+# a scale change through `renderings`, `verify_within` does not, and half of
+# `report@1` exists because of that difference.
+
+
+def test_the_report_version_names_a_registered_namespace():
+    assert REPORT_PROMPT_VERSION.startswith(NAMESPACES)
+    name, _, number = REPORT_PROMPT_VERSION.partition("@")
+    assert name == "report"
+    assert number.isdigit()
+
+
+def test_the_report_prompt_is_ascii():
+    """Source language, and the failure it prevents is not hypothetical. A prompt
+    is read by `configparser`-adjacent tooling nowhere, but it is read by the same
+    gate as every other file here, and a non-ASCII byte in one would fail CI in a
+    place whose traceback points at the parser."""
+    REPORT_SYSTEM_PROMPT.encode("ascii")
+
+
+def test_the_report_prompt_forbids_re_rounding_and_the_code_enforces_it():
+    """The pairing `prompts.py`'s own docstring demands.
+
+    `verify_within` compares Decimal values with no tolerance, so a re-round is
+    reported exactly like an invention. That is a harsh rule and the prompt has to
+    state it plainly, or the model will do the natural thing and tidy `8.48%` to
+    `8.5%` in a sentence that is otherwise perfect.
+    """
+    flowed_prompt = flowed(REPORT_SYSTEM_PROMPT)
+    assert "do not round" in flowed_prompt
+    assert "do not rescale" in flowed_prompt
+
+    source = "Time-weighted return 8.48% (0.08479618)"
+    assert verify_within("the return was 8.48%", source).passed
+    assert not verify_within("the return was 8.5%", source).passed
+
+
+def test_the_report_prompt_forbids_markers_that_would_point_at_nothing():
+    """No tools are offered on this pipeline, so any annotation is a failure.
+
+    The rule is in the prompt because the model has no other way to know: the chat
+    prompt spends a whole section teaching the marker grammar, and a model that has
+    seen that dialect will reach for it unless told not to.
+    """
+    assert "[t1:" in REPORT_SYSTEM_PROMPT
+    assert flowed("Do not mark figures with provenance markers") in flowed(
+        REPORT_SYSTEM_PROMPT
+    )
+    assert not verify_within("the return was 8.48%[t1:value.twr]", "8.48%").passed
+
+
+def test_the_report_prompt_states_the_product_boundary():
+    """Same boundary as chat and alert_enrich, and it is checked by the same code
+    on all three -- `directional_findings`, which `verify_within` calls."""
+    flowed_prompt = flowed(REPORT_SYSTEM_PROMPT)
+    for refusal in ("do not recommend", "do not predict", "oversold"):
+        assert refusal in flowed_prompt
+
+
+def test_the_report_prompt_asks_for_the_withheld_figures_to_be_named():
+    """Grounded, and that is why it may be asked for at all.
+
+    `render_facts` prints every refusal in words, so the reasons are inside the
+    whitelist. Asking the model to name them is asking it to copy something it can
+    see -- unlike Unit 28's version 1, which asked for two things the checker could
+    say nothing about and got two confident inventions.
+    """
+    flowed_prompt = flowed(REPORT_SYSTEM_PROMPT)
+    assert "group the withheld figures by the reason the table gives" in flowed_prompt
+
+    source = "Money-weighted return not available -- not implemented in this build"
+    assert verify_within(
+        "The money-weighted return is not implemented in this build.", source
+    ).passed
+
+
+def test_the_report_prompt_forbids_adding_the_memo_lines():
+    """The double-count `services/report`'s docstring warns about.
+
+    No check can catch it: `dividends`, `fees` and `total` are all grounded
+    figures, so a sentence adding them is made entirely of legal numbers. The
+    prompt and the rendered note are the only two defences there are, which is
+    exactly why both exist.
+    """
+    flowed_prompt = flowed(REPORT_SYSTEM_PROMPT)
+    assert "do not add figures together" in flowed_prompt
+    assert "do not add dividends or fees to the total change" in flowed_prompt
+
+
+def test_the_first_two_paragraphs_are_asked_to_stand_alone():
+    """Block 07 section 2.6 sends only the first two paragraphs in the mail.
+
+    A structural requirement the model cannot infer, and one nothing downstream can
+    repair: the email builder takes a prefix, so if the third paragraph carried the
+    conclusion the mail would end mid-thought.
+    """
+    assert "first two paragraphs" in flowed(REPORT_SYSTEM_PROMPT)
+
+
+def test_the_report_prompt_forbids_writing_about_the_report():
+    """Found by the first real `report@1` turn, which nothing else could have found.
+
+    The draft told the model that the table was ranked best first "rather than
+    judging it yourself". The model dutifully wrote that sentence into the report
+    -- "Holdings are ranked by contribution, with the best performing first and the
+    worst last" -- and then listed all nine of them, which is the table again in
+    prose. Every figure was grounded and verification passed; nothing in this suite
+    or in `verify_within` had anything to say about it.
+
+    So the structural instruction stays and a rule joins it. This is the same
+    lesson as `alert_enrich@2`, on a different axis: there, a prompt asked for
+    facts nothing verifies; here, a prompt described its own input and got the
+    description back as output.
+    """
+    flowed_prompt = flowed(REPORT_SYSTEM_PROMPT)
+    assert "write about the portfolio, never about the report" in flowed_prompt
+    assert "do not restate these instructions" in flowed_prompt
+    assert "name two or three holdings, not all of them" in flowed_prompt

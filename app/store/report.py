@@ -24,6 +24,17 @@ overwriting a document somebody may already have been sent.
 the rule: the freeze point is `facts_ready`, not row creation. A period that
 failed to compute has nothing anybody could have read.
 
+## `delivered_narrative_id` is the report you actually read
+
+The second guarantee, and it is not the same claim as "the newest narrative".
+`report_narrative` is append-only, so regenerating prose against one frozen set of
+figures adds a version rather than replacing one -- that is the A/B view. What
+makes the comparison mean anything is that one of those versions is the one that
+reached a reader, and it cannot move afterwards. `publish` is therefore a
+compare-and-set on `IS NULL` whose **return has to be acted on**, the same shape
+as `outbox.attach_narrative`, and for the same underlying reason: a thing that has
+already been sent is not editable.
+
 ## What a failure writes
 
 `facts` is `jsonb NOT NULL`, so "a failed report" and "no report row" are not
@@ -222,3 +233,167 @@ async def list_for_user(
         (user_id, period_kind, period_kind, limit),
     )
     return [_row(row) for row in await cur.fetchall()]
+
+
+# -- the narrative, and the second write-once guarantee -------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class StoredNarrative:
+    """One `report_narrative` row.
+
+    `report_narrative` is on `ARCHITECTURE.md` section 6's append-only list, so
+    there is no update path here and no `text` setter. A regenerated narrative is
+    a new `version`, and which one was actually sent is `report.delivered_narrative_id`
+    -- two facts that a single mutable column would have collapsed into one.
+    """
+
+    id: int
+    report_id: int
+    version: int
+    facts_version: str
+    prompt_version: str
+    skillset_version: str | None
+    model: str
+    narrative: str
+    agent_run_id: int | None
+    created_at: datetime
+
+
+async def append_narrative(
+    conn: AsyncConnection,
+    *,
+    report_id: int,
+    facts_version: str,
+    prompt_version: str,
+    model: str,
+    narrative: str,
+    agent_run_id: int | None = None,
+    skillset_version: str | None = None,
+) -> int:
+    """Write a narrative at the next version. Returns its id.
+
+    The version is chosen inside the statement rather than read and incremented,
+    for the reason `freeze_facts` gives about its own `WHERE` clause: two workers
+    can hold the same report. `UNIQUE (report_id, version)` is what makes the loser
+    fail loudly instead of silently overwriting, and a subselect keeps the read and
+    the write in one statement so there is no window between them.
+
+    `narrative` is `text NOT NULL`, and that does useful work: a withheld paragraph
+    writes **no row at all**. So "the model produced nothing publishable" is an
+    absence rather than an empty string, and a report in that state is exactly
+    `facts_ready` with zero narratives -- the shape Block 07 section 2.6 describes,
+    enforced by the schema rather than by a convention somebody has to remember.
+
+    `skillset_version` is left NULL by every caller today. The `portfolio-review`
+    skill is Block 05 and unbuilt, so the column records a real absence rather than
+    a value nobody set.
+    """
+    if not narrative.strip():
+        raise ValueError("refusing to store an empty narrative; withhold it instead")
+    row = await (
+        await conn.execute(
+            """
+            INSERT INTO report_narrative (
+              report_id, version, facts_version, prompt_version, skillset_version,
+              model, narrative, agent_run_id
+            )
+            VALUES (
+              %s,
+              (SELECT coalesce(max(version), 0) + 1
+                 FROM report_narrative WHERE report_id = %s),
+              %s, %s, %s, %s, %s, %s
+            )
+            RETURNING id
+            """,
+            (
+                report_id,
+                report_id,
+                facts_version,
+                prompt_version,
+                skillset_version,
+                model,
+                narrative,
+                agent_run_id,
+            ),
+        )
+    ).fetchone()
+    if row is None:  # pragma: no cover -- RETURNING on a successful INSERT
+        raise RuntimeError(f"insert of a narrative for report {report_id} returned nothing")
+    return int(row["id"])
+
+
+async def publish(conn: AsyncConnection, *, report_id: int, narrative_id: int) -> bool:
+    """Point a report at the narrative that was actually delivered. Compare-and-set.
+
+    Returns whether this call is the one that set it. **Act on the return.**
+
+    `delivered_narrative_id` is the second write-once column in this module and it
+    means something narrower than "the newest narrative": it is the one the reader
+    received. A regeneration appends a new version and must leave this pointer
+    alone, or the A/B view loses its control -- "the report you actually read"
+    would change every time somebody re-ran the job, and no row would record that
+    it had.
+
+    So the guard is `IS NULL` rather than an overwrite, in the `attach_narrative`
+    shape, and it is `AND status = 'facts_ready'` as well: publishing a `pending`
+    report would attach prose to figures that were still moving, and publishing a
+    `failed` one would attach prose to a document that says it could not be
+    computed.
+
+    A `False` return is the ordinary answer on a re-run, not an error. The caller
+    logs it; nothing is rolled back, because the narrative row it just wrote is a
+    legitimate second version.
+    """
+    row = await (
+        await conn.execute(
+            """
+            UPDATE report
+               SET delivered_narrative_id = %s,
+                   published_at = now(),
+                   status = 'published'
+             WHERE id = %s
+               AND delivered_narrative_id IS NULL
+               AND status = 'facts_ready'
+            RETURNING id
+            """,
+            (narrative_id, report_id),
+        )
+    ).fetchone()
+    return row is not None
+
+
+async def narratives_for(conn: AsyncConnection, *, report_id: int) -> list[StoredNarrative]:
+    """Every version written for one report, oldest first.
+
+    Oldest first because that is the order they were produced in and the A/B
+    comparison reads as a history. The delivered one is named by
+    `report.delivered_narrative_id` and is not necessarily the last.
+    """
+    rows = await (
+        await conn.execute(
+            """
+            SELECT id, report_id, version, facts_version, prompt_version,
+                   skillset_version, model, narrative, agent_run_id, created_at
+              FROM report_narrative
+             WHERE report_id = %s
+             ORDER BY version
+            """,
+            (report_id,),
+        )
+    ).fetchall()
+    return [
+        StoredNarrative(
+            id=row["id"],
+            report_id=row["report_id"],
+            version=row["version"],
+            facts_version=row["facts_version"],
+            prompt_version=row["prompt_version"],
+            skillset_version=row["skillset_version"],
+            model=row["model"],
+            narrative=row["narrative"],
+            agent_run_id=row["agent_run_id"],
+            created_at=row["created_at"],
+        )
+        for row in rows
+    ]

@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
@@ -1332,3 +1333,58 @@ async def test_a_truncated_fragment_that_asks_for_tools_is_still_a_fragment():
     assert result.outcome == "budget_exceeded"
     assert len(result.tool_calls) == 1, "the fragment's call must not have been invoked"
     assert [seq for seq, _c, _o in store.tool_calls] == [1]
+
+
+# -- where a corrected answer's values come from -----------------------------
+#
+# `_append_repair` sends the only message this loop ever writes on its own
+# behalf, and its last line hard-coded "the tool results above". That was true of
+# every driver until a toolless pipeline reached the branch -- and no driver could
+# reach it before: chat has never failed verification twice under `PRESETS["chat"]`
+# in this suite's history, and `alert_enrich`'s budget of 1 was chosen so that
+# `can_afford_round_trip` is false and the retry is unaffordable by construction.
+
+
+async def test_the_repair_message_defaults_to_the_sentence_chat_has_always_sent():
+    """Byte for byte, because chat's prompt cache and behaviour both depend on it.
+
+    Parameterizing a string is exactly the change that silently rewords it. The
+    default is asserted against a literal here rather than against
+    `REPAIR_INSTRUCTION`, so that editing the constant fails this test instead of
+    moving it.
+    """
+    client = ReplayLLMClient(fetch_then("AAPL is at 999.99.", "AAPL is at 305.86."))
+    ctx = replace(checked([]), llm=client)
+    await run_turn(ctx)
+
+    sent = client.requests[-1]["messages"][-1]
+    assert sent["role"] == "user"
+    assert sent["content"].startswith("Verification of your previous answer failed:\n")
+    assert sent["content"].endswith(
+        "Correct it using only values present in the tool results above."
+    )
+
+
+async def test_a_driver_may_say_where_the_right_values_actually_are():
+    """The prefix stays and only the closing sentence moves.
+
+    Two lines of that message state what happened and are true of every pipeline;
+    the third says where to look, and a report narrative's answer to that is a
+    figures table it was handed, not a tool result that was never fetched. Getting
+    it wrong costs the one correction attempt there is.
+    """
+    client = ReplayLLMClient(fetch_then("AAPL is at 999.99.", "AAPL is at 305.86."))
+    ctx = replace(
+        checked([]),
+        llm=client,
+        repair_instruction="Correct it using only figures present in the table.",
+    )
+    await run_turn(ctx)
+
+    content = client.requests[-1]["messages"][-1]["content"]
+    assert content.startswith("Verification of your previous answer failed:\n")
+    assert content.endswith("Correct it using only figures present in the table.")
+    assert "tool results above" not in content
+    # And the failure itself is still fed back -- the instruction replaces the
+    # closing line, not the findings.
+    assert "999.99" in content

@@ -208,6 +208,46 @@ Two pairs must never be collapsed, and both were nearly one token:
   `var95_1d` by choice, and reporting that as `not_implemented` would put a
   permanent item on somebody's backlog.
 
+## A figure a narrative is allowed to write
+
+`services/report.render_facts` is the only producer of the rendered figures table,
+and that string has **three** consumers: the user message a narrative turn is
+given, the whitelist `numeric_verify.verify_within` grounds its output against,
+and -- from the delivery gate onwards -- the body of the mail. They have to be one
+string. `enrich_alert_narrative` established the shape against a five-line alert
+body and states the reason there: a figure the prose is allowed to quote is by
+construction a figure the reader is looking at.
+
+**What makes it a dependency row rather than a formatting choice** is that
+`verify_within` is unforgiving in a way a renderer can silently violate. Its
+whitelist is `{abs(n.value) for n in extract_numbers(source)}` -- plain `Decimal`
+value equality, with none of `verify`'s `renderings` tolerance. So:
+
+- **Quantize.** `facts` holds full precision on purpose: `Position.realized_pnl`
+  lands on `ledger._divide`'s eighteen-place scale and a real July document carries
+  `16227.03338931999999999991`. Print that and a model writing `16227.03` is
+  reported as having invented a number -- and in the log that is indistinguishable
+  from a hallucination. The audit copy stays in `report.facts`; the rendering
+  carries what a reader and a checker can share.
+- **Render both forms of a ratio.** `0.08479618` and `8.48%` are two unrelated
+  numbers to the checker, so whichever form the table omits is a form the prose
+  cannot legally use however correct it is. This is Unit 28's "the honest fix for a
+  thin paragraph is to widen `rendered`" applied to *renderings* rather than to
+  content -- the axis it was not applied on.
+- **Print every refusal in words.** `_REASON_TEXT` must cover
+  `FACT_UNAVAILABLE_KINDS` exactly, and a token that reaches a reader raw looks
+  deliberate rather than missing. It is also what lets `report@1` ask for the
+  withheld figures to be named: the reasons are inside the whitelist, so saying
+  them is grounded rather than invented.
+
+The enforcing test is a round trip -- quote the table back at itself and nothing
+may be reported as invented. A thousands separator the extractor reads differently,
+a currency mark it does not know, a unit applied on one side only: each of these
+fails a compliant narrative and none of them looks like a renderer bug from the
+log. Measured before `report@1` was written, and the number it produced is the
+reason the prompt says what it says: sixteen figures in a hand-written compliant
+draft against forty available, and not one false failure.
+
 ## A second writer on `report`
 
 Block 02 section 9 makes `report.facts` immutable once `status` reaches
@@ -237,6 +277,40 @@ captured calendar -- gets **no row**, because an archive entry that cannot say
 which period it describes is worse than a gap. A period that is knowable but partly
 unstatable gets a row with reason tokens. An archive with holes against an archive
 with lies.
+
+## A second narrative for one report
+
+Two write-once rules live in `store/report.py` and this is the second. Neither has
+a CHECK or a trigger behind it, so the module is the whole of the constraint.
+
+`report_narrative` is on the append-only list, so regenerating prose against one
+frozen set of figures adds a `version` rather than replacing one. That is the A/B
+view and it is the point. What makes the comparison mean anything is that exactly
+one of those versions is the one a reader received, and that it cannot move
+afterwards -- otherwise "the report you actually read" changes every time somebody
+re-runs the job and no row records that it did.
+
+So `publish` is `UPDATE ... WHERE delivered_narrative_id IS NULL AND status =
+'facts_ready'`, the `outbox.attach_narrative` shape, and **the caller must act on
+its return**. A `False` is the ordinary answer on a concurrent second writer, not
+an error: the narrative row it just wrote is a legitimate version and nothing is
+rolled back.
+
+The status half of that guard is doing separate work. Publishing a `pending`
+report would attach prose to figures still moving; publishing a `failed` one would
+attach prose to a document that says it could not be computed.
+
+**A withheld summary writes no row at all**, and `narrative text NOT NULL` is what
+enforces it rather than a convention somebody has to remember. So the failure state
+is exactly `facts_ready` with zero narratives, which is the shape Block 07 section
+2.6 describes -- and "the model produced nothing publishable" is an absence rather
+than an empty string that a renderer would have to special-case.
+
+There is a cheaper guard in front of the compare-and-set, and it is not redundant
+with it. `report_narrative`'s handler refuses a report whose status is not
+`facts_ready` **before building a client**, because a re-queued job on a published
+report would otherwise pay for a turn whose result `publish` then declines. Two
+guards, and only the compare-and-set survives a genuine race.
 
 ## A reporting period's bounds, or a new period kind
 
@@ -934,7 +1008,7 @@ symbol, a price, a drawdown percentage and a threshold, or a portfolio metric an
 its value -- which is the same "a quote list plus an alert state is a portfolio
 described" that section 6 uses to explain why tool results count.
 
-So `ENRICHMENT_USER` is checked, and three details of where matter:
+So the subject is checked, and three details of where matter:
 
 - **Before the client is built.** Refusing after the model call would have already
   sent the body; refusing after `build_client` would leak nothing but would still
@@ -951,6 +1025,46 @@ The one line to relax is this constant, and the thing that licenses relaxing it 
 a provider committing in writing not to train on its inputs and not to have them
 read by humans -- the axis section 6 settled after Unit 10, which is not the price
 of the key.
+
+**Unit 29b made it two drivers, and moved the constant.** `report_narrative` reads
+its subject off a `report` row for the same reason: nobody asked. So the check now
+lives in `llm/factory` as `MODEL_SAFE_USER` and `may_reach_model`, beside
+`TRIGGER_PROVIDERS` -- the other "who gets to talk to a model" decision, and the
+module a driver must import to obtain a client at all, which is as close to
+unavoidable as a Python import gets.
+`enrich_alert_narrative.ENRICHMENT_USER` is an alias, kept because ARCHITECTURE
+section 6 and its section 8 row both name that symbol in prose and no gate would
+notice either going stale.
+
+The argument is stronger on the second driver and it is worth saying how much. An
+alert body is a portfolio partly described. A report's figures table **is** the
+portfolio -- opening and closing value, external flows, every holding's average
+weight and period return, what opened, what closed, and the concentration of the
+whole -- and it is sent as the model's entire user message rather than as one
+number inside a template.
+
+Two consequences for the shape of the refusal, and they differ from the alert
+path's on purpose:
+
+- **There is no status to write.** An alert has a `narrative_status` on a mail
+  that is going out regardless; a report simply stays `facts_ready`, which is a
+  state a reader can use. So the refusal is a log line and nothing else.
+- **The test asserts an absence.** `SELECT count(*) FROM agent_run WHERE trace_id`
+  must be zero. A run row would mean a turn was opened, and a turn opened is data
+  assembled and prepared to be sent -- checking that no *request* went out would be
+  checking one layer too late.
+
+One more thing this row now covers, because it is the same defect shape twice.
+A driver whose pipeline differs from chat's inherits chat's *sentences* as well as
+its code, and two of them named a channel that does not exist here:
+`core._append_repair` closed with "the tool results above" for a turn that offers
+no tools, and `verify_within` reported a bad figure as "not in the notification
+body" for a document that is not a notification. Both are now parameters --
+`TurnContext.repair_instruction` and `verify_within(source_name=...)` -- and both
+default to the existing wording byte for byte. Report is the first driver that
+could reach the repair branch at all, which is why they sat wrong and unfound:
+chat has never failed verification twice under `PRESETS["chat"]`, and
+`alert_enrich`'s budget of 1 was chosen so that it cannot.
 
 ## Adding an LLM provider
 
@@ -1553,6 +1667,21 @@ one currency is in play, and the fix needs each transaction's own rate, which is
 sell
 
 ## Adding any job
+
+**An event-driven kind is the case this section did not cover until Unit 29b.**
+`report_narrative` is enqueued by another handler rather than by the scheduler,
+and two things follow. It leaves `trading_day` NULL on purpose -- nothing may
+depend on it, and `is_kind_done` filters on that column, so leaving it NULL is
+the honest way to say so. And it takes its `idempotency_key` from the row it is
+about, `report:{id}`, which under `UNIQUE (kind, idempotency_key)` makes "one
+narrative request per report" structural in the same way a bucket string makes
+"one run per tick" structural for a scheduled kind.
+
+The safety net is thinner here and worth knowing. `validate_schedule` fails at
+startup for a *scheduled* kind with no registered handler; an event-driven kind
+is in neither `SCHEDULE` nor any check, so forgetting its import in
+`handlers/__init__.py` surfaces only as jobs going `dead` for lack of a handler.
+That is exactly the symptom `validate_schedule` was written to replace.
 
 It must be registered in the Block 01 job list, and it must decide whether it
 carries `trading_day`. `store/jobs.is_kind_done` filters on that column, so a

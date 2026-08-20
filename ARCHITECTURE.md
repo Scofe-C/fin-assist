@@ -30,7 +30,7 @@ One command brings the whole thing up, identically on Windows and Linux.
 | `web-api` | FastAPI. Read-only REST plus chat SSE. Runs no scheduled work | partial (health, metrics, chat SSE, seven read-only resources -- positions, accounts, pnl, holdings, txn and the two alert reads -- and one write) |
 | `web-ui` | Next.js App Router. Thin BFF, no business logic | partial (the board, `/holdings`, the holding detail page, the chat page and `/alerts`; only `/reports` remains) |
 | `streamer` | WebSocket ingestion, last price, minute bars | partial (Binance and Finnhub trades; no reconnect proven against a real drop) |
-| `worker` | Poller, alert engine, outbox sender, agent runs | partial (job runtime, alert evaluation on both rhythms, the first prerequisite chain, outbox sender, and -- since Unit 28 -- **agent runs**: the alert narrative is the first model call made outside an HTTP request. Unit 29a added `agent_report`, which shares that job runtime and makes no model call at all: it computes a period's figures and freezes them, and the prose is a separate kind) |
+| `worker` | Poller, alert engine, outbox sender, agent runs | partial (job runtime, alert evaluation on both rhythms, the first prerequisite chain, outbox sender, and -- since Unit 28 -- **agent runs**: the alert narrative is the first model call made outside an HTTP request. Unit 29a added `agent_report`, which shares that job runtime and makes no model call at all: it computes a period's figures and freezes them. Unit 29b added the prose as that separate kind, `report_narrative` -- so this process now holds two of the three model drivers, and both of them run for somebody who did not ask) |
 | `mailhog` | Development mail sink, never sends real mail | built |
 | `pgweb` | Development table browser. Bound to `127.0.0.1` only, unlike everything else here: an unauthenticated database console reachable from the LAN is a different class of exposure from a health endpoint | built |
 
@@ -197,7 +197,12 @@ app/
                        rather than raised,
                        agent_report -- one daily kind that writes every period
                        that has closed, with a bounded catch-up so a week the
-                       queue slept through is not lost,
+                       queue slept through is not lost, and which enqueues
+                       report_narrative only on the branch that actually froze,
+                       report_narrative -- the second driver nobody asked for,
+                       and the third failure policy: a summary that does not
+                       verify leaves the report at `facts_ready` with every
+                       figure intact,
                        daily_bars, daily_fx, and the first two kinds with a
                        prerequisite -- compute_portfolio_metric and
                        evaluate_trend_alerts                                   partial
@@ -232,8 +237,12 @@ app/
                        rather than a zero or an absent key. Owns
                        `FACTS_VERSION` and `FACT_UNAVAILABLE_KINDS`, which is
                        **composed** from the two domain tuples rather than
-                       restated                                              partial
-                       (facts only; the narrative is the next gate)
+                       restated. And `render_facts`, the one string a reader, a
+                       model and `verify_within` all share -- so `facts` keeps
+                       full precision and the rendering keeps what those three
+                       can agree on                                          partial
+                       (facts and prose; the endpoints, the page and the
+                        delivery are the gates after this one)
   providers/           the one abstraction point, because there are >=2 real
                        implementations: Finnhub, Binance, Alpaca, Frankfurter.
                        AkShare is **not** among them -- no module, no
@@ -259,16 +268,20 @@ app/
     llm/gemini.py      the provider client: Gemini over the Interactions API    built
     llm/deepseek.py    the second provider, over chat-completions. Stateless
                        between rounds, so nothing a degrade can drop            built
-    llm/factory.py     which provider answers, and the chain check that keeps
-                       a switched provider from meeting the old model list      built
+    llm/factory.py     which provider answers, the chain check that keeps a
+                       switched provider from meeting the old model list, and
+                       `MODEL_SAFE_USER` -- whose data may reach a model at all,
+                       here because every driver must import this module to get
+                       a client                                                built
     tools/registry.py  registration, sorted definitions, the 32KB cap          built
     tools/impl.py      the tools themselves, and `default_registry` which
                        assembles them; five so far                            partial
     verification.py    numeric_verify adapted to the loop's hook               built
-    prompts.py         the chat and alert-enrichment prompts, and two of the
-                       three version namespaces. `alert_enrich@` is at 2 before
-                       its first release, because version 1 asked for two things
-                       nothing verifies                                        built
+    prompts.py         all three prompts and all three version namespaces.
+                       `alert_enrich@` is at 2 before its first release, because
+                       version 1 asked for two things nothing verifies;
+                       `report@1` was corrected before release for the mirror
+                       fault, describing its own input back to the reader       built
     compaction.py      layer 1, tool-result clearing. Pure                     built
     results.py         the ResultSource seam context_retrieve reads through    built
     skills/            four skills, three-tier loading                         planned
@@ -313,9 +326,12 @@ app/
                        while that mail can still change                        built
     partitions.py      pure DDL builders, shared with migration 003            built
     agent_runs.py      open a run, append tool calls, settle it                built
-    report.py          freeze the facts, read them back. The freeze is a `WHERE`
-                       clause on an upsert and there is no CHECK behind it, so
-                       this module is the whole of Block 02's immutability rule  built
+    report.py          freeze the facts, read them back, append a narrative
+                       version, and publish. **Both** write-once rules live
+                       here and neither has a CHECK behind it: the freeze is a
+                       `WHERE` clause on an upsert, and `delivered_narrative_id`
+                       is a compare-and-set on `IS NULL` whose return has to be
+                       acted on                                                built
     conversations.py   conversation + message, and reading one run back        built
     users.py           the first reader base_currency and timezone have had    built
   health/              heartbeat, readiness, exec probe, stream status         built
@@ -435,9 +451,9 @@ One line of responsibility each.
 | `risk_model` | Volatility, drawdown, anomaly scoring. Three components, zero prediction | partial (EWMA volatility, the anomaly score, and six of the eight portfolio metrics **implemented** -- and since Unit 27 **persisted** once a day, so a metric has a history and a threshold can be asked "for how long" -- how many a given call can state depends on its data, and each refusal carries its own reason from one of three closed sets. No GARCH, because `arch` costs a measured 221MB against the 198MB this project already refused; no drawdown, which has no consumer until the `drawdown-diagnosis` skill; and the two unimplemented metrics are `beta_vs_benchmark` and `benchmark_sigma_percentile`, because `SPY` is an instrument row with no `instrument_alias` and so no source to backfill from) |
 | `alert_engine` | The alert state machine, its rule evaluation, and what this build can evaluate at all | partial (the machine is complete and `ACKED` finally has a producer; one of four rule types is evaluated, on two of its four references -- and `capability` now says which of three reasons refuses the rest) |
 | `outbox` | Transactional outbox; exactly-once-observable notification | built (and since Unit 28 the 20-second window has something to wait for. The narrative is merged by a compare-and-set on `state`, so a paragraph that arrives after the mail is **dropped and logged** rather than forced -- the design's one otherwise-silent failure mode) |
-| `report` | Deterministic facts plus regenerable narrative | partial (**facts built**: every section of the 2.1 schema present, five of them carrying a reason token because this build has no producer -- no benchmark series, no drawdown evaluator, no IRR solver, no FX attribution, and a staleness list that has nothing to refer to in a closed period. Frozen at `facts_ready` by a compare-and-set. The narrative, its delivery and `backfill_reports` are the next gates) |
+| `report` | Deterministic facts plus regenerable narrative | partial (**facts built**: every section of the 2.1 schema present, five of them carrying a reason token because this build has no producer -- no benchmark series, no drawdown evaluator, no IRR solver, no FX attribution, and a staleness list that has nothing to refer to in a closed period. Frozen at `facts_ready` by a compare-and-set. **Narrative built**: a fixed pipeline with no tools, grounded by `verify_within` against the rendered figures table rather than against a transcript, published under a write-once `delivered_narrative_id` so regeneration is an A/B version and never a replacement. Its failure policy is a third one -- neither chat's withheld prose nor the alert's dropped paragraph, but a report that stops at `facts_ready` with every figure standing. The endpoints, the page, the mail and `backfill_reports` are the next gates) |
 | `agent_tools` | Validate, call, serialize. No calculation | partial (four tools over data that exists, plus `context_retrieve`. `get_period_pnl` is served by `/v1/pnl` rather than by a tool of its own; `get_instrument_history`, `get_news`, `get_user_preferences` and `search_instruments` remain) |
-| `agent_runtime` | Tool loop, budget, context assembly, compaction, replay | partial (loop, budget, context, replay regime A, verification, run persistence, compaction layers 1 and 3, and two provider clients behind one unchanged seam, chosen per `trigger` rather than per deployment -- `chat` gets the one that answers while somebody waits and `report` the one whose reasoning is worth 180 seconds, measured on a turn rather than on a smoke test. A fourth trigger, `alert_enrich`, is the first turn **nobody asked for**, and it is held to the same audit standard for that reason rather than a lower one: a real `agent_run`, a priced budget, an `llm_trace`. Its budget writes "no tool calls" as `max_tool_calls=1`, because 0 is already violated at the loop's first checkpoint -- and that same off-by-one makes the correction retry unaffordable, which is the behaviour Block 07 asks for. Layer 3 **is** `context_retrieve` -- that is Block 04 section 4's own numbering -- so the one absent layer is 2, the reversible summary, whose hard part is that a summary must restate no number) |
+| `agent_runtime` | Tool loop, budget, context assembly, compaction, replay | partial (loop, budget, context, replay regime A, verification, run persistence, compaction layers 1 and 3, and two provider clients behind one unchanged seam, chosen per `trigger` rather than per deployment -- `chat` gets the one that answers while somebody waits and `report` the one whose reasoning is worth 180 seconds, measured on a turn rather than on a smoke test. A fourth trigger, `alert_enrich`, is the first turn **nobody asked for**, and it is held to the same audit standard for that reason rather than a lower one: a real `agent_run`, a priced budget, an `llm_trace`. `report` is the second such turn and the first to make the correction retry reachable at all -- which is what found `_append_repair` hard-coding *"the tool results above"* into a pipeline that offers no tools. `TurnContext.repair_instruction` is now a field and chat's sentence is its byte-identical default. Its budget writes "no tool calls" as `max_tool_calls=1`, because 0 is already violated at the loop's first checkpoint -- and that same off-by-one makes the correction retry unaffordable, which is the behaviour Block 07 asks for. Layer 3 **is** `context_retrieve` -- that is Block 04 section 4's own numbering -- so the one absent layer is 2, the reversible summary, whose hard part is that a summary must restate no number) |
 | `numeric_verify` | Check every number in model output against the tool transcript | partial (L1-L3, the tolerance model, and both halves of the failure path -- one correction retry, then the prose is withheld; L4's async judge waits on Block 08. Two entry points now, and the second is not a reuse of the first: `verify` grounds a number in a tool transcript through `renderings`, which admits x100, x0.01, both signs and both roundings, while `verify_within` grounds it in a string a person is about to read, where a scale change is a different number rather than a rendering choice. Also the first code anywhere on the product boundary -- a phrase set refusing direction, recommendation and forecast -- deliberately narrow, and narrowed twice by tests that caught it refusing correct sentences) |
 | `evals` | Frozen, versioned evaluation across three regimes | planned |
 | `web_api` | REST plus chat SSE; runs no scheduled work | partial (chat SSE, the run-fetch endpoint, positions / accounts / pnl / holdings / txn / alerts, and the alert acknowledgement -- **the first write**, so `FIRING -> ACKED` has a trigger at last. Watchlist, reports and rule creation remain) |
@@ -609,9 +625,21 @@ that fired, and a notification body -- a symbol, a price, a drawdown -- is a
 portfolio described just as much as a tool result is. That turned a guarantee into
 a parameter, safe only for as long as there is one real user, and safe in a way
 nothing in this file or any test would have noticed changing. So the parameter is
-refused: `ENRICHMENT_USER` is the one id whose notifications may reach a model, and
-any other is `skipped` with a log line before the client is built. It is the single
+refused: `llm/factory.MODEL_SAFE_USER` is the one id whose data may reach a model,
+checked before the client is built, and it sits beside `TRIGGER_PROVIDERS` because
+every driver must import that module to obtain a client at all. It is the single
 line to relax when a provider commits in writing not to train on its inputs.
+`enrich_alert_narrative.ENRICHMENT_USER` is an alias of it, kept because this
+paragraph and its section 8 row both name that symbol in prose and no gate would
+catch either going stale.
+
+Unit 29b made the rule matter more than it did. A report's figures table is not a
+portfolio *described*; it **is** the portfolio -- opening and closing value,
+external flows, every holding's weight and period return, what opened and what
+closed -- and it is sent as the model's entire user message. So `report_narrative`
+refuses ahead of `build_client` for the same reason, and the test guarding it
+asserts an **absence**: no `agent_run` row, because a run opened is data prepared
+to be sent.
 
 **The axis is the provider's commitment, not the price.** This rule was originally
 written as "no real portfolio goes to an *unpaid* tier... a paid key removes the
@@ -796,6 +824,9 @@ Unit 28   the alert narrative, a paragraph that may
 Unit 29a  the report facts, a return whose denominator
           was wrong by a factor of ten, and a period
           boundary that must not move                      done
+Unit 29b  the report narrative, one string three
+          consumers share, and two sentences that
+          named a channel the pipeline does not have  done
 ```
 
 Each unit's own record -- what it built, the defects it found, and what it
@@ -963,8 +994,10 @@ carries no link, because there is nothing further to say.
 | **An alert's identity, in a URL or anywhere else** | The (rule, instrument) **pair**, never a surrogate id; `frontend/lib/alerts-view.parseSelection`; `events_for` matches the NULL instrument with `IS NOT DISTINCT FROM` | [why](DEPENDENCIES.md#an-alerts-identity-in-a-url-or-anywhere-else) |
 | **Which rules a user has, and what state they are in** | One producer: `services/alerts.get_alerts` is rule-first and `services/market.get_alert_status` narrows it. Changing the tool's shape bumps `TOOLSET_VERSION` | [why](DEPENDENCIES.md#which-rules-a-user-has-and-what-state-they-are-in) |
 | **A count or a duration a renderer prints** | Absence and zero are different claims and JSX loses one of them: `fired_today` is nullable and never `0`. `firedTodayLabel` and `subjectKey` own the choice; a frozen sentence ships with `last_reason_at` | [why](DEPENDENCIES.md#a-count-or-a-duration-a-renderer-prints) |
-| **A facts field, or anything that changes what a report can state** | `services/report.FACTS_VERSION` and `FACT_UNAVAILABLE_KINDS`, which is **composed** from `risk_model.METRIC_UNAVAILABLE_KINDS` and `performance.TWR_UNAVAILABLE_KINDS` rather than restated; the `FactsV1` TypedDict tree and its recursing key-set test; a message key in **both** catalogues before the token can render. Adding an optional field is a **minor** bump and stays A/B comparable; changing a field's meaning or removing one is **major** and breaks it | [why](DEPENDENCIES.md#a-facts-field-or-anything-that-changes-what-a-report-can-state) |
+| **A facts field, or anything that changes what a report can state** | `services/report.FACTS_VERSION` and `FACT_UNAVAILABLE_KINDS`, which is **composed** from `risk_model.METRIC_UNAVAILABLE_KINDS` and `performance.TWR_UNAVAILABLE_KINDS` rather than restated; the `FactsV1` TypedDict tree and its recursing key-set test; a message key in **both** catalogues before the token can render. Adding an optional field is a **minor** bump and stays A/B comparable; changing a field's meaning or removing one is **major** and breaks it. And `services/report._REASON_TEXT`, whose key set must **equal** the token tuple: a token with no phrase renders as itself, which reads as deliberate rather than as a gap | [why](DEPENDENCIES.md#a-facts-field-or-anything-that-changes-what-a-report-can-state) |
+| **A figure a narrative is allowed to write** | `services/report.render_facts` is the **only** producer of that string, and it has three consumers -- the model's user message, `verify_within`'s whitelist, and the mail body. A figure printed in a form the extractor reads differently is refused the moment a model copies it correctly, and the log cannot tell that from a hallucination. Render **both** forms of a ratio; quantize, because `facts` keeps eighteen places and a reader cannot | [why](DEPENDENCIES.md#a-figure-a-narrative-is-allowed-to-write) |
 | **A second writer on `report`** | `store/report.freeze_facts` -- one statement, and the freeze is a `WHERE` clause on its `DO UPDATE`. There is no CHECK and no trigger, so a caller issuing its own `INSERT` silently removes Block 02's immutability rule. **Act on the returned `wrote`**: an already-frozen period is the ordinary answer on a catch-up run | [why](DEPENDENCIES.md#a-second-writer-on-report) |
+| **A second narrative for one report** | `store/report.publish` is a compare-and-set on `delivered_narrative_id IS NULL` and status `facts_ready`, and the caller must **act on its return**. `report_narrative` is append-only, so regeneration is a new `version` and the delivered pointer does not move -- that pointer is the control in every A/B comparison. A withheld summary writes no row at all, which `narrative text NOT NULL` enforces | [why](DEPENDENCIES.md#a-second-narrative-for-one-report) |
 | **A reporting period's bounds, or a new period kind** | `domain/report_period.py`. Bounds are **Gregorian and touch no calendar**, because `period_start` is part of `UNIQUE (user_id, period_kind, period_start)` and a session-derived bound moves when the capture is re-run -- admitting a second document for one July. `sessions_count` is the only thing here that reads the capture, and `PERIOD_CALENDAR` is a closed map that refuses an unknown base currency | [why](DEPENDENCIES.md#a-reporting-periods-bounds-or-a-new-period-kind) |
 | **Reading `portfolio_metric` from anywhere that is not the evaluator** | Three reads, three callers, none interchangeable: `on_date` (the evaluator's exact day), `latest` (a page's best answer), `on_or_before` (a report's, because a Gregorian period end lands on a closed day about two months in seven). An exact read in a report says `metric_not_computed` and sends somebody to a job queue that was working | [why](DEPENDENCIES.md#reading-portfolio_metric-from-anywhere-that-is-not-the-evaluator) |
 | **`outbox.payload` fields** | `services/outbox.build_message`, and `store/outbox.NARRATIVE_STATUSES` -- the payload is `jsonb` with no CHECK, so that tuple is the only constraint there is. A second writer on a queued row uses `attach_narrative`'s compare-and-set and **acts on the return**: a mail is not editable after it is sent | [why](DEPENDENCIES.md#outboxpayload-fields) |
@@ -990,7 +1023,7 @@ carries no link, because there is nothing further to say.
 | **A response the provider cut short** | `Completion.truncated` -- `max_tokens` is `budget_exceeded` and never an answer, its reason names the ceiling, and a fragment's tool calls are **not** invoked. Both clients already normalise onto that one value | [why](DEPENDENCIES.md#a-response-the-provider-cut-short) |
 | **Anything that publishes a turn's prose** | The gate lives in `core._finish`, so every exit passes it, not in the one branch where the model stopped asking for tools. One `_withhold`; the stop reason is **composed, never replaced** | [why](DEPENDENCIES.md#anything-that-publishes-a-turns-prose) |
 | The model or its fallback chain | `budget.PRICING` must hold every entry; `LLMClient.fallbacks` puts the rest of the chain on the seam so `Budget` prices it before the run opens; and whatever the client keeps **per round** has to survive the switch | [why](DEPENDENCIES.md#the-model-or-its-fallback-chain) |
-| **A model call outside a user's own request** | Whose data it sends: `enrich_alert_narrative.ENRICHMENT_USER`, refused **before** the client is built. Every other driver pins `DEMO_USER = 1` off a request; a driver reading its subject off data replaces that structure with a parameter, and section 6's boundary is the thing it silently widens | [why](DEPENDENCIES.md#a-model-call-outside-a-users-own-request) |
+| **A model call outside a user's own request** | Whose data it sends: `llm/factory.MODEL_SAFE_USER` and `may_reach_model`, refused **before** the client is built, at every driver. Every driver that answers a request pins `DEMO_USER = 1` off it; a driver reading its subject off data replaces that structure with a parameter, and section 6's boundary is what it silently widens. There are two such drivers now and the second sends more: a report's figures table **is** the portfolio, not a description of one. Also `_append_repair`'s closing sentence and `verify_within`'s `source_name` -- both named a channel the new pipeline does not have | [why](DEPENDENCIES.md#a-model-call-outside-a-users-own-request) |
 | Adding an LLM provider | `KNOWN_MODELS` and `DEFAULT_MODELS`, checked against `budget.PRICING` by `tests/unit/test_llm_factory.py`; a `PROVIDERS` entry naming its credential field; its data terms in writing in `.env.example`; and the per-round question answered by a **captured pair** | [why](DEPENDENCIES.md#adding-an-llm-provider) |
 | A provider's request or response shape | Capture before decoding, and capture the shape you are about to rely on rather than the one that is easy to get; `fixtures/providers/` | [why](DEPENDENCIES.md#a-providers-request-or-response-shape) |
 | System prompt or skill | Evaluations must re-run; bump `prompt_version` / `skillset_version` | -- |
@@ -1028,7 +1061,7 @@ carries no link, because there is nothing further to say.
 | `txn.kind`, or a folding rule | `domain/ledger.FOLDABLE_KINDS` **and** `FOLD_EFFECTS` -- one decision with two consumers. The reversal test comes **first**, and a new effect needs copy in both catalogues | [why](DEPENDENCIES.md#txnkind-or-a-folding-rule) |
 | `coverage` anywhere | Two names and two meanings: `data_quality.coverage` is a count string compared as a string, `coverage_by_cost` is a cost-weighted ratio that goes **null** | [why](DEPENDENCIES.md#coverage-anywhere) |
 | **An instrument in a currency nobody held before** | `daily_fx` starts doing work; `coverage_by_cost` goes null until the first rate; `total_cost` becomes a partial sum, and `total_realized` / `total_fees` are summed **unconverted** | [why](DEPENDENCIES.md#an-instrument-in-a-currency-nobody-held-before) |
-| **Adding any job** | The Block 01 job list, and whether the kind carries `trading_day` -- `store/jobs.is_kind_done` filters on that column, so a kind leaving it NULL cannot be another kind's prerequisite | [why](DEPENDENCIES.md#adding-any-job) |
+| **Adding any job** | The Block 01 job list, and whether the kind carries `trading_day` -- `store/jobs.is_kind_done` filters on that column, so a kind leaving it NULL cannot be another kind's prerequisite. An **event-driven** kind leaves it NULL on purpose and takes its `idempotency_key` from the row it is about (`report:{id}`), which is how the scheduler's one-run-per-bucket rule is written for something with no bucket. `validate_schedule` checks only that scheduled kinds have handlers, so nothing catches an unregistered event-driven kind but a dead job | [why](DEPENDENCIES.md#adding-any-job) |
 | **A job with a prerequisite** | Raise `PrerequisiteNotReady`, never a bare exception: `runner` splits failures **three** ways now, and waiting must not read as broken in the log an operator opens first. Both kinds must stamp `trading_day` with the **same** function, or `is_kind_done` never matches and the dependent dies daily saying only "waiting" | [why](DEPENDENCIES.md#a-job-with-a-prerequisite) |
 | A new prompt purpose | Register the `prompt_version` namespace | -- |
 | **A new `DOMAIN`** | Confirm the name does not collide with a `pg_catalog` type | -- |

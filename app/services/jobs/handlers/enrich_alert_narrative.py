@@ -43,7 +43,7 @@ from app.agent.budget import preset_for
 from app.agent.context import EnvironmentContext, ThreadContext
 from app.agent.core import TurnContext, TurnResult, run_turn
 from app.agent.llm.base import LLMClient
-from app.agent.llm.factory import build_client
+from app.agent.llm.factory import MODEL_SAFE_USER, build_client, may_reach_model
 from app.agent.prompts import ALERT_ENRICH_PROMPT_VERSION, ALERT_ENRICH_SYSTEM_PROMPT
 from app.agent.tools.registry import Registry
 from app.domain.numeric_verify import VerificationResult, verify_within
@@ -63,28 +63,23 @@ TRIGGER = "alert_enrich"
 # `agent_run.toolset_version` is NOT NULL, so the absence has to be spelled.
 NO_TOOLSET = "none"
 
-# The only user whose notifications may reach a model, and the reason it is a
-# constant here rather than "whoever's alert fired".
+# The only user whose notifications may reach a model, and it is now an alias
+# rather than a value.
 #
-# ARCHITECTURE.md section 6: no real portfolio goes to a model tier that may
-# train on it. Holdings never enter a prompt directly, but tool *results* do --
-# "a quote list plus an alert state is a portfolio described" -- and every
-# provider configured today is a development surface. The invariant names its own
-# enforcement: the drivers run as migration 012's seeded user, and
-# `scripts/try_agent_turn.py` **hard-codes that user rather than accepting one**.
-#
-# This handler is the first driver that could not read a user id off a request,
+# This handler was the first driver that could not read a user id off a request,
 # because nobody made a request: it reads it off the alert that fired. That
-# replaces a structural guarantee with a parameter, and today it happens to be
-# safe only because there is one real user -- which is exactly the shape of thing
-# that stops being safe without anything changing in this file.
+# replaced a structural guarantee with a parameter, so the parameter is refused --
+# a notification body is a portfolio described just as much as a tool result is,
+# and the e2e fixture's own firing sends a symbol, a price and a drawdown.
 #
-# So the parameter is checked. A notification body is a portfolio described just
-# as much as a tool result is: the e2e fixture's own firing sends a symbol, a
-# price and a drawdown. Relaxing this belongs with the first provider that
-# commits in writing not to train on its inputs, and this is the one line to
-# change when that happens.
-ENRICHMENT_USER = 1
+# The report narrative is the second such driver and the argument only got
+# stronger there, so the constant moved to `llm/factory` -- beside
+# `TRIGGER_PROVIDERS`, in the module every driver must already import to obtain a
+# client. The full reasoning lives there. The name survives here because it is
+# what `ARCHITECTURE.md` section 6, its section 8 row and Unit 28's record all
+# call it, and a rename would leave three prose references with nothing to point
+# at and no gate that would notice.
+ENRICHMENT_USER = MODEL_SAFE_USER
 
 
 class EnrichPayload(BaseModel):
@@ -151,7 +146,7 @@ async def enrich(
         await outbox.attach_narrative(conn, mail.id, narrative=None, status="failed")
         return
 
-    if payload.user_id != ENRICHMENT_USER:
+    if not may_reach_model(payload.user_id):
         # `skipped`, like a missing credential: no model was asked. The reason is
         # different and lives in the log, for the reason `_status_of` gives about
         # collapsing outcomes -- the payload tells the mail what to do, and the

@@ -7,6 +7,7 @@ status; this is the record behind it. Newest first, in the order the units ran.
 Nothing here is a rule. The rules live in `ARCHITECTURE.md` section 6, and the
 per-change checks in its section 8; this file is why they say what they say.
 
+- [Unit 29b: the report narrative, one string three consumers share, and two sentences that named a channel the pipeline does not have](#unit-29b-the-report-narrative-one-string-three-consumers-share-and-two-sentences-that-named-a-channel-the-pipeline-does-not-have)
 - [Unit 29a: the report facts, a denominator that was wrong by a factor of ten, and a boundary that must not move](#unit-29a-the-report-facts-a-denominator-that-was-wrong-by-a-factor-of-ten-and-a-boundary-that-must-not-move)
 - [Unit 28: the alert narrative, and a prompt that asked for two things nothing checks](#unit-28-the-alert-narrative-and-a-prompt-that-asked-for-two-things-nothing-checks)
 - [Unit 27: the portfolio metric a rule can be about, and a duration that is a round multiple of a day](#unit-27-the-portfolio-metric-a-rule-can-be-about-and-a-duration-that-is-a-round-multiple-of-a-day)
@@ -34,6 +35,220 @@ per-change checks in its section 8; this file is why they say what they say.
 - [Unit 7a: the surface, and what a real client changed](#unit-7a-the-surface-and-what-a-real-client-changed)
 - [Unit 6e: the provider, and what only running it could tell us](#unit-6e-the-provider-and-what-only-running-it-could-tell-us)
 - [Unit 6d: the seam that keeps reappearing](#unit-6d-the-seam-that-keeps-reappearing)
+
+## Unit 29b: the report narrative, one string three consumers share, and two sentences that named a channel the pipeline does not have
+
+Block 07 section 2's second half. The prose that sits on top of a frozen `report`,
+the job that writes it, and the two write-once guards that decide which version a
+reader actually got. `report.status = 'published'` has existed in migration 008
+since the beginning and had no producer until this gate.
+
+Everything the gate needed already existed except the code. `budget.PRESETS`,
+`llm/factory.TRIGGER_PROVIDERS` and `agent_run.trigger`'s CHECK have all carried
+`report` since Unit 25; `report_narrative` has had a table since migration 008 and
+was named nowhere in `app/`. No migration.
+
+### One string, three consumers, and the reason it is a gate rather than a format
+
+`render_facts` produces the figures table, and that one string is simultaneously
+the model's entire user message, the whitelist `verify_within` grounds its output
+against, and -- from the delivery gate onwards -- the body of the mail.
+`enrich_alert_narrative` established the shape on a five-line alert body and says
+why there: a figure the prose is allowed to quote is by construction a figure the
+reader is looking at.
+
+At forty figures instead of five, that stops being a convenience and becomes the
+thing the whole gate rests on, because `verify_within` is unforgiving in a way a
+renderer can violate silently. Its whitelist is
+`{abs(n.value) for n in extract_numbers(source)}` -- plain `Decimal` value
+equality, with none of `verify`'s `renderings` tolerance. Three consequences, and
+each one was measured rather than reasoned about:
+
+**Quantize, and 29a's deferred decision is this.** `facts` holds full precision on
+purpose: `Position.realized_pnl` lands on `ledger._divide`'s eighteen-place scale,
+so a real July document carries `16227.03338931999999999991`. Printing that would
+mean a model writing `16227.03` is reported as having invented a number -- and in
+the log that failure is indistinguishable from a hallucination. `facts` keeps the
+audit copy; the rendering keeps what a reader and a checker can share.
+
+**Render both forms of a ratio.** `0.08479618` and `8.48%` are two unrelated
+numbers to the checker, so whichever form the table omits is a form the narrative
+cannot legally write however correct it is. This is Unit 28's conclusion -- the
+honest fix for a thin paragraph is to widen `rendered` -- applied to *renderings*
+rather than to content, which is the axis it was not applied on.
+
+**Print every refusal in words.** `_REASON_TEXT` covers `FACT_UNAVAILABLE_KINDS`
+exactly, asserted by set equality in both directions. That is not only so a token
+never reaches a reader looking deliberate; it is what lets `report@1` ask for the
+withheld figures to be *named*, because the reasons are inside the whitelist and
+saying them is grounded rather than invented.
+
+The enforcing test is a round trip: quote the table back at itself and nothing may
+be reported as invented. It passes, and it is the test that would have caught a
+thousands separator, an unrecognised currency mark or a unit applied on one side
+only -- none of which look like a renderer bug from a log line.
+
+### The measurement that was taken before the prompt was written
+
+Unit 28's whole lesson was that `alert_enrich@` reached version 2 before release
+because version 1 asked for two things nothing checks. The cheap way not to repeat
+it is to measure first, so: render a real month, hand-write the compliant
+three-paragraph narrative a good model would produce, and count the failures that
+are not hallucinations.
+
+**Sixteen figures against sixty available in the table, and zero false failures.**
+A non-compliant draft written beside it lost six ways -- one re-round, one invented
+total, and four separate directional phrases. So the collision surface a report
+was feared to have does not exist at this size, and `report@1` could be written
+asking for exact reproduction without that being a rule the model cannot follow.
+
+### And then the first real turn found what the measurement could not
+
+`gemini-3.5-flash`, 7.3s, $0.0211, 17 numbers checked, verification passed on the
+first attempt with no correction round. And the paragraph was bad in a way nothing
+in the suite could see.
+
+The draft prompt said the table was ranked best first "rather than judging it
+yourself". The model wrote that sentence into the report -- *"Holdings are ranked
+by contribution, with the best performing first and the worst last"* -- and then
+listed all nine of them, which is the table again in prose. Every figure was
+grounded. `verify_within` had nothing to say, and it was right not to.
+
+This is `alert_enrich@2`'s lesson on a different axis. There, a prompt asked for
+facts nothing verifies. Here, a prompt described its own input and got the
+description back as output. The fix is a rule -- *write about the portfolio, never
+about the report* -- plus naming two or three holdings rather than all of them, and
+it has a test, because a defence with no test guarding it does not exist. The
+second turn: three tight paragraphs, the largest contributor and the largest
+detractor named, refusals grouped by reason. Still `report@1`, because nothing had
+been released and no `agent_run` row survived the spike's rollback.
+
+### Two sentences that named a channel this pipeline does not have
+
+29a's "Found and left" recorded one and reading `numeric_verify` for the plan found
+its sibling. They are one defect twice and had to be fixed together.
+
+`core._append_repair` closed with *"Correct it using only values present in the
+tool results above."* `verify_within` reported a bad figure as *"this figure is not
+in the notification body"*, and `describe_failures` joins that verbatim into the
+same message. So a report narrative -- a pipeline whose `Registry(())` emits no
+definitions and which therefore has no tool results at all, about a document that
+is not a notification -- would have been sent one correction message, its only
+one, telling it to look in two places that do not exist.
+
+Both are now parameters, `TurnContext.repair_instruction` and
+`verify_within(source_name=...)`, and both default to the existing wording byte for
+byte with a test pinning the default against a literal rather than against the
+constant. The interesting part is why they sat wrong: **report is the first driver
+that can reach the repair branch at all.** Chat has never failed verification twice
+under `PRESETS["chat"]` in this suite's history, and `alert_enrich`'s
+`max_tool_calls=1` was chosen precisely so `can_afford_round_trip` is false. A
+sentence on a path nothing walks is a sentence nobody reads.
+
+That also makes `PRESETS["report"]`'s `max_tool_calls=20` load-bearing on a
+pipeline that offers no tools, which looks exactly like a number somebody would
+tidy. It is what makes the correction round trip affordable -- the exact inverse of
+alert_enrich's 1 -- and both now carry a comment and a test saying so.
+
+### A third failure policy, and the schema enforces it
+
+Chat retries once and then withholds the prose, keeping the numbers in the same
+response. The alert paragraph is dropped and the mail goes without it. A report
+**stops at `facts_ready`**: every figure intact, no `report_narrative` row at all,
+status untouched, and the diagnosis on `agent_run`.
+
+`report.status = 'failed'` would be a lie, and the distinction is the point of
+having four statuses -- that value means the *figures* could not be computed, and
+they were. What makes the policy structural rather than remembered is
+`narrative text NOT NULL`: there is no way to record a narrative that is empty, so
+"the model produced nothing publishable" is an absence by construction.
+`append_narrative` refuses a blank string early so the failure names itself rather
+than arriving as a constraint violation.
+
+### `delivered_narrative_id` is not "the newest narrative"
+
+The second write-once rule, and `store/report.py` promised it in its docstring one
+gate before anything could implement it. `report_narrative` is append-only, so
+regeneration adds a `version` -- that is the A/B view. What makes an A/B comparison
+mean anything is that exactly one version is the one a reader received and that it
+cannot move afterwards.
+
+So `publish` is `UPDATE ... WHERE delivered_narrative_id IS NULL AND status =
+'facts_ready'`, the `outbox.attach_narrative` shape, and the caller acts on the
+return. A `False` is the ordinary answer, not an error: the version just written is
+kept, because it is the comparison copy.
+
+There is a second, cheaper guard in front of it and it is not redundant. The
+handler refuses a report that is not `facts_ready` **before building a client**, so
+a re-queued job does not pay for a turn whose result `publish` would then decline.
+Two guards; only the compare-and-set survives a genuine race.
+
+### Isolation had to change shape, and the reason is the model boundary
+
+29a isolated by fixture user (`900_002`). That cannot work here.
+`may_reach_model` refuses every user but the seeded one *before the client is
+built*, so a fixture user can only ever exercise the refusal -- the published path
+has to run as user 1.
+
+So the isolation is by **period** instead: a month in 2024, which no scheduled
+`agent_report` reaches, since its catch-up looks back four periods. Every assertion
+is scoped by `report_id` or by the run's own traceparent, never by counting rows on
+`agent_run` or `report_narrative` -- both of which acquire their first writer here
+and are shared with whatever the compose worker did last night. That is Unit 27's
+finding and Unit 28's three repeats of it.
+
+`ENRICHMENT_USER` was promoted to `llm/factory.MODEL_SAFE_USER` rather than copied
+a third time, and it went there rather than anywhere else because every driver must
+import that module to obtain a client. The old name survives as an alias:
+ARCHITECTURE section 6 and its section 8 row both name it in prose, and no gate
+would notice either going stale.
+
+### Found and left
+
+- **The DeepSeek timing question from 29a is still open, and could not be closed
+  here.** `TRIGGER_PROVIDERS["report"]` is `deepseek` and only the Gemini
+  credential is configured on this machine, so the real turn was taken on Gemini
+  by overriding `LLM_PROVIDER`. `factory.py` records `deepseek-v4-flash` at 115.0s
+  for one round against `max_wall_ms` of 180,000, so a correction round may not
+  fit. Moving `report` to Gemini on the strength of a Gemini measurement would be
+  the wrong inference -- Unit 25 put it on DeepSeek deliberately, because nobody is
+  waiting.
+
+  What bounds the risk is that the failure is **diagnosable rather than
+  misreported**. `core._finish` re-runs `ctx.verify` on every exit when no verdict
+  was carried, so a deadline reached mid-request lands as `outcome =
+  'budget_exceeded'` **and** `verification_passed = false` on the same row.
+  Unit 6c's defect was a budget message where a verification failure had happened;
+  here both facts are recorded and an operator can tell which came first.
+- **The cost ceiling is not a limit that bites on a one-round turn.** $0.0211
+  measured against `max_cost_usd` of $0.20, but the cost check runs at the *next*
+  round's checkpoint, so a single-round turn never reaches it. Exactly the
+  asymmetry `PRESETS["alert_enrich"]`'s comment records, restated here because the
+  headroom makes it look irrelevant and it is the same shape.
+- **The first paragraph repeats the third on the money-weighted return.** The
+  prompt asks for the TWR/MWR distinction in its own section and for the withheld
+  figures in paragraph 3, and a real turn duly said both. Harmless, and left
+  because narrowing either instruction to fix it would cost something real.
+- **No test drives a narrative through the runner.** The handler is exercised
+  directly, as `enrich_alert_narrative`'s is, so the `PrerequisiteNotReady` /
+  transient / permanent split is not exercised for this kind. The enqueue side is
+  covered from `agent_report`; the dequeue side is the runner's own tests.
+
+### Deliberately not built
+
+- **Anything that enqueues a mail.** Delivery is the next gate and the question of
+  *which* job enqueues it has a real answer this gate must not pre-empt: a
+  narrative job that went `dead` would leave a `facts_ready` report with no mail,
+  and section 2.6 says that state must still produce one. So the plan's own two
+  halves disagreed, and 29b resolves it by writing no `outbox` row on any path.
+  Also worth carrying forward: `NARRATIVE_WINDOW = 20s` was sized for
+  `alert_enrich`'s 15s budget and does not transfer to a 180s one.
+- **`report@2`.** The prompt was corrected once during this gate, before release
+  and before any row was written under version 1. `alert_enrich@` bumped instead
+  because its version 1 had already produced a turn worth recording; here the
+  finding is in the comment block and above, and the number records what shipped.
+- **The endpoints, the page, the export and `backfill_reports`.** The two gates
+  after this one.
 
 ## Unit 29a: the report facts, a denominator that was wrong by a factor of ten, and a boundary that must not move
 

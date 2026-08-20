@@ -170,6 +170,19 @@ class Progress:
     ok: bool | None = None
 
 
+# The closing line of the one correction message this loop ever sends, and the
+# default is chat's own sentence byte for byte.
+#
+# It is a parameter because it was wrong the moment a second kind of pipeline
+# reached this branch. A report narrative makes **no tool calls** -- the registry
+# it runs with emits no definitions -- so "the tool results above" names a part of
+# the conversation that does not exist, in the one message whose whole job is to
+# tell the model where the right values are. Chat has never reached this branch
+# under `PRESETS["chat"]` and `alert_enrich` cannot afford to, which is why the
+# defect sat here unfound until a driver arrived that could.
+REPAIR_INSTRUCTION = "Correct it using only values present in the tool results above."
+
+
 @dataclass(frozen=True, slots=True)
 class TurnContext:
     """One turn's assembled inputs.
@@ -224,6 +237,9 @@ class TurnContext:
     # Never load-bearing. A turn with no hook behaves identically, and a hook that
     # raises is logged and ignored -- see `_emit`.
     progress: Callable[[Progress], Awaitable[None]] | None = None
+    # Where a corrected answer's values are to be found. See `REPAIR_INSTRUCTION`;
+    # the default keeps chat's message unchanged.
+    repair_instruction: str = REPAIR_INSTRUCTION
 
 
 @dataclass(frozen=True, slots=True)
@@ -462,7 +478,9 @@ async def run_turn(ctx: TurnContext) -> TurnResult:
                     rejected_text=rejected,
                 )
 
-            thread = _append_repair(thread, describe_failures(verdict))
+            thread = _append_repair(
+                thread, describe_failures(verdict), ctx.repair_instruction
+            )
             budget.add_tool_call()
             repair_used = True
             continue
@@ -618,12 +636,19 @@ def _folded(thread: ThreadContext) -> tuple[Mapping[str, Any], ...]:
     return (*thread.history, {"role": "user", "content": thread.user_message})
 
 
-def _append_repair(thread: ThreadContext, failure: str) -> ThreadContext:
+def _append_repair(
+    thread: ThreadContext, failure: str, instruction: str = REPAIR_INSTRUCTION
+) -> ThreadContext:
     """Feed a verification failure back for one correction attempt.
 
     A plain user message, not a `tool_result` block. A tool result has to name
     the `tool_use_id` it answers, and at this point there is none open -- the
     model has stopped calling tools, which is why it is being verified at all.
+
+    Only the closing sentence is a parameter. The two lines above it state what
+    happened and are true of every driver; the last line says where to look for
+    the right values, and that differs per pipeline -- `REPAIR_INSTRUCTION`'s own
+    comment gives the case that made this a field rather than a literal.
     """
     return replace(
         thread,
@@ -634,7 +659,7 @@ def _append_repair(thread: ThreadContext, failure: str) -> ThreadContext:
                 "content": (
                     "Verification of your previous answer failed:\n"
                     f"{failure}\n"
-                    "Correct it using only values present in the tool results above."
+                    f"{instruction}"
                 ),
             },
         ),

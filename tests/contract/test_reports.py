@@ -459,3 +459,124 @@ async def test_the_job_refuses_a_run_with_no_trading_day_rather_than_choosing_on
             JobMeta(id=1, kind="agent_report", traceparent=TRACEPARENT, attempts=0,
                     trading_day=None),
         )
+
+
+# -- the handover to the prose gate ---------------------------------------------
+
+
+async def _mark_metrics_done(conn: psycopg.AsyncConnection, day: date) -> None:
+    """Satisfy `agent_report`'s one prerequisite for a chosen day.
+
+    A real job row rather than a patch, because `is_kind_done` reads the `job`
+    table and the whole point of the check is the shape of that read: the stamp
+    has to be the same `trading_day` both kinds write, or the dependent waits for
+    ever while the log says only that it is waiting.
+    """
+    job_id = await job_store.enqueue(
+        conn,
+        "compute_portfolio_metric",
+        {},
+        TRACEPARENT,
+        idempotency_key=f"metrics-{day.isoformat()}",
+        trading_day=day,
+    )
+    assert job_id is not None
+    await job_store.mark_done(conn, job_id)
+
+
+async def _narrative_jobs(conn: psycopg.AsyncConnection) -> list[dict]:
+    cur = await conn.execute(
+        "SELECT payload, idempotency_key FROM job WHERE kind = 'report_narrative' "
+        "ORDER BY id"
+    )
+    return list(await cur.fetchall())
+
+
+async def test_freezing_a_period_asks_for_prose_about_it(conn: psycopg.AsyncConnection):
+    """The two kinds hand over through the queue, in one transaction.
+
+    `agent_report` computes figures and makes no model call; the narrative is a
+    second kind for the same reasons `enrich_alert_narrative` is split from
+    `evaluate_alerts`. What joins them is a job enqueued on the branch that
+    actually froze a row -- and it is enqueued **inside** the same transaction, so
+    a report that exists without a request to write about it is not a state this
+    system can reach.
+
+    A day in 2024 rather than a recent one: the periods it closes are old enough
+    that no scheduled run would ever produce them, so this exercises the handler's
+    own arithmetic rather than racing whatever the compose worker did last night.
+    """
+    day = date(2024, 3, 31)
+    await _mark_metrics_done(conn, day)
+
+    await agent_report.handle(
+        conn,
+        EmptyPayload(),
+        JobMeta(id=1, kind="agent_report", traceparent=TRACEPARENT, attempts=0,
+                trading_day=day),
+    )
+
+    queued = await _narrative_jobs(conn)
+    cur = await conn.execute("SELECT id, user_id FROM report")
+    # Every user, not just the seeded one: the autouse fixture user is in
+    # `all_ids` too, and the claim is one request per row written -- scoping the
+    # query to one user would let a missing request for the other pass unseen.
+    written = {row["id"]: row["user_id"] for row in await cur.fetchall()}
+
+    assert written
+    assert {job["payload"]["report_id"] for job in queued} == set(written)
+    # Each request carries its own report's owner. `agent_run.user_id` is NOT NULL
+    # and the narrative handler refuses a user the model boundary does not permit,
+    # so a payload naming the wrong one would be refused rather than mis-sent --
+    # which is the failure mode worth being sure about.
+    assert all(job["payload"]["user_id"] == written[job["payload"]["report_id"]]
+               for job in queued)
+
+
+async def test_a_period_that_was_already_frozen_asks_for_nothing(
+    conn: psycopg.AsyncConnection,
+):
+    """A catch-up run must not spend a paid turn per period it re-examines.
+
+    `freeze_facts` returns `wrote=False` for an already-frozen period, and that
+    return is the whole of the guard: enqueuing regardless would queue a narrative
+    for every closed period every single day, and `publish` would refuse to
+    deliver any of them. Acting on the return is what DEPENDENCIES' row about a
+    second writer on `report` asks for, and this is the reason it asks.
+    """
+    day = date(2024, 3, 31)
+    await _mark_metrics_done(conn, day)
+    meta = JobMeta(id=1, kind="agent_report", traceparent=TRACEPARENT, attempts=0,
+                   trading_day=day)
+    await agent_report.handle(conn, EmptyPayload(), meta)
+    first = await _narrative_jobs(conn)
+    await conn.execute("DELETE FROM job WHERE kind = 'report_narrative'")
+
+    await agent_report.handle(conn, EmptyPayload(), meta)
+
+    assert first
+    assert await _narrative_jobs(conn) == []
+
+
+async def test_one_narrative_request_per_report_whatever_asks(
+    conn: psycopg.AsyncConnection,
+):
+    """`UNIQUE (kind, idempotency_key)` on the report's own identity.
+
+    The key is `report:{id}` rather than a date bucket, which makes "one narrative
+    request per report" structural in the same way the scheduler's buckets make
+    "one run per tick" structural. The deletion above is what lets the previous
+    test see a second enqueue at all; without a key, it would have seen one.
+    """
+    day = date(2024, 3, 31)
+    await _mark_metrics_done(conn, day)
+    meta = JobMeta(id=1, kind="agent_report", traceparent=TRACEPARENT, attempts=0,
+                   trading_day=day)
+    await agent_report.handle(conn, EmptyPayload(), meta)
+    queued = await _narrative_jobs(conn)
+
+    keys = [job["idempotency_key"] for job in queued]
+
+    assert keys == sorted(keys, key=lambda k: int(k.split(":")[1]))
+    assert len(set(keys)) == len(keys)
+    assert all(key.startswith("report:") for key in keys)

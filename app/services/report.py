@@ -815,3 +815,289 @@ async def _prev_period(
             "portfolio_sigma_ann", unavailable("no_prior_period")
         ),
     }
+
+
+# -- rendering -----------------------------------------------------------------
+#
+# One producer, three consumers: the user message a narrative turn is given, the
+# whitelist `numeric_verify.verify_within` grounds that narrative against, and --
+# from the delivery gate onwards -- the body of the mail. They have to be the same
+# string or the guarantee is void. `enrich_alert_narrative` established the shape
+# against a five-line alert body, and states the reason there: a figure the prose
+# is allowed to quote is by construction a figure the reader is looking at. This
+# is that at forty figures instead of five.
+
+
+# `facts` holds full precision; this holds what a reader and a checker can share.
+# `pnl.total` is the real example rather than a hypothetical one: `realized_pnl`
+# comes off `ledger._divide`'s eighteen-place scale, so a frozen July document
+# carries `16227.03338931999999999991`. `verify_within` compares Decimal *values*,
+# so a narrative writing `16227.03` against that document would be reported as an
+# invented number -- and in the log that is indistinguishable from a
+# hallucination. Quantizing here fixes it for the reader and the checker in one
+# move, and leaves the audit copy in `report.facts` untouched.
+MONEY_PLACES = Decimal("1E-2")
+
+# Ratios are rendered **twice**, as a percentage and as themselves, and that is
+# not decoration. `verify_within` admits no scale change, so `0.0848` and `8.48%`
+# are two different numbers to it and whichever form the table omits is a form the
+# narrative cannot legally write. Unit 28's conclusion was that the honest fix for
+# a thin paragraph is to widen `rendered`; this is the same fix applied to
+# renderings rather than to content.
+PERCENT_PLACES = Decimal("1E-2")
+
+# The noun a finding and a repair message use for this document. `verify_within`
+# defaults to "notification body", which is what Unit 28's only caller grounds
+# against and the wrong word for a page of figures.
+SOURCE_NAME = "figures table"
+
+# Every token in `FACT_UNAVAILABLE_KINDS`, in words a reader can act on. The
+# tokens themselves must never reach a reader: rendered raw they look deliberate,
+# which is worse than a blank. A test asserts this map covers the tuple exactly,
+# because a token added without a phrase would print as itself.
+#
+# The phrasing carries the distinction `FACT_UNAVAILABLE_KINDS`' own comment draws
+# -- what a reader would have to do about it -- since that is the only part of a
+# refusal anybody can use. `no_benchmark` and `not_implemented` both mean this
+# build cannot; only one of them is fixed by writing code.
+_REASON_TEXT: dict[str, str] = {
+    "insufficient_history": "not enough price history to estimate it",
+    "weights_withheld": "the portfolio weights it needs were themselves withheld",
+    "not_enough_holdings": "too few holdings for the figure to mean anything",
+    "no_benchmark": "no benchmark series exists in this build",
+    "insufficient_valuations": "the period has too few valued days to chain a return",
+    "valuation_withheld": "a day inside the period could not be valued",
+    "no_capital_at_risk": "no capital was at work during the period",
+    "fx_rate_missing": "an exchange rate the period needs is missing",
+    "no_transactions": "no transactions in scope",
+    "window_before_first_trade": "the period begins before the first trade",
+    "unknown_symbol": "the symbol is not one this portfolio holds",
+    "not_held_in_scope": "not held in the account this report covers",
+    "not_implemented": "not implemented in this build",
+    "not_applicable_to_period_kind": "not reported for this length of period",
+    "metric_not_computed": "the daily metric job wrote no row on or before the period end",
+    "system_not_running_in_period": "this system was not observing during the period",
+    "not_meaningful_for_closed_period": "has no meaning for a period that has closed",
+    "no_sessions_in_period": "the period contains no trading sessions",
+    "single_currency_portfolio": "the portfolio holds one currency, so no rate applies",
+    "no_prior_period": "no report exists for the period before this one",
+    "facts_version_incomparable": (
+        "the earlier report was written under an incompatible facts version"
+    ),
+}
+
+
+def _refused(figure: object) -> str | None:
+    """The prose for a refusal, or `None` if this is an ordinary value."""
+    if not isinstance(figure, Mapping) or figure.get("available") is not False:
+        return None
+    reason = str(figure.get("reason", ""))
+    return f"not available -- {_REASON_TEXT.get(reason, reason)}"
+
+
+def _money(figure: object) -> str:
+    """An amount at two places, or its refusal."""
+    refusal = _refused(figure)
+    if refusal is not None:
+        return refusal
+    return format(Decimal(str(figure)).quantize(MONEY_PLACES), "f")
+
+
+def _ratio(figure: object) -> str:
+    """A ratio as a percentage **and** as itself, or its refusal.
+
+    Both forms, for the reason `PERCENT_PLACES` gives. The percentage leads
+    because it is what a person reads; the ratio follows in brackets because it is
+    what the stored document holds, and a narrative quoting either is grounded.
+    """
+    refusal = _refused(figure)
+    if refusal is not None:
+        return refusal
+    raw = Decimal(str(figure))
+    percent = format((raw * 100).quantize(PERCENT_PLACES), "f")
+    return f"{percent}% ({serialize(raw)})"
+
+
+def _line(label: str, value: str, *, width: int = 30) -> str:
+    return f"  {label:<{width}} {value}"
+
+
+def render_facts(facts: Mapping[str, Any]) -> str:
+    """One period's figures, as the text a reader and a checker share.
+
+    Pure, and deliberately not a template file: this is the only string in the
+    system that is at once a prompt input, a verification whitelist and an email
+    body, so it is built by code a test can walk rather than by a file somebody
+    could edit without noticing which of the three they had changed.
+
+    **Every withheld section still appears**, carrying its reason in words. That is
+    the missing-is-not-zero rule surviving the trip from `facts` into prose, and it
+    is also what lets `report@1` ask for the withheld figures to be named: the
+    reasons are inside the whitelist, so saying them is grounded.
+    """
+    period = facts["period"]
+    quality = facts["data_quality"]
+    value = facts["value"]
+    pnl = facts["pnl"]
+
+    out: list[str] = []
+    out.append(f"Portfolio report: {period['kind']}, {period['start']} to {period['end']}")
+    out.append(f"Base currency: {facts['base_currency']}")
+    partial = (
+        " The period begins before this portfolio's first trade, so its opening"
+        " figures describe an empty portfolio."
+        if period["partial"]
+        else ""
+    )
+    out.append(
+        f"Calendar {period['calendar']}, {period['sessions_count']} trading"
+        f" sessions.{partial}"
+    )
+    out.append(f"Priced-day coverage: {_ratio(quality['coverage'])}")
+    fx_as_of = _refused(quality["fx_as_of"]) or f"rates as at {quality['fx_as_of']}"
+    out.append(f"Foreign exchange: {fx_as_of}")
+    if quality["missing_bars"]:
+        out.append("Days with no complete valuation: " + ", ".join(quality["missing_bars"]))
+    out.append(f"Current-price freshness: {_refused(quality['stale_instruments'])}")
+
+    out.append("")
+    out.append("VALUE")
+    out.append(_line("Opening value", _money(value["start"])))
+    out.append(_line("Closing value", _money(value["end"])))
+    out.append(_line("Net external flow", _money(value["net_flow"])))
+    out.append(_line("Time-weighted return", _ratio(value["twr"])))
+    out.append(_line("Money-weighted return", _money(value["mwr"])))
+
+    out.append("")
+    out.append("PROFIT AND LOSS")
+    out.append(_line("Total change", _money(pnl["total"])))
+    out.append(_line("Realised", _money(pnl["realized"])))
+    out.append(_line("Unrealised change", _money(pnl["unrealized_change"])))
+    out.append(_line("Dividends received", _money(pnl["dividends"])))
+    out.append(_line("Fees paid", _money(pnl["fees"])))
+    out.append(_line("Currency effect", _money(pnl["fx_effect"])))
+    # The sentence this module's docstring says is owed to whoever reads the
+    # output. Dividends and fees are already inside the realised figure, so a
+    # narrative adding either to the total double-counts -- and no check here could
+    # catch it, because every number in the wrong sum is a grounded one.
+    out.append(
+        "  Note: total change is realised plus unrealised change. Dividends and fees"
+        " are shown for information and are already inside the realised figure;"
+        " adding them to the total counts them twice."
+    )
+
+    out.append("")
+    out.extend(_render_attribution(facts["attribution"]))
+
+    out.append("")
+    out.extend(_render_risk(facts["risk"]))
+    out.append(_line("Benchmark comparison", str(_refused(facts["benchmark"]))))
+    out.append(_line("Risk versus benchmark", str(_refused(facts["risk_context"]))))
+
+    out.append("")
+    out.extend(_render_alerts(facts["alerts"]))
+
+    out.append("")
+    out.extend(_render_positions(facts["positions"]))
+
+    out.append("")
+    out.extend(_render_prev(facts["prev_period"]))
+
+    return "\n".join(out)
+
+
+def _render_attribution(rows: Sequence[Mapping[str, Any]]) -> list[str]:
+    """Which holdings moved the number, best first.
+
+    The ordering is itself evidence, and `report@1` is allowed to rely on it: the
+    rows arrive ranked by signed contribution, so the largest contributor and the
+    largest detractor are the first and last rows rather than a judgement the model
+    has to make and nothing could check.
+    """
+    if not rows:
+        return [
+            "CONTRIBUTION BY HOLDING",
+            "  none -- no holding contributed in this period",
+        ]
+    out = ["CONTRIBUTION BY HOLDING (ranked, best first)"]
+    for row in rows:
+        out.append(
+            f"  {row['symbol']:<10} contribution {_money(row['contribution'])};"
+            f" average weight {_ratio(row['weight_avg'])};"
+            f" return {_ratio(row['return'])}"
+        )
+    return out
+
+
+def _render_risk(risk: Mapping[str, Any]) -> list[str]:
+    """The five stored metrics plus drawdown, each carrying its own absence.
+
+    Six labels and six figures with no shared refusal, because Unit 23's finding
+    was that an absence must not borrow another absence's name: `not_implemented`
+    on drawdown and `metric_not_computed` on volatility send a reader to two
+    different places.
+    """
+    return [
+        "RISK",
+        _line("Annualised volatility", _ratio(risk["portfolio_sigma_ann"])),
+        _line("Value at risk (95%, 1 day)", _ratio(risk["var95_1d"])),
+        _line("Concentration (HHI)", _ratio(risk["hhi"])),
+        _line("Largest single weight", _ratio(risk["top1_weight"])),
+        _line("Average pairwise correlation", _ratio(risk["avg_pairwise_corr"])),
+        _line("Maximum drawdown", _ratio(risk["max_drawdown"])),
+    ]
+
+
+def _render_alerts(alerts: Mapping[str, Any]) -> list[str]:
+    """What fired, or why nobody can say.
+
+    `fired: 0` and "we were not watching" are the two claims this section exists to
+    keep apart, and in the output they are one line apart for that reason.
+    """
+    refusal = _refused(alerts)
+    if refusal is not None:
+        return ["ALERTS", f"  {refusal}"]
+    out = ["ALERTS", _line("Times an alert fired", str(alerts["fired"]))]
+    for entry in alerts["by_rule"]:
+        out.append(f"  rule {entry['rule_key']}: fired {entry['fired']} times")
+    if alerts["unresolved"]:
+        for entry in alerts["unresolved"]:
+            subject = entry["symbol"] or "the whole portfolio"
+            out.append(
+                f"  still firing at the period end: {entry['rule_key']} on {subject}"
+            )
+    else:
+        out.append("  nothing was still firing at the period end")
+    return out
+
+
+def _render_positions(positions: Mapping[str, Any]) -> list[str]:
+    out = ["POSITIONS", _line("Holdings at period end", str(positions["count_end"]))]
+    for item in positions["opened"]:
+        out.append(f"  opened: {item['symbol']}, quantity {item['quantity_end']}")
+    for item in positions["closed"]:
+        out.append(
+            f"  closed: {item['symbol']}, realised {_money(item['realized_change'])}"
+        )
+    if not positions["opened"] and not positions["closed"]:
+        out.append("  no position was opened or closed in this period")
+    return out
+
+
+def _render_prev(prev: Mapping[str, Any]) -> list[str]:
+    """The period before, for the one sentence a monthly report is written for.
+
+    Four figures and no more. Section 2.2 point 1 puts `prev_period` in facts
+    precisely because the pipeline is fixed and the model cannot look it up, and
+    keeps it a flat subset so a comparison cannot recurse into a second document.
+    """
+    refusal = _refused(prev)
+    if refusal is not None:
+        return ["THE PERIOD BEFORE THIS ONE", f"  {refusal}"]
+    return [
+        "THE PERIOD BEFORE THIS ONE",
+        _line("Time-weighted return", _ratio(prev["twr"])),
+        _line("Total change", _money(prev["pnl_total"])),
+        _line("Concentration (HHI)", _ratio(prev["hhi"])),
+        _line("Annualised volatility", _ratio(prev["portfolio_sigma_ann"])),
+    ]

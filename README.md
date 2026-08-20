@@ -387,13 +387,18 @@ Designed in full, not yet implemented:
   series, the allocation bar and the contribution bars are all hand-built from the
   geometry in `frontend/lib/money.ts`, which is what keeps the one module allowed a
   JS number the only one that has one.
-- **The report narrative, its delivery, and `backfill_reports`.** Unit 29a built
-  the facts half: a `report` row per week or month that has closed, frozen at
-  `facts_ready`, carrying **every** section of the Block 07 schema -- five of them
-  as a named refusal rather than a number, because this build has no benchmark
-  series, no drawdown evaluator, no root finder for a money-weighted return, and no
-  FX attribution. What is missing is everything downstream: the `report@1` prompt,
-  the fixed narrative pipeline, the email, the manual backfill, and the page.
+- **The report's endpoints, its page, its email and `backfill_reports`.** Units 29a
+  and 29b built the document: a `report` row per week or month that has closed,
+  frozen at `facts_ready` with **every** section of the Block 07 schema -- five of
+  them as a named refusal rather than a number, because this build has no benchmark
+  series, no drawdown evaluator, no root finder for a money-weighted return and no
+  FX attribution -- and then a written summary on top of it, checked figure by
+  figure against the rendered table and published under a pointer that cannot move
+  once set.
+
+  What is missing is every way of reaching it. There is no `/v1/reports`, no
+  `/reports` page, no CSV or printable export, no mail, and no manual backfill. A
+  report exists, is complete, and today only `pgweb` can show you one.
 
 - **One calendar-day stand-in, of the six there were.** Counting landed in Unit
   26b, so `REFERENCE_MAX_AGE_DAYS` became `REFERENCE_MAX_MISSED_SESSIONS` and the

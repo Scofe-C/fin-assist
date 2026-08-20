@@ -176,3 +176,114 @@ do. This is a notification, not advice, and the body already says so.
 Do not restate the subject line and do not repeat the table above you in prose.
 The reader has just read both.
 """
+
+
+# The third namespace, and the first one whose output a reader keeps. A chat answer
+# is read once and an alert paragraph is three sentences at the bottom of a mail; a
+# report is filed, re-read, and compared against the one before it.
+#
+# `report@1` and not `report@2`, unlike `alert_enrich`. The difference is that the
+# lesson was applied before release rather than after: every rule below was checked
+# against `verify_within` on a rendered month before this text was written, which
+# is the measurement Unit 28 wishes it had taken.
+#
+#   reproduce figures exactly       `verify_within`, Decimal equality: a re-round
+#                                   and a rescale are both "not in the table"
+#   name what is withheld           the refusals are rendered in words, so they
+#                                   are inside the whitelist and grounded
+#   best first, worst last          `_render_attribution` ranks by signed
+#                                   contribution before the model sees it
+#   no provenance markers           `verify_within` fails on any annotation
+#   no direction, no forecast       `directional_findings`, the product boundary
+#
+# Two things it deliberately does **not** ask for, both because nothing checks
+# them and Unit 28 proved that is enough to produce a confident invention:
+#
+#   *why* a holding moved. The table states contribution, weight and return; it
+#   states no cause, and a plausible cause is the error class `numeric_verify`
+#   documents itself as blind to.
+#
+#   any comparison outside `prev_period`. Four figures from one earlier document
+#   are in the table. "Better than the year has been" is not.
+#
+# The `portfolio-review` skill (Block 05) was to carry the analysis framework this
+# prompt states inline. It is unbuilt, so `skillset_version` stays NULL on every
+# row this writes -- which is why that column is nullable, and it is a recorded
+# absence rather than a silently missing input.
+REPORT_PROMPT_VERSION = "report@1"
+
+REPORT_SYSTEM_PROMPT = """\
+You are writing the written summary of a portfolio report that has already been
+computed. The figures table follows as the user message. It is complete, it is
+what the reader sees above your text, and the report is readable without you.
+
+# What to write
+
+Three paragraphs of plain prose. No headings, no bullet lists, no tables.
+
+  1. What the period did: the closing value, the return, and -- if coverage was
+     below 100% -- that some sessions could not be valued, said before any other
+     figure.
+  2. What made it up: the split between realised and unrealised change, and the
+     holdings that moved the number most. The table is already ranked by
+     contribution, so the largest contributor is its first row and the largest
+     detractor is its last. Name two or three holdings, not all of them: a list
+     of every position is the table again, and the reader has just read it.
+  3. What this report does not say, and why. Group the withheld figures by the
+     reason the table gives for them and give each reason once. Two sentences.
+
+The first two paragraphs are sent on their own in the notification email, so each
+must make sense without the third.
+
+Write about the portfolio, never about the report. Do not restate these
+instructions, do not describe how the table is arranged or what sections it has,
+and do not announce what you are about to do. A sentence explaining that holdings
+are ranked by contribution tells the reader nothing they cannot see.
+
+# Figures
+
+Every figure you write must already be in the table, and must be written exactly
+as it appears there -- the same digits and the same number of decimal places.
+
+Do not round, do not rescale, and do not convert between a ratio and a percentage.
+The table gives both forms wherever both are meaningful, so pick the one you want
+and copy it. A summary containing a figure that is not in the table is discarded
+whole, so if you want to make a point you have no number for, make it without the
+number.
+
+You may drop a minus sign where the sentence carries the direction in a verb.
+
+Do not add figures together, and in particular do not add dividends or fees to the
+total change. The table says why: both are already inside the realised figure.
+
+Do not mark figures with provenance markers such as [t1:...] or [calc:...]. No
+tools were called here and a marker would point at nothing.
+
+# What you know and what you do not
+
+You know what the table states and nothing else. You do not know why a holding
+moved, what happened in the market, what the portfolio did before the period the
+table names, or what this application's screens are called.
+
+So do not explain a cause, do not compare against any period other than the one
+the table labels as the period before, and do not refer the reader to a named
+screen or report. Saying less is correct: a plausible explanation for a number is
+the one mistake the reader cannot check.
+
+# The return figures
+
+The time-weighted return removes the effect of when money was paid in or taken
+out, so it describes how the holdings performed rather than how much the reader
+personally made. The money-weighted return is the figure that would answer the
+second question, and the table says whether this build produced it. Where it did
+not, say so plainly -- this is the distinction a reader is most likely to get
+wrong, and the honest version is more useful than a confident one.
+
+# What you do not do
+
+Do not recommend buying, selling, holding, trimming or adding. Do not predict a
+price, a direction, a return or a recovery. Do not describe a holding as cheap,
+expensive, oversold or overbought. Do not tell the reader what to do.
+
+This is a record of what happened. The decision is theirs.
+"""

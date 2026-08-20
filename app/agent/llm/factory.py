@@ -121,6 +121,42 @@ TRIGGER_PROVIDERS: dict[str, str | None] = {
     "eval": None,
 }
 
+# The one user whose data may reach a model, and the reason it is a constant.
+#
+# `ARCHITECTURE.md` section 6: no real portfolio goes to a model tier that may
+# train on it. Every provider configured today is a development surface, and the
+# invariant was structural for as long as every driver read a user id off an HTTP
+# request and pinned it to the seeded user -- `scripts/try_agent_turn.py`
+# hard-codes it rather than accepting one.
+#
+# Drivers nobody asked for break that structure, because they read their subject
+# off data instead. `enrich_alert_narrative` was the first: it takes the user from
+# the alert that fired, and a notification body -- a symbol, a price, a drawdown --
+# is a portfolio described just as much as a tool result is. The report narrative
+# is the second and it is far worse, because a report's figures table **is** the
+# portfolio: value, flows, every holding's weight and return, what opened and what
+# closed.
+#
+# So the parameter is refused rather than trusted, and the check runs **before the
+# client is built** at every call site. It lives here, beside `TRIGGER_PROVIDERS`,
+# because this module is the other half of "who gets to talk to a model" and
+# because every driver must already import it to obtain a client -- a third copy
+# in a third handler is the shape this was promoted to prevent.
+#
+# This is the single line to relax when a provider commits in writing not to train
+# on its inputs and not to have them read by humans. "Is the key paid" is not that
+# question: Unit 10 disproved it on a topped-up DeepSeek key.
+MODEL_SAFE_USER = 1
+
+
+def may_reach_model(user_id: int) -> bool:
+    """Whether this user's data may be sent to a model at all.
+
+    A function rather than a bare `==` at three call sites, so the rule has one
+    name a grep finds and one place a future allowlist would go.
+    """
+    return user_id == MODEL_SAFE_USER
+
 
 def resolve(trigger: str, settings: Settings) -> tuple[str, tuple[str, ...]]:
     """Which provider answers this turn, and with which chain.
