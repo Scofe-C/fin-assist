@@ -261,7 +261,12 @@ async def test_the_mail_body_is_complete_when_it_is_written(
     clean_alerts: psycopg.AsyncConnection, conn: psycopg.AsyncConnection, redis_client: Redis
 ):
     """`rendered` has to be sendable on its own. The narrative job is allowed to
-    fail, and a risk notification must never depend on it."""
+    fail, and a risk notification must never depend on it.
+
+    `narrative_status` reads `pending` since Unit 28, not `skipped`: a job is
+    queued now, and the two words are the difference between "a paragraph is
+    coming" and "nothing will be attempted". The body is asserted complete
+    anyway, which is the claim that has to survive either way."""
     trace = new_traceparent()
     t0 = datetime.now(UTC)
     await push(redis_client, BREACHED, t0)
@@ -270,12 +275,25 @@ async def test_the_mail_body_is_complete_when_it_is_written(
     await push(redis_client, BREACHED, t1)
     await alerts.evaluate(conn, redis_client, trace, now=t1)
 
-    payload = (await outbox_rows(conn))[0]["payload"]
-    assert payload["narrative_status"] == "skipped"
+    row = (await outbox_rows(conn))[0]
+    payload = row["payload"]
+    assert payload["narrative_status"] == "pending"
     assert "BTCUSDT" in payload["subject"]
     assert "BTCUSDT" in payload["rendered"]
     assert "57575.09" in payload["rendered"]
     assert payload["to"]
+
+    # The enrichment job is written by the same transaction as the mail, so it
+    # is visible on this connection before any commit. A sweep that looked for
+    # un-enriched rows afterwards could not make that claim.
+    cur = await conn.execute(
+        "SELECT payload FROM job WHERE kind = 'enrich_alert_narrative' "
+        "AND idempotency_key = %s",
+        (f"outbox:{row['id']}",),
+    )
+    queued = await cur.fetchall()
+    assert len(queued) == 1
+    assert queued[0]["payload"]["outbox_id"] == row["id"]
 
 
 @pytest.mark.asyncio

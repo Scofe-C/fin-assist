@@ -29,10 +29,26 @@ from psycopg.types.json import Jsonb
 # the plain template goes out on its own. A risk notification is never lost
 # because language generation was slow.
 #
-# That job does not exist yet, so today this delay does nothing except make the
-# first 20 seconds of any acceptance run look broken. Left in rather than set to
-# zero, because a delay that appears later is a delay nobody tested.
+# The job exists as of Unit 28. It is given 15 seconds of wall clock inside this
+# 20, which leaves five for the runner to pick it up -- and nobody has measured
+# the pickup latency, so losing the race is expected rather than exceptional.
+# Losing it costs a paragraph.
 NARRATIVE_WINDOW = timedelta(seconds=20)
+
+# `payload.narrative_status`, the closed set Block 02 section 6 fixed and no code
+# held until now. Four values because four things happen, and two of them look
+# alike only if you stop reading:
+#
+#   pending   a narrative job is queued. Nothing has been tried.
+#   ready     it ran, it verified, and `build_message` will append it.
+#   failed    it ran and did not deliver -- refused, timed out, or withheld.
+#   skipped   no attempt was made at all, because no model is configured.
+#
+# `failed` and `skipped` differ in whether a model was asked, which decides where
+# somebody looks: at the run, or at the environment. There is no CHECK on the
+# column because there is no column -- this lives inside a jsonb payload, so this
+# tuple is the constraint.
+NARRATIVE_STATUSES: tuple[str, ...] = ("pending", "ready", "failed", "skipped")
 
 # Mirrors job.max_attempts. Past this the row is abandoned rather than retried
 # forever -- a permanently unreachable SMTP server should show up as a stuck
@@ -79,6 +95,72 @@ async def enqueue(
     )
     row = await cur.fetchone()
     return row["id"] if row else None
+
+
+@dataclass(frozen=True, slots=True)
+class Enrichable:
+    """A queued mail, as the narrative job needs to see it.
+
+    Separate from `Mail` because it carries `state`, which `claim_due` never has
+    to ask about -- it selects on it. The narrative job is the only reader that
+    finds a row and then has to decide whether it is still allowed to touch it.
+    """
+
+    id: int
+    payload: dict[str, Any]
+    state: str
+
+
+async def for_enrichment(conn: AsyncConnection, outbox_id: int) -> Enrichable | None:
+    """Read one mail by id. None means the row is gone, not that it was sent.
+
+    No lock: the narrative job reads the body, spends up to fifteen seconds on a
+    model, and only then writes. Holding a row lock across that would block the
+    sender for the whole window, which is the one thing this design promises not
+    to do. `attach_narrative` carries the expectation instead.
+    """
+    cur = await conn.execute(
+        "SELECT id, payload, state FROM outbox WHERE id = %s",
+        (outbox_id,),
+    )
+    row = await cur.fetchone()
+    return Enrichable(**row) if row else None
+
+
+async def attach_narrative(
+    conn: AsyncConnection,
+    outbox_id: int,
+    *,
+    narrative: str | None,
+    status: str,
+) -> bool:
+    """Merge a narrative into a mail that has not gone out. Returns whether it did.
+
+    Compare-and-set on `state`, for the reason `alert_state.upsert_state` is one:
+    two writers, no shared lock, so the write has to carry the expectation. The
+    sender may claim this row at any moment during the model call, and a mail is
+    not editable after it is sent.
+
+    **A False return is the tripwire of this whole design.** It means the
+    narrative arrived after the mail left, which is a lost race rather than an
+    error -- and the only failure mode here that is otherwise completely silent.
+    The caller logs it; the alternative is a feature that quietly stops working
+    and a green test suite.
+
+    `payload || jsonb` rather than `jsonb_set`: the merge is at the top level and
+    both keys are written together, so a status without its narrative -- or the
+    reverse -- is not a state this function can produce.
+    """
+    if status not in NARRATIVE_STATUSES:
+        raise ValueError(f"narrative_status must be one of {NARRATIVE_STATUSES}: {status!r}")
+    patch: dict[str, Any] = {"narrative_status": status}
+    if narrative is not None:
+        patch["narrative"] = narrative
+    cur = await conn.execute(
+        "UPDATE outbox SET payload = payload || %s WHERE id = %s AND state = 'pending'",
+        (Jsonb(patch), outbox_id),
+    )
+    return cur.rowcount == 1
 
 
 async def claim_due(conn: AsyncConnection, limit: int) -> list[Mail]:

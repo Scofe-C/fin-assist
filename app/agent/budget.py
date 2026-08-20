@@ -229,7 +229,7 @@ class BudgetSpec:
 
 
 # Per trigger, from Block 04 section 3. `agent_run.trigger` has a CHECK for
-# exactly these three values, so this table is total by construction.
+# exactly these four values, so this table is total by construction.
 #
 # chat's max_tool_calls is 10 and not 8 for a stated reason: `load_skill` is a
 # meta-operation, not a data fetch, and letting it eat the fetch budget would
@@ -249,6 +249,45 @@ PRESETS: dict[str, BudgetSpec] = {
         max_cost_usd=Decimal("0.20"),
         max_wall_ms=180_000,
         max_compactions=1,
+    ),
+    # Block 07 section 1.6 specifies zero tool calls, and zero is the one value
+    # this field cannot hold: `violated()` trips on `tool_calls >= max_tool_calls`,
+    # so a spec of 0 is already violated at the loop's first checkpoint and the
+    # turn would end `budget_exceeded` without ever calling the model.
+    #
+    # 1 is how "no tool calls" is written here, and it is exact rather than a
+    # rounding-up. `violated()` is `0 >= 1`, false, so the loop opens; and
+    # `can_afford_round_trip()` is `0 + 1 < 1`, false, so no tool call and no
+    # correction retry is affordable. Measured, not reasoned about, and pinned by
+    # a test -- 1 looks like a number somebody would tidy.
+    #
+    # No retry is the intended behaviour and not a side effect. Block 07 section
+    # 1.6 says a paragraph that fails verification is omitted, so unlike chat
+    # there is nothing to feed back: the mail is already sendable and a second
+    # attempt spends the window it has left.
+    #
+    # 15,000ms against the outbox's 20-second window, leaving five seconds for
+    # the runner to pick the job up. Measured at 3,935ms on a real turn, so the
+    # window is the binding constraint and this ceiling is headroom.
+    #
+    # The cost ceiling is measured too, and the first guess was wrong in the
+    # direction that hides itself. $0.005 looked generous for three sentences;
+    # one real turn cost $0.007068, because `gemini-3.5-flash` bills 701 output
+    # tokens at $9/Mtok for a paragraph of about forty words -- reasoning tokens,
+    # the same asymmetry `factory.TRIGGER_PROVIDERS` records for DeepSeek.
+    #
+    # It passed anyway, and that is the part worth writing down: the cost check
+    # runs at the *next* round's checkpoint, and a one-round turn has none. So a
+    # ceiling below the typical single-round cost is not a limit that bites, it
+    # is a limit that fires only on a second round -- reporting `budget_exceeded`
+    # for a cost the first round already exceeded silently. $0.02 is above a
+    # measured round with room for a longer one, and still under half of chat's.
+    "alert_enrich": BudgetSpec(
+        max_tool_calls=1,
+        max_tokens_total=8_000,
+        max_cost_usd=Decimal("0.02"),
+        max_wall_ms=15_000,
+        max_compactions=0,
     ),
     # Zero compactions on purpose. An eval that compacts is an eval measuring a
     # different context assembly from the one it was recorded against, which

@@ -38,6 +38,7 @@ import psycopg
 import pytest
 
 from app.domain.alert_engine import State
+from app.store.outbox import NARRATIVE_STATUSES
 from app.tracing import trace_id_of
 
 from .conftest import BREACHED, REFERENCE, PriceFeed, Scenario, mail_to_address
@@ -124,7 +125,8 @@ async def test_one_drawdown_produces_exactly_one_mail_across_the_stack(
     # with the sink. A 'sent' row with an empty inbox would mean SMTP accepted
     # nothing; mail with a 'pending' row would mean we sent twice.
     cur = await db.execute(
-        "SELECT o.state, o.traceparent, e.trace_id, e.from_state, e.to_state "
+        "SELECT o.id, o.state, o.payload, o.traceparent, e.trace_id, "
+        "e.from_state, e.to_state "
         "FROM outbox o JOIN alert_event e ON e.id = o.alert_event_id "
         "WHERE e.instrument_id = %s",
         (scenario.instrument_id,),
@@ -133,6 +135,32 @@ async def test_one_drawdown_produces_exactly_one_mail_across_the_stack(
     assert len(rows) == 1
     assert rows[0]["state"] == "sent"
     assert (rows[0]["from_state"], rows[0]["to_state"]) == (State.PENDING, State.FIRING)
+
+    # Unit 28. The narrative job is enqueued by the transaction that wrote the
+    # mail, so it exists in the real chain and not only in a contract test.
+    cur = await db.execute(
+        "SELECT state FROM job WHERE kind = 'enrich_alert_narrative' "
+        "AND idempotency_key = %s",
+        (f"outbox:{rows[0]['id']}",),
+    )
+    enrichment = await cur.fetchall()
+    assert len(enrichment) == 1, "the firing queued no narrative job"
+
+    # And the claim the whole design exists for: whatever the narrative did, the
+    # notification went. Deliberately not asserting that the job *finished* --
+    # the mail is sent twenty seconds after it is queued and the job races that
+    # window on purpose, so requiring a winner here would make a documented race
+    # into a flaky test.
+    payload = rows[0]["payload"]
+    assert payload["rendered"], "the mail went out with no template body"
+    assert payload["narrative_status"] in NARRATIVE_STATUSES
+    if payload["narrative_status"] == "ready":
+        # The one consistency claim worth making from outside: `ready` is what
+        # makes `build_message` append, so a `ready` status with no text -- or
+        # text under any other status -- is the pair being out of step.
+        assert payload.get("narrative")
+    else:
+        assert "narrative" not in payload
 
     # Criterion 2. The mail was sent by a different process from the one that
     # queued it, and this is the hop that was wrong first: `send_outbox` logged

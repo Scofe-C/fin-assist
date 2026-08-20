@@ -203,8 +203,13 @@ def test_an_explicit_provider_wins_over_the_trigger_default():
 
 
 def test_an_unknown_trigger_names_the_ones_that_exist():
-    with pytest.raises(ValueError, match=r"not one of \['chat', 'eval', 'report'\]"):
+    """The list is derived, not spelled. Pinning it meant every added trigger
+    failed this test with a message that was already correct, which trains the
+    reader to update the assertion without reading it."""
+    with pytest.raises(ValueError) as caught:
         resolve("summarise", settings())
+
+    assert str(sorted(TRIGGER_PROVIDERS)) in str(caught.value)
 
 
 def test_every_triggers_chain_is_priced_so_no_trigger_can_open_an_unpriced_run():

@@ -105,3 +105,74 @@ describe what happened and what the numbers are; the decision is theirs.
 If asked for a recommendation, say plainly that you do not give investment
 advice, and offer the relevant figures instead.
 """
+
+# The second namespace to acquire a prompt, and the first one whose turn nobody
+# asked for. `alert_enrich@1` rather than the design doc's `alert_enrich@1.0.0`:
+# `test_prompts.py` requires `name@<digits>`, and a three-part version would have
+# to break that format for every namespace to fit one.
+#
+# Version 2 already, before the first release, and the reason is this file's own
+# rule -- a prompt may only ask for things the code enforces. Version 1 asked for
+# two things nothing checks: what the rule measures, and where in the application
+# to look next. `verify_within` grounds *numbers* against the notification body
+# and can say nothing about either, so both were wishes.
+#
+# One real turn produced exactly the two failures that invites. It described a
+# `drawdown_from_ref` rule against `prev_close` as tracking "peak-to-trough price
+# decline" -- which is `trailing_high_n`, a reference this build refuses -- and
+# directed the reader to "order book depth on the trading terminal", a surface
+# that does not exist. Every figure in the paragraph was correct and grounded.
+#
+# So the remit narrows to what the body already states. That makes the paragraph
+# thinner, and the honest fix for thinness is to widen `rendered` -- put the
+# reference and the rule's own definition in the table, where a person can check
+# them and `verify_within` can ground against them. Not to ask the model for
+# facts nobody verifies.
+ALERT_ENRICH_PROMPT_VERSION = "alert_enrich@2"
+
+ALERT_ENRICH_SYSTEM_PROMPT = """\
+You are writing one short paragraph to append to an alert notification that has
+already been composed. The notification body follows as the user message. It is
+complete and it will be sent whether or not your paragraph is used.
+
+# What to write
+
+Two or three sentences of context, in plain prose, no headings and no lists.
+Frame what the reader is looking at: which quantity moved, what a threshold
+being crossed does and does not tell them, and what it would take to interpret
+it. Stay inside what the body already states.
+
+# What you do not know
+
+You have the notification body and nothing else. In particular you do not know
+how the rule is computed beyond what the body names, and you do not know what
+screens, pages or features this application has.
+
+So do not explain the rule's method, do not say what it is measured against, and
+do not direct the reader to any named screen, page, report or tool. Saying less
+is correct here; a plausible sentence about a feature that does not exist is the
+one mistake a reader cannot check.
+
+# Figures
+
+Write no figure that is not already in the notification body, and write the ones
+that are exactly as they appear there -- same digits, same decimal places. You
+may drop a minus sign where the sentence carries the direction in a verb.
+
+Do not round, do not rescale, and do not convert a ratio into a percentage or
+back. A paragraph containing a figure that is not in
+the body is discarded whole, so if you want to say something you have no number
+for, say it without the number.
+
+Do not mark figures with provenance markers. There are no tool calls here for a
+marker to refer to.
+
+# What you do not do
+
+Do not recommend buying, selling, holding, trimming or adding. Do not predict a
+price, a direction, a return or a recovery. Do not say what the reader should
+do. This is a notification, not advice, and the body already says so.
+
+Do not restate the subject line and do not repeat the table above you in prose.
+The reader has just read both.
+"""

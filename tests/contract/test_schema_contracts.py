@@ -160,18 +160,28 @@ async def test_different_kinds_may_share_an_idempotency_key(
 async def test_null_idempotency_keys_do_not_collide(conn: psycopg.AsyncConnection) -> None:
     """idempotency_key is nullable, and NULLs never conflict in a unique constraint.
 
-    Jobs with no natural idempotency (event-driven ones such as
-    enrich_alert_narrative) rely on this to enqueue at all.
+    This is the schema property, asserted on its own. No production job uses it:
+    `enrich_alert_narrative` arrived in Unit 28 and keys itself on the outbox row
+    it is enriching, precisely because a NULL key would let a replayed evaluation
+    queue a second job for the same paragraph.
+
+    Counted by traceparent and not by kind. The count was on `kind` and was
+    correct until that kind acquired a real producer, at which point a developer's
+    running worker made this test fail on its own committed rows -- the shared-sink
+    mistake Unit 27 recorded about MailHog, arriving here through a table.
     """
+    trace = _traceparent("c")
     insert = """
         INSERT INTO job (kind, payload, traceparent)
         VALUES ('enrich_alert_narrative', '{}'::jsonb, %s)
     """
-    await conn.execute(insert, (_traceparent("c"),))
-    await conn.execute(insert, (_traceparent("c"),))
+    await conn.execute(insert, (trace,))
+    await conn.execute(insert, (trace,))
 
     cur = await conn.execute(
-        "SELECT count(*) AS n FROM job WHERE kind = 'enrich_alert_narrative'"
+        "SELECT count(*) AS n FROM job WHERE kind = 'enrich_alert_narrative' "
+        "AND traceparent = %s",
+        (trace,),
     )
     row = await cur.fetchone()
     assert row is not None

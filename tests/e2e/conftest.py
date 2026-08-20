@@ -308,7 +308,8 @@ async def _cleanup(db: psycopg.AsyncConnection, user_id: int, instrument_id: int
     `alert_event` is append-only by contract everywhere else in the codebase.
     Deleting it is defensible here for the same reason migration 016's downgrade
     gives: these rows are test fixtures about a synthetic instrument, not an
-    audit trail anybody will read.
+    audit trail anybody will read. The same goes for `agent_run`, which arrived
+    in this teardown the day a firing started opening one -- see below.
     """
     await db.execute(
         "DELETE FROM outbox WHERE alert_event_id IN "
@@ -328,6 +329,17 @@ async def _cleanup(db: psycopg.AsyncConnection, user_id: int, instrument_id: int
             (instrument_id,),
         )
     await db.execute("DELETE FROM instrument WHERE id = %s", (instrument_id,))
+    # Unit 28. `enrich_alert_narrative` opens an `agent_run` owned by the alert's
+    # user, so a firing now leaves a row referencing the fixture user and the
+    # final DELETE fails on the foreign key. Caught by this tier and by nothing
+    # else: no contract test deletes a user, so the edge was invisible until a
+    # teardown met it.
+    await db.execute(
+        "DELETE FROM agent_tool_call WHERE agent_run_id IN "
+        "(SELECT id FROM agent_run WHERE user_id = %s)",
+        (user_id,),
+    )
+    await db.execute("DELETE FROM agent_run WHERE user_id = %s", (user_id,))
     await db.execute("DELETE FROM app_user WHERE id = %s", (user_id,))
 
 

@@ -66,7 +66,7 @@ from app.domain import zh_numerals as zh
 from app.domain.money import serialize
 
 Severity = Literal["fail", "warn"]
-Layer = Literal["L1", "L2", "L3"]
+Layer = Literal["L1", "L2", "L3", "BOUNDARY"]
 
 # Currency marks that may lead a money figure. Escaped for the same reason the
 # vocabulary in zh_numerals is: scripts/check_ascii_source.py scans app/.
@@ -1255,3 +1255,159 @@ def _known_entities(receipts: Sequence[ToolReceipt]) -> list[str]:
                 names.append(leaf)
     # Longest first, so that a window containing "BRK.B" does not match "BRK".
     return sorted(set(names), key=len, reverse=True)
+
+
+# -- the notification check -----------------------------------------------------
+#
+# A second entry point, for prose that had no tools to cite. `verify` above
+# grounds a number in a tool transcript; this grounds it in a string that is
+# already going out -- the rendered notification body. Block 07 section 1.6 calls
+# it a degenerate subset check, and the degeneracy is the point: "do not invent a
+# number" becomes "do not introduce any number", which is both stronger and
+# smaller.
+#
+# The two are not interchangeable, and the difference is the tolerance. `grounded`
+# admits x100, x0.01 and the myriad scales, both signs and both roundings, which
+# is right when the model read a ratio out of JSON and wrote it as a percentage.
+# Here the source is already formatted for a person, so a scale change is not a
+# rendering choice -- it is a different number. 0.2731 against a body reading
+# 27.31% is refused.
+
+# Phrasings that would make a notification an instruction. Deliberately narrow:
+# imperative and predictive forms, not a sentiment list.
+#
+# Narrow because this is the one blocking check on a channel with no undo, and
+# both errors are not equal. A false negative publishes advice in an email; a
+# false positive drops a paragraph the notification never needed. So the list
+# leans toward refusing -- and toward refusing on shapes a person would only
+# write on purpose.
+#
+# Two entries are narrowed rather than absent, and both were narrowed by a test
+# that caught them refusing a good sentence.
+#
+# `expect` is absent on its own and `expected to` is present, because `es95_1d`
+# renders as "Expected shortfall (95%, 1 day)". Banning the bare verb would
+# refuse a paragraph for naming one of the metrics the alert is about.
+#
+# `forecast` is absent on its own for a different reason: the noun and the verb
+# are spelled identically, so the bare word refuses "this is not a forecast" --
+# a *denial* of the thing being guarded against, and the likeliest way the word
+# appears at all given a prompt that rules forecasting out. `predict` needs no
+# such care, because a word boundary does not match inside "prediction".
+#
+# Both are the same class of false positive, and it is the expensive class: it
+# withholds a correct paragraph, and the first fix anybody reaches for is to
+# switch the check off rather than to narrow one phrase.
+#
+# English only, because the notification body is English. The Chinese equivalents
+# belong with Block 08's regime 3, where the doc puts them, and where the channel
+# they guard is a pulled one.
+DIRECTIONAL_PHRASES: tuple[str, ...] = (
+    "recommend",
+    "recommendation",
+    "you should",
+    "should consider",
+    "we suggest",
+    "suggest you",
+    "advise",
+    "buy",
+    "sell",
+    "take profit",
+    "cut losses",
+    "cut your losses",
+    "trim your",
+    "add to your position",
+    "expected to",
+    "we expect",
+    "we forecast",
+    "forecast that",
+    "predict",
+    "likely to",
+    "poised to",
+    "will rise",
+    "will fall",
+    "will continue",
+    "rebound",
+    "oversold",
+    "overbought",
+    "bottomed",
+    "price target",
+    "target price",
+)
+
+_DIRECTIONAL_RE = re.compile(
+    r"\b(?:" + "|".join(re.escape(phrase) for phrase in DIRECTIONAL_PHRASES) + r")\b",
+    re.IGNORECASE,
+)
+
+
+def verify_within(text: str, source: str) -> VerificationResult:
+    """Check that `text` introduces no number absent from `source`.
+
+    Reports; never rewrites, exactly as `verify` does. Three ways to fail, and
+    they are three different mistakes:
+
+      a number not in `source`   the figure was invented, or re-rounded, or
+                                 rescaled -- all of which make the paragraph
+                                 disagree with the table above it
+      a provenance marker        there was no tool call, so `[t1:...]` points at
+                                 nothing and its presence means the model is
+                                 answering the wrong prompt
+      a directional phrase       the product boundary, on the one channel that
+                                 cannot be recalled
+
+    `numbers_annotated` is always zero and `annotation_coverage` is therefore
+    meaningless on this path rather than bad. Annotations are forbidden here, so
+    the ratio measures compliance with a rule that does not apply.
+    """
+    clean, annotations = split_annotations(text)
+    numbers = extract_numbers(clean)
+
+    # Sign dropped, scale kept. A body reading "-5.02%" makes "fell 5.02%" true,
+    # because the direction is in the verb -- the same reasoning `renderings`
+    # gives. Nothing else is admitted: Decimal equality means "5.0" and "5" both
+    # fail against 5.02, and they should, because neither is what the reader is
+    # looking at.
+    allowed = {abs(number.value) for number in extract_numbers(source)}
+
+    findings: list[Finding] = [
+        Finding("L1", "fail", number.raw, "this figure is not in the notification body")
+        for number in numbers
+        if abs(number.value) not in allowed
+    ]
+    if annotations:
+        findings.append(
+            Finding(
+                "L1",
+                "fail",
+                annotations[0].payload,
+                "a provenance marker has nothing to point at: no tool was called",
+            )
+        )
+    findings.extend(directional_findings(clean))
+
+    return VerificationResult(
+        findings=tuple(findings),
+        numbers_checked=len(numbers),
+        numbers_annotated=0,
+    )
+
+
+def directional_findings(text: str) -> list[Finding]:
+    """Every phrasing in `text` that would make it an instruction.
+
+    Separate from `verify_within` so the boundary can be checked on its own, by
+    a test and by any future caller on a different channel. One finding per
+    distinct phrase rather than per occurrence: three uses of "recommend" is one
+    mistake, and repeating it in the audit row would suggest three.
+    """
+    hits = dict.fromkeys(match.group(0).lower() for match in _DIRECTIONAL_RE.finditer(text))
+    return [
+        Finding(
+            "BOUNDARY",
+            "fail",
+            phrase,
+            "a notification states no direction, no recommendation and no forecast",
+        )
+        for phrase in hits
+    ]

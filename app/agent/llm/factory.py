@@ -90,7 +90,7 @@ PROVIDERS: dict[str, Provider] = {
 # clear of the rule against speculative abstraction.
 #
 # Total over `agent_run.trigger`'s CHECK, for the reason `PRESETS` gives about
-# itself: three values are allowed, all three are here, so no trigger can arrive
+# itself: four values are allowed, all four are here, so no trigger can arrive
 # without an answer. `None` is one of the answers, not a gap.
 #
 # The assignment is measured, on one real three-tool risk question rather than on a
@@ -108,9 +108,16 @@ PROVIDERS: dict[str, Provider] = {
 # different thing from the one it was recorded against, which is exactly why
 # `PRESETS["eval"]` carries `max_compactions=0`; so an eval names its provider or it
 # is refused. A default here would be a silent change to the comparison.
+#
+# `alert_enrich` gets gemini, and the measurement above is the whole argument: its
+# budget is 15,000ms, so a provider averaging 115s cannot finish inside it even
+# once. Reaching for the better reasoner here would produce a job that times out
+# every single time and a feature that never worked -- and because the paragraph
+# is omissible, it would fail silently.
 TRIGGER_PROVIDERS: dict[str, str | None] = {
     "chat": "gemini",
     "report": "deepseek",
+    "alert_enrich": "gemini",
     "eval": None,
 }
 

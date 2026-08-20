@@ -73,6 +73,7 @@ from app.logging_setup import get_logger
 from app.services.market import DataQuality, DataQualityOut
 from app.store import alerts as alert_store
 from app.store import bars as bar_store
+from app.store import jobs as job_store
 from app.store import lastprice, outbox
 from app.store import portfolio_metric as metric_store
 from app.tracing import trace_id_of
@@ -297,6 +298,9 @@ async def evaluate(
         )
         if queued is not None:
             result = _bump(result, notifications=1)
+            await _queue_enrichment(
+                conn, outbox_id=queued, user_id=target.user_id, traceparent=traceparent
+            )
 
     log.info("alerts evaluated", extra=asdict(result) | {"targets": len(targets)})
     return result
@@ -537,6 +541,9 @@ async def evaluate_trend(
         )
         if queued is not None:
             result = _bump(result, notifications=1)
+            await _queue_enrichment(
+                conn, outbox_id=queued, user_id=target.user_id, traceparent=traceparent
+            )
 
     log.info("trend alerts evaluated", extra=asdict(result) | {"targets": len(targets)})
     return result
@@ -571,6 +578,46 @@ def dedup_key(
         )
     )
     return hashlib.sha256(material.encode("utf-8")).hexdigest()
+
+
+ENRICH_KIND = "enrich_alert_narrative"
+
+
+async def _queue_enrichment(
+    conn: AsyncConnection,
+    *,
+    outbox_id: int,
+    user_id: int,
+    traceparent: str,
+) -> None:
+    """Queue the narrative job for a mail that was just written.
+
+    On the same connection, so it is in the same transaction as the state write,
+    the `alert_event` append and the outbox row. The enrichment job exists if and
+    only if the mail does -- which is the property that makes this worth doing
+    here rather than in a periodic sweep looking for un-enriched rows.
+
+    The first reactive enqueue in the codebase; every other kind is periodic.
+    Two things about the arguments are decisions rather than defaults:
+
+    `idempotency_key` is the outbox id and not None. `store/jobs.enqueue`
+    documents a NULL key as how an event-driven job enqueues at all, and two
+    contract tests exercise it with this very kind -- but NULL never conflicts,
+    so a replayed evaluation would queue a second job to write the same
+    paragraph into the same row. The outbox row is already the unit of
+    exactly-once here, so its id is the honest key.
+
+    `trading_day` is NULL, which `store/jobs.is_kind_done` filters on -- so this
+    kind can never be another job's prerequisite. That is correct and not a
+    limitation: nothing may ever wait on a step that is allowed to be skipped.
+    """
+    await job_store.enqueue(
+        conn,
+        ENRICH_KIND,
+        {"outbox_id": outbox_id, "user_id": user_id},
+        traceparent,
+        idempotency_key=f"outbox:{outbox_id}",
+    )
 
 
 def _load_spec(spec_json: str) -> dict:
@@ -806,7 +853,7 @@ def _mail_payload(target, decision, reading: Reading, rule: Rule) -> dict:
         # Strings at the JSON boundary. `payload` is jsonb, and a Decimal
         # written as a JSON number comes back through json.loads as a float.
         "rendered": body,
-        "narrative_status": "skipped",
+        "narrative_status": "pending",
         "symbol": target.display_symbol,
         "state": decision.status.state.value,
     }
@@ -929,7 +976,7 @@ def _metric_mail_payload(
         # Strings at the JSON boundary, as in `_mail_payload`. `payload` is jsonb
         # and a Decimal written as a JSON number comes back as a float.
         "rendered": body,
-        "narrative_status": "skipped",
+        "narrative_status": "pending",
         "metric": metric,
         "state": decision.status.state.value,
     }
