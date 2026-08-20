@@ -30,7 +30,7 @@ One command brings the whole thing up, identically on Windows and Linux.
 | `web-api` | FastAPI. Read-only REST plus chat SSE. Runs no scheduled work | partial (health, metrics, chat SSE, seven read-only resources -- positions, accounts, pnl, holdings, txn and the two alert reads -- and one write) |
 | `web-ui` | Next.js App Router. Thin BFF, no business logic | partial (the board, `/holdings`, the holding detail page, the chat page and `/alerts`; only `/reports` remains) |
 | `streamer` | WebSocket ingestion, last price, minute bars | partial (Binance and Finnhub trades; no reconnect proven against a real drop) |
-| `worker` | Poller, alert engine, outbox sender, agent runs | partial (job runtime, alert evaluation on both rhythms, the first prerequisite chain, outbox sender) |
+| `worker` | Poller, alert engine, outbox sender, agent runs | partial (job runtime, alert evaluation on both rhythms, the first prerequisite chain, outbox sender, and -- since Unit 28 -- **agent runs**: the alert narrative is the first model call made outside an HTTP request) |
 | `mailhog` | Development mail sink, never sends real mail | built |
 | `pgweb` | Development table browser. Bound to `127.0.0.1` only, unlike everything else here: an unauthenticated database console reachable from the LAN is a different class of exposure from a health endpoint | built |
 
@@ -178,6 +178,9 @@ app/
                        off. Waiting on a prerequisite is not failing            built
       scheduler.py     stateless bucket functions                              built
       handlers/        ensure_partitions, evaluate_alerts, send_outbox,
+                       enrich_alert_narrative -- the only handler that opens an
+                       agent run, and the only one whose failure is recorded
+                       rather than raised,
                        daily_bars, daily_fx, and the first two kinds with a
                        prerequisite -- compute_portfolio_metric and
                        evaluate_trend_alerts                                   partial
@@ -187,7 +190,9 @@ app/
     alerts.py          load, evaluate, persist, queue the mail -- on two
                        rhythms, and the daily one is a second function rather
                        than a branch                                           built
-    outbox.py          transactional outbox sender, the only SMTP caller       built
+    outbox.py          transactional outbox sender, the only SMTP caller.
+                       `build_message` needed no change for the narrative: it
+                       already read a status it had never been sent            built
     market.py          quote + alert-status DTOs with the as_of envelope, and
                        the shared four-tier price read both it and portfolio
                        use -- the tiers are not a strict order               built
@@ -237,12 +242,19 @@ app/
     tools/impl.py      the tools themselves, and `default_registry` which
                        assembles them; five so far                            partial
     verification.py    numeric_verify adapted to the loop's hook               built
-    prompts.py         the chat system prompt and its version namespace        built
+    prompts.py         the chat and alert-enrichment prompts, and two of the
+                       three version namespaces. `alert_enrich@` is at 2 before
+                       its first release, because version 1 asked for two things
+                       nothing verifies                                        built
     compaction.py      layer 1, tool-result clearing. Pure                     built
     results.py         the ResultSource seam context_retrieve reads through    built
     skills/            four skills, three-tier loading                         planned
   domain/
-    numeric_verify.py  L1-L3 checks of model output against the transcript     built
+    numeric_verify.py  L1-L3 checks of model output against the transcript,
+                       plus `verify_within` -- the same L1 claim against a
+                       rendered string rather than a transcript, and stricter
+                       for it -- and the product boundary's first enforcing
+                       code, on the one channel with no undo                  built
     zh_numerals.py     Chinese numeral vocabulary, for reading model prose     built
   store/               Postgres and Redis access
     db.py              psycopg3 async pool                                     built
@@ -264,7 +276,9 @@ app/
     alerts.py          rule fan-out, **compare-and-set** state upsert, event
                        append, and the rule-first reads a page needs: current
                        rules, the T1 set, states, latest events, one timeline    built
-    outbox.py          enqueue / claim / mark, and the dedup key               built
+    outbox.py          enqueue / claim / mark, the dedup key, and the
+                       compare-and-set that merges a narrative into a mail only
+                       while that mail can still change                        built
     partitions.py      pure DDL builders, shared with migration 003            built
     agent_runs.py      open a run, append tool calls, settle it                built
     conversations.py   conversation + message, and reading one run back        built
@@ -385,11 +399,11 @@ One line of responsibility each.
 | `valuation` | Value positions, period P&L, FX conversion at historical rates | partial (current valuation with an explicit refusal where no rate exists, and period P&L in `domain/series.py` -- each day converted at **that day's** rate. What remains is realized P&L at each transaction's own rate) |
 | `risk_model` | Volatility, drawdown, anomaly scoring. Three components, zero prediction | partial (EWMA volatility, the anomaly score, and six of the eight portfolio metrics **implemented** -- and since Unit 27 **persisted** once a day, so a metric has a history and a threshold can be asked "for how long" -- how many a given call can state depends on its data, and each refusal carries its own reason from one of three closed sets. No GARCH, because `arch` costs a measured 221MB against the 198MB this project already refused; no drawdown, which has no consumer until the `drawdown-diagnosis` skill; and the two unimplemented metrics are `beta_vs_benchmark` and `benchmark_sigma_percentile`, because `SPY` is an instrument row with no `instrument_alias` and so no source to backfill from) |
 | `alert_engine` | The alert state machine, its rule evaluation, and what this build can evaluate at all | partial (the machine is complete and `ACKED` finally has a producer; one of four rule types is evaluated, on two of its four references -- and `capability` now says which of three reasons refuses the rest) |
-| `outbox` | Transactional outbox; exactly-once-observable notification | built |
+| `outbox` | Transactional outbox; exactly-once-observable notification | built (and since Unit 28 the 20-second window has something to wait for. The narrative is merged by a compare-and-set on `state`, so a paragraph that arrives after the mail is **dropped and logged** rather than forced -- the design's one otherwise-silent failure mode) |
 | `report` | Deterministic facts plus regenerable narrative | planned |
 | `agent_tools` | Validate, call, serialize. No calculation | partial (four tools over data that exists, plus `context_retrieve`. `get_period_pnl` is served by `/v1/pnl` rather than by a tool of its own; `get_instrument_history`, `get_news`, `get_user_preferences` and `search_instruments` remain) |
-| `agent_runtime` | Tool loop, budget, context assembly, compaction, replay | partial (loop, budget, context, replay regime A, verification, run persistence, compaction layers 1 and 3, and two provider clients behind one unchanged seam, chosen per `trigger` rather than per deployment -- `chat` gets the one that answers while somebody waits and `report` the one whose reasoning is worth 180 seconds, measured on a turn rather than on a smoke test. Layer 3 **is** `context_retrieve` -- that is Block 04 section 4's own numbering -- so the one absent layer is 2, the reversible summary, whose hard part is that a summary must restate no number) |
-| `numeric_verify` | Check every number in model output against the tool transcript | partial (L1-L3, the tolerance model, and both halves of the failure path -- one correction retry, then the prose is withheld; L4's async judge waits on Block 08) |
+| `agent_runtime` | Tool loop, budget, context assembly, compaction, replay | partial (loop, budget, context, replay regime A, verification, run persistence, compaction layers 1 and 3, and two provider clients behind one unchanged seam, chosen per `trigger` rather than per deployment -- `chat` gets the one that answers while somebody waits and `report` the one whose reasoning is worth 180 seconds, measured on a turn rather than on a smoke test. A fourth trigger, `alert_enrich`, is the first turn **nobody asked for**, and it is held to the same audit standard for that reason rather than a lower one: a real `agent_run`, a priced budget, an `llm_trace`. Its budget writes "no tool calls" as `max_tool_calls=1`, because 0 is already violated at the loop's first checkpoint -- and that same off-by-one makes the correction retry unaffordable, which is the behaviour Block 07 asks for. Layer 3 **is** `context_retrieve` -- that is Block 04 section 4's own numbering -- so the one absent layer is 2, the reversible summary, whose hard part is that a summary must restate no number) |
+| `numeric_verify` | Check every number in model output against the tool transcript | partial (L1-L3, the tolerance model, and both halves of the failure path -- one correction retry, then the prose is withheld; L4's async judge waits on Block 08. Two entry points now, and the second is not a reuse of the first: `verify` grounds a number in a tool transcript through `renderings`, which admits x100, x0.01, both signs and both roundings, while `verify_within` grounds it in a string a person is about to read, where a scale change is a different number rather than a rendering choice. Also the first code anywhere on the product boundary -- a phrase set refusing direction, recommendation and forecast -- deliberately narrow, and narrowed twice by tests that caught it refusing correct sentences) |
 | `evals` | Frozen, versioned evaluation across three regimes | planned |
 | `web_api` | REST plus chat SSE; runs no scheduled work | partial (chat SSE, the run-fetch endpoint, positions / accounts / pnl / holdings / txn / alerts, and the alert acknowledgement -- **the first write**, so `FIRING -> ACKED` has a trigger at last. Watchlist, reports and rule creation remain) |
 | `ui` | Six pages, two display rules, bilingual copy | partial (**five** of six pages, now inside section 7's three-column shell: a nav rail with the scope switcher at its top, and an Ask rail reusing `ChatClient` **unchanged** at 320px, which is the claim `page-ask.md` makes about one component at two widths -- docked from **1280**, moved up from 1024 in Unit 24 because that band overlapped text rather than scrolling as the brief had accepted, so the claim is now exercised over a narrower range. Both display rules exercised in all five renderings; design tokens, both modes, self-hosted faces, primitives. The palette is three icon buttons rather than a cycle, so follow-the-system is directly selectable, and the write path is measured by submitting the form -- including the transition that **deletes** the cookie. Still absent: the rail's status block, because streamer liveness and tick age have no HTTP surface; alert rule creation and deletion, blocked on a design decision about whether a rule belongs to a user or an account; and `/reports`, which waits on Block 07's facts schema and `services/report.py`) |
@@ -730,6 +744,9 @@ Unit 26b  counting sessions, and a stand-in that turned
 Unit 27   the portfolio metric a rule can be about, the
           first prerequisite chain, and a duration that is
           a round multiple of a day                         done
+Unit 28   the alert narrative, a paragraph that may
+          introduce no number, and a prompt that asked
+          for two things nothing checks                     done
 ```
 
 Each unit's own record -- what it built, the defects it found, and what it
@@ -897,7 +914,7 @@ carries no link, because there is nothing further to say.
 | **An alert's identity, in a URL or anywhere else** | The (rule, instrument) **pair**, never a surrogate id; `frontend/lib/alerts-view.parseSelection`; `events_for` matches the NULL instrument with `IS NOT DISTINCT FROM` | [why](DEPENDENCIES.md#an-alerts-identity-in-a-url-or-anywhere-else) |
 | **Which rules a user has, and what state they are in** | One producer: `services/alerts.get_alerts` is rule-first and `services/market.get_alert_status` narrows it. Changing the tool's shape bumps `TOOLSET_VERSION` | [why](DEPENDENCIES.md#which-rules-a-user-has-and-what-state-they-are-in) |
 | **A count or a duration a renderer prints** | Absence and zero are different claims and JSX loses one of them: `fired_today` is nullable and never `0`. `firedTodayLabel` and `subjectKey` own the choice; a frozen sentence ships with `last_reason_at` | [why](DEPENDENCIES.md#a-count-or-a-duration-a-renderer-prints) |
-| `outbox.payload` fields | `services/outbox.build_message`; `enrich_alert_narrative`, which writes `narrative` and `narrative_status` into a row that is already complete without them | -- |
+| **`outbox.payload` fields** | `services/outbox.build_message`, and `store/outbox.NARRATIVE_STATUSES` -- the payload is `jsonb` with no CHECK, so that tuple is the only constraint there is. A second writer on a queued row uses `attach_narrative`'s compare-and-set and **acts on the return**: a mail is not editable after it is sent | [why](DEPENDENCIES.md#outboxpayload-fields) |
 | Adding an `outbox` channel beyond email | `services/outbox.build_message`, and that channel's own length cap and markup flavour | [why](DEPENDENCIES.md#adding-an-outbox-channel-beyond-email) |
 | `daily_bar` / `adjust_kind` | `risk_model` inputs; the `drawdown-diagnosis` skill; `adjust_kind` as a **required keyword** at every reader; `services/partitions.ensure_months` before any bulk write | [why](DEPENDENCIES.md#daily_bar--adjust_kind) |
 | **A second adjustment series for an instrument** | `domain/types.ADJUST_KINDS`; the two series must be **fetched together**; Alpaca's `back` is total-return, and crypto has no `back` at all | [why](DEPENDENCIES.md#a-second-adjustment-series-for-an-instrument) |
@@ -923,7 +940,7 @@ carries no link, because there is nothing further to say.
 | Adding an LLM provider | `KNOWN_MODELS` and `DEFAULT_MODELS`, checked against `budget.PRICING` by `tests/unit/test_llm_factory.py`; a `PROVIDERS` entry naming its credential field; its data terms in writing in `.env.example`; and the per-round question answered by a **captured pair** | [why](DEPENDENCIES.md#adding-an-llm-provider) |
 | A provider's request or response shape | Capture before decoding, and capture the shape you are about to rely on rather than the one that is easy to get; `fixtures/providers/` | [why](DEPENDENCIES.md#a-providers-request-or-response-shape) |
 | System prompt or skill | Evaluations must re-run; bump `prompt_version` / `skillset_version` | -- |
-| `numeric_verify` rules | Injected-hallucination cases; the provenance badge in the UI; whether the change is **blocking**; and `_known_entities` and `entity_of` must keep reading one field list | [why](DEPENDENCIES.md#numeric_verify-rules) |
+| `numeric_verify` rules | Injected-hallucination cases; the provenance badge in the UI; whether the change is **blocking**; and `_known_entities` and `entity_of` must keep reading one field list. There are **two** whitelist sources now and they give different guarantees -- decide which one a change is about, because `verify` tolerates a scale change and `verify_within` does not | [why](DEPENDENCIES.md#numeric_verify-rules) |
 | What counts as a timestamp | Two definitions with different scope: `_NON_FINANCIAL[0]` reads prose and must match a whole ISO string, `_looks_like_timestamp` reads a JSON leaf and only needs the prefix | [why](DEPENDENCIES.md#what-counts-as-a-timestamp) |
 | The window around a number | `entities_near` is clipped to the number's own line and `_reads_as_money` is not -- same span, opposite consequences, so they do not share a rule | [why](DEPENDENCIES.md#the-window-around-a-number) |
 | Which number a marker is about | `_bind`, decided by what the marker points at and never by how far away it sits; anything added to `_NON_FINANCIAL` changes what counts as a number at all | [why](DEPENDENCIES.md#which-number-a-marker-is-about) |
@@ -934,7 +951,7 @@ carries no link, because there is nothing further to say.
 | **Where a price came from** | `PricePoint.source` (the tier) **and** `.provider` (the writer), passed at **all three** tiers of `services/market.price_points`; `data_quality.simulated` has one producer; a replay source marks its ticks at load | [why](DEPENDENCIES.md#where-a-price-came-from) |
 | **A surface that expands, or a rail that collapses** | A panel's control belongs in its own corner and never inside the panel: `shell/BrandToggle` and `shell/AskHeader`. Both hidden below 1024, and both directions go through `board.scopeHref` | [why](DEPENDENCIES.md#a-surface-that-expands-or-a-rail-that-collapses) |
 | **Anything a reader can press** | `--control-edge`, never `--border`; `frontend/tests/tokens.test.ts` fails if either leaves 3.0 / 2.0; `ghost` is for table row actions only; a `<Link>` acting as a control wears `buttonClass()` | [why](DEPENDENCIES.md#anything-a-reader-can-press) |
-| **Which provider answers, and for which trigger** | `llm/factory.TRIGGER_PROVIDERS`, whose key set must equal `budget.PRESETS`' -- a trigger needs both. `resolve` is the whole precedence and is pure; explicit settings win on every trigger. Each trigger's chain head must answer inside its own `max_wall_ms`, which the loop enforces mid-request | [why](DEPENDENCIES.md#which-provider-answers-and-for-which-trigger) |
+| **Which provider answers, and for which trigger** | `llm/factory.TRIGGER_PROVIDERS`, whose key set must equal `budget.PRESETS`' -- a trigger needs both -- and `agent_run.trigger`'s CHECK, which is a **migration**: three tables, all four values, and only one of the three disagreements fails loudly. `resolve` is the whole precedence and is pure; explicit settings win on every trigger. Each trigger's chain head must answer inside its own `max_wall_ms`, which the loop enforces mid-request | [why](DEPENDENCIES.md#which-provider-answers-and-for-which-trigger) |
 | **A holdings column allowance, or either rail's width** | `frontend/lib/table-widths.ts` and `frontend/tests/table-widths.test.ts`; the container query in `app/globals.css` carries the same figure; set a new allowance from `measure_layout.py --fit` in **both** locales | [why](DEPENDENCIES.md#a-holdings-column-allowance-or-either-rails-width) |
 | **Hiding a table column** | Never `display: none` on the cell -- every later cell shifts one column left. Take the `<col>` width to zero and hide the cell's *content* | [why](DEPENDENCIES.md#hiding-a-table-column) |
 | **A rendering decision inside a component** | Move it to a pure function in `frontend/lib/` with a test **before** adding a second consumer; `vitest.config.ts` is node-only on purpose, so a decision in JSX is a decision with no possible test | [why](DEPENDENCIES.md#a-rendering-decision-inside-a-component) |

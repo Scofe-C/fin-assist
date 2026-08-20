@@ -341,6 +341,65 @@ a pair enters `INSUFFICIENT_DATA`, because `decide` writes no further
 transition, so `last_reason_at` ships beside it or the page states a stale
 diagnosis as a live one
 
+## `outbox.payload` fields
+
+`payload` is `jsonb` and carries no CHECK, no default and no index. Migration 006
+constrains `state` and `dedup_key` and says nothing at all about what is inside
+the document, so every rule about the payload's shape lives in application code
+and nowhere else. `NARRATIVE_STATUSES` is that rule for the one field with a
+closed vocabulary, and `attach_narrative` refuses a value outside it -- because a
+typo would be written happily and `build_message` would then silently never
+append, which is a feature that stops working with nothing to read.
+
+Four statuses because four things happen, and the pair that looks redundant is
+the pair that matters. `failed` means a model was asked and did not deliver --
+refused, timed out, or its prose was withheld. `skipped` means no model was asked
+at all, because none is configured. They send a reader to different places: to
+the run, or to the environment. Collapsing them would be the same mistake as
+`alerts.available = false` reading as `alerts.fired = 0`, one layer down.
+
+### A second writer on a row that is about to be consumed
+
+This is the only place in the codebase where a row is modified between being
+written and being read, and it needed the compare-and-set that `alert_state`
+needed, for the identical reason: two writers, no shared lock, so the write has
+to carry the expectation. `attach_narrative` is
+`UPDATE ... WHERE id = %s AND state = 'pending'` and returns whether it applied.
+
+**Act on the return.** A `False` is not an error and not a missing row -- it is
+the sender having claimed the mail while the model was still writing, and it is
+the one failure mode of this design that is otherwise completely silent. The
+handler logs it at INFO naming the outbox row and the run. Without that line, the
+narrative feature could stop working entirely and every test would stay green.
+
+Deliberately **not** locking the row for the duration. The narrative job reads
+the body, spends up to fifteen seconds on a model call, and only then writes; a
+`FOR UPDATE` held across that would block `send_outbox` for the whole window,
+which is precisely the thing the twenty-second delay exists to avoid making
+worse. Losing the race is the accepted outcome. Blocking the sender is not.
+
+The residue is worth naming rather than tidying: a sent mail can keep
+`narrative_status: pending` forever. That is not a loose end, it is the honest
+record of what was true when the mail left -- a paragraph was queued and had not
+arrived. Correcting it afterwards would mean editing a sent mail.
+
+### The merge, and what it must not lose
+
+`payload || jsonb` rather than `jsonb_set`, and top-level rather than nested.
+Both keys are written in one merge, so "a status with no narrative" and "a
+narrative under the wrong status" are not states this function can produce. What
+the merge must never do is replace: `rendered`, `to` and `subject` are what make
+the mail sendable, and they were complete before this job existed. A test asserts
+they survive, because the failure would be a mail with a paragraph and no body.
+
+### `build_message` needed no change, and that is the design working
+
+It reads `narrative_status == "ready"` and not the narrative's presence, and it
+has done since before anything wrote either field. The status decides, because an
+empty string and a failed generation are different things and only the status can
+tell them apart. A change here that starts inferring readiness from the text
+would undo that.
+
 ## Adding an `outbox` channel beyond email
 
 That channel's own length cap and markup flavour.
@@ -748,6 +807,66 @@ answer, and the first fix anyone reaches for is switching the layer off.
 failure recorded in real traffic so far has been a false positive, so a new
 rule's first question is which correct sentences it refuses
 
+### Two whitelist sources, two guarantees
+
+Unit 28 added a second entry point, and the thing to decide before changing
+either is which one a change is about, because they do not agree and are not
+meant to.
+
+`verify(text, receipts)` grounds a number in a tool transcript, through
+`grounded` -> `renderings`, which admits x1, x100, x0.01 and the two myriad
+scales, both signs, and both roundings at the number's own precision. That
+breadth is correct there: the model read a ratio out of JSON and wrote a
+percentage, and refusing that would refuse most correct sentences.
+
+`verify_within(text, source)` grounds it in a string a person is about to read.
+The source has already committed to a rendering, so a scale change is not a
+rendering choice -- it is a second number for one quantity in one email, which is
+the confusion the check exists to prevent. It admits a dropped sign, for the
+reason `renderings` gives (the verb carries the direction), and nothing else:
+Decimal equality, so `5.0` and `5` both fail against `5.02`.
+
+Two consequences of the strict form, both found by writing tests against the real
+template rather than a tidy fixture:
+
+- **The whitelist is the whole body, including the parts nobody designed as
+  figures.** `_metric_mail_payload` ends with `decision.reason`, which reads
+  `metric 0.27310000 at or past 0.20000000` -- the raw comparison. So the body
+  contains two renderings of one quantity and a paragraph may quote either. The
+  check is right; the duplication is the mail's, and narrowing the whitelist below
+  the body would refuse a figure printed above the paragraph.
+- **A label that contains a number widens it.** `es95_1d` renders as
+  "Expected shortfall (95%, 1 day)", which puts 95 and 1 in the whitelist. Wanted:
+  a paragraph must be able to name the metric the alert is about.
+
+### The product boundary, and why its code is here
+
+`directional_findings` is the first enforcing code on "no direction, no signals,
+no forecasting" anywhere in the codebase, and it landed with the alert narrative
+rather than with chat for one reason: **a mail cannot be recalled.** A chat answer
+is pulled and its adversarial cases belong to Block 08's regime 3, where the doc
+puts them.
+
+The list is deliberately narrow, and two entries were narrowed by tests that
+caught them refusing correct sentences -- which is the expensive class of failure
+here, because the first fix anybody reaches for is switching the check off:
+
+- bare `expect` refuses "Expected shortfall", the metric's own label
+- bare `forecast` refuses "this is not a forecast", a *denial* of the thing being
+  guarded against, and the likeliest way the word appears at all given a prompt
+  that rules forecasting out
+
+`predict` needs no such care, because a word boundary does not match inside
+"prediction". English only: the body is English, and the Chinese patterns belong
+with regime 3.
+
+What it cannot see is the blind spot `verify`'s own docstring names under
+`causation`, and one measured turn hit it twice. Every figure was grounded and
+the prose still claimed a `prev_close` drawdown tracked "peak-to-trough" decline
+and pointed the reader at a screen that does not exist. **Nothing checks a
+non-numeric claim**, so the prompt must not ask for one -- see the version bump
+on `alert_enrich@`.
+
 ## What counts as a timestamp
 
 Two definitions with different scope, and this codebase has been bitten by that
@@ -969,6 +1088,24 @@ it by construction, and a new trigger needs a budget *and* a provider. Neither t
 can see the other, so a trigger added to one is exactly the drift section 8 catches.
 `tests/unit/test_llm_factory.py` asserts the set equality rather than two lengths,
 because a trigger present in both and misspelled in one is the failure.
+
+**There is a third table, and it is a migration.** `agent_run.trigger`'s CHECK is
+the one that has to be widened in SQL, and Unit 28 is where that first happened --
+four values now, `alert_enrich` beside the original three. Of the three
+disagreements possible, only one is loud: a trigger missing from `PRESETS` raises
+`KeyError` before the run opens, a trigger missing from `TRIGGER_PROVIDERS` raises
+`ValueError` before any socket, and a trigger missing from the **CHECK** fails at
+`begin_run` -- after the client is built, inside the handler, as an integrity
+error that names a constraint rather than a table of triggers. So all three move
+together, and the migration is the one to write first.
+
+Also worth stating because it looked like a free choice: `alert_enrich` takes
+**gemini**, and the measurement above is the whole argument. Its budget is
+15,000ms and DeepSeek averaged 115s on a real turn, so the better reasoner cannot
+finish inside this trigger's window even once. Because the paragraph is
+omissible, that failure would have been silent -- a feature that never worked and
+never complained. Measured: 3,935ms and $0.007068 on gemini-3.5-flash for a
+forty-word paragraph.
 
 `eval` maps to `None`, which is an answer and not a gap: an evaluation whose model
 can move is not comparable with the run it is measured against, the same reason

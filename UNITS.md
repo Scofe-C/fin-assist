@@ -7,6 +7,7 @@ status; this is the record behind it. Newest first, in the order the units ran.
 Nothing here is a rule. The rules live in `ARCHITECTURE.md` section 6, and the
 per-change checks in its section 8; this file is why they say what they say.
 
+- [Unit 28: the alert narrative, and a prompt that asked for two things nothing checks](#unit-28-the-alert-narrative-and-a-prompt-that-asked-for-two-things-nothing-checks)
 - [Unit 27: the portfolio metric a rule can be about, and a duration that is a round multiple of a day](#unit-27-the-portfolio-metric-a-rule-can-be-about-and-a-duration-that-is-a-round-multiple-of-a-day)
 - [Unit 26b: counting sessions, and a stand-in that was three rules sharing a name](#unit-26b-counting-sessions-and-a-stand-in-that-was-three-rules-sharing-a-name)
 - [Unit 26a-2: the calendar decides what can be evaluated](#unit-26a-2-the-calendar-decides-what-can-be-evaluated)
@@ -32,6 +33,233 @@ per-change checks in its section 8; this file is why they say what they say.
 - [Unit 7a: the surface, and what a real client changed](#unit-7a-the-surface-and-what-a-real-client-changed)
 - [Unit 6e: the provider, and what only running it could tell us](#unit-6e-the-provider-and-what-only-running-it-could-tell-us)
 - [Unit 6d: the seam that keeps reappearing](#unit-6d-the-seam-that-keeps-reappearing)
+
+## Unit 28: the alert narrative, and a prompt that asked for two things nothing checks
+
+Block 07 section 1.6, and the last piece of section 1. The mechanism had been
+waiting since migration 006: `outbox.NARRATIVE_WINDOW` is twenty seconds, its only
+effect so far was to make the first twenty seconds of any acceptance run look
+broken, and `services/outbox.build_message` had read
+`payload["narrative_status"] == "ready"` for months without anything ever writing
+`"ready"`. Migration 006's own comment describes the job that would. This unit is
+that job.
+
+Small in code and unusual in kind, for two reasons that changed what the safety
+argument had to be. It is the **first model call nobody asked for** -- every turn
+before it happened because somebody pressed send -- and it is the **only model
+output on a push channel**, which cannot be recalled.
+
+### What the paragraph is allowed to say, decided before anything was written
+
+Section 1.6(b) pins the check: every number in the paragraph must appear in the
+already-rendered template. Its illustration then cites a beta of 0.87, -9.2%,
+-10.8% and `avg_pairwise_corr` moving 0.41 -> 0.68 -- and **none of those appear in
+either mail body this codebase renders.** `_mail_payload` prints a price, a
+drawdown and a threshold; `_metric_mail_payload` prints one metric, its threshold
+and a comparator. The doc's own example is not producible under the doc's own
+rule.
+
+So the remit is: the paragraph may quote figures already in the body, digit for
+digit, and no others. Recorded as an overturn of the illustration per
+`docs/blocks/00-index.md` rule 4 rather than quietly widened, because widening
+means widening `rendered` first -- a change to the mail, not to the job.
+
+The payoff was structural and worth more than the tidiness. **The prompt input and
+the verification whitelist are the same string**, `payload["rendered"]`. There is
+no `facts` key, no second assembly, and therefore no way for "what the model was
+told" and "what the model is checked against" to drift apart. The alternative
+considered -- a facts dict beside the body, verified through `verify` with a
+synthesised `ToolReceipt` -- was rejected once that equivalence became visible.
+
+### The verifier could not be reused, and the reason is a tolerance
+
+`verify(text, receipts)` grounds a number through `grounded` -> `renderings`, which
+admits x1, x100, x0.01 and two myriad scales, both signs and both roundings at the
+number's own precision. Under it, "27%" grounds 0.2731 and so does "2731". That
+breadth is right where it lives: the model read a ratio out of JSON and wrote a
+percentage.
+
+It is not the literal subset section 1.6 specifies, and two further things made it
+a poor fit. With no tools, `harvest` returns nothing, so **every** unannotated
+number becomes a `fail` reading "no tool was called, so no number in this answer
+has a source" -- true, and useless as feedback. And the `[est]` / `[calc:]` /
+`[t1:]` machinery is dead weight for a paragraph that must annotate nothing.
+
+`verify_within(text, source)` is a second entry point beside it, reusing
+`split_annotations`, `mask_non_financial` and `extract_numbers` so that timestamps
+stay exempt by one rule rather than two. It admits a dropped sign, for the reason
+`renderings` gives -- the verb carries the direction -- and nothing else. Decimal
+equality, so `5.0` and `5` both fail against `5.02`.
+
+One thing was verified before building on it rather than after: an unannotated
+number that *is* grounded produces no blocking finding (`_check_one`), which is
+the only reason a subset check can be expressed in this shape at all.
+
+Two properties of the strict form turned up by testing against the real template
+instead of a tidy fixture, and both are the check being right rather than wrong:
+
+- **The whitelist is the whole body, including the parts nobody designed as
+  figures.** `_metric_mail_payload` ends with `decision.reason`, which the engine
+  writes as `metric 0.27310000 at or past 0.20000000` -- the raw comparison, not
+  the rendered percentage. So the body already contains two renderings of one
+  quantity and the paragraph may quote either. Narrowing the whitelist below the
+  body would refuse a figure printed directly above the paragraph.
+- **A label containing a number widens it.** `es95_1d` renders as "Expected
+  shortfall (95%, 1 day)", which is wanted: a paragraph must be able to name the
+  metric the alert is about.
+
+### The product boundary got its first enforcing code, and two entries were too wide
+
+"No direction, no signals, no return forecasting" has been an invariant since
+Block 01 and had **no code anywhere**. Chat can carry that: its answer is pulled,
+and the adversarial pattern belongs to Block 08's regime 3 where the doc puts it.
+A mail is pushed. So the phrase set landed here.
+
+The asymmetry sets the tuning and is worth stating in the direction it runs: a
+false negative publishes advice in a channel with no undo; a false positive drops
+a paragraph the mail never needed. So it leans toward refusing. But the false
+positive is still the expensive class, because the first fix anybody reaches for is
+switching the check off -- and two entries were caught doing exactly that by tests
+written for the purpose:
+
+- bare `expect` refuses "Expected shortfall", the metric's own label
+- bare `forecast` refuses "this is not a forecast" -- a *denial* of the thing being
+  guarded against, and the likeliest way the word appears at all given a prompt
+  that rules forecasting out
+
+`predict` needed no such care, because a word boundary does not match inside
+"prediction". `Layer` gained a fourth member, `BOUNDARY`, rather than labelling a
+product refusal as one of the three numeric layers; nothing switches on the field,
+and `openapi.json` did not move.
+
+### Measured, and three of the four corrected the plan
+
+The whole point of running it. Each of these was a number or a sentence chosen by
+reasoning and then falsified by one real turn against Gemini.
+
+- **`max_tool_calls: 0` is unrepresentable.** `violated()` trips on
+  `tool_calls >= max_tool_calls`, so a spec of 0 is already violated at the loop's
+  first checkpoint and the turn would end `budget_exceeded` having never called the
+  model. `1` is how zero is written: `violated()` is `0 >= 1` so the loop opens,
+  and `can_afford_round_trip()` is `0 + 1 < 1` so neither a tool call nor a
+  correction retry is affordable. Checked against the real object before writing
+  anything, and pinned by a test, because 1 is exactly the kind of number somebody
+  tidies. **`violated()` was deliberately not touched** -- widening it would have
+  changed the predicate governing chat and report from a unit about alert mail.
+
+  That no retry is affordable is not a side effect. Section 1.6 says a paragraph
+  that fails verification is omitted, so unlike chat there is nothing to feed back.
+  Same hook, different budget, opposite behaviour, and the budget is where that
+  difference belongs.
+
+- **The cost ceiling was too low, and it passed anyway.** $0.005 looked generous
+  for three sentences. One real turn cost **$0.007068** -- 701 output tokens at
+  $9/Mtok for about forty words, which is reasoning content, the same asymmetry
+  `factory.TRIGGER_PROVIDERS` already records about DeepSeek.
+
+  The turn came back `completed`. The cost check runs at the *next* round's
+  checkpoint and a one-round turn has none, so a ceiling below the typical
+  single-round cost is not a limit that bites -- it is a limit that fires only on a
+  second round, reporting `budget_exceeded` for a cost the first round had already
+  passed in silence. This is the same shape as Unit 24's finding about the
+  correction retry and `max_tool_calls`, from the other side of the same table.
+
+- **The prompt is at `@2` before its first release, and version 1 broke this
+  repository's own rule.** `prompts.py`'s docstring says a prompt may only ask for
+  things the code enforces, because "a prompt that asks for behaviour nothing
+  checks is a wish". Version 1 asked for what the rule measures and where in the
+  application to look next. `verify_within` grounds numbers; it can say nothing
+  about either.
+
+  One real turn produced exactly the two inventions that invites. It described a
+  `drawdown_from_ref` rule against `prev_close` as tracking "the asset's
+  peak-to-trough price decline" -- which is `trailing_high_n`, a reference this
+  build refuses outright -- and directed the reader to "order book depth on the
+  trading terminal", a surface that does not exist in this product. **Every figure
+  in the paragraph was correct and grounded.**
+
+  This is the blind spot `numeric_verify`'s own docstring names under `causation`:
+  the number is right and the because is invented. The check cannot grow to cover
+  it, so the prompt must stop asking. Version 2 forbids explaining the rule's
+  method and forbids naming any screen, page, report or tool, and says outright
+  that saying less is correct. The turn after the change stayed inside the body and
+  read better for it.
+
+  The honest consequence: the paragraph is thinner than section 1.6's illustration
+  promises, and the fix for thinness is to widen `rendered` -- put the reference and
+  the rule's definition in the table, where a person can check them and
+  `verify_within` can ground against them. Not to ask a model for facts nobody
+  verifies.
+
+- **Latency was never the risk.** 3,935ms against a 15,000ms budget inside a
+  20-second window. The five seconds of slack for job pickup, flagged in the plan
+  as unmeasured, was not the binding constraint on this run. `alert_enrich` takes
+  gemini for the same reason: DeepSeek averaged 115s on a real turn, so the better
+  reasoner cannot finish inside this trigger's window even once -- and because the
+  paragraph is omissible, that would have failed silently.
+
+### The same lesson, one unit later, on a different sink
+
+Unit 27 recorded "counting a total asserts nothing when the sink is shared" about
+MailHog, in `docs/LESSONS.md`, with the reasoning written out. It did not transfer,
+and it failed three times in this unit:
+
+1. New contract tests counted `agent_run` rows `WHERE trigger = 'alert_enrich'`.
+   They passed once and then failed, because the compose worker had meanwhile
+   committed real rows for the seeded user. Now scoped by `trace_id`, which `run()`
+   returns for that purpose.
+2. `tests/contract/test_schema_contracts.py::test_null_idempotency_keys_do_not_collide`
+   counted `WHERE kind = 'enrich_alert_narrative'` and expected 2. It had been
+   correct for two units -- **until that kind acquired a real producer.** A
+   developer's running worker then made it fail on committed rows. Now scoped by
+   traceparent.
+3. The `agent_run` writer also created a new foreign-key edge into the e2e
+   teardown. `_cleanup` deletes the fixture user last, and a firing now leaves an
+   `agent_run` referencing it, so the acceptance passed and its teardown raised
+   `ForeignKeyViolation`. Caught by this tier and by nothing else: no contract test
+   deletes a user, so the edge was invisible until a teardown met it.
+
+What the lesson was missing is the trigger. As written it is about *how to assert*;
+what it needed to say is *when to re-read* -- and the answer is that a table stops
+being private the moment the kind of row it holds acquires a production writer. All
+three failures are that one sentence.
+
+### Deliberately not built
+
+- **No widening of `rendered`.** Named above as the follow-on, and it is what the
+  paragraph needs to be worth more than framing. Held back because it changes the
+  mail every alert sends, which is its own review.
+- **No change to `verify` or to chat.** `verify_within` is purely additive, and
+  `violated()` was left alone on purpose.
+- **No retry.** The runner's backoff exists to get transient work done eventually,
+  and eventually is past the window: a second attempt spends fifteen seconds
+  writing into a row already sent. Every outcome ends in a `narrative_status`
+  instead, with the real story on `agent_run`.
+- **No zh narrative.** The mail body is English. A second locale is a property of
+  the mail, not of this job.
+- **No live model call in e2e.** The acceptance asserts the claim that holds either
+  way -- the job is enqueued with the mail, and the mail arrives whatever the
+  paragraph did. It deliberately does **not** assert the job finished: the mail is
+  sent twenty seconds after it is queued and the job races that window on purpose,
+  so requiring a winner would turn a documented race into a flaky test. The prose
+  itself is exercised under `ReplayLLMClient`, which is better than a live call and
+  free.
+
+### Found and left
+
+- **A sent mail can keep `narrative_status: "pending"` forever.** It is the record
+  of what was true when the mail left -- a paragraph was queued and had not arrived
+  -- and correcting it would mean editing a sent mail. Documented rather than
+  tidied.
+- **`_metric_mail_payload`'s `Reason` line prints the unrendered metric**, so every
+  metric mail states one quantity twice, once as `27.31%` and once as
+  `0.27310000`. Harmless for the check, which grounds against what the reader can
+  see, but it is the mail being less careful about units than
+  `_METRIC_RENDERING` is.
+- Still open from Unit 27: `scripts/check_skills.py`'s dead `TOOL_NAMES` import
+  (Block 05's), `fixtures/portfolio/demo_txns.jsonl`'s stale header, and
+  `README.md`'s "What is not built yet" being stale in about six places. This unit
+  falsified none of those bullets and touched none of them.
 
 ## Unit 27: the portfolio metric a rule can be about, and a duration that is a round multiple of a day
 
