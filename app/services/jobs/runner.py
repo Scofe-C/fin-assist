@@ -8,9 +8,15 @@ Failure is split into two kinds, and the split is the important part:
               the kind. Go straight to 'dead'. Retrying a shape mismatch burns
               five attempts over an hour and delays the alert that something is
               structurally wrong, which is the opposite of useful.
+  waiting     `PrerequisiteNotReady`: the upstream kind has not finished for this
+              trading day. Retried on the same backoff as a transient failure and
+              logged as its own thing, because a daily chain waiting for
+              `daily_bars` is not a handler that broke, and an operator reading
+              WARNING "job failed" would go looking for the wrong thing.
 
-Collapsing those two into "retry everything" is the usual mistake: a permanently
-broken job then looks identical to a busy queue.
+Collapsing those into "retry everything" is the usual mistake: a permanently
+broken job then looks identical to a busy queue -- and a waiting one identical to
+a broken one, which is the same error one step further in.
 """
 
 from __future__ import annotations
@@ -22,7 +28,7 @@ from datetime import UTC, datetime, timedelta
 from pydantic import ValidationError
 
 from app.logging_setup import get_logger
-from app.services.jobs.registry import JobMeta, lookup
+from app.services.jobs.registry import JobMeta, PrerequisiteNotReady, lookup
 from app.store import jobs as job_store
 from app.store.db import connection
 from app.tracing import set_current
@@ -97,6 +103,14 @@ async def run_one(worker: str) -> bool:
             await registration.handler(conn, payload, meta)
             await job_store.mark_done(conn, job.id)
             await conn.commit()
+    except PrerequisiteNotReady as waiting:
+        # Before the generic clause, or it would never be reached. The job row's
+        # own bookkeeping is identical to a transient failure -- back to 'queued'
+        # with the same backoff, and 'dead' after `max_attempts` -- because a chain
+        # that never completes does need to alert eventually. Only what an operator
+        # reads differs.
+        await _fail(job, str(waiting), retry=True, waiting=True)
+        return True
     except Exception as exc:  # noqa: BLE001  any handler failure is a job failure
         await _fail(job, f"{type(exc).__name__}: {exc}", retry=True)
         return True
@@ -110,16 +124,33 @@ async def run_one(worker: str) -> bool:
     return True
 
 
-async def _fail(job: job_store.Job, error: str, *, retry: bool) -> None:
+async def _fail(
+    job: job_store.Job, error: str, *, retry: bool, waiting: bool = False
+) -> None:
     retry_at = datetime.now(UTC) + backoff_for(job.attempts) if retry else None
     async with connection() as conn:
         state = await job_store.mark_failed(conn, job.id, error, retry_at=retry_at)
         await conn.commit()
 
-    level = logging.ERROR if state == "dead" else logging.WARNING
+    # Three outcomes, and the level and the sentence are chosen together because
+    # they have to agree: an operator who greps for WARNING and one who reads the
+    # message must reach the same conclusion. A wait is INFO while it is still
+    # waiting and ERROR once it has run out of attempts -- at that point the chain
+    # did not complete for the day, which is a real gap in `portfolio_metric` and
+    # not something to find out about later.
+    if not waiting:
+        message = "job failed"
+        level = logging.ERROR if state == "dead" else logging.WARNING
+    elif state == "dead":
+        message = "job gave up waiting on a prerequisite"
+        level = logging.ERROR
+    else:
+        message = "job waiting on a prerequisite"
+        level = logging.INFO
+
     log.log(
         level,
-        "job failed",
+        message,
         extra={
             "job_id": job.id,
             "kind": job.kind,

@@ -385,6 +385,16 @@ def _renotify(rule: Rule, status: Status, reading: Reading) -> Decision:
 #   * `no_reference_evaluator`  the type is evaluated, this *reference* is not.
 #                               `cost_basis` needs the ledger wired to the
 #                               engine, `trailing_high_n` needs N days of bars.
+#   * `no_metric_evaluator`     the portfolio-scoped type is evaluated, this
+#                               *metric* is not. `beta_vs_benchmark` and
+#                               `benchmark_sigma_percentile` are the live cases:
+#                               `risk_model` implements neither, because `SPY` is
+#                               an instrument row with no bar alias and so no
+#                               source to backfill a benchmark series from. It is
+#                               the reference verdict's sibling and not the same
+#                               token, because the fix is different -- a reference
+#                               needs an evaluator wired to data that exists, and
+#                               this needs a benchmark series that does not.
 #   * `reference_needs_clock`   `market_clock` has no calendar for this venue.
 #                               XSHE is the live case -- it keys both staleness
 #                               threshold tables and `exchange_calendars` has no
@@ -412,12 +422,14 @@ def _renotify(rule: Rule, status: Status, reading: Reading) -> Decision:
 EVALUATED = "evaluated"
 NO_TYPE_EVALUATOR = "no_type_evaluator"
 NO_REFERENCE_EVALUATOR = "no_reference_evaluator"
+NO_METRIC_EVALUATOR = "no_metric_evaluator"
 REFERENCE_NEEDS_CLOCK = "reference_needs_clock"
 NO_CALENDAR_FOR_DAY = "no_calendar_for_day"
 CAPABILITIES = (
     EVALUATED,
     NO_TYPE_EVALUATOR,
     NO_REFERENCE_EVALUATOR,
+    NO_METRIC_EVALUATOR,
     REFERENCE_NEEDS_CLOCK,
     NO_CALENDAR_FOR_DAY,
 )
@@ -438,8 +450,31 @@ CALENDAR_VERDICTS = {
 # **selects**, and it contains `vol_normalized_drop`, which is selected and then
 # skipped. Deriving the page's verdict from it would report a rule as evaluated
 # that the worker declines every minute.
-EVALUATED_RULE_TYPES = ("drawdown_from_ref",)
+EVALUATED_RULE_TYPES = ("drawdown_from_ref", "metric_threshold")
 EVALUATED_REFERENCES = ("prev_close", "day_open")
+
+# The metrics a `metric_threshold` rule can actually be about. Six of
+# `risk_model.PORTFOLIO_METRICS`' eight, and the two that are missing are missing
+# for a reason that no amount of data changes: `beta_vs_benchmark` and
+# `benchmark_sigma_percentile` need a benchmark series, and `SPY` is an instrument
+# row with no bar alias, so `risk_model` returns `no_benchmark` for them
+# unconditionally.
+#
+# Listed here rather than derived from `PORTFOLIO_METRICS` on purpose. That tuple
+# is the *storage* value set -- every member gets a `portfolio_metric` row, two of
+# them always carrying a reason instead of a value -- and this is the set an
+# evaluator can read a number out of. Deriving one from the other would make a
+# metric evaluable the moment somebody added it to the table's vocabulary, which
+# is the drift `capability` exists to refuse: a verdict must move only when code
+# moves.
+EVALUATED_METRICS = (
+    "avg_pairwise_corr",
+    "es95_1d",
+    "hhi",
+    "portfolio_sigma_ann",
+    "top1_weight",
+    "var95_1d",
+)
 
 # `SESSION_SENSITIVE_REFERENCES` used to live here, naming `day_open` as the one
 # reference that could only be read where the day had no session structure. It is
@@ -472,7 +507,79 @@ def fans_out_over_instruments(rule_type: str | None) -> bool:
     return rule_type not in PORTFOLIO_SCOPED_TYPES
 
 
-def capability(rule_type: str | None, reference: str | None) -> str:
+# The comparators a `metric_threshold` rule may be written with, and the two
+# directions they collapse onto. `schemas/alert_rule.v1.json` admits four; the
+# engine has one comparison and it is inclusive (`severity >= threshold`), so the
+# strict and non-strict forms of each direction are not distinguished.
+#
+# That collapse is stated rather than hidden because it is a real, if tiny, change
+# of meaning: a `gt` rule fires when the metric is exactly equal to its threshold,
+# where a literal reading would not. It is the over-warning direction, which is the
+# side this codebase takes everywhere it has the choice -- `fans_out_over_instruments`
+# defaulting an unknown type to fanning out, `MARKET_SOURCES` being an allowlist. On
+# a figure quantized to eight places, exact equality is also close to unreachable.
+#
+# The alternative was threading a strictness flag through `decide`, which would put
+# a second comparison in the state machine to serve a distinction nobody has asked
+# for. If somebody does, this is the comment to delete.
+GT = "gt"
+GTE = "gte"
+LT = "lt"
+LTE = "lte"
+COMPARATORS = (GT, GTE, LT, LTE)
+_RISING = (GT, GTE)
+_FALLING = (LT, LTE)
+
+
+def is_falling(comparator: str) -> bool:
+    """Whether this comparator fires as the metric goes **down**.
+
+    Exposed so a caller can validate a comparator before it has a value to
+    normalise. `evaluate_trend` needs that: an unreadable rule must be skipped with
+    the other unusable ones rather than raising in the middle of the loop, where it
+    would take every remaining rule's evaluation down with it.
+    """
+    if comparator in _RISING:
+        return False
+    if comparator in _FALLING:
+        return True
+    raise InvalidRuleError(f"comparator must be one of {COMPARATORS}: {comparator!r}")
+
+
+def normalise_metric(
+    value: Decimal, threshold: Decimal, comparator: str
+) -> tuple[Decimal, Decimal]:
+    """One (severity, threshold) pair in the engine's own direction.
+
+    The engine only ever asks `severity >= threshold` and requires that larger is
+    worse; the normalisation happens in the caller. This is that normalisation,
+    written once here rather than inline in the job handler that needs it, because
+    a sign convention living inside an I/O function is a sign convention no pure
+    test can reach -- and getting it wrong is silent: the rule simply never fires,
+    or fires always.
+
+    Three rules, and only two of the three quantities move:
+
+      * `gt` and `gte` are already the engine's direction. Nothing changes.
+      * `lt` and `lte` negate **both** value and threshold. `corr < 0.30` becomes
+        `-corr >= -0.30`, which is the same claim.
+      * hysteresis is **not** passed here and must not be negated. It is a margin
+        -- a width, not a position -- so it stays positive under both comparators.
+        `hysteresis_abs` is named for being absolute, and Block 07 chose an
+        absolute band over a percentage precisely because these metrics are not
+        all ratios.
+
+    The negated value is what `alert_state.last_notified_metric` and
+    `alert_event.observed_metric` store, which is stated in the module docstring
+    and worth repeating here: a stored value and a threshold are always directly
+    comparable, at the cost of an `lt` rule's history reading as negative.
+    """
+    if is_falling(comparator):
+        return -value, -threshold
+    return value, threshold
+
+
+def capability(rule_type: str | None, reference: str | None, metric: str | None = None) -> str:
     """Whether the code can evaluate this rule at all, and if not, why.
 
     **Only what the codebase has written.** No calendar, no prices, no date --
@@ -499,6 +606,15 @@ def capability(rule_type: str | None, reference: str | None) -> str:
     """
     if rule_type not in EVALUATED_RULE_TYPES:
         return NO_TYPE_EVALUATOR
+    if not fans_out_over_instruments(rule_type):
+        # A portfolio-scoped rule is about a metric, and asking it about a
+        # reference would report a missing reference for a rule that has none --
+        # the identical mistake the type-before-reference ordering above exists to
+        # avoid, one branch further in. `metric` defaults to None, so a caller
+        # that forgets to pass one gets a refusal rather than a pass; that is the
+        # safe direction, and the same reasoning as `fans_out_over_instruments`
+        # defaulting an unknown type to fanning out.
+        return EVALUATED if metric in EVALUATED_METRICS else NO_METRIC_EVALUATOR
     if reference not in EVALUATED_REFERENCES:
         return NO_REFERENCE_EVALUATOR
     return EVALUATED
@@ -511,7 +627,12 @@ def calendar_verdict(coverage: str) -> str:
     return CALENDAR_VERDICTS[coverage]
 
 
-def evaluability(rule_type: str | None, reference: str | None, calendar_coverage: str) -> str:
+def evaluability(
+    rule_type: str | None,
+    reference: str | None,
+    calendar_coverage: str | None,
+    metric: str | None = None,
+) -> str:
     """The whole verdict for one (rule, instrument), in one place.
 
     The worker and the page have to reach the same answer, and the ordering
@@ -521,10 +642,38 @@ def evaluability(rule_type: str | None, reference: str | None, calendar_coverage
     gap in our own code -- the same mistake, one layer up, that `docs/LESSONS.md`
     records when a rule came back `unsupported` or `INSUFFICIENT_DATA` depending
     on whether a price happened to be in Redis.
+
+    ## `calendar_coverage` is None exactly when the rule has no venue
+
+    A portfolio spans exchanges, so a portfolio-scoped rule has no exchange to ask
+    `market_clock.covers` about -- which is the same reason
+    `services/portfolio.get_risk_metrics` dates its window with the
+    venue-agnostic `settled_utc_day` rather than `last_settled_session`.
+
+    So the calendar question is *skipped* for such a rule, and the caller says so
+    by passing None. It is an assertion rather than a default because the
+    alternative was live in this codebase: the page used to hand
+    `NO_CALENDAR_FOR_EXCHANGE` in for a portfolio rule and note in a comment that
+    it "can never decide anything today, since such a rule is refused on its type
+    first". That was true only while `metric_threshold` had no evaluator, and the
+    moment it got one the fallback would have started answering "needs a trading
+    calendar" about a rule that needs no calendar at all. A fabricated coverage
+    token is a marker for absent being compared as if it were a value, which is
+    the hazard this project has paid for twice.
     """
-    verdict = capability(rule_type, reference)
+    scoped_to_portfolio = not fans_out_over_instruments(rule_type)
+    if scoped_to_portfolio != (calendar_coverage is None):
+        raise InvalidRuleError(
+            "calendar_coverage must be None for a portfolio-scoped rule and a "
+            f"coverage token otherwise: rule_type={rule_type!r} "
+            f"calendar_coverage={calendar_coverage!r}"
+        )
+
+    verdict = capability(rule_type, reference, metric)
     if verdict != EVALUATED:
         return verdict
+    if calendar_coverage is None:
+        return EVALUATED
     return calendar_verdict(calendar_coverage)
 
 

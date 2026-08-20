@@ -290,11 +290,17 @@ async def test_a_rule_that_has_never_been_evaluated_is_a_row_with_no_state(
     outcome = await registry.invoke("get_alert_status", {})
 
     assert outcome.payload["available"] is True
-    alert = outcome.payload["alerts"][0]
+    alert = next(a for a in outcome.payload["alerts"] if a["symbol"] == "BTCUSDT")
     assert alert["state"] is None, "never evaluated, and that is not OK"
     assert alert["state"] != "OK"
     assert alert["capability"] == "evaluated", "the rule is evaluable; nothing has run yet"
-    assert outcome.payload["data_quality"]["coverage"] == "0/1"
+    # The numerator is the claim; the denominator is however many rules the seed
+    # happens to carry. It was pinned at "0/1" until migration 023 seeded a second
+    # rule, which made a test about *nothing being answered* fail for a reason that
+    # had nothing to do with it. Asserting the shape keeps the subject the subject.
+    answered, _, total = outcome.payload["data_quality"]["coverage"].partition("/")
+    assert answered == "0"
+    assert int(total) == len(outcome.payload["alerts"])
 
 
 async def test_an_alert_state_reaches_the_tool_with_its_reason(
@@ -355,7 +361,9 @@ async def test_an_insufficient_data_alert_does_not_count_as_answered(
     )
 
     outcome = await registry.invoke("get_alert_status", {})
-    assert outcome.payload["data_quality"]["coverage"] == "0/1"
+    # Zero answered, whatever the seed's rule count is. See the note in
+    # `test_a_rule_that_has_never_been_evaluated_is_a_row_with_no_state`.
+    assert outcome.payload["data_quality"]["coverage"].startswith("0/")
 
 
 async def test_the_tool_takes_no_user_id_argument(registry):

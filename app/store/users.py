@@ -26,3 +26,16 @@ async def base_currencies(conn: AsyncConnection) -> set[str]:
     """Every currency a user reports in. The other half of the FX poller's pairs."""
     cur = await conn.execute("SELECT DISTINCT base_currency FROM app_user")
     return {row["base_currency"] for row in await cur.fetchall()}
+
+
+async def all_ids(conn: AsyncConnection) -> list[int]:
+    """Every user id, ascending. The scope of a per-user daily job.
+
+    Not "every user who has an alert rule". `compute_portfolio_metric` writes rows
+    that a report's risk section reads as well as an alert does, so scoping the
+    computation to the users who happen to have a trend rule would make the report
+    depend on the alerts somebody set up. Two consumers, one producer -- the same
+    reason `services/market.price_points` is shared rather than duplicated.
+    """
+    cur = await conn.execute("SELECT id FROM app_user ORDER BY id")
+    return [row["id"] for row in await cur.fetchall()]

@@ -101,6 +101,12 @@ def test_the_scheduled_cadences_match_the_job_list():
     # it. This assertion failing when the cadence moved is the gate working: the
     # Block 01 job list has to move with it.
     assert cadences["daily_fx"] == "twice_daily_bucket"
+    # Both daily, and both on the plain daily bucket rather than being spaced by
+    # the clock offsets Block 01 section 7 sketches. A fixed +90/+120 minutes would
+    # encode an assumption about how long the poller takes; the prerequisite check
+    # inside each handler does not, and it is the thing that actually orders them.
+    assert cadences["compute_portfolio_metric"] == "daily_bucket"
+    assert cadences["evaluate_trend_alerts"] == "daily_bucket"
 
 
 def test_schedule_validation_catches_a_missing_handler(monkeypatch: pytest.MonkeyPatch):
@@ -116,9 +122,39 @@ def test_only_the_kinds_something_can_depend_on_carry_a_trading_day():
     that leaves it NULL can never be a prerequisite -- which was true of every
     scheduled kind until Unit 11. It stays None for the kinds nothing waits for,
     because a column meaning "not applicable" should not be given a plausible
-    value."""
+    value.
+
+    Unit 27 added the first kinds that both carry a stamp and *read* one: the two
+    daily jobs check `is_kind_done` for their prerequisite, so they need the column
+    to be filled in on the kind they depend on **and** on themselves -- the second
+    because `evaluate_trend_alerts` depends on `compute_portfolio_metric` in turn.
+    `evaluate_alerts`, `send_outbox` and `ensure_partitions` stay None: nothing
+    waits for any of them.
+    """
     carried = {p.kind for p in scheduler.SCHEDULE if p.trading_day is not None}
-    assert carried == {"daily_bars", "daily_fx"}
+    assert carried == {
+        "daily_bars",
+        "daily_fx",
+        "compute_portfolio_metric",
+        "evaluate_trend_alerts",
+    }
+
+
+def test_the_daily_chain_stamps_one_day_so_a_prerequisite_can_be_found():
+    """Every link in the chain must compute the trading day the same way.
+
+    `is_kind_done(kind, day)` is an equality match on the column, so a kind that
+    derived the day even slightly differently from the kind it depends on would
+    never see its prerequisite as done -- and the symptom is not an error, it is a
+    job that waits out its attempts and dies every single day.
+
+    `daily_bars` uses `settled_utc_day`, and so do both new kinds. `daily_fx` is
+    deliberately *not* in this set: it is nobody's prerequisite here and its stamp
+    answers a different question, which is exactly what the test above asserts.
+    """
+    chain = {"daily_bars", "compute_portfolio_metric", "evaluate_trend_alerts"}
+    stamps = {p.trading_day for p in scheduler.SCHEDULE if p.kind in chain}
+    assert stamps == {scheduler.bars_data_day}
 
 
 def test_the_stamped_day_is_the_one_the_data_covers_not_the_one_it_runs_on():

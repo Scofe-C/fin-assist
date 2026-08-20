@@ -43,6 +43,8 @@ from redis.asyncio import Redis
 
 from app.domain.alert_engine import (
     EVALUATED,
+    NO_CALENDAR_FOR_DAY,
+    NO_METRIC_EVALUATOR,
     NO_REFERENCE_EVALUATOR,
     NO_TYPE_EVALUATOR,
     REFERENCE_NEEDS_CLOCK,
@@ -305,6 +307,12 @@ async def test_a_portfolio_scoped_rule_produces_exactly_one_row(clean, two_instr
 
     The watchlist has two instruments precisely so this can fail. `alert_state`'s
     `UNIQUE NULLS NOT DISTINCT` exists for this row.
+
+    The capability assertion is the part that moved. It was `no_type_evaluator`
+    until Unit 27, and the row was refused before it was ever asked about a metric
+    -- so the fan-out and the refusal were being tested together and only one of
+    them was the subject. Now the rule is evaluated and the row is still one row,
+    which is the claim this test was always making.
     """
     await rule(clean, "hhi", METRIC_SPEC)
     result = await alert_service.get_alerts(clean, TEST_USER)
@@ -312,7 +320,53 @@ async def test_a_portfolio_scoped_rule_produces_exactly_one_row(clean, two_instr
     assert len(result.alerts) == 1
     assert result.alerts[0].symbol is None
     assert result.alerts[0].exchange is None
-    assert result.alerts[0].capability == NO_TYPE_EVALUATOR
+    assert result.alerts[0].metric == "hhi"
+    assert result.alerts[0].capability == EVALUATED
+
+
+async def test_a_portfolio_rule_is_refused_on_its_metric_not_on_its_type(
+    clean, two_instruments
+):
+    """The refusal the test above used to carry, pointed at the right thing.
+
+    `beta_vs_benchmark` has no evaluator because `SPY` is an instrument row with no
+    bar alias, so there is no benchmark series to compute against -- and no amount
+    of waiting or backfilling produces one. That is a different sentence and a
+    different fix from "nobody has written this rule type", which is why it is a
+    different token.
+
+    Read through `get_alerts` rather than through `capability` directly, because
+    the page is the consumer that has to tell the two apart, and the wire is where
+    the distinction would be lost.
+    """
+    await rule(clean, "beta", METRIC_SPEC | {"metric": "beta_vs_benchmark"})
+    result = await alert_service.get_alerts(clean, TEST_USER)
+
+    assert len(result.alerts) == 1
+    assert result.alerts[0].metric == "beta_vs_benchmark"
+    assert result.alerts[0].capability == NO_METRIC_EVALUATOR
+
+
+async def test_a_portfolio_rule_never_reports_a_calendar_verdict(clean, two_instruments):
+    """A portfolio has no venue, so no venue may be blamed for it.
+
+    The page used to hand `evaluability` a fabricated `no_calendar_for_exchange`
+    for a portfolio row, with a comment observing that it could not decide anything
+    because such a rule was refused on its type first. Giving `metric_threshold` an
+    evaluator removed that protection, and the fabricated token would have started
+    answering "needs a trading calendar" about a rule that needs no calendar.
+
+    Asserted over both a metric that has an evaluator and one that does not, since
+    the fabricated token could only have surfaced on the first.
+    """
+    await rule(clean, "hhi", METRIC_SPEC)
+    await rule(clean, "beta", METRIC_SPEC | {"metric": "beta_vs_benchmark"})
+    result = await alert_service.get_alerts(clean, TEST_USER)
+
+    verdicts = {a.capability for a in result.alerts}
+    assert verdicts == {EVALUATED, NO_METRIC_EVALUATOR}
+    assert REFERENCE_NEEDS_CLOCK not in verdicts
+    assert NO_CALENDAR_FOR_DAY not in verdicts
 
 
 async def test_an_instrument_scoped_rule_fans_out_over_every_t1_instrument(clean, two_instruments):

@@ -35,7 +35,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import TypedDict
@@ -47,7 +47,10 @@ from app.domain import market_clock, staleness
 from app.domain.alert_engine import (
     CAPABILITIES,
     EVALUATED,
+    EVALUATED_METRICS,
+    GT,
     NO_CALENDAR_FOR_DAY,
+    NO_METRIC_EVALUATOR,
     NO_REFERENCE_EVALUATOR,
     NO_TYPE_EVALUATOR,
     REFERENCE_NEEDS_CLOCK,
@@ -62,6 +65,8 @@ from app.domain.alert_engine import (
     drawdown_from,
     evaluability,
     fans_out_over_instruments,
+    is_falling,
+    normalise_metric,
 )
 from app.domain.money import serialize
 from app.logging_setup import get_logger
@@ -69,6 +74,7 @@ from app.services.market import DataQuality, DataQualityOut
 from app.store import alerts as alert_store
 from app.store import bars as bar_store
 from app.store import lastprice, outbox
+from app.store import portfolio_metric as metric_store
 from app.tracing import trace_id_of
 
 log = get_logger(__name__)
@@ -104,6 +110,7 @@ DAY_OPEN_MAX_LATENESS = timedelta(minutes=5)
 _SKIP_MESSAGES = {
     NO_TYPE_EVALUATOR: "alert rule type not implemented, skipping",
     NO_REFERENCE_EVALUATOR: "drawdown reference not implemented, skipping",
+    NO_METRIC_EVALUATOR: "no evaluator for this portfolio metric, skipping",
     REFERENCE_NEEDS_CLOCK: "no captured trading calendar for this exchange, skipping",
     NO_CALENDAR_FOR_DAY: "the captured trading calendar does not reach today, skipping",
 }
@@ -114,6 +121,17 @@ _SKIP_MESSAGES = {
 # `CAPABILITIES` without a line here would turn one unsupported rule into a dead
 # job. Asserted at import rather than left to a test that might not be written.
 assert set(_SKIP_MESSAGES) == set(CAPABILITIES) - {EVALUATED}
+
+# Why a portfolio metric could not be read, when the reason is not one the
+# computation gave. `risk_model.METRIC_UNAVAILABLE_KINDS` covers every way the
+# calculation can decline; this covers the one way it can be missing without having
+# declined -- `compute_portfolio_metric` never ran for that day.
+#
+# Its own token rather than reuse of `insufficient_history`, which is the nearest
+# existing word and the wrong one: that says wait for a backfill, and this says go
+# and look at the job queue. Two fixes, two names -- the rule this codebase has
+# now applied to vol estimates, portfolio metrics and alert capability alike.
+NO_METRIC_ROW = "not_computed"
 
 
 @dataclass(frozen=True, slots=True)
@@ -284,12 +302,252 @@ async def evaluate(
     return result
 
 
+# What stands in for an instrument id in a dedup key when there is no instrument.
+# A literal rather than `str(None)`, which is what passing None used to produce:
+# it worked, and it made an absence into the four characters "None" by accident
+# rather than on purpose. The same discipline as `NO_SEQ` needing an explicit
+# branch at every comparison site -- a marker for absent must be written, never
+# fallen into.
+_NO_INSTRUMENT = "portfolio"
+
+
+async def evaluate_trend(
+    conn: AsyncConnection,
+    traceparent: str,
+    *,
+    trading_day: date,
+    now: datetime | None = None,
+) -> EvaluationResult:
+    """Evaluate every portfolio-scoped alert once, for one trading day.
+
+    The daily sibling of `evaluate`, and deliberately a second function rather than
+    a branch inside the first. Block 01 section 7 splits them by dependency chain:
+    the minute job needs nothing and must stay that way, while this one cannot run
+    until `daily_bars` and `compute_portfolio_metric` have. Folding them together
+    would make the every-minute path check a pile of preconditions 1440 times a day
+    for inputs that change once.
+
+    What it does *not* do differently is the state machine. `decide` is the same
+    call with the same `Rule`, and that is the second dividend of keying the FSM on
+    `condition_met_since` rather than on a counter: "sustained three days" is
+    `sustain_seconds: 259200` and needs no new semantics. A counter would have
+    forced two meanings of "how long".
+
+    ## Reading the day, not the latest row
+
+    The metric is read for `trading_day` specifically. `metric_store.latest` exists
+    and is wrong here: a threshold crossed last Tuesday and not since is not a
+    threshold crossed today, and reading the newest row would make a stalled
+    `compute_portfolio_metric` look like a steady signal -- freezing nothing and
+    mailing about a number nobody recomputed.
+
+    ## Two absences, and neither is zero
+
+    A metric can be missing two ways and they are recorded apart, because the fix
+    differs: no row at all means the computation never ran for this day, and a row
+    with a NULL value carries its own reason for declining. Both produce a
+    `Reading` with `severity=None`, which freezes the machine and notifies nobody --
+    the same treatment a cold Redis gets in `_read`.
+    """
+    moment = now or datetime.now(UTC)
+    trace_id = trace_id_of(traceparent)
+
+    targets = await alert_store.portfolio_rule_targets(conn)
+    states = await alert_store.load_portfolio_states(conn)
+    result = EvaluationResult()
+
+    for target in targets:
+        try:
+            spec = _load_spec(target.spec_json)
+            rule = _rule_from_spec(spec)
+            metric = spec["metric"]
+            comparator = spec.get("comparator", GT)
+            # Validated here, inside the guard, and not left to `normalise_metric`
+            # further down. The schema admits four comparators and a spec could
+            # carry a fifth; raising mid-loop would take every remaining rule's
+            # evaluation down with it, which is the failure this try block exists
+            # to prevent for an unreadable spec.
+            is_falling(comparator)
+        except (InvalidRuleError, ValueError, KeyError) as exc:
+            log.error(
+                "unusable alert rule, skipping",
+                extra={
+                    "alert_rule_id": target.alert_rule_id,
+                    "rule_key": target.rule_key,
+                    "error": f"{type(exc).__name__}: {exc}",
+                },
+            )
+            result = _bump(result, unsupported=1)
+            continue
+
+        # Capability before any read, as on the minute path, and for the same
+        # reason: a rule must not come back "unsupported" or "INSUFFICIENT_DATA"
+        # depending on whether a row happened to be there. `calendar_coverage` is
+        # None because a portfolio has no venue -- `evaluability` asserts that
+        # rather than accepting a token, so this cannot be got wrong quietly.
+        verdict = evaluability(spec.get("type"), spec.get("ref"), None, metric)
+        if verdict != EVALUATED:
+            log.warning(
+                _SKIP_MESSAGES[verdict],
+                extra={
+                    "capability": verdict,
+                    "type": spec.get("type"),
+                    "metric": metric,
+                    "rule_key": target.rule_key,
+                },
+            )
+            result = _bump(result, unsupported=1)
+            continue
+
+        day_metrics = await metric_store.on_date(conn, target.user_id, trading_day)
+        stored_metric = day_metrics.get(metric)
+        if stored_metric is None:
+            # Distinct from a stored refusal, and the distinction is the whole
+            # reason `on_date` omits the key rather than returning a null row: this
+            # says the job did not run, which sends a reader to the queue rather
+            # than to a price feed.
+            unavailable: str | None = NO_METRIC_ROW
+        elif stored_metric.value is None:
+            unavailable = stored_metric.unavailable_reason
+        else:
+            unavailable = None
+
+        observed: Decimal | None = None
+        threshold: Decimal | None = None
+        if unavailable is not None:
+            reading = Reading(
+                at=moment,
+                trading_day=trading_day,
+                severity=None,
+                unavailable_reason=unavailable,
+            )
+        else:
+            assert stored_metric is not None and stored_metric.value is not None
+            # The engine only asks `severity >= threshold` and requires that larger
+            # is worse, so an `lt` rule is negated on both sides here. Both pairs
+            # are kept: the normalised one drives the machine and is what
+            # `last_notified_metric` stores, the raw one is what a mail prints.
+            severity, normalised = normalise_metric(
+                stored_metric.value, rule.threshold, comparator
+            )
+            observed, threshold = stored_metric.value, rule.threshold
+            rule = replace(rule, threshold=normalised)
+            reading = Reading(at=moment, trading_day=trading_day, severity=severity)
+
+        stored = states.get(target.alert_rule_id)
+        current = stored if stored is not None else Status(trading_day=trading_day)
+        decision = decide(rule, current, reading)
+        result = _bump(result, evaluated=1, insufficient=1 if reading.severity is None else 0)
+
+        if decision.status != current:
+            applied = await alert_store.upsert_state(
+                conn,
+                target.alert_rule_id,
+                # The portfolio row: one per rule, with a NULL instrument. The
+                # conflict target is `UNIQUE NULLS NOT DISTINCT`, so this resolves
+                # to the same row every day rather than inserting a second one.
+                None,
+                decision.status,
+                expect=stored.state if stored is not None else None,
+            )
+            if not applied:
+                # An acknowledgement landed between the read and the write. The
+                # `continue` skips the event and the mail as well, exactly as on the
+                # minute path: writing them would record a transition that did not
+                # happen and mail somebody about it.
+                result = _bump(result, stale=1)
+                log.info(
+                    "alert state changed under the evaluation, skipping this target",
+                    extra={
+                        "alert_rule_id": target.alert_rule_id,
+                        "rule_key": target.rule_key,
+                        "expected_state": stored.state.value if stored else None,
+                    },
+                )
+                continue
+
+        if not decision.transitioned:
+            continue
+
+        event_id = await alert_store.record_event(
+            conn,
+            alert_rule_id=target.alert_rule_id,
+            rule_version=target.version,
+            instrument_id=None,
+            from_state=decision.from_state,
+            to_state=decision.status.state,
+            # No price. A portfolio metric is not a quote, and putting it in
+            # `observed_price` would place two different kinds of number in one
+            # column. `observed_metric` carries the normalised value, which is what
+            # keeps it directly comparable with the threshold stored beside it.
+            observed_price=None,
+            observed_metric=reading.severity,
+            reason=decision.reason,
+            trace_id=trace_id,
+        )
+        result = _bump(result, transitions=1)
+        log.info(
+            "alert transition",
+            extra={
+                "alert_rule_id": target.alert_rule_id,
+                "rule_key": target.rule_key,
+                "metric": metric,
+                "from_state": decision.from_state.value,
+                "to_state": decision.status.state.value,
+                "reason": decision.reason,
+            },
+        )
+
+        if not decision.notify:
+            continue
+
+        if observed is None or threshold is None:
+            # `decide` only notifies on a severity it compared, so this is
+            # unreachable -- and it is a raise rather than a default for the same
+            # reason `_mail_payload` stopped defaulting its percentage to zero. A
+            # mail is the one artefact a person keeps.
+            raise InvalidRuleError(
+                f"{target.rule_key}: a notification needs an observed value, and "
+                "this reading had none"
+            )
+
+        queued = await outbox.enqueue(
+            conn,
+            dedup_key=dedup_key(
+                user_id=target.user_id,
+                alert_rule_id=target.alert_rule_id,
+                rule_version=target.version,
+                instrument_id=None,
+                trading_day=trading_day,
+                fire_ordinal=decision.status.fire_count_today,
+            ),
+            channel="email",
+            payload=_metric_mail_payload(
+                target,
+                decision,
+                metric=metric,
+                comparator=comparator,
+                observed=observed,
+                threshold=threshold,
+                sustain_seconds=rule.sustain_seconds,
+                at=reading.at,
+            ),
+            traceparent=traceparent,
+            alert_event_id=event_id,
+        )
+        if queued is not None:
+            result = _bump(result, notifications=1)
+
+    log.info("trend alerts evaluated", extra=asdict(result) | {"targets": len(targets)})
+    return result
+
+
 def dedup_key(
     *,
     user_id: int,
     alert_rule_id: int,
     rule_version: int,
-    instrument_id: int,
+    instrument_id: int | None,
     trading_day: date,
     fire_ordinal: int,
 ) -> str:
@@ -307,7 +565,7 @@ def dedup_key(
             str(user_id),
             str(alert_rule_id),
             str(rule_version),
-            str(instrument_id),
+            _NO_INSTRUMENT if instrument_id is None else str(instrument_id),
             trading_day.isoformat(),
             str(fire_ordinal),
         )
@@ -516,7 +774,14 @@ def _mail_payload(target, decision, reading: Reading, rule: Rule) -> dict:
     allowed to fail. Keeping the template text complete here is what makes that
     safe: the mail is always sendable the moment it is queued.
     """
-    percent = (reading.severity or Decimal(0)) * 100
+    if reading.severity is None:
+        # Unreachable while `decide` only notifies on a severity it compared, and
+        # asserted rather than defaulted because the default was `or Decimal(0)` --
+        # which would mail somebody "0.00% below its reference" about a reading
+        # that could not be computed. A missing number becoming a zero in a
+        # rendered sentence is the invariant this project states first.
+        raise InvalidRuleError("a notification needs a severity; this reading has none")
+    percent = reading.severity * 100
     subject = (
         f"[fin-assist] {target.display_symbol} is "
         f"{percent.quantize(Decimal('0.01'))}% below its reference"
@@ -543,6 +808,129 @@ def _mail_payload(target, decision, reading: Reading, rule: Rule) -> dict:
         "rendered": body,
         "narrative_status": "skipped",
         "symbol": target.display_symbol,
+        "state": decision.status.state.value,
+    }
+
+
+# How each metric reads to a person. Two fields and both are needed: a metric is
+# not always a percentage, and a metric name is not always a sentence.
+#
+# The unit is the part that cannot be guessed. `top1_weight` is a share of the
+# portfolio and reads as 31%; `hhi` is a Herfindahl index and 0.19 is the number
+# people quote, so rendering it as 19% is simply wrong; `avg_pairwise_corr` is a
+# coefficient and a correlation of "68%" is a category error. Multiplying by 100
+# because it happens to be right for the first metric somebody wired up is how a
+# unit becomes a bug -- and it is exactly why Block 07 section 1.3 chose
+# `hysteresis_abs` over a percentage band in the first place: these figures are
+# not all ratios of the same thing.
+_METRIC_RENDERING = {
+    "avg_pairwise_corr": (False, "Average pairwise correlation"),
+    "es95_1d": (True, "Expected shortfall (95%, 1 day)"),
+    "hhi": (False, "Concentration (HHI)"),
+    "portfolio_sigma_ann": (True, "Portfolio volatility (annualised)"),
+    "top1_weight": (True, "Largest single holding"),
+    "var95_1d": (True, "Value at risk (95%, 1 day)"),
+}
+
+# Every evaluable metric must have a rendering, and the check is at import for the
+# same reason `_SKIP_MESSAGES`' is: the lookup happens while building a mail, so a
+# gap would fail the notification of an alert that had already fired and already
+# written its event -- the one moment in the chain where a KeyError costs the most.
+assert set(_METRIC_RENDERING) == set(EVALUATED_METRICS)
+
+
+def _render_metric(value: Decimal, metric: str) -> str:
+    """One metric as a person reads it, in its own unit."""
+    as_percent, _ = _METRIC_RENDERING[metric]
+    if as_percent:
+        return f"{(value * 100).quantize(Decimal('0.01'))}%"
+    return f"{value.quantize(Decimal('0.0001'))}"
+
+
+def _duration_phrase(seconds: int) -> str:
+    """A sustain window in the largest unit that does not round it away.
+
+    Block 07 section 1.3 writes these in days (`259200`), and a daily rule is the
+    only thing that produces one -- but the field is seconds and nothing stops a
+    rule carrying 3600. Printing whole days only is how "an hour" became "0 days".
+    """
+    if seconds % 86400 == 0:
+        return f"{seconds // 86400} day(s) required"
+    if seconds % 3600 == 0:
+        return f"{seconds // 3600} hour(s) required"
+    if seconds % 60 == 0:
+        return f"{seconds // 60} minute(s) required"
+    return f"{seconds} second(s) required"
+
+
+def _metric_mail_payload(
+    target: alert_store.PortfolioRuleTarget,
+    decision,
+    metric: str,
+    comparator: str,
+    observed: Decimal,
+    threshold: Decimal,
+    sustain_seconds: int,
+    at: datetime,
+) -> dict:
+    """The trend mail. Template only, and complete at write time.
+
+    `observed` and `threshold` are the **un-normalised** numbers, and that is the
+    one interesting decision here. The engine stores the normalised pair -- an `lt`
+    rule negates both sides so that larger is always worse -- which is right for
+    `alert_state.last_notified_metric`, where a stored value and a threshold have to
+    stay directly comparable. It is wrong for a sentence: telling somebody their
+    average correlation is -0.30 because the rule was written with `lt` would be a
+    number they cannot reconcile with anything else they can see.
+
+    So the normalised pair goes to the state machine and the real pair goes to the
+    reader, and the two are passed separately rather than one being recovered from
+    the other by re-reading the comparator at the point of rendering.
+
+    There is no symbol, no exchange and no currency, because there is no
+    instrument. The drawdown renderer prints all three and cannot be reused; a
+    branch inside it would have been four `if instrument is None` checks in a
+    function whose whole body is one sentence and a table.
+    """
+    label = _METRIC_RENDERING[metric][1]
+    direction = "below" if is_falling(comparator) else "above"
+    # Only when there is one, and never in a unit that rounds it away. Dividing
+    # seconds by 86400 renders a one-hour window as "0 day(s)", which reads as a
+    # rule with no sustain requirement -- and the seeded demo rule, which genuinely
+    # has none, printed exactly that. Two different facts, one sentence.
+    sustained = (
+        [f"Sustained {_duration_phrase(sustain_seconds)}"] if sustain_seconds > 0 else []
+    )
+    subject = (
+        f"[fin-assist] {label} is {direction} its threshold "
+        f"({_render_metric(observed, metric)})"
+    )
+    body = "\n".join(
+        (
+            f"Portfolio {decision.status.state.value}",
+            "",
+            f"Metric    {label} ({metric})",
+            f"Observed  {_render_metric(observed, metric)}",
+            f"Threshold {_render_metric(threshold, metric)} ({comparator})",
+            *sustained,
+            # Not a second "Observed". The value and the instant it was observed at
+            # are two facts, and giving them one label made the mail read as though
+            # a percentage and a timestamp were the same field.
+            f"As of     {at.isoformat()}",
+            f"Rule      {target.rule_key} v{target.version}",
+            f"Reason    {decision.reason}",
+            "",
+            "This is an observation, not advice.",
+        )
+    )
+    return {
+        "to": target.user_email,
+        "subject": subject,
+        # Strings at the JSON boundary, as in `_mail_payload`. `payload` is jsonb
+        # and a Decimal written as a JSON number comes back as a float.
+        "rendered": body,
+        "narrative_status": "skipped",
+        "metric": metric,
         "state": decision.status.state.value,
     }
 
@@ -711,6 +1099,11 @@ class AlertRow:
     rule_version: int
     rule_type: str | None
     reference: str | None
+    # What a portfolio-scoped rule is about, where `reference` is what an
+    # instrument-scoped one is about. Exactly one of the two is ever set, and
+    # neither is a fallback for the other -- a rule with no reference and no
+    # metric is a rule whose type could not be read.
+    metric: str | None
     threshold: Decimal | None
     hysteresis: Decimal | None
     sustain_seconds: int | None
@@ -742,6 +1135,7 @@ class AlertRow:
             "rule_version": self.rule_version,
             "rule_type": self.rule_type,
             "reference": self.reference,
+            "metric": self.metric,
             "threshold": serialize(self.threshold) if self.threshold is not None else None,
             "hysteresis": serialize(self.hysteresis) if self.hysteresis is not None else None,
             "sustain_seconds": self.sustain_seconds,
@@ -781,6 +1175,7 @@ class AlertRowOut(TypedDict):
     rule_version: int
     rule_type: str | None
     reference: str | None
+    metric: str | None
     threshold: str | None
     hysteresis: str | None
     sustain_seconds: int | None
@@ -1080,6 +1475,11 @@ def _alert_row(
 
     rule_type = spec.get("type")
     reference = spec.get("ref")
+    # A portfolio-scoped rule names a metric where an instrument-scoped one names
+    # a reference. Both are read off the spec here and only one of them is ever
+    # set, which is why `capability` asks about whichever the type calls for
+    # rather than about both.
+    metric = spec.get("metric")
     sustain = spec.get("sustain_seconds")
     sustain_seconds = int(sustain) if sustain is not None else None
     notify = spec.get("notify") if isinstance(spec.get("notify"), dict) else {}
@@ -1097,6 +1497,7 @@ def _alert_row(
         rule_version=rule.version,
         rule_type=rule_type if isinstance(rule_type, str) else None,
         reference=reference if isinstance(reference, str) else None,
+        metric=metric if isinstance(metric, str) else None,
         threshold=_optional_decimal(_first_present(spec, THRESHOLD_FIELDS)),
         hysteresis=_optional_decimal(_first_present(spec, HYSTERESIS_FIELDS)),
         sustain_seconds=sustain_seconds,
@@ -1108,15 +1509,17 @@ def _alert_row(
         capability=evaluability(
             rule_type if isinstance(rule_type, str) else None,
             reference if isinstance(reference, str) else None,
-            # A portfolio-scoped rule has no instrument and therefore no
-            # exchange. `no_calendar_for_exchange` is the answer that refuses
-            # rather than the one that assumes -- though it can never decide
-            # anything today, since such a rule is refused on its type first.
-            # Stated so a later reader does not read the default as a claim
-            # about a venue the portfolio does not have.
-            market_clock.covers(instrument.exchange, today)
-            if instrument
-            else market_clock.NO_CALENDAR_FOR_EXCHANGE,
+            # None, not a coverage token: a portfolio-scoped rule has no
+            # instrument and therefore no exchange, and `evaluability` skips the
+            # calendar question for it rather than answering a question nobody
+            # asked. This used to pass `NO_CALENDAR_FOR_EXCHANGE` with a comment
+            # saying it could never decide anything, because such a rule was
+            # refused on its type first. Unit 27 gave `metric_threshold` an
+            # evaluator, so it *would* have started deciding -- reporting "needs a
+            # trading calendar" about a rule that needs no calendar. The
+            # assertion inside `evaluability` is what makes that unwritable now.
+            market_clock.covers(instrument.exchange, today) if instrument else None,
+            metric if isinstance(metric, str) else None,
         ),
         state=state.state if state else None,
         state_before_insufficient=state.state_before_insufficient if state else None,

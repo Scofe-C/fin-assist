@@ -23,11 +23,13 @@ from app.domain.alert_engine import (
     CAPABILITIES,
     EVALUATED,
     NO_CALENDAR_FOR_DAY,
+    NO_METRIC_EVALUATOR,
     NO_REFERENCE_EVALUATOR,
     NO_TYPE_EVALUATOR,
     NOT_FIRING,
     PORTFOLIO_SCOPED_TYPES,
     REFERENCE_NEEDS_CLOCK,
+    InvalidRuleError,
     State,
     Status,
     acknowledge,
@@ -72,15 +74,58 @@ def test_the_one_evaluated_pairing_is_evaluated():
     assert capability("drawdown_from_ref", "day_open") == EVALUATED
 
 
-@pytest.mark.parametrize("kind", ["vol_normalized_drop", "limit_proximity", "metric_threshold"])
-def test_the_three_other_rule_types_have_no_evaluator(kind: str):
+@pytest.mark.parametrize("kind", ["vol_normalized_drop", "limit_proximity"])
+def test_the_other_rule_types_have_no_evaluator(kind: str):
     """`page-alerts.md`'s acceptance criterion 3, at the layer that decides it.
 
     The spec's own list omits `limit_proximity` and includes `trailing_high_n`, which
-    is a *reference* of `drawdown_from_ref` and not a type at all. All three of these
-    are recognised by the schema and evaluated by nothing.
+    is a *reference* of `drawdown_from_ref` and not a type at all. Both of these are
+    recognised by the schema and evaluated by nothing.
+
+    `metric_threshold` was the third member of this list until Unit 27 gave it an
+    evaluator. It is now refused on its *metric* or not at all, which is a different
+    sentence and a different fix -- see the tests below.
     """
     assert capability(kind, None) == NO_TYPE_EVALUATOR
+
+
+def test_a_portfolio_scoped_rule_is_asked_about_its_metric_not_its_reference():
+    """The type-before-reference ordering, one branch further in.
+
+    A `metric_threshold` spec carries `metric` and no `ref` at all. Asking about the
+    reference would report a missing reference for a rule that has none -- the exact
+    mistake `vol_normalized_drop` motivates one level up. So the reference is never
+    consulted, and passing a perfectly good one changes nothing.
+    """
+    assert capability("metric_threshold", None, "top1_weight") == EVALUATED
+    assert capability("metric_threshold", "prev_close", "top1_weight") == EVALUATED
+    assert capability("metric_threshold", None, None) == NO_METRIC_EVALUATOR
+    # And the inversion is visible: were the reference asked about, a metric rule
+    # with no ref would come back as a reference problem.
+    assert capability("metric_threshold", None, None) != NO_REFERENCE_EVALUATOR
+
+
+@pytest.mark.parametrize("metric", ["beta_vs_benchmark", "benchmark_sigma_percentile"])
+def test_a_benchmark_metric_has_no_evaluator_and_never_will_without_a_source(metric: str):
+    """Two of `PORTFOLIO_METRICS`' eight, refused for a reason data cannot fix.
+
+    `SPY` is an instrument row with no `instrument_alias`, so there is no source to
+    backfill a benchmark series from. That makes this a *code* verdict rather than a
+    data one, which is why it belongs here at all: `capability` must not move when
+    the data moves.
+    """
+    assert capability("metric_threshold", None, metric) == NO_METRIC_EVALUATOR
+
+
+def test_an_unknown_metric_is_refused_rather_than_assumed():
+    """The same direction as `fans_out_over_instruments` defaulting to fan-out.
+
+    A metric nobody has written an estimator for must not be evaluated on the
+    strength of being spelled plausibly -- a rule that silently never fires is
+    indistinguishable from a rule that is being watched.
+    """
+    assert capability("metric_threshold", None, "sharpe_ratio") == NO_METRIC_EVALUATOR
+    assert capability("metric_threshold", None, "") == NO_METRIC_EVALUATOR
 
 
 def test_the_type_is_asked_about_before_the_reference():
@@ -186,19 +231,59 @@ def test_every_verdict_is_a_member_of_the_closed_set():
     back rather than throwing. Asserted over a spread of inputs rather than by reading
     the source, which is the `tokens.test.ts` habit.
 
-    Driven through `evaluability` rather than `capability`, because two of the five
+    Driven through `evaluability` rather than `capability`, because two of the six
     members are produced by the calendar half and no amount of rule input reaches
     them. Both directions still: a member nothing produces is a token the page can
     render and nothing can cause.
+
+    Two comprehensions rather than one, because `evaluability` refuses a fabricated
+    coverage token for a portfolio-scoped rule -- so the instrument-scoped sweep
+    passes a coverage and the portfolio sweep passes None. Collapsing them would
+    mean handing one of the two a value it is not allowed to have, which is the
+    thing the assertion inside `evaluability` exists to prevent.
     """
-    seen = {
-        evaluability(kind, ref, coverage)
-        for kind in (None, "", "drawdown_from_ref", "vol_normalized_drop", "metric_threshold")
+    instrument_scoped = {
+        evaluability(kind, ref, coverage, metric)
+        for kind in (None, "", "drawdown_from_ref", "vol_normalized_drop")
         for ref in (None, "prev_close", "day_open", "cost_basis", "trailing_high_n")
         for coverage in CALENDAR_COVERAGE_INPUTS
+        for metric in (None, "top1_weight")
     }
+    portfolio_scoped = {
+        evaluability(kind, ref, None, metric)
+        for kind in PORTFOLIO_SCOPED_TYPES
+        for ref in (None, "prev_close")
+        for metric in (None, "top1_weight", "beta_vs_benchmark", "sharpe_ratio")
+    }
+    seen = instrument_scoped | portfolio_scoped
     assert seen <= set(CAPABILITIES)
     assert seen == set(CAPABILITIES)
+
+
+def test_a_portfolio_scoped_rule_is_never_asked_about_a_calendar():
+    """A portfolio spans venues, so there is no venue to ask about.
+
+    The same reason `get_risk_metrics` dates its window with the venue-agnostic
+    `settled_utc_day` rather than `last_settled_session`. Both halves are asserted:
+    a portfolio rule evaluates with no coverage at all, and handing it one is
+    refused rather than quietly ignored -- a fabricated `covered` would have read as
+    a claim about a venue the portfolio does not have.
+    """
+    assert evaluability("metric_threshold", None, None, "hhi") == EVALUATED
+    for coverage in CALENDAR_COVERAGE_INPUTS:
+        with pytest.raises(InvalidRuleError):
+            evaluability("metric_threshold", None, coverage, "hhi")
+
+
+def test_an_instrument_scoped_rule_must_be_given_a_calendar_answer():
+    """The other half of the same iff, and the one a forgetful caller hits.
+
+    Omitting the coverage for a rule that has a venue would skip the calendar
+    question entirely and report a rule on an uncovered exchange as evaluable --
+    silently, and only on the venues nobody tests.
+    """
+    with pytest.raises(InvalidRuleError):
+        evaluability("drawdown_from_ref", "prev_close", None)
 
 
 # -- the fan-out -------------------------------------------------------------

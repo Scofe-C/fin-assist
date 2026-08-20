@@ -149,6 +149,28 @@ SCHEDULE: tuple[Periodic, ...] = (
         "daily FX rates, twice a day so one run is always after publication",
         trading_day=fx_data_day,
     ),
+    # Both daily, both on `bars_data_day`, and the ordering between them is not
+    # the scheduler's business: each checks `is_kind_done` for its own prerequisite
+    # and waits. That is why they share a bucket function rather than being spaced
+    # by the clock offsets Block 01 section 7 sketches -- a fixed +90/+120 minutes
+    # encodes an assumption about how long the poller takes, and the completion
+    # check does not.
+    #
+    # `trading_day` is the same function `daily_bars` stamps, which is what makes
+    # the chain checkable at all: `is_kind_done` filters on that column, so two
+    # kinds that computed the day differently could never match.
+    Periodic(
+        "compute_portfolio_metric",
+        daily_bucket,
+        "the portfolio risk block, per user, persisted for the day",
+        trading_day=bars_data_day,
+    ),
+    Periodic(
+        "evaluate_trend_alerts",
+        daily_bucket,
+        "portfolio-scoped alert rules, against the day's metrics",
+        trading_day=bars_data_day,
+    ),
 )
 
 

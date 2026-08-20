@@ -50,7 +50,7 @@ from datetime import date, datetime
 
 from psycopg import AsyncConnection
 
-from app.domain.alert_engine import State, Status
+from app.domain.alert_engine import PORTFOLIO_SCOPED_TYPES, State, Status
 
 # The kinds `evaluate_alerts` owns. `metric_threshold` is portfolio-scoped and
 # belongs to the daily `evaluate_trend_alerts` (Block 01 section 7): the split is
@@ -102,6 +102,104 @@ async def minute_rule_targets(conn: AsyncConnection) -> list[RuleTarget]:
     return [RuleTarget(**row) for row in await cur.fetchall()]
 
 
+@dataclass(frozen=True, slots=True)
+class PortfolioRuleTarget:
+    """One rule that is about the whole portfolio, so about no instrument.
+
+    A separate type rather than a `RuleTarget` with four fields made optional.
+    `RuleTarget` types `instrument_id`, `exchange`, `display_symbol` and
+    `currency` as required because every consumer of it dereferences all four --
+    the reading uses the exchange for its staleness threshold and its trading day,
+    and the mail prints the symbol and the currency. Widening them would push a
+    `None` check into every one of those places to serve a target shape that
+    has none of them, and the first one forgotten is a mail addressed about
+    "None".
+
+    So the two shapes stay apart and the two evaluators stay apart with them,
+    which is the split Block 01 section 7 draws by dependency chain: the minute
+    job needs nothing, this one needs the day's metrics.
+    """
+
+    alert_rule_id: int
+    user_id: int
+    user_email: str
+    rule_key: str
+    version: int
+    spec_json: str
+
+
+async def portfolio_rule_targets(conn: AsyncConnection) -> list[PortfolioRuleTarget]:
+    """Every current portfolio-scoped rule, once each.
+
+    No `watchlist` join and no `instrument` join, which is the point: a
+    portfolio-scoped rule is evaluated once whatever the T1 set contains, so it
+    needs no watchlist row to be reachable. That is worth knowing when seeding
+    one -- the trap `scripts/seed_demo_portfolio.py` documents at length for an
+    instrument-scoped rule, where a rule with no watchlist row is invisible to the
+    evaluator, does not exist here.
+
+    Filtered on `domain/alert_engine.PORTFOLIO_SCOPED_TYPES` and emphatically not
+    on the complement of `MINUTE_RULE_TYPES`. Those two are different questions:
+    `MINUTE_RULE_TYPES` says what the minute job *selects*, and it contains
+    `vol_normalized_drop`, which is selected and then skipped. A rule type that is
+    in neither tuple -- `limit_proximity` -- is selected by neither job and shown
+    by the page as having no evaluator, which is the truth.
+    """
+    cur = await conn.execute(
+        """
+        SELECT r.id AS alert_rule_id,
+               r.user_id, u.email AS user_email, r.rule_key, r.version,
+               r.spec::text AS spec_json
+        FROM alert_rule r
+        JOIN app_user   u ON u.id = r.user_id
+        WHERE r.is_current
+          AND r.spec->>'type' = ANY(%s)
+        ORDER BY r.id
+        """,
+        (list(PORTFOLIO_SCOPED_TYPES),),
+    )
+    return [PortfolioRuleTarget(**row) for row in await cur.fetchall()]
+
+
+async def load_portfolio_states(conn: AsyncConnection) -> dict[int, Status]:
+    """Current state for every portfolio-scoped alert, keyed by rule alone.
+
+    Keyed by rule and not by a pair, because the pair's second half is always
+    NULL -- and a dict keyed `(rule_id, None)` invites a caller to look up a
+    tuple whose second element it had to invent.
+
+    A third state read rather than a parameter on one of the two that exist, and
+    both of those are genuinely unsuitable. `load_states` filters
+    `instrument_id IS NOT NULL`, which is what its own docstring promises.
+    `states_for` keeps the NULL row but returns `StateRow`, a *display* type that
+    deliberately drops `last_notified_metric` -- so feeding it to the engine would
+    silently reset the renotification floor to zero on every evaluation and mail on
+    every run past the cooldown. A display type is not an engine input.
+    """
+    cur = await conn.execute(
+        """
+        SELECT alert_rule_id, state, state_before_insufficient,
+               condition_met_since, trading_day, fire_count_today,
+               last_fired_at, last_notified_metric
+        FROM alert_state
+        WHERE instrument_id IS NULL
+        """
+    )
+    out: dict[int, Status] = {}
+    for row in await cur.fetchall():
+        before = row["state_before_insufficient"]
+        out[row["alert_rule_id"]] = Status(
+            trading_day=row["trading_day"],
+            state=State(row["state"]),
+            state_before_insufficient=State(before) if before else None,
+            condition_met_since=row["condition_met_since"],
+            fire_count_today=row["fire_count_today"],
+            last_fired_at=row["last_fired_at"],
+            last_notified_metric=row["last_notified_metric"],
+        )
+    return out
+
+
 async def load_states(conn: AsyncConnection) -> dict[tuple[int, int], Status]:
     """Current state for every instrument-scoped alert, keyed (rule, instrument).
 
@@ -136,7 +234,11 @@ async def load_states(conn: AsyncConnection) -> dict[tuple[int, int], Status]:
 async def upsert_state(
     conn: AsyncConnection,
     alert_rule_id: int,
-    instrument_id: int,
+    # None is the portfolio-scoped row, and this has always worked: the conflict
+    # target is `UNIQUE NULLS NOT DISTINCT (alert_rule_id, instrument_id)`, so the
+    # NULL row resolves like any other. Only the annotation was wrong, which is
+    # the kind of lie that costs nothing until somebody trusts it.
+    instrument_id: int | None,
     status: Status,
     *,
     expect: State | None,
@@ -217,7 +319,10 @@ async def record_event(
     *,
     alert_rule_id: int,
     rule_version: int,
-    instrument_id: int,
+    # None for a portfolio-scoped alert. `alert_event.instrument_id` is nullable
+    # and `events_for` already matches it with `IS NOT DISTINCT FROM`, so the read
+    # side was ready before the write side admitted it.
+    instrument_id: int | None,
     from_state: State,
     to_state: State,
     observed_price,

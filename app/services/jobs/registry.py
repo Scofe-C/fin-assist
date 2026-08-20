@@ -16,6 +16,7 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from datetime import date
 from typing import TypeVar
 
 from psycopg import AsyncConnection
@@ -29,6 +30,33 @@ PayloadT = TypeVar("PayloadT", bound=BaseModel)
 Handler = Callable[[AsyncConnection, BaseModel, "JobMeta"], Awaitable[None]]
 
 
+class PrerequisiteNotReady(Exception):
+    """This job's upstream kind has not completed for its trading day.
+
+    Not a failure, and the distinction is the same one `runner`'s module docstring
+    draws one level up. A handler raising this is reporting that the work is not
+    yet doable, which is a third outcome beside transient and permanent: it retries
+    like a transient failure and reads like neither.
+
+    It exists because the alternative was measurably worse. Raising a bare
+    exception lands in `runner`'s generic clause and logs "job failed" at WARNING,
+    escalating to ERROR on the last attempt -- so a daily chain waiting forty
+    minutes for `daily_bars` looks exactly like a handler that is broken, in the
+    log an operator reads first. Block 01 section 7 splits transient from permanent
+    precisely so that "retry everything" cannot hide a structural break; letting
+    "waiting" hide inside "failed" reintroduces the same conflation.
+
+    The retry itself is the runner's existing backoff -- 2, 4, 8, 16 then 32
+    minutes, about an hour over five attempts. Block 01 section 7 specifies "15
+    minutes, at most 4 times", and the two are close enough that a second
+    mechanism would be a parallel path to maintain for one job's benefit. Its own
+    re-enqueue was considered and rejected: `store/jobs.enqueue` is
+    `ON CONFLICT DO NOTHING`, so re-enqueuing under the same daily bucket returns
+    None and the chain stops **silently**, and `meta.attempts` is per job row so it
+    resets on every re-enqueue and cannot count the waits.
+    """
+
+
 @dataclass(frozen=True, slots=True)
 class JobMeta:
     """What a handler is allowed to know about its own job row."""
@@ -37,7 +65,11 @@ class JobMeta:
     kind: str
     traceparent: str
     attempts: int
-    trading_day: object | None = None
+    # A `date`, or None for a kind nothing depends on. Typed `object | None` until
+    # Unit 27, which was survivable while no handler read it and stopped being so
+    # the moment two of them had to pass it to `store/jobs.is_kind_done`, whose
+    # whole job is comparing it to a `trading_day` column.
+    trading_day: date | None = None
 
 
 @dataclass(frozen=True, slots=True)
