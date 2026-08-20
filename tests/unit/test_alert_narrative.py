@@ -158,6 +158,8 @@ def test_a_provenance_marker_is_refused_because_it_points_at_nothing():
         "The price target implies further upside.",
         "We expect the weight to decline.",
         "Consider whether you should consider reducing it.",
+        "You may want to rebalance towards the rest of the book.",
+        "Diversify into other sectors to reduce this.",
     ],
 )
 def test_a_directional_sentence_is_refused(sentence: str):
@@ -177,6 +179,10 @@ def test_a_directional_sentence_is_refused(sentence: str):
         "Concentration rose because one position appreciated.",
         "The holding page separates a price move from a purchase.",
         "This is an observation about structure.",
+        # Live output motivated both of these. The nouns are how a paragraph
+        # denies the instruction, so only the verbs are refused.
+        "It does not by itself indicate a need for reallocation.",
+        "Concentration is the opposite of diversification, not a verdict on it.",
     ],
 )
 def test_a_descriptive_sentence_is_not_refused(sentence: str):

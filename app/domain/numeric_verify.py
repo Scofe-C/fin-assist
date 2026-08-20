@@ -1317,6 +1317,15 @@ DIRECTIONAL_PHRASES: tuple[str, ...] = (
     "cut your losses",
     "trim your",
     "add to your position",
+    # The bare verbs only. `rebalance`, `reallocate` and `diversify` as
+    # imperatives are instructions; their noun forms are how a *denial* reads
+    # ("does not indicate a need for reallocation"), and a word boundary does
+    # not match inside "reallocation", "rebalancing" or "diversification". Added
+    # after a live paragraph used one of those nouns, which showed the verbs were
+    # missing rather than that the nouns should be caught.
+    "rebalance",
+    "reallocate",
+    "diversify",
     "expected to",
     "we expect",
     "we forecast",
