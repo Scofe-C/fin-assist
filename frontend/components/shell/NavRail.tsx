@@ -3,7 +3,7 @@ import Link from "next/link";
 import { scopeHref, type Account } from "../../lib/board";
 import type { Translate } from "../../lib/i18n";
 import { buttonClass } from "../primitives/Button";
-import { BellIcon, BoardIcon, RowsIcon } from "./Icons";
+import { BellIcon, BoardIcon, DocIcon, RowsIcon } from "./Icons";
 import { ScopeSwitcher } from "./ScopeSwitcher";
 
 /**
@@ -64,6 +64,11 @@ const PAGES = [
   // expanded, per `page-ask.md`, and listing it once is what left the expansion with no
   // visible way back.
   { key: "alerts", href: "/alerts", labelKey: "nav.alerts", Icon: BellIcon },
+  // `/reports` joins in Unit 29c, and it joins here rather than being linked from a
+  // page because `ActivePage` derives from this list: a route not in it cannot mark
+  // itself active, which is the compile error that makes adding a page a deliberate
+  // edit to one place.
+  { key: "reports", href: "/reports", labelKey: "nav.reports", Icon: DocIcon },
 ] as const;
 
 export type ActivePage = (typeof PAGES)[number]["key"];

@@ -496,6 +496,43 @@
         "title": "AlertRowOut",
         "type": "object"
       },
+      "AlertsFired": {
+        "properties": {
+          "available": {
+            "const": true,
+            "title": "Available",
+            "type": "boolean"
+          },
+          "by_rule": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "By Rule",
+            "type": "array"
+          },
+          "fired": {
+            "title": "Fired",
+            "type": "integer"
+          },
+          "unresolved": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Unresolved",
+            "type": "array"
+          }
+        },
+        "required": [
+          "available",
+          "fired",
+          "by_rule",
+          "unresolved"
+        ],
+        "title": "AlertsFired",
+        "type": "object"
+      },
       "AlertsOut": {
         "properties": {
           "alerts": {
@@ -524,6 +561,48 @@
           "alerts"
         ],
         "title": "AlertsOut",
+        "type": "object"
+      },
+      "AttributionRow": {
+        "properties": {
+          "contribution": {
+            "title": "Contribution",
+            "type": "string"
+          },
+          "return": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "$ref": "#/components/schemas/Unavailable"
+              }
+            ],
+            "title": "Return"
+          },
+          "symbol": {
+            "title": "Symbol",
+            "type": "string"
+          },
+          "weight_avg": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "$ref": "#/components/schemas/Unavailable"
+              }
+            ],
+            "title": "Weight Avg"
+          }
+        },
+        "required": [
+          "symbol",
+          "contribution",
+          "weight_avg",
+          "return"
+        ],
+        "title": "AttributionRow",
         "type": "object"
       },
       "ChatAnswerOut": {
@@ -695,6 +774,50 @@
         "title": "ContributionOut",
         "type": "object"
       },
+      "DataQualityFacts": {
+        "properties": {
+          "coverage": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "$ref": "#/components/schemas/Unavailable"
+              }
+            ],
+            "title": "Coverage"
+          },
+          "fx_as_of": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "$ref": "#/components/schemas/Unavailable"
+              }
+            ],
+            "title": "Fx As Of"
+          },
+          "missing_bars": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Missing Bars",
+            "type": "array"
+          },
+          "stale_instruments": {
+            "$ref": "#/components/schemas/Unavailable"
+          }
+        },
+        "required": [
+          "coverage",
+          "stale_instruments",
+          "fx_as_of",
+          "missing_bars"
+        ],
+        "title": "DataQualityFacts",
+        "type": "object"
+      },
       "DataQualityOut": {
         "description": "The wire shape of `DataQuality`, declared beside the serializer.\n\nSame convention and same reason as `services/chat.ChatAnswerOut`: a `TypedDict`\nrather than a Pydantic model, so every DTO in this layer stays a frozen\ndataclass with an `as_json()`, and the declaration sits in the file that\nproduces it. What it buys is that an endpoint returning a DTO puts a real schema\nin `openapi.json` -- a handler annotated `-> dict` passes the drift gate and\nstill hands the frontend `unknown`.\n\n`coverage` is a **count string** (\"2/3\"), not a ratio. The frontend compares it\nas a string on purpose, because parsing it would put a number parse outside\n`lib/money.ts`.\n\n`Quote` and `QuoteResult` have no declaration yet: no endpoint returns them, and\na wire type nothing reads is the contract 7a learned not to ship. Whichever\nendpoint gets there first declares them here, this way.",
         "properties": {
@@ -731,6 +854,88 @@
           "simulated"
         ],
         "title": "DataQualityOut",
+        "type": "object"
+      },
+      "FactsV1": {
+        "properties": {
+          "alerts": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AlertsFired"
+              },
+              {
+                "$ref": "#/components/schemas/Unavailable"
+              }
+            ],
+            "title": "Alerts"
+          },
+          "attribution": {
+            "items": {
+              "$ref": "#/components/schemas/AttributionRow"
+            },
+            "title": "Attribution",
+            "type": "array"
+          },
+          "base_currency": {
+            "title": "Base Currency",
+            "type": "string"
+          },
+          "benchmark": {
+            "$ref": "#/components/schemas/Unavailable"
+          },
+          "data_quality": {
+            "$ref": "#/components/schemas/DataQualityFacts"
+          },
+          "facts_version": {
+            "title": "Facts Version",
+            "type": "string"
+          },
+          "period": {
+            "$ref": "#/components/schemas/PeriodFacts"
+          },
+          "pnl": {
+            "$ref": "#/components/schemas/PnlFacts"
+          },
+          "positions": {
+            "$ref": "#/components/schemas/PositionsFacts"
+          },
+          "prev_period": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PrevPeriodFacts"
+              },
+              {
+                "$ref": "#/components/schemas/Unavailable"
+              }
+            ],
+            "title": "Prev Period"
+          },
+          "risk": {
+            "$ref": "#/components/schemas/RiskFacts"
+          },
+          "risk_context": {
+            "$ref": "#/components/schemas/Unavailable"
+          },
+          "value": {
+            "$ref": "#/components/schemas/ValueFacts"
+          }
+        },
+        "required": [
+          "facts_version",
+          "period",
+          "base_currency",
+          "data_quality",
+          "value",
+          "pnl",
+          "attribution",
+          "benchmark",
+          "risk",
+          "risk_context",
+          "alerts",
+          "positions",
+          "prev_period"
+        ],
+        "title": "FactsV1",
         "type": "object"
       },
       "FindingOut": {
@@ -890,6 +1095,154 @@
           "position"
         ],
         "title": "HoldingOut",
+        "type": "object"
+      },
+      "NarrativeOut": {
+        "properties": {
+          "created_at": {
+            "title": "Created At",
+            "type": "string"
+          },
+          "facts_version": {
+            "title": "Facts Version",
+            "type": "string"
+          },
+          "model": {
+            "title": "Model",
+            "type": "string"
+          },
+          "prompt_version": {
+            "title": "Prompt Version",
+            "type": "string"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "version",
+          "facts_version",
+          "prompt_version",
+          "model",
+          "text",
+          "created_at"
+        ],
+        "title": "NarrativeOut",
+        "type": "object"
+      },
+      "PeriodFacts": {
+        "properties": {
+          "calendar": {
+            "title": "Calendar",
+            "type": "string"
+          },
+          "end": {
+            "title": "End",
+            "type": "string"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "partial": {
+            "title": "Partial",
+            "type": "boolean"
+          },
+          "sessions_count": {
+            "title": "Sessions Count",
+            "type": "integer"
+          },
+          "start": {
+            "title": "Start",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "start",
+          "end",
+          "calendar",
+          "sessions_count",
+          "partial"
+        ],
+        "title": "PeriodFacts",
+        "type": "object"
+      },
+      "PnlFacts": {
+        "properties": {
+          "dividends": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "$ref": "#/components/schemas/Unavailable"
+              }
+            ],
+            "title": "Dividends"
+          },
+          "fees": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "$ref": "#/components/schemas/Unavailable"
+              }
+            ],
+            "title": "Fees"
+          },
+          "fx_effect": {
+            "$ref": "#/components/schemas/Unavailable"
+          },
+          "realized": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "$ref": "#/components/schemas/Unavailable"
+              }
+            ],
+            "title": "Realized"
+          },
+          "total": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "$ref": "#/components/schemas/Unavailable"
+              }
+            ],
+            "title": "Total"
+          },
+          "unrealized_change": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "$ref": "#/components/schemas/Unavailable"
+              }
+            ],
+            "title": "Unrealized Change"
+          }
+        },
+        "required": [
+          "total",
+          "realized",
+          "unrealized_change",
+          "dividends",
+          "fees",
+          "fx_effect"
+        ],
+        "title": "PnlFacts",
         "type": "object"
       },
       "PnlOut": {
@@ -1374,6 +1727,362 @@
         "title": "PositionRowOut",
         "type": "object"
       },
+      "PositionsFacts": {
+        "properties": {
+          "closed": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Closed",
+            "type": "array"
+          },
+          "count_end": {
+            "title": "Count End",
+            "type": "integer"
+          },
+          "opened": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Opened",
+            "type": "array"
+          }
+        },
+        "required": [
+          "opened",
+          "closed",
+          "count_end"
+        ],
+        "title": "PositionsFacts",
+        "type": "object"
+      },
+      "PrevPeriodFacts": {
+        "properties": {
+          "hhi": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "$ref": "#/components/schemas/Unavailable"
+              }
+            ],
+            "title": "Hhi"
+          },
+          "pnl_total": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "$ref": "#/components/schemas/Unavailable"
+              }
+            ],
+            "title": "Pnl Total"
+          },
+          "portfolio_sigma_ann": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "$ref": "#/components/schemas/Unavailable"
+              }
+            ],
+            "title": "Portfolio Sigma Ann"
+          },
+          "twr": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "$ref": "#/components/schemas/Unavailable"
+              }
+            ],
+            "title": "Twr"
+          }
+        },
+        "required": [
+          "twr",
+          "pnl_total",
+          "hhi",
+          "portfolio_sigma_ann"
+        ],
+        "title": "PrevPeriodFacts",
+        "type": "object"
+      },
+      "ReportListOut": {
+        "properties": {
+          "as_of": {
+            "title": "As Of",
+            "type": "string"
+          },
+          "base_currency": {
+            "title": "Base Currency",
+            "type": "string"
+          },
+          "reports": {
+            "items": {
+              "$ref": "#/components/schemas/ReportSummaryOut"
+            },
+            "title": "Reports",
+            "type": "array"
+          }
+        },
+        "required": [
+          "as_of",
+          "base_currency",
+          "reports"
+        ],
+        "title": "ReportListOut",
+        "type": "object"
+      },
+      "ReportOut": {
+        "properties": {
+          "as_of": {
+            "title": "As Of",
+            "type": "string"
+          },
+          "available": {
+            "title": "Available",
+            "type": "boolean"
+          },
+          "facts": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FactsV1"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "narrative": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NarrativeOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "report": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReportSummaryOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "unavailable_kind": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unavailable Kind"
+          },
+          "unavailable_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unavailable Reason"
+          }
+        },
+        "required": [
+          "as_of",
+          "available",
+          "unavailable_kind",
+          "unavailable_reason",
+          "report",
+          "facts",
+          "narrative"
+        ],
+        "title": "ReportOut",
+        "type": "object"
+      },
+      "ReportSummaryOut": {
+        "properties": {
+          "coverage": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "$ref": "#/components/schemas/Unavailable"
+              }
+            ],
+            "title": "Coverage"
+          },
+          "created_at": {
+            "title": "Created At",
+            "type": "string"
+          },
+          "facts_version": {
+            "title": "Facts Version",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "narrative_available": {
+            "title": "Narrative Available",
+            "type": "boolean"
+          },
+          "period_end": {
+            "title": "Period End",
+            "type": "string"
+          },
+          "period_kind": {
+            "title": "Period Kind",
+            "type": "string"
+          },
+          "period_start": {
+            "title": "Period Start",
+            "type": "string"
+          },
+          "pnl_total": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "$ref": "#/components/schemas/Unavailable"
+              }
+            ],
+            "title": "Pnl Total"
+          },
+          "published_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Published At"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "twr": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "$ref": "#/components/schemas/Unavailable"
+              }
+            ],
+            "title": "Twr"
+          }
+        },
+        "required": [
+          "id",
+          "period_kind",
+          "period_start",
+          "period_end",
+          "status",
+          "facts_version",
+          "narrative_available",
+          "published_at",
+          "created_at",
+          "coverage",
+          "twr",
+          "pnl_total"
+        ],
+        "title": "ReportSummaryOut",
+        "type": "object"
+      },
+      "RiskFacts": {
+        "properties": {
+          "avg_pairwise_corr": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "$ref": "#/components/schemas/Unavailable"
+              }
+            ],
+            "title": "Avg Pairwise Corr"
+          },
+          "hhi": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "$ref": "#/components/schemas/Unavailable"
+              }
+            ],
+            "title": "Hhi"
+          },
+          "max_drawdown": {
+            "$ref": "#/components/schemas/Unavailable"
+          },
+          "portfolio_sigma_ann": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "$ref": "#/components/schemas/Unavailable"
+              }
+            ],
+            "title": "Portfolio Sigma Ann"
+          },
+          "top1_weight": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "$ref": "#/components/schemas/Unavailable"
+              }
+            ],
+            "title": "Top1 Weight"
+          },
+          "var95_1d": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "$ref": "#/components/schemas/Unavailable"
+              }
+            ],
+            "title": "Var95 1D"
+          }
+        },
+        "required": [
+          "portfolio_sigma_ann",
+          "max_drawdown",
+          "var95_1d",
+          "hhi",
+          "top1_weight",
+          "avg_pairwise_corr"
+        ],
+        "title": "RiskFacts",
+        "type": "object"
+      },
       "ToolCallOut": {
         "properties": {
           "seq": {
@@ -1540,6 +2249,26 @@
         "title": "TxnRowOut",
         "type": "object"
       },
+      "Unavailable": {
+        "description": "A section or figure that could not be stated, and the reason it could not.\n\n`available` is `False` and never absent, so a consumer can branch on one key\nwithout knowing which sections are optional. There is deliberately no `value`\nkey alongside it: a shape carrying both invites a reader to check the wrong one.",
+        "properties": {
+          "available": {
+            "const": false,
+            "title": "Available",
+            "type": "boolean"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "available",
+          "reason"
+        ],
+        "title": "Unavailable",
+        "type": "object"
+      },
       "ValidationError": {
         "properties": {
           "ctx": {
@@ -1578,6 +2307,66 @@
           "type"
         ],
         "title": "ValidationError",
+        "type": "object"
+      },
+      "ValueFacts": {
+        "properties": {
+          "end": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "$ref": "#/components/schemas/Unavailable"
+              }
+            ],
+            "title": "End"
+          },
+          "mwr": {
+            "$ref": "#/components/schemas/Unavailable"
+          },
+          "net_flow": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "$ref": "#/components/schemas/Unavailable"
+              }
+            ],
+            "title": "Net Flow"
+          },
+          "start": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "$ref": "#/components/schemas/Unavailable"
+              }
+            ],
+            "title": "Start"
+          },
+          "twr": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "$ref": "#/components/schemas/Unavailable"
+              }
+            ],
+            "title": "Twr"
+          }
+        },
+        "required": [
+          "start",
+          "end",
+          "net_flow",
+          "twr",
+          "mwr"
+        ],
+        "title": "ValueFacts",
         "type": "object"
       }
     }
@@ -2399,6 +3188,211 @@
         "summary": "Current holdings, valued at the last price available",
         "tags": [
           "portfolio"
+        ]
+      }
+    },
+    "/v1/reports": {
+      "get": {
+        "description": "The archive.\n\n`kind` is validated here rather than passed through, because\n`store/report.list_for_user` compares it to a column with a CHECK on it: an\nunknown value would return an empty list, which reads as \"you have no monthly\nreports\" rather than as \"that is not a period kind\". An empty archive and a\ntypo are two different answers and only one of them is about the data.",
+        "operationId": "reports_v1_reports_get",
+        "parameters": [
+          {
+            "description": "weekly or monthly",
+            "in": "query",
+            "name": "kind",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "weekly or monthly",
+              "title": "Kind"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 100,
+              "maximum": 200,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Internal-Token",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Internal-Token"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReportListOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Every report this user has, newest period first",
+        "tags": [
+          "reports"
+        ]
+      }
+    },
+    "/v1/reports/{report_id}": {
+      "get": {
+        "description": "The frozen document, plus the narrative version a reader was actually given.\n\nNot the newest narrative. `report_narrative` is append-only, so regenerating\nprose against one set of figures adds a version; `delivered_narrative_id` names\nthe one that was delivered and is what makes an A/B comparison mean anything.",
+        "operationId": "report_v1_reports__report_id__get",
+        "parameters": [
+          {
+            "description": "The report's id, as given in the list.",
+            "in": "path",
+            "name": "report_id",
+            "required": true,
+            "schema": {
+              "description": "The report's id, as given in the list.",
+              "minimum": 1,
+              "title": "Report Id",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Internal-Token",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Internal-Token"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReportOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "One report: its figures and its prose",
+        "tags": [
+          "reports"
+        ]
+      }
+    },
+    "/v1/reports/{report_id}/csv": {
+      "get": {
+        "description": "The frozen document as a file, at full precision.\n\nRendered in Python rather than in the BFF, so the serializer has a test that\ndoes not need a browser. The Next route handler in front of it only adds the\ninternal token and a `Content-Disposition`.\n\nThe filename carries the period rather than the id, because a folder of\ndownloads sorted by name is the thing a person actually does with these.",
+        "operationId": "report_csv_v1_reports__report_id__csv_get",
+        "parameters": [
+          {
+            "description": "The report's id, as given in the list.",
+            "in": "path",
+            "name": "report_id",
+            "required": true,
+            "schema": {
+              "description": "The report's id, as given in the list.",
+              "minimum": 1,
+              "title": "Report Id",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Internal-Token",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Internal-Token"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "text/csv": {},
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "The same report as a four-column file",
+        "tags": [
+          "reports"
         ]
       }
     },

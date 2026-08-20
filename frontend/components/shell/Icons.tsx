@@ -158,6 +158,22 @@ export function BellIcon(props: IconProps) {
 }
 
 /**
+ * A filed document. `/reports` is an archive of them, so the glyph is a page with a
+ * folded corner rather than a chart: what distinguishes this route from `/` is not
+ * that it has figures, it is that the figures were written down and stopped moving.
+ */
+export function DocIcon(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z" />
+      <path d="M14 3v5h5" />
+      <path d="M9 13h6" />
+      <path d="M9 17h4" />
+    </Svg>
+  );
+}
+
+/**
  * The chat panel. Returns after `NavGroup`'s removal orphaned it, now naming the panel
  * rather than a route -- which is what it should have named all along.
  */

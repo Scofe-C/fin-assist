@@ -233,6 +233,18 @@ USER_SCOPED_ENDPOINTS = {
         "portfolio_alert_detail",
         "portfolio_ack",
     },
+    # Unit 29c. Read-only, and the most concentrated payload on this API: one
+    # response carries a period's opening and closing value, its external flows,
+    # every holding's average weight and period return, and what opened and closed.
+    # A `user_id` here would not leak a quote, it would leak a portfolio.
+    #
+    # `report` and `report_csv` both take a caller-supplied **id**, which the other
+    # modules deliberately avoid. That is safe only because `store/report.fetch`
+    # and `list_for_user` put `AND user_id = %s` in the statement -- the scope is in
+    # the SQL rather than in the URL. `test_reports_api.py` points the endpoint at
+    # another user's report and asserts a refusal, because this gate cannot see a
+    # missing `WHERE` clause.
+    "reports.py": {"reports", "report", "report_csv"},
 }
 
 

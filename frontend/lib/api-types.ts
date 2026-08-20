@@ -394,6 +394,83 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/reports": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Every report this user has, newest period first
+         * @description The archive.
+         *
+         *     `kind` is validated here rather than passed through, because
+         *     `store/report.list_for_user` compares it to a column with a CHECK on it: an
+         *     unknown value would return an empty list, which reads as "you have no monthly
+         *     reports" rather than as "that is not a period kind". An empty archive and a
+         *     typo are two different answers and only one of them is about the data.
+         */
+        get: operations["reports_v1_reports_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/reports/{report_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * One report: its figures and its prose
+         * @description The frozen document, plus the narrative version a reader was actually given.
+         *
+         *     Not the newest narrative. `report_narrative` is append-only, so regenerating
+         *     prose against one set of figures adds a version; `delivered_narrative_id` names
+         *     the one that was delivered and is what makes an A/B comparison mean anything.
+         */
+        get: operations["report_v1_reports__report_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/reports/{report_id}/csv": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The same report as a four-column file
+         * @description The frozen document as a file, at full precision.
+         *
+         *     Rendered in Python rather than in the BFF, so the serializer has a test that
+         *     does not need a browser. The Next route handler in front of it only adds the
+         *     internal token and a `Content-Disposition`.
+         *
+         *     The filename carries the period rather than the id, because a folder of
+         *     downloads sorted by name is the thing a person actually does with these.
+         */
+        get: operations["report_csv_v1_reports__report_id__csv_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/txn": {
         parameters: {
             query?: never;
@@ -566,6 +643,24 @@ export interface components {
             /** Trading Day */
             trading_day: string | null;
         };
+        /** AlertsFired */
+        AlertsFired: {
+            /**
+             * Available
+             * @constant
+             */
+            available: true;
+            /** By Rule */
+            by_rule: {
+                [key: string]: unknown;
+            }[];
+            /** Fired */
+            fired: number;
+            /** Unresolved */
+            unresolved: {
+                [key: string]: unknown;
+            }[];
+        };
         /** AlertsOut */
         AlertsOut: {
             /** Alerts */
@@ -575,6 +670,17 @@ export interface components {
             /** Available */
             available: boolean;
             data_quality: components["schemas"]["DataQualityOut"];
+        };
+        /** AttributionRow */
+        AttributionRow: {
+            /** Contribution */
+            contribution: string;
+            /** Return */
+            return: string | components["schemas"]["Unavailable"];
+            /** Symbol */
+            symbol: string;
+            /** Weight Avg */
+            weight_avg: string | components["schemas"]["Unavailable"];
         };
         /** ChatAnswerOut */
         ChatAnswerOut: {
@@ -635,6 +741,16 @@ export interface components {
             /** Symbol */
             symbol: string;
         };
+        /** DataQualityFacts */
+        DataQualityFacts: {
+            /** Coverage */
+            coverage: string | components["schemas"]["Unavailable"];
+            /** Fx As Of */
+            fx_as_of: string | components["schemas"]["Unavailable"];
+            /** Missing Bars */
+            missing_bars: string[];
+            stale_instruments: components["schemas"]["Unavailable"];
+        };
         /**
          * DataQualityOut
          * @description The wire shape of `DataQuality`, declared beside the serializer.
@@ -663,6 +779,27 @@ export interface components {
             stale: string[];
             /** Unresolved */
             unresolved: string[];
+        };
+        /** FactsV1 */
+        FactsV1: {
+            /** Alerts */
+            alerts: components["schemas"]["AlertsFired"] | components["schemas"]["Unavailable"];
+            /** Attribution */
+            attribution: components["schemas"]["AttributionRow"][];
+            /** Base Currency */
+            base_currency: string;
+            benchmark: components["schemas"]["Unavailable"];
+            data_quality: components["schemas"]["DataQualityFacts"];
+            /** Facts Version */
+            facts_version: string;
+            period: components["schemas"]["PeriodFacts"];
+            pnl: components["schemas"]["PnlFacts"];
+            positions: components["schemas"]["PositionsFacts"];
+            /** Prev Period */
+            prev_period: components["schemas"]["PrevPeriodFacts"] | components["schemas"]["Unavailable"];
+            risk: components["schemas"]["RiskFacts"];
+            risk_context: components["schemas"]["Unavailable"];
+            value: components["schemas"]["ValueFacts"];
         };
         /** FindingOut */
         FindingOut: {
@@ -726,6 +863,50 @@ export interface components {
             unavailable_kind: string | null;
             /** Unavailable Reason */
             unavailable_reason: string | null;
+        };
+        /** NarrativeOut */
+        NarrativeOut: {
+            /** Created At */
+            created_at: string;
+            /** Facts Version */
+            facts_version: string;
+            /** Model */
+            model: string;
+            /** Prompt Version */
+            prompt_version: string;
+            /** Text */
+            text: string;
+            /** Version */
+            version: number;
+        };
+        /** PeriodFacts */
+        PeriodFacts: {
+            /** Calendar */
+            calendar: string;
+            /** End */
+            end: string;
+            /** Kind */
+            kind: string;
+            /** Partial */
+            partial: boolean;
+            /** Sessions Count */
+            sessions_count: number;
+            /** Start */
+            start: string;
+        };
+        /** PnlFacts */
+        PnlFacts: {
+            /** Dividends */
+            dividends: string | components["schemas"]["Unavailable"];
+            /** Fees */
+            fees: string | components["schemas"]["Unavailable"];
+            fx_effect: components["schemas"]["Unavailable"];
+            /** Realized */
+            realized: string | components["schemas"]["Unavailable"];
+            /** Total */
+            total: string | components["schemas"]["Unavailable"];
+            /** Unrealized Change */
+            unrealized_change: string | components["schemas"]["Unavailable"];
         };
         /**
          * PnlOut
@@ -899,6 +1080,94 @@ export interface components {
             /** Weight */
             weight: string | null;
         };
+        /** PositionsFacts */
+        PositionsFacts: {
+            /** Closed */
+            closed: {
+                [key: string]: unknown;
+            }[];
+            /** Count End */
+            count_end: number;
+            /** Opened */
+            opened: {
+                [key: string]: unknown;
+            }[];
+        };
+        /** PrevPeriodFacts */
+        PrevPeriodFacts: {
+            /** Hhi */
+            hhi: string | components["schemas"]["Unavailable"];
+            /** Pnl Total */
+            pnl_total: string | components["schemas"]["Unavailable"];
+            /** Portfolio Sigma Ann */
+            portfolio_sigma_ann: string | components["schemas"]["Unavailable"];
+            /** Twr */
+            twr: string | components["schemas"]["Unavailable"];
+        };
+        /** ReportListOut */
+        ReportListOut: {
+            /** As Of */
+            as_of: string;
+            /** Base Currency */
+            base_currency: string;
+            /** Reports */
+            reports: components["schemas"]["ReportSummaryOut"][];
+        };
+        /** ReportOut */
+        ReportOut: {
+            /** As Of */
+            as_of: string;
+            /** Available */
+            available: boolean;
+            facts: components["schemas"]["FactsV1"] | null;
+            narrative: components["schemas"]["NarrativeOut"] | null;
+            report: components["schemas"]["ReportSummaryOut"] | null;
+            /** Unavailable Kind */
+            unavailable_kind: string | null;
+            /** Unavailable Reason */
+            unavailable_reason: string | null;
+        };
+        /** ReportSummaryOut */
+        ReportSummaryOut: {
+            /** Coverage */
+            coverage: string | components["schemas"]["Unavailable"];
+            /** Created At */
+            created_at: string;
+            /** Facts Version */
+            facts_version: string;
+            /** Id */
+            id: number;
+            /** Narrative Available */
+            narrative_available: boolean;
+            /** Period End */
+            period_end: string;
+            /** Period Kind */
+            period_kind: string;
+            /** Period Start */
+            period_start: string;
+            /** Pnl Total */
+            pnl_total: string | components["schemas"]["Unavailable"];
+            /** Published At */
+            published_at: string | null;
+            /** Status */
+            status: string;
+            /** Twr */
+            twr: string | components["schemas"]["Unavailable"];
+        };
+        /** RiskFacts */
+        RiskFacts: {
+            /** Avg Pairwise Corr */
+            avg_pairwise_corr: string | components["schemas"]["Unavailable"];
+            /** Hhi */
+            hhi: string | components["schemas"]["Unavailable"];
+            max_drawdown: components["schemas"]["Unavailable"];
+            /** Portfolio Sigma Ann */
+            portfolio_sigma_ann: string | components["schemas"]["Unavailable"];
+            /** Top1 Weight */
+            top1_weight: string | components["schemas"]["Unavailable"];
+            /** Var95 1D */
+            var95_1d: string | components["schemas"]["Unavailable"];
+        };
         /** ToolCallOut */
         ToolCallOut: {
             /** Seq */
@@ -978,6 +1247,23 @@ export interface components {
             /** Txn Id */
             txn_id: number;
         };
+        /**
+         * Unavailable
+         * @description A section or figure that could not be stated, and the reason it could not.
+         *
+         *     `available` is `False` and never absent, so a consumer can branch on one key
+         *     without knowing which sections are optional. There is deliberately no `value`
+         *     key alongside it: a shape carrying both invites a reader to check the wrong one.
+         */
+        Unavailable: {
+            /**
+             * Available
+             * @constant
+             */
+            available: false;
+            /** Reason */
+            reason: string;
+        };
         /** ValidationError */
         ValidationError: {
             /** Context */
@@ -990,6 +1276,18 @@ export interface components {
             msg: string;
             /** Error Type */
             type: string;
+        };
+        /** ValueFacts */
+        ValueFacts: {
+            /** End */
+            end: string | components["schemas"]["Unavailable"];
+            mwr: components["schemas"]["Unavailable"];
+            /** Net Flow */
+            net_flow: string | components["schemas"]["Unavailable"];
+            /** Start */
+            start: string | components["schemas"]["Unavailable"];
+            /** Twr */
+            twr: string | components["schemas"]["Unavailable"];
         };
     };
     responses: never;
@@ -1443,6 +1741,110 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    reports_v1_reports_get: {
+        parameters: {
+            query?: {
+                /** @description weekly or monthly */
+                kind?: string | null;
+                limit?: number;
+            };
+            header?: {
+                "X-Internal-Token"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReportListOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    report_v1_reports__report_id__get: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Internal-Token"?: string | null;
+            };
+            path: {
+                /** @description The report's id, as given in the list. */
+                report_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReportOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    report_csv_v1_reports__report_id__csv_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Internal-Token"?: string | null;
+            };
+            path: {
+                /** @description The report's id, as given in the list. */
+                report_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/csv": unknown;
+                    "text/plain": string;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
             };
         };
     };

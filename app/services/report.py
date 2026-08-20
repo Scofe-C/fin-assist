@@ -61,6 +61,8 @@ sentence to whoever reads the output.
 
 from __future__ import annotations
 
+import csv
+import io
 import logging
 from collections.abc import Mapping, Sequence
 from datetime import UTC, date, datetime, time, timedelta
@@ -1101,3 +1103,296 @@ def _render_prev(prev: Mapping[str, Any]) -> list[str]:
         _line("Concentration (HHI)", _ratio(prev["hhi"])),
         _line("Annualised volatility", _ratio(prev["portfolio_sigma_ann"])),
     ]
+
+
+# -- the reads -----------------------------------------------------------------
+#
+# `/reports` is an **archive**: a list of documents that have closed, and one of
+# them at a time. It is not a period explorer, and the thing that settled that is
+# not taste -- `report` carries `CHECK (period_kind IN ('weekly','monthly'))` and
+# `UNIQUE (user_id, period_kind, period_start)`, so `3M`, `YTD`, `Custom` and
+# `Since hold` have no representation in the table at all.
+
+
+# Why a report cannot be read, as a closed set of its own.
+#
+# Deliberately **not** merged with `FACT_UNAVAILABLE_KINDS`. That tuple says why a
+# figure inside a document could not be stated; this one says why there is no
+# document. Unit 23's finding was that an absence must not borrow another
+# absence's name, and here the two send a reader to opposite places: a facts token
+# means the report is fine and one section is thin, this means there is nothing to
+# open.
+REPORT_UNAVAILABLE_KINDS: tuple[str, ...] = ("unknown_report",)
+
+
+class NarrativeOut(TypedDict):
+    version: int
+    facts_version: str
+    prompt_version: str
+    model: str
+    text: str
+    created_at: str
+
+
+class ReportSummaryOut(TypedDict):
+    id: int
+    period_kind: str
+    period_start: str
+    period_end: str
+    status: str
+    facts_version: str
+    narrative_available: bool
+    published_at: str | None
+    created_at: str
+    # Three headline figures, so a list row says something without being opened.
+    # `page-reports.md` calls coverage this page's most important element, and a
+    # row that showed a return without it would be the exact reading it forbids.
+    coverage: Figure
+    twr: Figure
+    pnl_total: Figure
+
+
+class ReportListOut(TypedDict):
+    as_of: str
+    base_currency: str
+    reports: list[ReportSummaryOut]
+
+
+class ReportOut(TypedDict):
+    as_of: str
+    available: bool
+    unavailable_kind: str | None
+    unavailable_reason: str | None
+    report: ReportSummaryOut | None
+    # The frozen document itself, declared rather than left as an untyped object.
+    # FastAPI validates a response against what a handler declares and **silently
+    # drops** whatever the type does not name, so `dict[str, object]` here would
+    # put no schema in `openapi.json`, `openapi-typescript` would emit
+    # `{[key: string]: unknown}`, and the whole facts tree would reach the page as
+    # nothing. That is the defect the cross-block table records against a handler
+    # annotated `-> dict`, and this is the deepest nesting on this API.
+    facts: FactsV1 | None
+    # The narrative a reader **received**, not the newest one. `report_narrative`
+    # is append-only and regeneration adds a version; `delivered_narrative_id` is
+    # the control in an A/B comparison and does not move.
+    narrative: NarrativeOut | None
+
+
+def _comparable(facts_version: str) -> bool:
+    """Whether this code can read a stored document's fields at all.
+
+    Major version only, which is section 2.2's own rule: adding an optional field
+    is a minor bump and stays comparable, changing what a field means or removing
+    one is major and does not.
+    """
+    return facts_version.split(".")[0] == FACTS_VERSION.split(".")[0]
+
+
+def _summary(stored: report_store.StoredReport) -> ReportSummaryOut:
+    """One archive row, with three figures lifted out of the frozen document.
+
+    A stored document under an incompatible major gets all three as a refusal
+    rather than a `.get` per field. One check and not three, because the reason is
+    the same for every field and stating it once is what makes it a claim about
+    the document rather than a coincidence about which keys happened to survive.
+    """
+    facts = stored.facts
+    if _comparable(stored.facts_version):
+        coverage = facts["data_quality"]["coverage"]
+        twr = facts["value"]["twr"]
+        total = facts["pnl"]["total"]
+    else:
+        refusal = unavailable("facts_version_incomparable")
+        coverage = twr = total = refusal
+    return {
+        "id": stored.id,
+        "period_kind": stored.period_kind,
+        "period_start": stored.period_start.isoformat(),
+        "period_end": stored.period_end.isoformat(),
+        "status": stored.status,
+        "facts_version": stored.facts_version,
+        # Not `status == 'published'`, even though the two move together today
+        # because `publish` sets them in one statement. They are two claims -- one
+        # about where the row is in its lifecycle, one about whether there is prose
+        # to show -- and collapsing them would make a future status that also has
+        # prose read as having none.
+        "narrative_available": stored.delivered_narrative_id is not None,
+        "published_at": stored.published_at.isoformat() if stored.published_at else None,
+        "created_at": stored.created_at.isoformat(),
+        "coverage": coverage,
+        "twr": twr,
+        "pnl_total": total,
+    }
+
+
+async def list_reports(
+    conn: AsyncConnection,
+    *,
+    user_id: int,
+    period_kind: str | None = None,
+    limit: int = 100,
+) -> ReportListOut:
+    """This user's archive, newest period first.
+
+    No pagination beyond `limit`. A weekly plus a monthly report is about 64 rows a
+    year, so the first page is years of history, and a cursor would be scaffolding
+    for a scale this resource cannot reach.
+    """
+    user = await user_store.fetch(conn, user_id=user_id)
+    rows = await report_store.list_for_user(
+        conn, user_id=user_id, period_kind=period_kind, limit=limit
+    )
+    return {
+        "as_of": datetime.now(UTC).isoformat(),
+        "base_currency": user["base_currency"] if user else "USD",
+        "reports": [_summary(row) for row in rows],
+    }
+
+
+async def get_report(conn: AsyncConnection, *, user_id: int, report_id: int) -> ReportOut:
+    """One report: its frame, its figures, and the prose a reader was given.
+
+    A report that does not exist is a **200 with a token**, not a 404, for the two
+    reasons Unit 17 settled and Unit 18 repeated. `check_openapi_drift` guards what
+    a handler declares, so a branch living in a `problem+json` body is absent from
+    `openapi.json` and arrives at the BFF as `unknown`; and the page would then be
+    telling two causes apart by reading English prose, which is forbidden outright.
+
+    There is one token today and the tuple exists anyway. A second will arrive with
+    the first archive a user is not allowed to read, and a set with one member is
+    what stops that becoming a bare string literal at the call site.
+    """
+    stored = await report_store.fetch(conn, user_id=user_id, report_id=report_id)
+    as_of = datetime.now(UTC).isoformat()
+    if stored is None:
+        return {
+            "as_of": as_of,
+            "available": False,
+            "unavailable_kind": "unknown_report",
+            "unavailable_reason": f"no report {report_id} belongs to this user",
+            "report": None,
+            "facts": None,
+            "narrative": None,
+        }
+
+    narrative: NarrativeOut | None = None
+    if stored.delivered_narrative_id is not None:
+        versions = await report_store.narratives_for(conn, report_id=stored.id)
+        delivered = next(
+            (v for v in versions if v.id == stored.delivered_narrative_id), None
+        )
+        if delivered is not None:
+            narrative = {
+                "version": delivered.version,
+                "facts_version": delivered.facts_version,
+                "prompt_version": delivered.prompt_version,
+                "model": delivered.model,
+                "text": delivered.narrative,
+                "created_at": delivered.created_at.isoformat(),
+            }
+
+    return {
+        "as_of": as_of,
+        "available": True,
+        "unavailable_kind": None,
+        "unavailable_reason": None,
+        "report": _summary(stored),
+        "facts": stored.facts,  # type: ignore[typeddict-item]
+        "narrative": narrative,
+    }
+
+
+# -- export --------------------------------------------------------------------
+
+CSV_HEADER = ("section", "field", "value", "unavailable_reason")
+
+
+def facts_csv(stored: report_store.StoredReport) -> str:
+    """The frozen document as four columns, for a spreadsheet.
+
+    **Full precision, unlike `render_facts`, and the difference is deliberate.**
+    That function produces what a reader and `verify_within` share, so it quantizes;
+    this is an export of the document itself, and a lossy export in a format whose
+    entire purpose is further arithmetic would be the wrong trade. A reader who
+    compares the two will find the page rounder than the file, which is what a
+    display and a data export are for.
+
+    Four columns rather than one row per report, because a report is a tree and a
+    wide row would need a column per leaf -- 60 of them, most empty on any given
+    period, and a new one every time the schema gains a field.
+
+    `unavailable_reason` is its own column and never a value in `value`. A
+    spreadsheet reading `not_implemented` in a numeric column turns it into text or
+    into an error, and either way "missing" would have become a number's neighbour.
+    The period frame and `data_quality` lead, because `page-reports.md`'s one
+    surviving acceptance is that an export carries its own coverage statement: read
+    later, out of context, its gaps have to still be visible.
+    """
+    facts = stored.facts
+    rows: list[tuple[str, str, str, str]] = []
+
+    def put(section: str, field: str, figure: object) -> None:
+        if isinstance(figure, Mapping) and figure.get("available") is False:
+            rows.append((section, field, "", str(figure.get("reason", ""))))
+        elif isinstance(figure, bool):
+            # `str(True)` is `True`, which is Python's spelling and nobody else's.
+            # The document this file exports is `jsonb`, where the value is `true`,
+            # and a spreadsheet reading `False` gets a string while `false` is a
+            # value it understands.
+            rows.append((section, field, "true" if figure else "false", ""))
+        else:
+            rows.append((section, field, "" if figure is None else str(figure), ""))
+
+    rows.append(("report", "id", str(stored.id), ""))
+    rows.append(("report", "facts_version", stored.facts_version, ""))
+    rows.append(("report", "status", stored.status, ""))
+    for field in ("kind", "start", "end", "calendar", "sessions_count", "partial"):
+        put("period", field, facts["period"][field])
+    put("report", "base_currency", facts["base_currency"])
+
+    quality = facts["data_quality"]
+    for field in ("coverage", "stale_instruments", "fx_as_of"):
+        put("data_quality", field, quality[field])
+    put("data_quality", "missing_bars", " ".join(quality["missing_bars"]))
+
+    for section in ("value", "pnl", "risk"):
+        for field, figure in facts[section].items():
+            put(section, field, figure)
+
+    for row in facts["attribution"]:
+        for field in ("contribution", "weight_avg", "return"):
+            put("attribution", f"{row['symbol']}.{field}", row[field])
+
+    for section in ("benchmark", "risk_context"):
+        put(section, section, facts[section])
+
+    alerts = facts["alerts"]
+    if isinstance(alerts, Mapping) and alerts.get("available") is False:
+        put("alerts", "fired", alerts)
+    else:
+        put("alerts", "fired", alerts["fired"])
+        for entry in alerts["unresolved"]:
+            put("alerts", f"unresolved.{entry['rule_key']}", entry["symbol"] or "portfolio")
+
+    positions = facts["positions"]
+    put("positions", "count_end", positions["count_end"])
+    for item in positions["opened"]:
+        put("positions", f"opened.{item['symbol']}", item["quantity_end"])
+    for item in positions["closed"]:
+        put("positions", f"closed.{item['symbol']}", item["realized_change"])
+
+    prev = facts["prev_period"]
+    if isinstance(prev, Mapping) and prev.get("available") is False:
+        put("prev_period", "prev_period", prev)
+    else:
+        for field, figure in prev.items():
+            put("prev_period", field, figure)
+
+    buffer = io.StringIO()
+    # `\r\n` is what RFC 4180 says and what Excel expects; `lineterminator` has to
+    # be set explicitly because `csv`'s default dialect uses it but `writer` on a
+    # text handle with `newline=''` unset would translate it again on Windows.
+    writer = csv.writer(buffer, lineterminator="\r\n")
+    writer.writerow(CSV_HEADER)
+    writer.writerows(rows)
+    return buffer.getvalue()
