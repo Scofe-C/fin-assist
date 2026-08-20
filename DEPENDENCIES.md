@@ -774,6 +774,52 @@ switch: thought signatures do, measured, because the provider rejects a
 state fails on the round after it, not on the round that degraded, which is why
 one turn in four failed and four in five looked fine
 
+## A model call outside a user's own request
+
+Every driver before Unit 28 was reached through an HTTP request or a command
+line, and each pinned its subject to migration 012's seeded user:
+`api/v1/chat.py`, `api/v1/positions.py`, `api/v1/alerts.py` and
+`scripts/try_agent_turn.py` all carry `DEMO_USER = 1`. That is not repetition for
+its own sake -- ARCHITECTURE section 6 names it as the *enforcement* of "no real
+portfolio goes to a model tier that may train on it", and says outright that
+`try_agent_turn.py` "hard-codes that user rather than accepting one".
+
+`enrich_alert_narrative` is the first driver with nobody to ask. It runs because a
+threshold was crossed, so its subject is whoever owns the rule that fired, and it
+reads that from the job payload. **That converts a structural guarantee into a
+parameter.**
+
+The failure mode is the reason this row exists. Nothing breaks today, because
+there is one real user, so every test passes and the payload is always `1`. The
+boundary would be crossed the first time a second user existed -- with no change
+to this handler, no failing test, and nothing in section 6 to suggest anybody
+should look. A guarantee that holds by coincidence reads exactly like one that
+holds by construction.
+
+And the payload is not innocuous. It is easy to reason that holdings never enter a
+prompt here, which is true, and to stop there. The notification body carries a
+symbol, a price, a drawdown percentage and a threshold, or a portfolio metric and
+its value -- which is the same "a quote list plus an alert state is a portfolio
+described" that section 6 uses to explain why tool results count.
+
+So `ENRICHMENT_USER` is checked, and three details of where matter:
+
+- **Before the client is built.** Refusing after the model call would have already
+  sent the body; refusing after `build_client` would leak nothing but would still
+  cost a credential lookup for a turn that must not happen.
+- **`skipped`, not `failed`.** No model was asked. It shares the status with a
+  missing credential and the reason lives in the log, for the reason `_status_of`
+  gives about collapsing outcomes: the payload tells `build_message` what to do,
+  and the diagnosis belongs where somebody investigating actually looks.
+- **A warning, not info.** A missing credential is a development state. A
+  notification declining to be enriched because of whose it is means the
+  deployment has grown past what section 6 permits, and that should be visible.
+
+The one line to relax is this constant, and the thing that licenses relaxing it is
+a provider committing in writing not to train on its inputs and not to have them
+read by humans -- the axis section 6 settled after Unit 10, which is not the price
+of the key.
+
 ## Adding an LLM provider
 
 Four things, and only the first is code. `KNOWN_MODELS` and `DEFAULT_MODELS` on
@@ -847,14 +893,21 @@ rather than with chat for one reason: **a mail cannot be recalled.** A chat answ
 is pulled and its adversarial cases belong to Block 08's regime 3, where the doc
 puts them.
 
-The list is deliberately narrow, and two entries were narrowed by tests that
-caught them refusing correct sentences -- which is the expensive class of failure
-here, because the first fix anybody reaches for is switching the check off:
+The list is deliberately narrow, and three of its entries were settled by watching
+it work rather than by choosing them. Two were narrowed by tests that caught them
+refusing correct sentences -- the expensive class of failure here, because the first
+fix anybody reaches for is switching the check off -- and one was added because a
+correct sentence revealed a gap:
 
 - bare `expect` refuses "Expected shortfall", the metric's own label
 - bare `forecast` refuses "this is not a forecast", a *denial* of the thing being
   guarded against, and the likeliest way the word appears at all given a prompt
   that rules forecasting out
+- and the third came from the other direction: a live paragraph wrote "does not by
+  itself indicate a need for reallocation", which correctly passes -- and showed
+  that `rebalance`, `reallocate` and `diversify` were **missing as verbs**. Added
+  as verbs only, because a word boundary does not match inside "reallocation",
+  "rebalancing" or "diversification", which is how a denial reads
 
 `predict` needs no such care, because a word boundary does not match inside
 "prediction". English only: the body is English, and the Chinese patterns belong

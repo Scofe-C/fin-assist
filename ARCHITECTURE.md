@@ -567,6 +567,17 @@ described. So every provider configured today is a development and demo surface,
 running as migration 012's seeded user, and `scripts/try_agent_turn.py` hard-codes
 that user rather than accepting one.
 
+**A driver nobody asked for cannot hard-code its user, so it checks it.** Every
+driver up to Unit 28 read a user id off a request and pinned it to `DEMO_USER = 1`,
+which made this rule structural. `enrich_alert_narrative` reads it off the alert
+that fired, and a notification body -- a symbol, a price, a drawdown -- is a
+portfolio described just as much as a tool result is. That turned a guarantee into
+a parameter, safe only for as long as there is one real user, and safe in a way
+nothing in this file or any test would have noticed changing. So the parameter is
+refused: `ENRICHMENT_USER` is the one id whose notifications may reach a model, and
+any other is `skipped` with a log line before the client is built. It is the single
+line to relax when a provider commits in writing not to train on its inputs.
+
 **The axis is the provider's commitment, not the price.** This rule was originally
 written as "no real portfolio goes to an *unpaid* tier... a paid key removes the
 constraint; nothing else does", because the only provider was Gemini and there the
@@ -937,6 +948,7 @@ carries no link, because there is nothing further to say.
 | **A response the provider cut short** | `Completion.truncated` -- `max_tokens` is `budget_exceeded` and never an answer, its reason names the ceiling, and a fragment's tool calls are **not** invoked. Both clients already normalise onto that one value | [why](DEPENDENCIES.md#a-response-the-provider-cut-short) |
 | **Anything that publishes a turn's prose** | The gate lives in `core._finish`, so every exit passes it, not in the one branch where the model stopped asking for tools. One `_withhold`; the stop reason is **composed, never replaced** | [why](DEPENDENCIES.md#anything-that-publishes-a-turns-prose) |
 | The model or its fallback chain | `budget.PRICING` must hold every entry; `LLMClient.fallbacks` puts the rest of the chain on the seam so `Budget` prices it before the run opens; and whatever the client keeps **per round** has to survive the switch | [why](DEPENDENCIES.md#the-model-or-its-fallback-chain) |
+| **A model call outside a user's own request** | Whose data it sends: `enrich_alert_narrative.ENRICHMENT_USER`, refused **before** the client is built. Every other driver pins `DEMO_USER = 1` off a request; a driver reading its subject off data replaces that structure with a parameter, and section 6's boundary is the thing it silently widens | [why](DEPENDENCIES.md#a-model-call-outside-a-users-own-request) |
 | Adding an LLM provider | `KNOWN_MODELS` and `DEFAULT_MODELS`, checked against `budget.PRICING` by `tests/unit/test_llm_factory.py`; a `PROVIDERS` entry naming its credential field; its data terms in writing in `.env.example`; and the per-round question answered by a **captured pair** | [why](DEPENDENCIES.md#adding-an-llm-provider) |
 | A provider's request or response shape | Capture before decoding, and capture the shape you are about to rely on rather than the one that is easy to get; `fixtures/providers/` | [why](DEPENDENCIES.md#a-providers-request-or-response-shape) |
 | System prompt or skill | Evaluations must re-run; bump `prompt_version` / `skillset_version` | -- |

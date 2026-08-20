@@ -127,8 +127,15 @@ written for the purpose:
   guarded against, and the likeliest way the word appears at all given a prompt
   that rules forecasting out
 
-`predict` needed no such care, because a word boundary does not match inside
-"prediction". `Layer` gained a fourth member, `BOUNDARY`, rather than labelling a
+A third entry came from the opposite direction, and only from watching real output.
+A live paragraph wrote "does not by itself indicate a need for reallocation" --
+which correctly passes, and which showed that `rebalance`, `reallocate` and
+`diversify` were **absent as verbs**. They are instructions; their noun forms are
+how a denial reads. Added as verbs only, since a word boundary does not match
+inside "reallocation", "rebalancing" or "diversification".
+
+`predict` needed no such care for the same reason: a word boundary does not match
+inside "prediction". `Layer` gained a fourth member, `BOUNDARY`, rather than labelling a
 product refusal as one of the three numeric layers; nothing switches on the field,
 and `openapi.json` did not move.
 
@@ -198,6 +205,38 @@ reasoning and then falsified by one real turn against Gemini.
   reasoner cannot finish inside this trigger's window even once -- and because the
   paragraph is omissible, that would have failed silently.
 
+### The invariant this nearly widened, and the reason no test could see it
+
+ARCHITECTURE section 6 says no real portfolio goes to a model tier that may train
+on it, and it names its own enforcement: holdings never enter a prompt, but tool
+*results* do -- "a quote list plus an alert state is a portfolio described" -- so
+the drivers run as migration 012's seeded user, and `try_agent_turn.py`
+"hard-codes that user rather than accepting one". Every driver before this one
+does: `chat.py`, `positions.py`, `alerts.py` and the script all carry
+`DEMO_USER = 1`.
+
+This is the first driver with nobody to ask. Its subject is whoever owns the rule
+that fired, read off the job payload -- **which replaces that structure with a
+parameter.** The body it sends is a portfolio described by section 6's own
+argument: a symbol, a price, a drawdown, or a metric and its value. The e2e
+fixture's firing sent `E2E.BTC / 57575.09 USD / 6.00%` to Gemini for user 900001,
+and it was the plan, the review and the whole test suite that failed to notice,
+because with one real user the payload is always `1` and everything passes.
+
+That is the shape worth naming: a guarantee that holds by coincidence is
+indistinguishable from one that holds by construction, and this one would have
+stopped holding the first time a second user existed -- with nothing in this
+handler changing, no test failing, and no row in section 8 to send anybody to
+look. So `ENRICHMENT_USER` is checked before the client is built, any other id is
+`skipped` with a warning, and section 8 has the row now.
+
+`skipped` rather than a fifth status, sharing it with a missing credential: no
+model was asked in either case, and the reason lives in the log for the reason
+`_status_of` gives -- the payload tells `build_message` what to do, and the
+diagnosis belongs where somebody investigating looks. A warning rather than info,
+because a notification declining to be enriched over whose it is means the
+deployment has grown past what section 6 permits.
+
 ### The same lesson, one unit later, on a different sink
 
 Unit 27 recorded "counting a total asserts nothing when the sink is shared" about
@@ -237,13 +276,20 @@ three failures are that one sentence.
   instead, with the real story on `agent_run`.
 - **No zh narrative.** The mail body is English. A second locale is a property of
   the mail, not of this job.
-- **No live model call in e2e.** The acceptance asserts the claim that holds either
-  way -- the job is enqueued with the mail, and the mail arrives whatever the
-  paragraph did. It deliberately does **not** assert the job finished: the mail is
-  sent twenty seconds after it is queued and the job races that window on purpose,
-  so requiring a winner would turn a documented race into a flaky test. The prose
-  itself is exercised under `ReplayLLMClient`, which is better than a live call and
-  free.
+- **No live model call asserted in e2e -- which is not the same as none made.**
+  The acceptance asserts the claim that holds either way: the job is enqueued with
+  the mail, and the mail arrives whatever the paragraph did. It deliberately does
+  **not** assert the job finished -- the mail is sent twenty seconds after it is
+  queued and the job races that window on purpose, so requiring a winner would turn
+  a documented race into a flaky test. The prose is exercised under
+  `ReplayLLMClient`, which is better than a live call and free.
+
+  But the *stack* still makes the call, so `pytest tests/e2e` is no longer free:
+  it provokes a real, paid Gemini turn through the worker. That was true for one
+  run of this unit's suite and is worth stating before somebody wires this tier
+  into CI. The seeded-user guard narrows it -- the drawdown fixture's user is
+  refused before the client is built, so only a firing owned by user 1 costs
+  anything -- but the trend acceptance is exactly such a firing, and it does.
 
 ### Found and left
 

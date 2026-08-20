@@ -20,6 +20,7 @@ from app.agent.llm.replay import RecordedTurn, ReplayLLMClient
 from app.agent.prompts import ALERT_ENRICH_PROMPT_VERSION
 from app.services import outbox as sender
 from app.services.jobs.handlers.enrich_alert_narrative import (
+    ENRICHMENT_USER,
     TRIGGER,
     EnrichPayload,
     enrich,
@@ -30,9 +31,10 @@ from app.tracing import new_traceparent
 
 pytestmark = pytest.mark.asyncio
 
-# Migration 012's seeded user. The handler reads `base_currency` and `timezone`
-# off it for the environment segment, so it has to be a real row.
-DEMO_USER = 1
+# Migration 012's seeded user, and the only one whose notifications may reach a
+# model. The handler reads `base_currency` and `timezone` off it for the
+# environment segment, so it has to be a real row.
+DEMO_USER = ENRICHMENT_USER
 
 BODY = """\
 Portfolio FIRING
@@ -329,3 +331,39 @@ async def test_a_narrative_that_loses_the_race_is_dropped_not_forced(
     row = await cur.fetchone()
     assert row["outcome"] == "completed"
     assert row["verification_passed"] is True
+
+
+async def test_another_users_notification_never_reaches_a_model(
+    conn: psycopg.AsyncConnection,
+):
+    """ARCHITECTURE section 6, and the invariant this handler nearly widened.
+
+    No real portfolio goes to a model tier that may train on it, and the stated
+    enforcement is that the drivers run as the seeded user -- `chat.py` and
+    `try_agent_turn.py` both hard-code it. This is the first driver that reads a
+    user id off data rather than off a request, so the id is checked instead.
+
+    A notification body is a portfolio described: a symbol, a price and a
+    drawdown. That it is safe today only because there is one real user is
+    precisely why the check exists rather than the observation.
+    """
+    mail_id = await queue(conn)
+    trace = new_traceparent()
+
+    await enrich(
+        conn,
+        EnrichPayload(outbox_id=mail_id, user_id=ENRICHMENT_USER + 1),
+        JobMeta(id=1, kind="enrich_alert_narrative", traceparent=trace, attempts=0),
+        # A client is passed and must go unused. Refusing before the model is the
+        # claim; refusing after it would have sent the body already.
+        client=replaying(GOOD),
+    )
+
+    payload = await payload_of(conn, mail_id)
+    assert payload["narrative_status"] == "skipped"
+    assert "narrative" not in payload
+
+    cur = await conn.execute(
+        "SELECT count(*) AS n FROM agent_run WHERE trace_id = %s", (trace,)
+    )
+    assert (await cur.fetchone())["n"] == 0
