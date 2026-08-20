@@ -329,6 +329,28 @@ async def _cleanup(db: psycopg.AsyncConnection, user_id: int, instrument_id: int
             (instrument_id,),
         )
     await db.execute("DELETE FROM instrument WHERE id = %s", (instrument_id,))
+    # Units 29a and 29b, and the same lesson a second time. `agent_report` is a
+    # scheduled daily kind that loops **every** user, so the fixture user acquires
+    # `report` rows without this tier doing anything, and `report_narrative`
+    # follows behind them. That adds three edges into the deletes below:
+    # `report.user_id -> app_user`, `report_narrative.agent_run_id -> agent_run`,
+    # and the circular `report.delivered_narrative_id -> report_narrative`, which
+    # is why the pointer is cleared before the narratives go.
+    #
+    # 29a introduced the first of those and did not come here, because contract
+    # tests roll back and this is the only tier that deletes a user. The edge is
+    # invisible until a teardown meets it -- which is exactly what the note below
+    # already says about Unit 28, written before it happened twice.
+    await db.execute(
+        "UPDATE report SET delivered_narrative_id = NULL WHERE user_id = %s",
+        (user_id,),
+    )
+    await db.execute(
+        "DELETE FROM report_narrative WHERE report_id IN "
+        "(SELECT id FROM report WHERE user_id = %s)",
+        (user_id,),
+    )
+    await db.execute("DELETE FROM report WHERE user_id = %s", (user_id,))
     # Unit 28. `enrich_alert_narrative` opens an `agent_run` owned by the alert's
     # user, so a firing now leaves a row referencing the fixture user and the
     # final DELETE fails on the foreign key. Caught by this tier and by nothing

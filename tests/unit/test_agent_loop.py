@@ -1388,3 +1388,72 @@ async def test_a_driver_may_say_where_the_right_values_actually_are():
     # And the failure itself is still fed back -- the instruction replaces the
     # closing line, not the findings.
     assert "999.99" in content
+
+
+class FailThenHangClient:
+    """Answers once with an ungrounded figure, then never answers again.
+
+    The exact sequence a report on a slow provider can take: round one fails
+    verification, the loop spends its one correction attempt, and the deadline
+    fires inside round two.
+    """
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    @property
+    def model(self) -> str:
+        return "claude-opus-5"
+
+    @property
+    def fallbacks(self) -> Sequence[str]:
+        return ()
+
+    async def complete(self, **_kw: Any) -> Any:
+        from app.agent.llm.base import Completion
+
+        self.calls += 1
+        if self.calls == 1:
+            return Completion(
+                text="AAPL is at 999.99.",
+                stop_reason="end_turn",
+                usage=Usage(input_tokens=10, output_tokens=5),
+                model="claude-opus-5",
+            )
+        await asyncio.sleep(5)
+        raise AssertionError("the deadline should have fired")  # pragma: no cover
+
+
+async def test_a_deadline_inside_the_correction_round_still_records_the_verdict():
+    """Both facts, on one row, and this is what bounds a risk left unmitigated.
+
+    `TRIGGER_PROVIDERS["report"]` is DeepSeek, measured at 115s for a single round
+    against a 180,000ms budget, so a correction round may not fit. Rather than move
+    the trigger on the strength of a measurement taken against a different
+    provider, Unit 29b relies on the failure being *diagnosable*: `_finish` re-runs
+    `ctx.verify` on any exit that carries no verdict, so the run records
+    `budget_exceeded` **and** a failed verification, and an operator can see which
+    came first.
+
+    Unit 6c's defect was the opposite shape -- a budget message reported where a
+    verification failure had happened. The fix there was to stop overwriting; the
+    claim here is that neither fact is lost. It was inferred from reading `_finish`
+    until this test, which is not the standard the rest of this file is held to.
+    """
+    client = FailThenHangClient()
+    ctx = replace(
+        checked([]),
+        llm=client,
+        budget_spec=scaled(preset_for("chat"), max_wall_ms=700),
+    )
+
+    result = await run_turn(ctx)
+
+    assert result.outcome == "budget_exceeded", result.reason
+    assert client.calls == 2, "the correction round has to have been attempted"
+    # The half that was inferred: the verdict survives the deadline.
+    assert result.verification is not None
+    assert not result.verification.passed
+    assert any("999.99" in f.claim for f in result.verification.failures)
+    # And the reason still names the clock, because that is what ended the turn.
+    assert "wall clock" in (result.reason or "")

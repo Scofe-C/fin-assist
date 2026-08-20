@@ -72,7 +72,7 @@ TABLE = render_facts(FACTS)
 
 # Three paragraphs, every figure copied out of the rendered table. The shape
 # `report@1` asks for, and the measurement that sized this gate: sixteen figures
-# against forty available and not one false failure.
+# against sixty available in a rendered month, and not one false failure.
 GOOD = """\
 Over the twenty trading sessions of this period the portfolio closed at 205973.05
 against an opening value of 172430.54, with 15717.69 of new money put in. The

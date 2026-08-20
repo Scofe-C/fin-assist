@@ -215,11 +215,16 @@ would notice either going stale.
   waiting.
 
   What bounds the risk is that the failure is **diagnosable rather than
-  misreported**. `core._finish` re-runs `ctx.verify` on every exit when no verdict
-  was carried, so a deadline reached mid-request lands as `outcome =
-  'budget_exceeded'` **and** `verification_passed = false` on the same row.
-  Unit 6c's defect was a budget message where a verification failure had happened;
-  here both facts are recorded and an operator can tell which came first.
+  misreported**. `core._finish` re-runs `ctx.verify` on every exit that carries no
+  verdict, so a deadline reached inside the correction round lands as `outcome =
+  'budget_exceeded'` **and** a failed verification on the same row. Unit 6c's
+  defect was a budget message where a verification failure had happened; here
+  neither fact is lost and an operator can tell which came first.
+
+  That was read out of `_finish` rather than measured, which is not the standard
+  the rest of this file is held to, so it is now a test -- a client that answers
+  once with an ungrounded figure and then hangs, against a wall budget short enough
+  to fire inside round two. It holds.
 - **The cost ceiling is not a limit that bites on a one-round turn.** $0.0211
   measured against `max_cost_usd` of $0.20, but the cost check runs at the *next*
   round's checkpoint, so a single-round turn never reaches it. Exactly the
@@ -229,6 +234,21 @@ would notice either going stale.
   prompt asks for the TWR/MWR distinction in its own section and for the withheld
   figures in paragraph 3, and a real turn duly said both. Harmless, and left
   because narrowing either instruction to fix it would cost something real.
+- **The e2e teardown was missing three foreign-key edges, one of them 29a's.**
+  `agent_report` is a scheduled daily kind that loops **every** user, so the e2e
+  fixture user acquires `report` rows without that tier doing anything, and
+  `report_narrative` follows behind them. `_cleanup` deletes `agent_run` and then
+  `app_user`, and both would now fail on a foreign key. 29a introduced
+  `report.user_id -> app_user` and did not come here, for the reason the note
+  already sitting in that file gives about Unit 28: contract tests roll back, and
+  this is the only tier that deletes a user, so the edge is invisible until a
+  teardown meets it. Written twice now, in the same comment block.
+- **A shared-sink read went unscoped in the same commit as a docstring about
+  scoping shared-sink reads.** `test_freezing_a_period_asks_for_prose_about_it`
+  queried `report` with no bound, which passes only while the table is empty --
+  and `agent_report` is scheduled daily, so the first real nightly run would have
+  broken it. Every query in that file is now bounded to the window its own
+  `trading_day` can produce. Knowing the rule and applying it are two things.
 - **No test drives a narrative through the runner.** The handler is exercised
   directly, as `enrich_alert_narrative`'s is, so the `PrerequisiteNotReady` /
   transient / permanent split is not exercised for this kind. The enqueue side is

@@ -484,10 +484,29 @@ async def _mark_metrics_done(conn: psycopg.AsyncConnection, day: date) -> None:
     await job_store.mark_done(conn, job_id)
 
 
+# The window `CATCHUP_DAY` can produce, and the bound every query below carries.
+#
+# `report` and `job` are shared sinks: `agent_report` is a scheduled daily kind, so
+# a developer's worker writes real rows for the seeded user every night, and the
+# next `report_narrative` job it queues is not this test's. An unscoped read passes
+# on an empty database and starts failing the first time the stack runs -- which is
+# Unit 27's finding, and the one this file's own docstring says it has learned.
+CATCHUP_DAY = date(2024, 3, 31)
+CATCHUP_FIRST = date(2023, 12, 1)
+
+
 async def _narrative_jobs(conn: psycopg.AsyncConnection) -> list[dict]:
+    """The narrative requests for reports inside this test's own window."""
     cur = await conn.execute(
-        "SELECT payload, idempotency_key FROM job WHERE kind = 'report_narrative' "
-        "ORDER BY id"
+        """
+        SELECT j.payload, j.idempotency_key
+          FROM job j
+          JOIN report r ON r.id = (j.payload ->> 'report_id')::bigint
+         WHERE j.kind = 'report_narrative'
+           AND r.period_start BETWEEN %s AND %s
+         ORDER BY j.id
+        """,
+        (CATCHUP_FIRST, CATCHUP_DAY),
     )
     return list(await cur.fetchall())
 
@@ -506,7 +525,7 @@ async def test_freezing_a_period_asks_for_prose_about_it(conn: psycopg.AsyncConn
     that no scheduled run would ever produce them, so this exercises the handler's
     own arithmetic rather than racing whatever the compose worker did last night.
     """
-    day = date(2024, 3, 31)
+    day = CATCHUP_DAY
     await _mark_metrics_done(conn, day)
 
     await agent_report.handle(
@@ -517,10 +536,15 @@ async def test_freezing_a_period_asks_for_prose_about_it(conn: psycopg.AsyncConn
     )
 
     queued = await _narrative_jobs(conn)
-    cur = await conn.execute("SELECT id, user_id FROM report")
-    # Every user, not just the seeded one: the autouse fixture user is in
-    # `all_ids` too, and the claim is one request per row written -- scoping the
-    # query to one user would let a missing request for the other pass unseen.
+    cur = await conn.execute(
+        "SELECT id, user_id FROM report WHERE period_start BETWEEN %s AND %s",
+        (CATCHUP_FIRST, CATCHUP_DAY),
+    )
+    # Bounded by period, not by user. Every user matters here -- the autouse
+    # fixture user is in `all_ids` too, and the claim is one request per row
+    # written, so scoping to one user would let a missing request for the other
+    # pass unseen. Scoping by *period* keeps both users and excludes the rows a
+    # real nightly run leaves behind.
     written = {row["id"]: row["user_id"] for row in await cur.fetchall()}
 
     assert written
@@ -544,13 +568,16 @@ async def test_a_period_that_was_already_frozen_asks_for_nothing(
     deliver any of them. Acting on the return is what DEPENDENCIES' row about a
     second writer on `report` asks for, and this is the reason it asks.
     """
-    day = date(2024, 3, 31)
+    day = CATCHUP_DAY
     await _mark_metrics_done(conn, day)
     meta = JobMeta(id=1, kind="agent_report", traceparent=TRACEPARENT, attempts=0,
                    trading_day=day)
     await agent_report.handle(conn, EmptyPayload(), meta)
     first = await _narrative_jobs(conn)
-    await conn.execute("DELETE FROM job WHERE kind = 'report_narrative'")
+    await conn.execute(
+        "DELETE FROM job WHERE kind = 'report_narrative' AND idempotency_key = ANY(%s)",
+        ([job["idempotency_key"] for job in first],),
+    )
 
     await agent_report.handle(conn, EmptyPayload(), meta)
 
@@ -568,7 +595,7 @@ async def test_one_narrative_request_per_report_whatever_asks(
     "one run per tick" structural. The deletion above is what lets the previous
     test see a second enqueue at all; without a key, it would have seen one.
     """
-    day = date(2024, 3, 31)
+    day = CATCHUP_DAY
     await _mark_metrics_done(conn, day)
     meta = JobMeta(id=1, kind="agent_report", traceparent=TRACEPARENT, attempts=0,
                    trading_day=day)
