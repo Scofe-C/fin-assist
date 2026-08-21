@@ -27,8 +27,8 @@ One command brings the whole thing up, identically on Windows and Linux.
 | `postgres` | System of record, job queue, transactional outbox | built |
 | `redis` | Last price and rate-limit token bucket only; `--save ""`, no persistence | built |
 | `migrate` | One-shot `alembic upgrade head`, runs before anything else | built |
-| `web-api` | FastAPI. Read-only REST plus chat SSE. Runs no scheduled work | partial (health, metrics, chat SSE, ten read-only resources -- positions, accounts, pnl, holdings, txn, the two alert reads and the three report reads -- and one write. The report archive is the first resource addressed by a caller-supplied surrogate id, so its user scope is in `store/report`'s statements rather than in its routes) |
-| `web-ui` | Next.js App Router. Thin BFF, no business logic | built (all six surfaces of section 7's list: the board, `/holdings`, the holding detail page, the chat page, `/alerts` and -- since Unit 29c -- `/reports`, one report, a printable view and a CSV download. `/settings` is not one of the six and waits on Block 07 section 3's preference writes) |
+| `web-api` | FastAPI. Read-only REST plus chat SSE. Runs no scheduled work | partial (health, metrics, chat SSE, eleven read-only resources -- positions, accounts, pnl, holdings, txn, the two alert reads, the three report reads and the preference read -- and **three** writes. The report archive is the first resource addressed by a caller-supplied surrogate id, so its user scope is in `store/report`'s statements rather than in its routes; `/v1/preferences/{key}` is the third answer this API has given to what a resource's identity is, and it takes the natural key for a reason neither of the first two had -- the table is append-only, so the id of the row a page rendered is what the write invalidates) |
+| `web-ui` | Next.js App Router. Thin BFF, no business logic | built (all six surfaces of section 7's list: the board, `/holdings`, the holding detail page, the chat page, `/alerts` and -- since Unit 29c -- `/reports`, one report, a printable view and a CSV download. Plus `/settings` since Unit 30b, which is **not** one of that six: the brief never covered it, and the six pages `docs/blocks/06-frontend.md` names are a different six that includes it. `docs/blocks-frontend/page-settings.md` was written in 30b against that gap) |
 | `streamer` | WebSocket ingestion, last price, minute bars | partial (Binance and Finnhub trades; no reconnect proven against a real drop) |
 | `worker` | Poller, alert engine, outbox sender, agent runs | partial (job runtime, alert evaluation on both rhythms, the first prerequisite chain, outbox sender, and -- since Unit 28 -- **agent runs**: the alert narrative is the first model call made outside an HTTP request. Unit 29a added `agent_report`, which shares that job runtime and makes no model call at all: it computes a period's figures and freezes them. Unit 29b added the prose as that separate kind, `report_narrative` -- so this process now holds two of the three model drivers, and both of them run for somebody who did not ask. Unit 29d added no kind at all: `agent_report` also writes the **mail**, in the freeze's own transaction, and `report_narrative` merges its outcome into a row that already exists) |
 | `mailhog` | Development mail sink, never sends real mail | built |
@@ -132,12 +132,20 @@ app/
                        in the route; and the one place a refusal is a 404
                        rather than a 200 with a token, because a spreadsheet
                        renders no token                                        built
+    v1/preferences.py  the five preferences, one write per key, and the write
+                       that records a rendering. Addressed by `pref_key`: this
+                       table is append-only, so a form posting the id it rendered
+                       would be posting the identity of the version it replaces  built
     v1/                the rest of the read-only REST resources                planned
   domain/              pure, zero I/O, import-linter enforced
     preferences.py     the five tiers a stored preference renders as, and the
                        two of them an agent may not call the user's. `proposed`
                        is not a sixth: it is an exclusion, so `tier_of` refuses
-                       one and the store's WHERE clause makes that unreachable    built
+                       one and the store's WHERE clause makes that unreachable.
+                       Since Unit 30b also `normalise` and the three closed
+                       vocabularies -- here rather than in the route because
+                       `unchanged` compares a submitted value against a stored
+                       one, and that is only meaningful if both went through it   built
     money.py           the one Decimal -> string entry point                   built
     ticks.py           tick validation, ordering rule, minute-bar accumulator  built
     staleness.py       both threshold tables, the four display states, and one
@@ -236,7 +244,10 @@ app/
     preferences.py     opening a thread under a frozen snapshot. Writes
                        `conversation.preference_snapshot` and then **reads it
                        back**, so the freeze is a property of the row rather than
-                       of how long a local lives                                built
+                       of how long a local lives. Plus the three `/settings`
+                       operations, whose read goes through the same `tier_of` the
+                       prompt does -- the page and the prompt cannot disagree
+                       about provenance because they are one function          built
     chat.py            one answer DTO, serialized by the stream and by the
                        run-fetch endpoint. Strips the annotation markers        built
     agent_runs.py      the TurnStore Protocol over Postgres; the only layer
@@ -358,9 +369,13 @@ app/
     users.py           the first reader base_currency, timezone and email
                        have had                                                built
     preferences.py     the first reader or writer `user_preference` has ever
-                       had: the active read, the startup defaults, and `seen_at`.
-                       `status = 'active'` is in the statement, which is where the
-                       proposed-never-reaches-a-prompt rule is enforced          built
+                       had: the active read, the startup defaults, `seen_at`, and
+                       -- since Unit 30b -- `set_from_form`, four statements in
+                       one transaction because the partial unique index means the
+                       old row must leave `status='active'` before the new one
+                       enters it. `status = 'active'` is in the read's statement,
+                       which is where the proposed-never-reaches-a-prompt rule is
+                       enforced                                                  built
   health/              heartbeat, readiness, exec probe, stream status         built
   logging_setup.py     JSON logs; renames keys that collide with LogRecord     built
   tracing.py           W3C traceparent, propagated into job payloads           built
@@ -473,6 +488,19 @@ frontend/
   components/reports/  the figures as description lists, the one table that is
                        genuinely tabular, and "what this report does not say"
                        grouped by cause rather than repeated per field          built
+  app/settings/        the five preference cards, one form each. The read comes
+                       first and the seen-write follows the render, so a first
+                       visit displays the forbidden tier and a reload does not      built
+  components/settings/ the card, the provenance line, and the three controls --
+                       a choice, a tag list and free text, none of them a client
+                       island                                                       built
+  lib/settings-view.ts every decision `/settings` makes: the two closed sets
+                       mirrored from Python, which control a key gets, and
+                       `unreachable` as its own sentence rather than as an
+                       unrecognised answer                                          built
+  lib/server/preferences.ts  one read and two writes; `markSeen`'s failure is the
+                       one this frontend deliberately swallows, because the
+                       degradation points at the cautious answer                    built
   lib/reports-view.ts  every decision `/reports` makes: the two reason sets
                        mirrored from Python, whether a figure is a ratio or an
                        amount, whether prose is absent or merely unwritten, and
@@ -505,8 +533,8 @@ One line of responsibility each.
 | `agent_runtime` | Tool loop, budget, context assembly, compaction, replay, and the preference snapshot -- segment [5] had no producer until Unit 30a, so every turn before it ran with no preference block at all | partial (loop, budget, context, replay regime A, verification, run persistence, compaction layers 1 and 3, and two provider clients behind one unchanged seam, chosen per `trigger` rather than per deployment -- `chat` gets the one that answers while somebody waits and `report` the one whose reasoning is worth 180 seconds, measured on a turn rather than on a smoke test. A fourth trigger, `alert_enrich`, is the first turn **nobody asked for**, and it is held to the same audit standard for that reason rather than a lower one: a real `agent_run`, a priced budget, an `llm_trace`. `report` is the second such turn and the first to make the correction retry reachable at all -- which is what found `_append_repair` hard-coding *"the tool results above"* into a pipeline that offers no tools. `TurnContext.repair_instruction` is now a field and chat's sentence is its byte-identical default. Its budget writes "no tool calls" as `max_tool_calls=1`, because 0 is already violated at the loop's first checkpoint -- and that same off-by-one makes the correction retry unaffordable, which is the behaviour Block 07 asks for. Layer 3 **is** `context_retrieve` -- that is Block 04 section 4's own numbering -- so the one absent layer is 2, the reversible summary, whose hard part is that a summary must restate no number) |
 | `numeric_verify` | Check every number in model output against the tool transcript | partial (L1-L3, the tolerance model, and both halves of the failure path -- one correction retry, then the prose is withheld; L4's async judge waits on Block 08. Two entry points now, and the second is not a reuse of the first: `verify` grounds a number in a tool transcript through `renderings`, which admits x100, x0.01, both signs and both roundings, while `verify_within` grounds it in a string a person is about to read, where a scale change is a different number rather than a rendering choice. Also the first code anywhere on the product boundary -- a phrase set refusing direction, recommendation and forecast -- deliberately narrow, and narrowed twice by tests that caught it refusing correct sentences) |
 | `evals` | Frozen, versioned evaluation across three regimes | planned |
-| `web_api` | REST plus chat SSE; runs no scheduled work | partial (chat SSE, the run-fetch endpoint, positions / accounts / pnl / holdings / txn / alerts, and the alert acknowledgement -- **the first write**, so `FIRING -> ACKED` has a trigger at last. Watchlist, reports and rule creation remain) |
-| `ui` | Six pages, two display rules, bilingual copy | partial (**five** of six pages, now inside section 7's three-column shell: a nav rail with the scope switcher at its top, and an Ask rail reusing `ChatClient` **unchanged** at 320px, which is the claim `page-ask.md` makes about one component at two widths -- docked from **1280**, moved up from 1024 in Unit 24 because that band overlapped text rather than scrolling as the brief had accepted, so the claim is now exercised over a narrower range. Both display rules exercised in all five renderings; design tokens, both modes, self-hosted faces, primitives. The palette is three icon buttons rather than a cycle, so follow-the-system is directly selectable, and the write path is measured by submitting the form -- including the transition that **deletes** the cookie. `/reports` closes the list in Unit 29c: the archive, one report, a printable view and a CSV, with the closed set of reason tokens rendered as a **grouped** block rather than repeated per field -- eleven withheld figures on a real report turn out to be six causes. Still absent: the rail's status block, because streamer liveness and tick age have no HTTP surface; alert rule creation and deletion, blocked on a design decision about whether a rule belongs to a user or an account; and `/settings`, which waits on the preference writes) |
+| `web_api` | REST plus chat SSE; runs no scheduled work | partial (chat SSE, the run-fetch endpoint, positions / accounts / pnl / holdings / txn / alerts / reports / preferences, the alert acknowledgement -- **the first write**, so `FIRING -> ACKED` has a trigger at last -- and since Unit 30b the preference write and the seen write. Watchlist and rule creation remain) |
+| `ui` | Six pages, two display rules, bilingual copy | partial (**seven** routes now, which is every page either of the project's two six-page lists names -- the brief's section 7 shell and `docs/blocks/06-frontend.md` section 4's are different sets, and `/settings` is only in the second. All of them inside section 7's three-column shell: a nav rail with the scope switcher at its top, and an Ask rail reusing `ChatClient` **unchanged** at 320px, which is the claim `page-ask.md` makes about one component at two widths -- docked from **1280**, moved up from 1024 in Unit 24 because that band overlapped text rather than scrolling as the brief had accepted, so the claim is now exercised over a narrower range. Both display rules exercised in all five renderings; design tokens, both modes, self-hosted faces, primitives. The palette is three icon buttons rather than a cycle, so follow-the-system is directly selectable, and the write path is measured by submitting the form -- including the transition that **deletes** the cookie. `/reports` closes the list in Unit 29c: the archive, one report, a printable view and a CSV, with the closed set of reason tokens rendered as a **grouped** block rather than repeated per field -- eleven withheld figures on a real report turn out to be six causes. Still absent: the rail's status block, because streamer liveness and tick age have no HTTP surface; and alert rule creation and deletion, blocked on a design decision about whether a rule belongs to a user or an account. `/settings` closes the second list in Unit 30b: five cards, one form each, no client JavaScript, and the provenance line that is the only place in the product where a reader can see what the assistant has been told about them -- structural rather than coloured, because hue is the direction of money. Watchlist tier management is on that page in the design and has no endpoint) |
 
 ## 6. Invariants
 
@@ -634,7 +662,10 @@ notify nobody). Do not use one threshold table for both.
   and the prompt carries one instruction saying what to do instead, because naming
   the tier is not the same as declining to answer from it. A `proposed` preference
   enters no prompt at all: that is an exclusion in `store/preferences.active_for`'s
-  `WHERE` clause, and `tier_of` raises if one ever reaches it.
+  `WHERE` clause, and `tier_of` raises if one ever reaches it. Unit 30b gave the two
+  default tiers their producer -- `seen_at` is written by a card being rendered --
+  and `/settings` displays the same verdict the prompt is built from, because both
+  read `tier_of` over `active_for` rather than each deciding for itself.
 - Every tool result carries top-level `as_of` and `data_quality` (coverage plus
   the stale list), and a hard 32KB size cap with `truncated: true` and
   `omitted_count`. Without the cap, a three-year history request returns hundreds
@@ -889,6 +920,9 @@ Unit 29d  the report mail, a window sized for a retry
           worker killed                               done
 Unit 30a  the preference a user never expressed, and
           a startup step that logged into a void     done
+Unit 30b  the surface two prompt tiers had no
+          producer for, and a page spec that did
+          not exist                                 done
 ```
 
 Each unit's own record -- what it built, the defects it found, and what it
@@ -1091,6 +1125,8 @@ carries no link, because there is nothing further to say.
 | Adding an LLM provider | `KNOWN_MODELS` and `DEFAULT_MODELS`, checked against `budget.PRICING` by `tests/unit/test_llm_factory.py`; a `PROVIDERS` entry naming its credential field; its data terms in writing in `.env.example`; and the per-round question answered by a **captured pair** | [why](DEPENDENCIES.md#adding-an-llm-provider) |
 | A provider's request or response shape | Capture before decoding, and capture the shape you are about to rely on rather than the one that is easy to get; `fixtures/providers/` | [why](DEPENDENCIES.md#a-providers-request-or-response-shape) |
 | **A preference reaching a prompt** | `domain/preferences.ATTRIBUTABLE` and the five `TIERS`, whose key set must equal `context._TIER_PHRASE`'s -- a tier with no phrase renders as nothing, and on the forbidden tier that drops the warning which is the point of it. `proposed` is **not** a tier: it is excluded in `store/preferences.active_for`'s `WHERE`, and `tier_of` raises. The classification is `domain/` and the wording is `agent/`, so rewording is a `prompt_version` bump and not a changed rule | [why](DEPENDENCIES.md#a-preference-reaching-a-prompt) |
+| **A preference a person can write** | `domain/preferences.VALUE_KINDS` and `VALUE_CHOICES`, whose key sets must cover `PREF_KEYS` and the choice-kind keys **exactly**; `normalise` is `domain/` because `unchanged` compares a submission against a stored value and that is only meaningful if both went through it. `store.set_from_form` is four statements in one transaction -- the partial unique index means the old row leaves `status='active'` before the new one enters it. `WRITE_OUTCOMES` is a closed four and `unchanged` writes **nothing**, because an append-only history whose promise is what changed must not record what did not. A label per vocabulary member in **both** catalogues | [why](DEPENDENCIES.md#a-preference-a-person-can-write) |
+| **A preference the page renders** | `frontend/lib/settings-view.ts` mirrors `TIERS`, `ATTRIBUTABLE` and `WRITE_OUTCOMES` by hand -- `openapi.json` types both as bare `string` -- and `frontend/tests/settings-view.test.ts` pins all three against **both** catalogues. Read `attributable` off the wire and never recompute it from `tier`: the classification is `domain/`'s. `seen_at` is written **after** the render, or the forbidden tier is unobservable on the one page that displays it. And a transport failure is not an unrecognised outcome | [why](DEPENDENCIES.md#a-preference-the-page-renders) |
 | **A thread's preference snapshot** | Frozen on `conversation.preference_snapshot` and read **back** from it, never carried in a local: the freeze must survive a second turn served by another process. Segment [5] is inside the cached prefix, so getting it wrong is a cache miss with nothing in the diff. `services/preferences` is the one path, and `open_thread` goes through `preferences_of` so multi-turn adds a caller and no path | [why](DEPENDENCIES.md#a-threads-preference-snapshot) |
 | **Anything a process does before `_runloop.run`** | It cannot log. `configure()` is called when the loop takes over, so `main()`'s own lines went to an unconfigured root logger -- including the one reporting a *failure*. `configure()` first; it replaces the root handler, so the second call is free | [why](DEPENDENCIES.md#anything-a-process-does-before-_runloop-run) |
 | System prompt or skill | Evaluations must re-run; bump `prompt_version` / `skillset_version` | -- |

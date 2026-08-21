@@ -1917,6 +1917,107 @@ Two smaller things:
   `agent/context.py`'s own argument is that an unnecessary instruction is not
   neutral -- it is a conflict the model has to adjudicate before starting.
 
+## A preference a person can write
+
+Three closed sets have to keep agreeing and one of them did not exist until Unit 30b.
+`PREF_KEYS` says which preferences there are, `DEFAULTS` says what each falls back to,
+and `VALUE_KINDS` plus `VALUE_CHOICES` say what a person may put in one. A key missing
+from `VALUE_KINDS` is a card the page cannot draw at all; a choice-kind key missing
+from `VALUE_CHOICES` is a segmented control with no segments.
+
+The vocabularies are **closed for three of the five keys**, and the reason is not
+validation hygiene. A free-text `risk_tolerance` would have to be displayed in
+whatever language it was typed in, inside a page that is otherwise translated, and it
+would reach the prompt as an uncontrolled string. A closed set has a message key per
+member in both catalogues, which is what makes the value renderable at all -- so
+adding a member is three edits, not one.
+
+`DEFAULTS` and the vocabularies were chosen in different units, in that order, and
+nothing structurally makes them agree. `test_every_default_is_a_value_the_form_would_accept`
+is what does. A default outside its own vocabulary renders as a control with nothing
+selected, and the user could never return to it because the option would not be there.
+
+**`normalise` lives in `domain/` because of `unchanged`.** The outcome is decided by
+comparing a submitted value against a stored one, and that comparison is only
+meaningful if both went through the same normalisation -- a form submitting
+`"  Defense  "` and one submitting `"Defense"` are one preference. Put it in the route
+and the store would record a change of mind that did not happen.
+
+**`set_from_form` is four statements and their order is forced.** The partial unique
+index `WHERE status = 'active'` permits one active row per key, so the old row leaves
+that predicate before the new one enters it; `superseded_by_id` then needs an id that
+does not exist until the insert. Lock, supersede, insert, point back -- all in the
+caller's transaction, which is what makes the intermediate state (a key with no active
+row) unobservable. Split across transactions and `active_for` returns four preferences
+out of five, and the fifth reads as a key that was never seeded.
+
+**`unchanged` writes nothing, and it is not a formality.** Block 02 justifies
+append-only with a question a user can ask -- how did my risk tolerance move over six
+months -- and a no-op save that appended an identical row answers it with events that
+did not happen, caused by the reader who pressed the button.
+
+One thing the schema does *not* enforce: `pref_value` is `jsonb` with no CHECK, so
+`normalise` is the only constraint on what a row can hold. The bounds on `exclusions`
+and `goals` are a limit on what one user can spend of a shared prompt budget, which is
+why they answer `invalid_value` rather than a 422 -- while a body large enough not to
+be a preference somebody typed is refused by the route's own `max_length` before any
+of this runs. Two bounds, two layers, two different questions.
+
+## A preference the page renders
+
+**Three closed sets mirrored by hand, and one boolean that must not be.**
+
+`openapi.json` types `tier` and `outcome` as bare `string`, because both come from a
+`TypedDict` whose field is `str` and a Python `Final` tuple does not survive into a
+JSON Schema. So `frontend/lib/settings-view.ts` restates `TIERS`, `ATTRIBUTABLE` and
+`WRITE_OUTCOMES`, and `frontend/tests/settings-view.test.ts` pins every one of them
+against **both** catalogues -- the same arrangement `lib/reports-view.ts` has for the
+two reason vocabularies, for the same reason: a token with no phrase renders as
+itself, which reads as deliberate rather than as a gap.
+
+On this page that failure is worse than on `/reports`. A missing tier sentence is a
+value displayed with **no statement about where it came from**, on the one surface
+whose entire purpose is making that statement.
+
+`attributable` is the exception and it goes the other way: it arrives on the wire as a
+boolean and a component must read it rather than recompute it from `tier`. The
+classification is `domain/preferences.ATTRIBUTABLE`, and a second implementation in
+TypeScript is a second thing that can be wrong about the one rule this page exists
+for. The mirrored set is there so a test can assert the two agree, not so a component
+can ask it.
+
+**`seen_at` is written after the render, and the ordering is load-bearing.** The page
+reads, renders from that read, then posts the keys it drew. Marking first would be
+tidier and wrong twice: it would make the page assert a tier that no turn in this
+system's history had ever had, and it would make `default_unseen` unobservable on the
+one surface whose job is to display it. Asserted live rather than argued -- clear
+`seen_at`, and the first load carries the fallback sentence on every card while the
+second carries none.
+
+The write is allowed to fail without failing the page, and it is the only call in this
+frontend where that is true. The degradation points the safe way: a preference
+displayed but not recorded as displayed stays in the forbidden tier, so the assistant
+keeps declining to cite it.
+
+**A transport failure is not an unrecognised outcome.** `savePreference` writes
+`?outcome=unreachable` when the API never answered, and `outcomeKey` gives it its own
+sentence rather than the catch-all. "The save returned an outcome this build does not
+recognise" sends a reader to look at the backend; "the API did not answer" sends them
+to press the button again. `UNREACHABLE` is exported so both spell it the same way and
+is deliberately not a member of `WRITE_OUTCOMES` -- that tuple mirrors what the API
+can report, and this is the case where it reported nothing.
+
+`ackOutcomeKey` on `/alerts` has the same gap and still falls through to
+`alerts.ack.unknown`. Recorded rather than fixed in 30b, because it is a copy change
+on a page that gate does not otherwise touch.
+
+**The distinction is structural, never hue.** Colour encodes one thing in this
+product, the direction of money. A preference has no direction, so a non-attributable
+value separates by ink weight and by carrying one more sentence -- which also keeps it
+legible with hue removed. And it is not an error state: nothing is wrong when the
+assistant does not know your risk tolerance, so a dashed border or a warning colour
+would read as a fault the reader has to repair.
+
 ## A thread's preference snapshot
 
 **Frozen on `conversation.preference_snapshot`, and read back from it.**

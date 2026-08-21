@@ -7,6 +7,7 @@ status; this is the record behind it. Newest first, in the order the units ran.
 Nothing here is a rule. The rules live in `ARCHITECTURE.md` section 6, and the
 per-change checks in its section 8; this file is why they say what they say.
 
+- [Unit 30b: the surface two prompt tiers had no producer for, and a page spec that did not exist](#unit-30b-the-surface-two-prompt-tiers-had-no-producer-for-and-a-page-spec-that-did-not-exist)
 - [Unit 30a: the preference a user never expressed, and a startup step that logged into a void](#unit-30a-the-preference-a-user-never-expressed-and-a-startup-step-that-logged-into-a-void)
 - [Unit 29d: the report mail, a window sized for a retry that cannot happen, and eight jobs an old worker killed](#unit-29d-the-report-mail-a-window-sized-for-a-retry-that-cannot-happen-and-eight-jobs-an-old-worker-killed)
 - [Unit 29c: the report surface, the first resource with a surrogate id, and six defects only rendering it could find](#unit-29c-the-report-surface-the-first-resource-with-a-surrogate-id-and-six-defects-only-rendering-it-could-find)
@@ -38,6 +39,150 @@ per-change checks in its section 8; this file is why they say what they say.
 - [Unit 7a: the surface, and what a real client changed](#unit-7a-the-surface-and-what-a-real-client-changed)
 - [Unit 6e: the provider, and what only running it could tell us](#unit-6e-the-provider-and-what-only-running-it-could-tell-us)
 - [Unit 6d: the seam that keeps reappearing](#unit-6d-the-seam-that-keeps-reappearing)
+
+## Unit 30b: the surface two prompt tiers had no producer for, and a page spec that did not exist
+
+Block 07 section 3's second gate: `/settings`, and the three endpoints under it.
+30a built the tiers, the defaults and the frozen snapshot and left the table with
+**no way for a person to write to it at all**. This closes that, and with it the
+sixth page of `docs/blocks/06-frontend.md`'s list.
+
+No migration. `set_from_form` writes rows migration 007 already described.
+
+### The spec had to be written before the page
+
+`CLAUDE.md` says the design authority is `FRONTEND_BRIEF.md` and then the page specs
+beside it, and that a change contradicting the brief changes the brief first. There
+was no `page-settings.md`, and grep finds no occurrence of the word "settings"
+anywhere in the brief.
+
+That is a **gap rather than a contradiction**, and the two lists it falls between are
+both real: the brief's section 7 shell names six surfaces and `/settings` is not one
+of them, while `docs/blocks/06-frontend.md:154` names six pages and it is. So
+`page-settings.md` is written subordinate to the brief's principles rather than
+against it, and it says so in its first paragraph.
+
+`docs/blocks/06-frontend.md:157` is the line that makes this page non-optional, and
+it gives the reason this unit is really about: `seen_at` needs a real viewing to
+drive it.
+
+### Two of five prompt tiers had no producer
+
+Block 02 section 8 renders a stored preference five ways, and the split that matters
+is between a default nobody has ever met and a default somebody has seen and left
+alone. Before this unit the second was **unreachable** -- `mark_seen` existed, was
+tested, and had no caller, because what sets it is a card being rendered.
+
+`POST /v1/preferences/seen` is that caller, and the ordering is the design:
+
+- the page reads, renders **from that read**, and marks afterwards;
+- so a first visit shows all five as `default_unseen`, and a reload shows
+  `default_seen`.
+
+Marking first would be tidier and would be wrong twice. It would make the page assert
+a tier that no turn in this system's history had ever had -- and it would make the
+forbidden tier unobservable on the one surface whose whole job is to display it.
+
+Verified on the running stack rather than argued: `seen_at` cleared, first load
+carries the fallback sentence on all five cards and zero seen sentences, second load
+the exact reverse.
+
+### The write is append-only, and `unchanged` is why
+
+`store/preferences.set_from_form` is four statements -- lock, supersede, insert, point
+back -- in the caller's transaction. The partial unique index `WHERE status='active'`
+permits one active row per key, so the old row must leave that predicate before the
+new one enters it; `superseded_by_id` needs an id that does not exist until the
+insert.
+
+`unchanged` is a first-class outcome rather than a flavour of `updated`, and it is
+the one decision here that is not obvious. Block 02 justifies append-only with a
+question a user can ask -- how did my risk tolerance move over six months -- and a
+no-op save that appended an identical row would answer it with changes of mind that
+did not happen, caused by the reader who pressed the button.
+
+Which is why `normalise` is in `domain/` rather than in the route: the comparison is
+only meaningful if both sides went through it. A form submitting `"  Defense  "` and
+one submitting `"Defense"` are one preference, and a store that could not tell would
+record a change.
+
+### A third answer to "what is this resource's identity"
+
+`PUT /v1/preferences/{key}`. The project has now decided this three times and given
+three different answers, each forced by the data:
+
+- an **alert** by its natural key, because resolving a rule key requires a user id, so
+  the scope is in the statement or the statement does not run;
+- a **report** by a surrogate id, because its natural key is three path segments and
+  `store/report.fetch` puts the scope back in the `WHERE`;
+- a **preference** by its `pref_key`, because the table is append-only: writing
+  `risk_tolerance` inserts a new row and supersedes the old, so the id of the row a
+  page rendered is precisely what the write invalidates.
+
+Block 07 section 3.3's `POST /v1/preferences/{id}/seen` is **not** built, and the
+distinction is kept rather than dropped: an id is right for a *proposal* card, because
+a report read three weeks later may render a proposal that has since been resolved and
+replaced on the same key. An active settings row has no such ambiguity.
+
+### Found while writing it: a transport failure reading as an unrecognised answer
+
+`savePreference` writes `?outcome=unreachable` when the API never answered, and the
+obvious implementation -- copy `ackOutcomeKey` -- renders that as "the save returned
+an outcome this build does not recognise". Which sends a reader to look at the
+backend, when what happened is that the backend said nothing.
+
+So `outcomeKey` gives `unreachable` its own branch and its own sentence. `UNREACHABLE`
+is exported so the action and the renderer spell it the same way, and it is
+deliberately **not** a member of `WRITE_OUTCOMES`: that tuple mirrors what the API can
+report, and this is the case where it reported nothing.
+
+### Verified against the running stack
+
+Live, through the API and the page, and then through a model:
+
+- the trim-and-deduplicate rule: `["  Defense ", "tobacco", "defense"]` stored as
+  `["Defense", "tobacco"]`, and resubmitting `["Defense", "tobacco"]` answered
+  `unchanged` with no row written;
+- `"reckless"` answered `invalid_value` with the table untouched;
+- and then one chat turn -- *"What do you actually know about my investment
+  preferences, and which of them did I tell you myself?"* -- answered:
+
+  > **Exclusions:** You have explicitly set an exclusion for "Defense" and "tobacco"
+  > in your settings. This is a preference you configured yourself.
+  > **Risk Tolerance:** Set to moderate (this is a default setting that you have seen
+  > and left unchanged).
+  > ... the only preference you have directly configured yourself is the exclusion
+  > list.
+
+  Four tiers of the five in one answer, each described as what it is. $0.0078.
+
+### Found and left
+
+- **`/alerts` renders a transport failure as an unrecognised outcome.**
+  `ackOutcomeKey` has no branch for the `"unreachable"` token `acknowledgeAlert`
+  writes, so it falls through to `alerts.ack.unknown` -- "the acknowledgement returned
+  an outcome this build does not recognise". The same defect this unit avoided one
+  page over. It is one branch and two message keys, and it is left because it is a
+  copy change on a page this gate does not otherwise touch.
+- **The demo user's `exclusions` are now `["Defense", "tobacco"]`**, written by the
+  live verification above and deliberately not undone. It is the only row in the
+  system with `source='form'`, and the next unit that reads a preference will want
+  one.
+
+### Deliberately not built
+
+- **The proposal cards.** Section 3.3's three buttons need `status='proposed'` rows
+  and nothing can create one until the `[pref:...]` annotation is parsed. Unit 30d,
+  and the ordering is not cosmetic: `UNIQUE ... WHERE status='proposed'` means one
+  unresolved proposal locks its key until something can resolve it. The page reserves
+  the slot and renders nothing there.
+- **Watchlist tier management**, which `docs/blocks/06-frontend.md:154` also puts on
+  this page. No endpoint writes a `watchlist` row, and inventing one here would be a
+  backend unit smuggled into a frontend gate. `/alerts` is blocked on the same
+  unmade decision -- whether a rule belongs to a user or to an account.
+- **A history view.** `superseded_by_id` now has a writer and still no reader. The
+  question it answers is worth more once there is more than one row to show.
+- **Preferences reaching facts or the report narrative.** Section 3.5, and 30c.
 
 ## Unit 30a: the preference a user never expressed, and a startup step that logged into a void
 
