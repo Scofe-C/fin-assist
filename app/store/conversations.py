@@ -26,24 +26,62 @@ computed has its own representation" means applied to a column.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any
 
 from psycopg import AsyncConnection
+from psycopg.types.json import Jsonb
 
 
-async def open_conversation(conn: AsyncConnection, *, user_id: int) -> int:
-    """Start a thread.
+async def open_conversation(
+    conn: AsyncConnection,
+    *,
+    user_id: int,
+    preference_snapshot: Mapping[str, Any] | None = None,
+) -> int:
+    """Start a thread, freezing the preferences it will be answered under.
 
-    One row per chat request today, because a turn is single-turn: no history is
-    loaded and `preference_snapshot` keeps its `'{}'` default. Both of those are
-    thread concerns and they land together with multi-turn, since a snapshot taken
-    for a thread that only ever has one turn cannot be observed to be frozen.
+    One row per chat request today, because a turn is single-turn -- no history is
+    loaded and `ChatRequest` carries no conversation id. The previous version of
+    this docstring concluded from that that the snapshot should wait for multi-turn,
+    "since a snapshot taken for a thread that only ever has one turn cannot be
+    observed to be frozen". Unit 30a is where that stopped being true, and the
+    reason is a change in who reads it rather than a change in the threading.
+
+    **The prompt is built from this column, never from the read that filled it.**
+    `services/preferences.open_thread` writes the snapshot and then reads it back
+    rather than reusing the values it just had in hand. One extra query per turn,
+    and in exchange the freeze is a property of the data instead of a property of a
+    variable's lifetime: a preference activated between the write and the render
+    cannot move the prompt, and that is a test that runs today.
+
+    So multi-turn inherits the guarantee rather than introducing it, and what it
+    adds is only the second turn -- which is the part that was genuinely waiting.
+
+    `None` and `{}` mean the same thing to the column and different things to a
+    reader, so the default is `None`: a caller that has no preferences to freeze is
+    saying so, not passing an empty dict it built for the purpose.
     """
     cur = await conn.execute(
-        "INSERT INTO conversation (user_id) VALUES (%s) RETURNING id", (user_id,)
+        "INSERT INTO conversation (user_id, preference_snapshot) VALUES (%s, %s) RETURNING id",
+        (user_id, Jsonb(preference_snapshot or {})),
     )
     row = await cur.fetchone()
     return row["id"]
+
+
+async def snapshot_of(conn: AsyncConnection, *, conversation_id: int) -> dict[str, Any]:
+    """The preferences this thread was opened under. `{}` if it froze none.
+
+    Deliberately does not join `user_preference`. The point of the column is that
+    it answers without one -- a live read would give today's values, which is the
+    exact thing the snapshot exists to prevent.
+    """
+    cur = await conn.execute(
+        "SELECT preference_snapshot FROM conversation WHERE id = %s", (conversation_id,)
+    )
+    row = await cur.fetchone()
+    return dict(row["preference_snapshot"]) if row else {}
 
 
 async def append_message(

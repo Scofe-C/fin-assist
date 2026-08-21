@@ -1875,6 +1875,99 @@ one currency is in play, and the fix needs each transaction's own rate, which is
 `get_period_pnl`'s. The demo ledger's EUR row therefore carries no fee and no
 sell
 
+## A preference reaching a prompt
+
+Block 02 section 8 states the failure in one sentence, and it is the reason this
+whole area exists: an agent that says "given your moderate risk tolerance" to
+somebody who never said any such thing has hallucinated, and **the hallucination
+came out of the database rather than out of the model.**
+
+`moderate` has to exist -- downstream code must always find an active value, which
+is the entire reason `DEFAULTS` is there. It must never be quotable back as the
+user's own. Three things keep those apart and a change has to keep all three.
+
+**The classification is `domain/` and the wording is `agent/`.** Which of five
+tiers a row is in is a decision about evidence, made over a closed set, and it
+belongs where a test can assert it -- `domain/preferences.tier_of`, with
+`ATTRIBUTABLE` as the judgement. What to *say* about a tier is prompt copy, and
+prompt copy moving is a `prompt_version` bump. Merging them would make a reworded
+sentence indistinguishable from a changed rule.
+
+**`_TIER_PHRASE`'s key set must equal `TIERS`.** A tier with no phrase renders as
+nothing, which on `DEFAULT_UNSEEN` means silently dropping the warning that is the
+whole point of it. Same rule as `services/report._REASON_TEXT`, and the same test.
+
+**`proposed` is not a sixth tier.** Block 02's table has six rows and calls itself
+five; the sixth is `chat + proposed -> does not enter the prompt at all`, which is
+an exclusion rather than a rendering. It lives in
+`store/preferences.active_for`'s `WHERE` clause, and `tier_of` **raises** if it is
+ever handed one. The two assert each other: a row the query cannot return is a row
+no renderer can mishandle, and the raise turns future drift into a loud failure
+rather than an unconfirmed guess the agent believes.
+
+Two smaller things:
+
+- **`DEFAULT_SEEN` is outside `ATTRIBUTABLE`**, and that is the line most likely to
+  be argued with. Opening `/settings`, seeing `moderate` and changing nothing is not
+  telling us anything -- silence is not assent, and "did not object" is exactly the
+  gap an agent would paper over into "chose". It may be called a default the user
+  has seen; it may not be called their preference.
+- **The warning is appended once, and only when it applies.** Five unseen defaults
+  is otherwise five copies of one instruction inside a 1500-token budget, and
+  `agent/context.py`'s own argument is that an unnecessary instruction is not
+  neutral -- it is a conflict the model has to adjudicate before starting.
+
+## A thread's preference snapshot
+
+**Frozen on `conversation.preference_snapshot`, and read back from it.**
+`services/preferences.open_thread` writes the column and then goes through
+`preferences_of` rather than reusing the values it just had in hand. That extra
+query is the mechanism, not an oversight.
+
+ARCHITECTURE section 6 promises the snapshot is frozen within a thread. Built from
+an in-memory read, that promise holds only for as long as one Python function keeps
+a local alive -- true while a turn is one HTTP request, and quietly false the first
+time a second turn is served by another process. Built from the column, it is a
+property of the data.
+
+Two consequences worth keeping:
+
+- **Multi-turn adds a caller and no path.** `preferences_of` is the only read of a
+  frozen snapshot there is, and turn one already goes through it, so turn seven is
+  answered under what turn one froze because it calls the same function -- not
+  because somebody remembered to.
+- **Segment [5] is inside the cached prefix**, so a snapshot that moves mid-thread
+  costs everything after it. The failure is not a wrong answer; it is a **cache miss
+  with nothing in the diff to explain it**, which is the same reason the tool
+  registry sorts its definitions.
+
+`from_snapshot` sorts, because `jsonb` does not preserve key order -- it stores an
+object sorted by key length then bytewise -- so a caller relying on iteration order
+gets something stable and arbitrary. `Preferences.render` sorts again rather than
+trusting it, because the two have different reasons and only one is about storage.
+
+**Defaults are not written on this path.** `ensure_all_defaults` runs at worker
+startup; a read that writes can fail for reasons its caller cannot explain, and this
+one runs inside a chat turn's transaction. A user with no rows therefore gets an
+empty snapshot and no preference block, which is the honest degradation and exactly
+what the forbidden tier exists to make sayable.
+
+## Anything a process does before `_runloop.run`
+
+**It cannot log.** `configure()` is called by `_runloop.run` at the point it takes
+over, so every line `main()` emits first goes to an unconfigured root logger and is
+dropped.
+
+Found in Unit 30a in the way that makes the point: `ensure_all_defaults` ran, wrote
+five rows, and the line saying so was nowhere. The dropped success line is harmless.
+What it means is not -- the branch beside it reports a *failure* to write defaults,
+deliberately non-fatal so a worker does not refuse to boot over a table it otherwise
+does not use, and that failure would have been completely silent. So would
+`validate_schedule()` raising, which is the other thing `main()` does first.
+
+`configure()` replaces the root handler rather than adding one, so calling it first
+and letting `_runloop.run` call it again costs nothing.
+
 ## Adding any job
 
 **A job payload's schema is a wire contract between two deploys.** The job sits

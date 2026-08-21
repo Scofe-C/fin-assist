@@ -54,6 +54,7 @@ from datetime import datetime
 from typing import Any
 
 from app.domain import market_clock
+from app.domain import preferences as prefs
 
 # The system prompt's target size. Block 04 argues the case at length and it is
 # worth restating in one line: an unnecessary instruction is not free and not
@@ -67,36 +68,77 @@ SYSTEM_PROMPT_TOKEN_TARGET = 1500
 _ENV_TIME_FORMAT = "%Y-%m-%dT%H:%MZ"
 
 
+# How each of `domain/preferences.TIERS` is described to the model, and the key set
+# must **equal** that tuple -- a tier with no phrase would render as nothing, which
+# on the two forbidden tiers means silently dropping the warning that is the whole
+# point of them.
+#
+# The wording lives here and the classification lives in `domain/`, on purpose. Which
+# tier a row is in is a decision about evidence and belongs where a test can assert
+# it over a closed set; what to *say* about a tier is prompt copy, and prompt copy
+# moving is a `prompt_version` bump. Merging them would make a reworded sentence look
+# like a changed rule.
+_TIER_PHRASE: dict[str, str] = {
+    prefs.FORM_ACTIVE: "set by the user in settings",
+    prefs.CHAT_STATED: "stated by the user in conversation, and confirmed since",
+    prefs.CHAT_INFERRED: "inferred from conversation, and confirmed by the user since",
+    prefs.DEFAULT_SEEN: "a default the user has seen and left unchanged",
+    prefs.DEFAULT_UNSEEN: "system fallback -- never seen or confirmed by the user",
+}
+
+# Appended once, and only when at least one value is on the forbidden tier.
+#
+# Once rather than per entry because five unseen defaults would otherwise repeat one
+# instruction five times inside a 1500-token budget, and because it is a single rule
+# about a category rather than a fact about each row. Only when relevant, for the
+# reason this module's docstring gives about instructions in general: an unnecessary
+# one is not neutral, it is a conflict the model has to adjudicate first.
+_FALLBACK_WARNING = (
+    'Values marked "system fallback" are not this user\'s preferences and must never be'
+    " described as such. If an answer would turn on one, say that you do not know the"
+    " user's preference on that point and invite them to set it."
+)
+
+
 @dataclass(frozen=True, slots=True)
 class Preferences:
     """The snapshot taken when the thread opened.
 
-    `source` travels with each value because a default is not a preference. A
-    preference with `source='default'` and no `seen_at` must not be described to
-    the user as theirs -- and the way that rule is enforced is by carrying the
-    provenance in the data rather than by asking the prompt to remember it.
+    Provenance travels with each value because **a default is not a preference**.
+    Block 02 section 8 states the failure this prevents in one sentence: an agent
+    telling somebody "given your moderate risk tolerance" when they never said any
+    such thing has hallucinated, and the hallucination came out of the database
+    rather than out of the model. No prompt can be relied on to remember that, so
+    the distinction is carried in the data and rendered per entry.
+
+    `entries` holds `PreferenceEntry`, not a loose mapping. The previous shape was
+    `Mapping[str, Any]` with an optional inner dict, which meant the renderer had to
+    guess whether it had been given provenance at all -- and a missing `source` fell
+    through to the branch that says the user stated it.
     """
 
-    values: Mapping[str, Any] = field(default_factory=dict)
+    entries: tuple[prefs.PreferenceEntry, ...] = ()
 
     def render(self) -> str | None:
-        if not self.values:
+        if not self.entries:
             return None
         lines = ["User preferences (snapshot; changes apply to the next conversation):"]
-        for key in sorted(self.values):
-            entry = self.values[key]
-            if isinstance(entry, Mapping):
-                value = entry.get("value")
-                source = entry.get("source", "unknown")
-                seen = entry.get("seen_at")
-                provenance = (
-                    "stated by the user"
-                    if source != "default" and seen
-                    else "system default, never confirmed by the user"
-                )
-                lines.append(f"- {key}: {value} ({provenance})")
-            else:
-                lines.append(f"- {key}: {entry}")
+        warn = False
+        # Sorted by key, because dict or row order would make the cached prefix
+        # depend on how the snapshot happened to be built -- and two processes
+        # reading the same row can build it differently.
+        for entry in sorted(self.entries, key=lambda item: item.key):
+            tier = prefs.tier_of(entry)
+            warn = warn or tier == prefs.DEFAULT_UNSEEN
+            line = f"- {entry.key}: {prefs.render_value(entry.value)} ({_TIER_PHRASE[tier]}"
+            if tier == prefs.CHAT_STATED and entry.evidence_quote:
+                # Their own words, which is what makes this tier the strongest
+                # evidence there is -- and what lets the model quote it back
+                # instead of paraphrasing a paraphrase.
+                line += f': "{entry.evidence_quote}"'
+            lines.append(line + ")")
+        if warn:
+            lines.append(_FALLBACK_WARNING)
         return "\n".join(lines)
 
 

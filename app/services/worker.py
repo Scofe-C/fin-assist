@@ -20,9 +20,13 @@ from __future__ import annotations
 
 import asyncio
 
-from app.services import _runloop
+from app.logging_setup import configure, get_logger
+from app.services import _runloop, preferences
 from app.services.jobs import drain, reap, tick, validate_schedule, worker_id
-from app.store.db import close_pool, open_pool
+from app.store.db import close_pool, get_pool, open_pool
+
+log = get_logger(__name__)
+
 
 # How often to look for due jobs. Not the evaluation cadence -- that is decided
 # by the bucket functions in the scheduler. This is only how quickly a job that
@@ -63,6 +67,17 @@ def _reaper_loop(stopping: asyncio.Event):
 
 
 async def main() -> None:
+    # Before anything that logs, and that is not decoration. `_runloop.run` calls
+    # `configure()` itself, but it does so at the point it takes over -- so every
+    # line this function emits first went to an unconfigured root logger and was
+    # dropped. Unit 30a found it the way it deserved to be found: the defaults it
+    # had just written were in the table and the line saying so was nowhere, which
+    # means the branch below that reports a *failure* to write them was silent too.
+    #
+    # `configure()` replaces the root handler rather than adding one, so
+    # `_runloop.run` calling it again costs nothing.
+    configure()
+
     # Fail here rather than one dead job at a time: a scheduled kind whose
     # handler module was never imported would otherwise fill the queue with
     # dead rows, which reads as "the job is broken" rather than "the job was
@@ -71,6 +86,22 @@ async def main() -> None:
 
     await open_pool()
     try:
+        # Before any loop starts, and in this process rather than in `web-api`,
+        # which section 1 of ARCHITECTURE says runs no scheduled work. Idempotent
+        # and conflict-safe, so a restart is free and two workers are as well.
+        #
+        # Not fatal. A user with no preference rows gets an empty snapshot and an
+        # agent that knows it does not know -- which is a worse product and a
+        # correct one, and strictly better than a worker that will not boot
+        # because a table it does not otherwise use could not be filled.
+        async with get_pool().connection() as conn:
+            try:
+                written = await preferences.ensure_all_defaults(conn)
+                await conn.commit()
+                log.info("preference defaults ensured", extra={"written": written})
+            except Exception as exc:  # noqa: BLE001  see above
+                log.error("could not ensure preference defaults", extra={"error": str(exc)})
+
         await _runloop.run(
             "worker",
             loops=(_scheduler_loop, _consumer_loop, _reaper_loop),

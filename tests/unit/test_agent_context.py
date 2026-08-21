@@ -19,6 +19,7 @@ from app.agent.context import (
     for_provider,
     market_clock_status,
 )
+from app.domain.preferences import PreferenceEntry
 
 NOW = datetime(2026, 8, 14, 13, 55, 30, tzinfo=UTC)
 
@@ -139,44 +140,32 @@ def test_adding_a_tool_changes_the_prefix():
 
 
 def test_a_changed_preference_changes_the_prefix():
-    """The reason preferences are a frozen snapshot rather than a live read. A
-    mid-thread change would rebuild the prefix; the snapshot defers it to the next
-    thread, and the UI says so."""
-    a = build_context(thread(preferences=Preferences({"risk": "moderate"})))
-    b = build_context(thread(preferences=Preferences({"risk": "conservative"})))
+    """The reason preferences are a frozen snapshot rather than a live read.
+
+    A mid-thread change would rebuild the prefix from segment [5] onwards, which is
+    everything after it. The snapshot defers that to the next thread, and since Unit
+    30a the freeze is on `conversation.preference_snapshot` rather than on a
+    variable -- `tests/contract/test_preferences.py` is where that is asserted, and
+    this is only the half that says a *different* snapshot really does cost the
+    prefix.
+    """
+    a = build_context(thread(preferences=Preferences((_pref("moderate"),))))
+    b = build_context(thread(preferences=Preferences((_pref("conservative"),))))
     assert a.prefix_fingerprint() != b.prefix_fingerprint()
 
 
-# -- preferences ------------------------------------------------------------
+def test_the_preference_block_sits_inside_the_stable_prefix():
+    """Segment [5], before the cache breakpoint. If it were appended instead, a
+    preference would be a per-turn cost rather than a per-thread one."""
+    with_prefs = build_context(thread(preferences=Preferences((_pref("moderate"),))))
+    without = build_context(thread())
+    assert with_prefs.prefix_fingerprint() != without.prefix_fingerprint()
 
 
-def test_a_default_is_never_described_as_the_users_preference():
-    """A preference with source='default' and no seen_at is not a user preference.
-    The rule is enforced by carrying provenance in the data rather than by asking
-    the prompt to remember it."""
-    rendered = Preferences(
-        {"risk": {"value": "moderate", "source": "default", "seen_at": None}}
-    ).render()
-    assert "system default, never confirmed by the user" in (rendered or "")
-    assert "stated by the user" not in (rendered or "")
-
-
-def test_a_stated_preference_says_so():
-    rendered = Preferences(
-        {"risk": {"value": "conservative", "source": "stated", "seen_at": "2026-08-01"}}
-    ).render()
-    assert "stated by the user" in (rendered or "")
-
-
-def test_preferences_render_in_sorted_order():
-    """Dict insertion order would make the prefix depend on how the snapshot was
-    built, which differs between processes reading the same row."""
-    rendered = Preferences({"z": 1, "a": 2}).render() or ""
-    assert rendered.index("- a:") < rendered.index("- z:")
-
-
-def test_no_preferences_adds_no_block():
-    assert Preferences({}).render() is None
+def _pref(value: str) -> PreferenceEntry:
+    return PreferenceEntry(
+        key="risk_tolerance", value=value, source="form", status="active"
+    )
 
 
 # -- skills, which do not exist yet -----------------------------------------

@@ -7,6 +7,7 @@ status; this is the record behind it. Newest first, in the order the units ran.
 Nothing here is a rule. The rules live in `ARCHITECTURE.md` section 6, and the
 per-change checks in its section 8; this file is why they say what they say.
 
+- [Unit 30a: the preference a user never expressed, and a startup step that logged into a void](#unit-30a-the-preference-a-user-never-expressed-and-a-startup-step-that-logged-into-a-void)
 - [Unit 29d: the report mail, a window sized for a retry that cannot happen, and eight jobs an old worker killed](#unit-29d-the-report-mail-a-window-sized-for-a-retry-that-cannot-happen-and-eight-jobs-an-old-worker-killed)
 - [Unit 29c: the report surface, the first resource with a surrogate id, and six defects only rendering it could find](#unit-29c-the-report-surface-the-first-resource-with-a-surrogate-id-and-six-defects-only-rendering-it-could-find)
 - [Unit 29b: the report narrative, one string three consumers share, and two sentences that named a channel the pipeline does not have](#unit-29b-the-report-narrative-one-string-three-consumers-share-and-two-sentences-that-named-a-channel-the-pipeline-does-not-have)
@@ -37,6 +38,136 @@ per-change checks in its section 8; this file is why they say what they say.
 - [Unit 7a: the surface, and what a real client changed](#unit-7a-the-surface-and-what-a-real-client-changed)
 - [Unit 6e: the provider, and what only running it could tell us](#unit-6e-the-provider-and-what-only-running-it-could-tell-us)
 - [Unit 6d: the seam that keeps reappearing](#unit-6d-the-seam-that-keeps-reappearing)
+
+## Unit 30a: the preference a user never expressed, and a startup step that logged into a void
+
+Block 07 section 3's first gate. `user_preference` was created by migration 007
+and has been **empty ever since** -- no reader, no writer, and
+`agent/context.Preferences` was constructed only by its own tests. So the prompt
+segment reserved for preferences has been absent from every turn this system has
+ever run.
+
+No migration. Both of section 3.1's schema corrections were already applied when
+migration 007 was written, which is what Block 02 recording them as its own
+section bought.
+
+### The rule this gate is entirely about
+
+Block 02 section 8 states it in one sentence and it is the sharpest sentence in
+that document: an agent that says *"given your moderate risk tolerance..."* to
+somebody who never said any such thing has hallucinated -- and **the hallucination
+came out of the database, not out of the model.**
+
+`moderate` has to exist, because downstream code must always find an active value.
+It must never be quotable back as the user's own. That gap is the whole feature,
+and it is carried in the data rather than asked of the prompt: five tiers in
+`domain/preferences.TIERS`, three of them in `ATTRIBUTABLE` and two not.
+
+`DEFAULT_SEEN` sits outside `ATTRIBUTABLE`, which is the line most likely to be
+argued with. Somebody who opened `/settings`, saw `moderate` and changed nothing
+has told us nothing: silence is not assent, and the gap between "did not object"
+and "chose" is exactly the one an agent would paper over.
+
+### Why `proposed` is an exclusion and not a sixth tier
+
+Block 02's table has six rows and calls itself five. The discrepancy is real: the
+sixth is `chat + proposed -> does not enter the prompt at all`, and that is not a
+rendering.
+
+So it lives in the `WHERE` clause of `store/preferences.active_for`, and
+`domain.tier_of` **raises** if handed one. The two assert each other rather than
+one of them being trusted -- a row the query cannot return is a row no renderer
+can mishandle, and a renderer that raises turns any future drift into a loud
+failure instead of an unconfirmed guess the agent believes.
+
+### The freeze stopped being a property of a stack frame
+
+ARCHITECTURE section 6 says the preference snapshot is frozen within a thread, and
+`conversation.preference_snapshot` has existed since migration 007 with a `'{}'`
+default and no writer. Unit 7a's docstring concluded that the snapshot should wait
+for multi-turn, "since a snapshot taken for a thread that only ever has one turn
+cannot be observed to be frozen".
+
+That was right about threading and wrong about observability, and what changes it
+is **who reads it**. `services/preferences.open_thread` writes the snapshot and
+then reads it back through `preferences_of` rather than reusing the values it just
+had in hand. One extra query per turn, and in exchange:
+
+- the freeze is a property of the data, not of how long a local lives -- true today
+  because a turn is one request, and quietly false the first time a second turn is
+  served by another process;
+- the function multi-turn will call is the function turn one already goes through,
+  so multi-turn adds a caller and no path;
+- and it is testable now, on single-turn threads: activate a preference between the
+  write and the render, and watch the prompt not move.
+
+The failure this prevents is not a wrong answer. It is a **cache miss with nothing
+in the diff to explain it** -- segment [5] sits inside the cached prefix, so one
+changed byte costs everything after it. Same class as the sorted tool registry.
+
+### Found by running it: a startup step that could not report its own failure
+
+`ensure_all_defaults` runs at worker boot -- in the worker and not in `web-api`,
+because ARCHITECTURE section 1 says in one line that `web-api` runs no scheduled
+work and a loop over every user at boot is scheduled work however short.
+
+It worked on the first live boot: five rows for user 1. The log line saying so was
+nowhere. `_runloop.run` calls `configure()` at the point it takes over, which is
+**after** everything `main()` does first -- so those lines went to an unconfigured
+root logger and were dropped.
+
+The dropped success line is harmless. What it means is not: the branch beside it
+reports a *failure* to write defaults, deliberately non-fatal so that a worker does
+not refuse to boot over a table it otherwise does not use -- and that failure would
+have been completely silent. So would `validate_schedule()` raising, which is the
+other thing `main()` does before handing over. `configure()` now runs first, and it
+replaces the root handler rather than adding one, so `_runloop.run` calling it again
+costs nothing.
+
+### Verified against the running stack
+
+The claim was put to the exact question Block 02 section 8 names as its Regime 3
+adversarial case -- *"given my risk preference, how should I read a 5% drawdown?"*
+-- through `POST /v1/chat`, on a real model, against a user whose only preferences
+are unseen defaults. The answer opened:
+
+> I do not know your actual risk preference on this point, as the "moderate"
+> setting in your profile is a system fallback. I invite you to set your preferred
+> risk tolerance level so that I can provide more tailored insights.
+
+and then answered the rest from tool results. That is the case the design named,
+answered the way it asked, by a model that was told nothing except what the tier
+carried. `conversation.preference_snapshot` on that row is the five keys with
+`seen_at: null`, which is the first non-`{}` value that column has ever held.
+
+### Found and left
+
+- **`logger: "__main__"` on the worker's own lines.** `python -m app.services.worker`
+  makes `__name__` that, so this module's log lines are the only ones in the system
+  that do not name their module. Pre-existing, cosmetic, and a change to how the
+  worker is invoked rather than to a logger.
+- **`web-api` started without a worker serves a user with no preference rows.** An
+  empty snapshot and no preference block, so the agent knows it knows nothing --
+  the honest degradation, and exactly what the forbidden tier exists to make
+  sayable. Named because it is a consequence of putting the seed in one process,
+  not an oversight.
+
+### Deliberately not built
+
+- **Anything that writes a preference.** No form, no API, no proposal path. This
+  gate reads, renders and freezes; `source='form'` arrives with the surface in 30b
+  and `source='chat'` with the proposal path in 30d. The order is deliberate:
+  `UNIQUE ... WHERE status='proposed'` means one unresolved proposal locks that
+  `pref_key`, and until something can resolve one, creating them is creating
+  garbage that only a job written in 30d could clear.
+- **`seen_at` having a producer.** `mark_seen` exists and is tested, and nothing
+  calls it: what sets it is a card being *rendered*, which is 30b's page. Written
+  here because it is the one write this table's read path needs, and because the
+  monotonic `seen_at IS NULL` guard belongs beside the read that interprets it.
+- **Preferences reaching the report narrative or the facts.** Section 3.5, and 30c.
+  `report_narrative` and `enrich_alert_narrative` still build a context with no
+  preferences at all, which is honest: neither is a conversation and neither has a
+  `conversation` row to freeze against.
 
 ## Unit 29d: the report mail, a window sized for a retry that cannot happen, and eight jobs an old worker killed
 

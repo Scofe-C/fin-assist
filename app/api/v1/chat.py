@@ -78,6 +78,7 @@ from app.api.sse import (
     format_event,
 )
 from app.logging_setup import get_logger
+from app.services import preferences as preference_service
 from app.services.agent_runs import PostgresTurnStore
 from app.services.chat import ChatAnswerOut, answer_of, answer_of_row, failed_answer
 from app.store import agent_runs as run_store
@@ -189,7 +190,14 @@ async def _run_chat(
                 if user is None:  # pragma: no cover - migration 012 seeds this row
                     raise RuntimeError(f"app_user {DEMO_USER} is missing; is the seed applied?")
 
-                conversation_id = await conversations.open_conversation(conn, user_id=DEMO_USER)
+                # Opened with the preferences this thread will be answered under,
+                # frozen onto the row. `open_thread` reads them back out of the
+                # column rather than reusing what it just wrote, which is what
+                # makes ARCHITECTURE section 6's "frozen within one thread" a
+                # property of the data instead of of this function's stack frame.
+                conversation_id, preferences = await preference_service.open_thread(
+                    conn, user_id=DEMO_USER
+                )
                 await conversations.append_message(
                     conn,
                     conversation_id=conversation_id,
@@ -256,6 +264,7 @@ async def _run_chat(
                             timezone=user["timezone"],
                             market_clock=market_clock_status(moment),
                         ),
+                        preferences=preferences,
                         user_message=question,
                     ),
                     llm=llm,

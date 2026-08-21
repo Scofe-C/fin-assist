@@ -134,6 +134,10 @@ app/
                        renders no token                                        built
     v1/                the rest of the read-only REST resources                planned
   domain/              pure, zero I/O, import-linter enforced
+    preferences.py     the five tiers a stored preference renders as, and the
+                       two of them an agent may not call the user's. `proposed`
+                       is not a sixth: it is an exclusion, so `tier_of` refuses
+                       one and the store's WHERE clause makes that unreachable    built
     money.py           the one Decimal -> string entry point                   built
     ticks.py           tick validation, ordering rule, minute-bar accumulator  built
     staleness.py       both threshold tables, the four display states, and one
@@ -229,6 +233,10 @@ app/
     market.py          quote + alert-status DTOs with the as_of envelope, and
                        the shared four-tier price read both it and portfolio
                        use -- the tiers are not a strict order               built
+    preferences.py     opening a thread under a frozen snapshot. Writes
+                       `conversation.preference_snapshot` and then **reads it
+                       back**, so the freeze is a property of the row rather than
+                       of how long a local lives                                built
     chat.py            one answer DTO, serialized by the stream and by the
                        run-fetch endpoint. Strips the annotation markers        built
     agent_runs.py      the TurnStore Protocol over Postgres; the only layer
@@ -347,7 +355,12 @@ app/
                        is a compare-and-set on `IS NULL` whose return has to be
                        acted on                                                built
     conversations.py   conversation + message, and reading one run back        built
-    users.py           the first reader base_currency and timezone have had    built
+    users.py           the first reader base_currency, timezone and email
+                       have had                                                built
+    preferences.py     the first reader or writer `user_preference` has ever
+                       had: the active read, the startup defaults, and `seen_at`.
+                       `status = 'active'` is in the statement, which is where the
+                       proposed-never-reaches-a-prompt rule is enforced          built
   health/              heartbeat, readiness, exec probe, stream status         built
   logging_setup.py     JSON logs; renames keys that collide with LogRecord     built
   tracing.py           W3C traceparent, propagated into job payloads           built
@@ -489,7 +502,7 @@ One line of responsibility each.
 | `outbox` | Transactional outbox; exactly-once-observable notification | built (and since Unit 28 the 20-second window has something to wait for. The narrative is merged by a compare-and-set on `state`, so a paragraph that arrives after the mail is **dropped and logged** rather than forced -- the design's one otherwise-silent failure mode. Unit 29d gave it a second channel and a second window: five minutes for a report, sized for **one** attempt because `run_turn` is total and the narrative job never retries, and short enough that `fin_outbox_pending` does not acquire a standing exception. A report mail carries `alert_event_id IS NULL`, so it is invisible to the alerts page by construction -- and to any teardown that scopes itself through `alert_event`) |
 | `report` | Deterministic facts plus regenerable narrative | partial (**facts built**: every section of the 2.1 schema present, five of them carrying a reason token because this build has no producer -- no benchmark series, no drawdown evaluator, no IRR solver, no FX attribution, and a staleness list that has nothing to refer to in a closed period. Frozen at `facts_ready` by a compare-and-set. **Narrative built**: a fixed pipeline with no tools, grounded by `verify_within` against the rendered figures table rather than against a transcript, published under a write-once `delivered_narrative_id` so regeneration is an A/B version and never a replacement. Its failure policy is a third one -- neither chat's withheld prose nor the alert's dropped paragraph, but a report that stops at `facts_ready` with every figure standing. **Surface built**: three read endpoints, the archive and one report at every width in both locales, a printable view sharing one renderer with the page, and a four-column CSV that keeps full precision where the page rounds. **Delivery built**: `agent_report` writes the mail in the freeze's own transaction, carrying the whole figures table and the sentence it needs if no analysis ever arrives, so section 2.6's requirement that `facts_ready` still produces a mail is structural rather than a branch. **Backfill built**: twelve closed months on demand, zero mail, and the three fields section 2.5 says a backfilled report cannot state are already right without a backfill-only code path -- `alerts` asks the job log rather than the caller. Block 07 section 2 is closed) |
 | `agent_tools` | Validate, call, serialize. No calculation | partial (four tools over data that exists, plus `context_retrieve`. `get_period_pnl` is served by `/v1/pnl` rather than by a tool of its own; `get_instrument_history`, `get_news`, `get_user_preferences` and `search_instruments` remain) |
-| `agent_runtime` | Tool loop, budget, context assembly, compaction, replay | partial (loop, budget, context, replay regime A, verification, run persistence, compaction layers 1 and 3, and two provider clients behind one unchanged seam, chosen per `trigger` rather than per deployment -- `chat` gets the one that answers while somebody waits and `report` the one whose reasoning is worth 180 seconds, measured on a turn rather than on a smoke test. A fourth trigger, `alert_enrich`, is the first turn **nobody asked for**, and it is held to the same audit standard for that reason rather than a lower one: a real `agent_run`, a priced budget, an `llm_trace`. `report` is the second such turn and the first to make the correction retry reachable at all -- which is what found `_append_repair` hard-coding *"the tool results above"* into a pipeline that offers no tools. `TurnContext.repair_instruction` is now a field and chat's sentence is its byte-identical default. Its budget writes "no tool calls" as `max_tool_calls=1`, because 0 is already violated at the loop's first checkpoint -- and that same off-by-one makes the correction retry unaffordable, which is the behaviour Block 07 asks for. Layer 3 **is** `context_retrieve` -- that is Block 04 section 4's own numbering -- so the one absent layer is 2, the reversible summary, whose hard part is that a summary must restate no number) |
+| `agent_runtime` | Tool loop, budget, context assembly, compaction, replay, and the preference snapshot -- segment [5] had no producer until Unit 30a, so every turn before it ran with no preference block at all | partial (loop, budget, context, replay regime A, verification, run persistence, compaction layers 1 and 3, and two provider clients behind one unchanged seam, chosen per `trigger` rather than per deployment -- `chat` gets the one that answers while somebody waits and `report` the one whose reasoning is worth 180 seconds, measured on a turn rather than on a smoke test. A fourth trigger, `alert_enrich`, is the first turn **nobody asked for**, and it is held to the same audit standard for that reason rather than a lower one: a real `agent_run`, a priced budget, an `llm_trace`. `report` is the second such turn and the first to make the correction retry reachable at all -- which is what found `_append_repair` hard-coding *"the tool results above"* into a pipeline that offers no tools. `TurnContext.repair_instruction` is now a field and chat's sentence is its byte-identical default. Its budget writes "no tool calls" as `max_tool_calls=1`, because 0 is already violated at the loop's first checkpoint -- and that same off-by-one makes the correction retry unaffordable, which is the behaviour Block 07 asks for. Layer 3 **is** `context_retrieve` -- that is Block 04 section 4's own numbering -- so the one absent layer is 2, the reversible summary, whose hard part is that a summary must restate no number) |
 | `numeric_verify` | Check every number in model output against the tool transcript | partial (L1-L3, the tolerance model, and both halves of the failure path -- one correction retry, then the prose is withheld; L4's async judge waits on Block 08. Two entry points now, and the second is not a reuse of the first: `verify` grounds a number in a tool transcript through `renderings`, which admits x100, x0.01, both signs and both roundings, while `verify_within` grounds it in a string a person is about to read, where a scale change is a different number rather than a rendering choice. Also the first code anywhere on the product boundary -- a phrase set refusing direction, recommendation and forecast -- deliberately narrow, and narrowed twice by tests that caught it refusing correct sentences) |
 | `evals` | Frozen, versioned evaluation across three regimes | planned |
 | `web_api` | REST plus chat SSE; runs no scheduled work | partial (chat SSE, the run-fetch endpoint, positions / accounts / pnl / holdings / txn / alerts, and the alert acknowledgement -- **the first write**, so `FIRING -> ACKED` has a trigger at last. Watchlist, reports and rule creation remain) |
@@ -616,7 +629,12 @@ notify nobody). Do not use one threshold table for both.
 - **Holdings never go into a prompt**; they are reachable only through a tool.
   Two reasons: cache stability and correctness.
 - A preference with `source='default'` and `seen_at IS NULL` **must not be called
-  a user preference.**
+  a user preference.** Enforced since Unit 30a by `domain/preferences.ATTRIBUTABLE`,
+  a closed set over five tiers, rather than by asking the prompt to remember it --
+  and the prompt carries one instruction saying what to do instead, because naming
+  the tier is not the same as declining to answer from it. A `proposed` preference
+  enters no prompt at all: that is an exclusion in `store/preferences.active_for`'s
+  `WHERE` clause, and `tier_of` raises if one ever reaches it.
 - Every tool result carries top-level `as_of` and `data_quality` (coverage plus
   the stale list), and a hard 32KB size cap with `truncated: true` and
   `omitted_count`. Without the cap, a three-year history request returns hundreds
@@ -869,6 +887,8 @@ Unit 29c  the report surface, the first resource with
 Unit 29d  the report mail, a window sized for a retry
           that cannot happen, and eight jobs an old
           worker killed                               done
+Unit 30a  the preference a user never expressed, and
+          a startup step that logged into a void     done
 ```
 
 Each unit's own record -- what it built, the defects it found, and what it
@@ -1070,6 +1090,9 @@ carries no link, because there is nothing further to say.
 | **A model call outside a user's own request** | Whose data it sends: `llm/factory.MODEL_SAFE_USER` and `may_reach_model`, refused **before** the client is built, at every driver. Every driver that answers a request pins `DEMO_USER = 1` off it; a driver reading its subject off data replaces that structure with a parameter, and section 6's boundary is what it silently widens. There are two such drivers now and the second sends more: a report's figures table **is** the portfolio, not a description of one. Also `_append_repair`'s closing sentence and `verify_within`'s `source_name` -- both named a channel the new pipeline does not have | [why](DEPENDENCIES.md#a-model-call-outside-a-users-own-request) |
 | Adding an LLM provider | `KNOWN_MODELS` and `DEFAULT_MODELS`, checked against `budget.PRICING` by `tests/unit/test_llm_factory.py`; a `PROVIDERS` entry naming its credential field; its data terms in writing in `.env.example`; and the per-round question answered by a **captured pair** | [why](DEPENDENCIES.md#adding-an-llm-provider) |
 | A provider's request or response shape | Capture before decoding, and capture the shape you are about to rely on rather than the one that is easy to get; `fixtures/providers/` | [why](DEPENDENCIES.md#a-providers-request-or-response-shape) |
+| **A preference reaching a prompt** | `domain/preferences.ATTRIBUTABLE` and the five `TIERS`, whose key set must equal `context._TIER_PHRASE`'s -- a tier with no phrase renders as nothing, and on the forbidden tier that drops the warning which is the point of it. `proposed` is **not** a tier: it is excluded in `store/preferences.active_for`'s `WHERE`, and `tier_of` raises. The classification is `domain/` and the wording is `agent/`, so rewording is a `prompt_version` bump and not a changed rule | [why](DEPENDENCIES.md#a-preference-reaching-a-prompt) |
+| **A thread's preference snapshot** | Frozen on `conversation.preference_snapshot` and read **back** from it, never carried in a local: the freeze must survive a second turn served by another process. Segment [5] is inside the cached prefix, so getting it wrong is a cache miss with nothing in the diff. `services/preferences` is the one path, and `open_thread` goes through `preferences_of` so multi-turn adds a caller and no path | [why](DEPENDENCIES.md#a-threads-preference-snapshot) |
+| **Anything a process does before `_runloop.run`** | It cannot log. `configure()` is called when the loop takes over, so `main()`'s own lines went to an unconfigured root logger -- including the one reporting a *failure*. `configure()` first; it replaces the root handler, so the second call is free | [why](DEPENDENCIES.md#anything-a-process-does-before-_runloop-run) |
 | System prompt or skill | Evaluations must re-run; bump `prompt_version` / `skillset_version` | -- |
 | `numeric_verify` rules | Injected-hallucination cases; the provenance badge in the UI; whether the change is **blocking**; and `_known_entities` and `entity_of` must keep reading one field list. There are **two** whitelist sources now and they give different guarantees -- decide which one a change is about, because `verify` tolerates a scale change and `verify_within` does not | [why](DEPENDENCIES.md#numeric_verify-rules) |
 | What counts as a timestamp | Two definitions with different scope: `_NON_FINANCIAL[0]` reads prose and must match a whole ISO string, `_looks_like_timestamp` reads a JSON leaf and only needs the prefix | [why](DEPENDENCIES.md#what-counts-as-a-timestamp) |
