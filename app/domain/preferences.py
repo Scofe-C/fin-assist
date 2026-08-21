@@ -275,6 +275,17 @@ MAX_EXCLUSIONS: Final = 20
 MAX_EXCLUSION_LENGTH: Final = 64
 MAX_GOALS_LENGTH: Final = 500
 
+# The same two numbers keyed by `pref_key`, because they leave this process: a
+# form's `maxLength` attribute is set from them, and a second copy in the frontend
+# would truncate at the old figure the day one of these moves, silently. Absent
+# where the bound does not apply -- a choice key has no length limit, and "no
+# limit" must not be written as a large number that a reader would compare against.
+MAX_VALUE_LENGTH: Final[Mapping[str, int]] = {
+    "exclusions": MAX_EXCLUSION_LENGTH,
+    "goals": MAX_GOALS_LENGTH,
+}
+MAX_VALUE_ITEMS: Final[Mapping[str, int]] = {"exclusions": MAX_EXCLUSIONS}
+
 # What a write can answer. A 200 with a token, the shape `AckOut` already uses:
 # the page has to tell an invalid value from an unknown key, and prose in a
 # `problem+json` body is absent from `openapi.json` and forbidden in the frontend.

@@ -156,7 +156,10 @@ function ListControl({
         <input
           type="text"
           name="add"
-          maxLength={64}
+          // From the wire, never a literal. `MAX_EXCLUSION_LENGTH` moving would
+          // otherwise leave this field truncating at the old figure with nothing
+          // said -- the same argument that puts `choices` on the response.
+          maxLength={pref.max_length ?? undefined}
           placeholder={t("settings.exclusions.placeholder")}
           aria-label={t("settings.exclusions.placeholder")}
           className={
@@ -188,7 +191,7 @@ function TextControl({
       <textarea
         name="value"
         rows={3}
-        maxLength={500}
+        maxLength={pref.max_length ?? undefined}
         // `?? ""` and not `?? "none set"`. The stored value is null and the field is
         // empty; a placeholder saying so is copy, and copy in a value would be saved
         // as if somebody had typed it.

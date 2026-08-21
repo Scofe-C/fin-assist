@@ -111,16 +111,25 @@ class PreferenceOut(TypedDict):
     anything; typing it here is what stops `openapi.json` describing it as `{}` and
     the frontend receiving `unknown`.
 
-    `kind` and `choices` travel with the value rather than being mirrored in the
-    frontend, because the vocabulary is one decision and a second copy of it would
-    be a second place to add a value. What the frontend does mirror is the *label*
-    for each member, which it has to -- a message key is not something an API sends.
+    `kind`, `choices` and both bounds travel with the value rather than being
+    mirrored in the frontend, because each is one decision and a second copy is a
+    second place to change it. The bounds are what a `maxLength` attribute is set
+    from: hard-coding 500 in a textarea means raising `MAX_GOALS_LENGTH` silently
+    truncates at the old figure with nothing said. What the frontend does mirror is
+    the *label* for each vocabulary member, which it has to -- a message key is not
+    something an API sends.
+
+    Both bounds are `None` where they do not apply rather than 0 or a large number,
+    because "this key has no length limit" and "this key admits nothing" are
+    different claims and only one of them is true.
     """
 
     key: str
     value: str | list[str] | None
     kind: str
     choices: list[str]
+    max_length: int | None
+    max_items: int | None
     tier: str
     attributable: bool
     source: str
@@ -165,6 +174,8 @@ def _out(entry: prefs.PreferenceEntry) -> PreferenceOut:
         "value": entry.value,
         "kind": prefs.VALUE_KINDS[entry.key],
         "choices": list(prefs.VALUE_CHOICES.get(entry.key, ())),
+        "max_length": prefs.MAX_VALUE_LENGTH.get(entry.key),
+        "max_items": prefs.MAX_VALUE_ITEMS.get(entry.key),
         "tier": prefs.tier_of(entry),
         "attributable": prefs.is_attributable(entry),
         "source": entry.source,

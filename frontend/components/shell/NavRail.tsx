@@ -73,7 +73,20 @@ const PAGES = [
   // `docs/blocks/06-frontend.md`'s list and was never in the brief's section 7 shell
   // -- `page-settings.md` is written against that gap. It goes last because it is
   // the only route here that is not a view of the portfolio.
-  { key: "settings", href: "/settings", labelKey: "nav.settings", Icon: SlidersIcon },
+  // `prefetch: false` is the only entry that carries it, and it is not about
+  // bandwidth. Rendering `/settings` **writes** -- `seen_at` on every card it
+  // draws -- so a prefetch triggered by a hover would record that somebody had
+  // seen five preferences they never looked at, which is exactly the evidence the
+  // forbidden tier is made of. Measured on this build: a prefetch request answers
+  // 307 and never runs the page. That is Next's behaviour today rather than a
+  // guarantee, and this prop is what makes it one.
+  {
+    key: "settings",
+    href: "/settings",
+    labelKey: "nav.settings",
+    Icon: SlidersIcon,
+    prefetch: false,
+  },
 ] as const;
 
 export type ActivePage = (typeof PAGES)[number]["key"];
@@ -179,6 +192,9 @@ function PageLink({
       // The scope travels with the link, or moving between two pages would silently change
       // what the figures on them are about. `scopeHref` is the one place that is decided.
       href={scopeHref(page.href, scope)}
+      // Only `/settings` sets it, and the list above says why. `undefined` is
+      // Next's default rather than `true`, so every other entry is unaffected.
+      prefetch={"prefetch" in page ? page.prefetch : undefined}
       aria-current={active ? "page" : undefined}
       aria-label={label}
       title={label}

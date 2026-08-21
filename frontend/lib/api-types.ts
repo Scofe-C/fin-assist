@@ -1211,10 +1211,17 @@ export interface components {
          *     anything; typing it here is what stops `openapi.json` describing it as `{}` and
          *     the frontend receiving `unknown`.
          *
-         *     `kind` and `choices` travel with the value rather than being mirrored in the
-         *     frontend, because the vocabulary is one decision and a second copy of it would
-         *     be a second place to add a value. What the frontend does mirror is the *label*
-         *     for each member, which it has to -- a message key is not something an API sends.
+         *     `kind`, `choices` and both bounds travel with the value rather than being
+         *     mirrored in the frontend, because each is one decision and a second copy is a
+         *     second place to change it. The bounds are what a `maxLength` attribute is set
+         *     from: hard-coding 500 in a textarea means raising `MAX_GOALS_LENGTH` silently
+         *     truncates at the old figure with nothing said. What the frontend does mirror is
+         *     the *label* for each vocabulary member, which it has to -- a message key is not
+         *     something an API sends.
+         *
+         *     Both bounds are `None` where they do not apply rather than 0 or a large number,
+         *     because "this key has no length limit" and "this key admits nothing" are
+         *     different claims and only one of them is true.
          */
         PreferenceOut: {
             /** Attributable */
@@ -1227,6 +1234,10 @@ export interface components {
             key: string;
             /** Kind */
             kind: string;
+            /** Max Items */
+            max_items: number | null;
+            /** Max Length */
+            max_length: number | null;
             /** Seen At */
             seen_at: string | null;
             /** Source */

@@ -44,7 +44,13 @@ def entry(**overrides: object) -> prefs.PreferenceEntry:
 
 
 def test_one_preference_emits_exactly_its_declared_keys():
-    assert set(_out(entry())) == set(get_type_hints(PreferenceOut))
+    emitted = _out(entry())
+    assert set(emitted) == set(get_type_hints(PreferenceOut))
+    # A choice key has no length limit, and that is `None` rather than a large
+    # number: "no limit" and "a limit of 10000" are different claims, and a form
+    # would enforce the second one.
+    assert emitted["max_length"] is None
+    assert emitted["max_items"] is None
 
 
 def test_a_list_valued_preference_emits_the_same_keys_as_a_scalar_one():
@@ -57,6 +63,11 @@ def test_a_list_valued_preference_emits_the_same_keys_as_a_scalar_one():
     assert set(listed) == set(get_type_hints(PreferenceOut))
     assert listed["choices"] == []
     assert listed["kind"] == "list"
+    # Both bounds, because this is the only key that has both -- and they are what
+    # the form's `maxLength` is set from, so an omitted one is a field that stops
+    # bounding anything.
+    assert listed["max_length"] == prefs.MAX_EXCLUSION_LENGTH
+    assert listed["max_items"] == prefs.MAX_EXCLUSIONS
 
 
 def test_a_chat_sourced_preference_still_emits_every_key():

@@ -136,6 +136,12 @@ is exported so the action and the renderer spell it the same way, and it is
 deliberately **not** a member of `WRITE_OUTCOMES`: that tuple mirrors what the API can
 report, and this is the case where it reported nothing.
 
+The same class of duplication caught one more thing, in review rather than in a gate:
+the two length bounds were hard-coded in the form as `64` and `500`. They travel on
+the response now, beside `kind` and `choices`, under the argument the response already
+made for the vocabulary -- raising `MAX_GOALS_LENGTH` with a literal in the component
+means a textarea that silently truncates at the old figure and says nothing.
+
 ### Verified against the running stack
 
 Live, through the API and the page, and then through a model:
@@ -168,6 +174,20 @@ Live, through the API and the page, and then through a model:
   live verification above and deliberately not undone. It is the only row in the
   system with `source='form'`, and the next unit that reads a preference will want
   one.
+  It also **arms Block 07 section 3.5's compliance trap ahead of its guard**, which
+  is worth stating plainly: `exclusions` is the key that induces *"you hold RTX,
+  which is defence -- consider selling"*, and `directional_findings` has exactly two
+  callers, both inside `verify_within`, which is the alert mail and the report
+  narrative. **The chat channel has no enforcing code for that sentence at all** --
+  only the prompt. That is not a regression this unit introduced, but it is the
+  strongest argument for 30c's ordering, and until then the boundary on the channel
+  a person actually reads is a prompt instruction rather than a check.
+- **A prefetch of `/settings` would have written `seen_at` for a page nobody
+  opened**, which is the same defect as marking before the render and harder to see.
+  Measured rather than assumed: a prefetch request answers 307 on this build and
+  never runs the page, so nothing was wrong -- but that is Next's behaviour today
+  and not a property of the design. `NavRail` now carries `prefetch: false` on that
+  one entry, which turns the measurement into a guarantee.
 
 ### Deliberately not built
 

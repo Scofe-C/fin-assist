@@ -1999,6 +1999,21 @@ frontend where that is true. The degradation points the safe way: a preference
 displayed but not recorded as displayed stays in the forbidden tier, so the assistant
 keeps declining to cite it.
 
+**A prefetch must not count as a viewing.** Rendering this page writes, which makes it
+the only route in the product where a link's prefetch would record evidence about
+somebody who never arrived -- the same defect as marking before the render, and harder
+to see, because nothing on screen is wrong. Measured on this build a prefetch answers
+307 and never runs the page; `NavRail` carries `prefetch: false` on that one entry
+anyway, because the measurement describes Next's behaviour today and the prop is what
+makes it a property of the design.
+
+**Both length bounds travel on the response**, beside `kind` and `choices`, and the
+form's `maxLength` is set from them. This is the same argument the response already
+made for the vocabulary: raising `MAX_GOALS_LENGTH` with a literal `500` in the
+component leaves a textarea truncating at the old figure with nothing said. They are
+`null` where they do not apply rather than a large number -- "no limit" and "a limit of
+10000" are different claims and a form would enforce the second.
+
 **A transport failure is not an unrecognised outcome.** `savePreference` writes
 `?outcome=unreachable` when the API never answered, and `outcomeKey` gives it its own
 sentence rather than the catch-all. "The save returned an outcome this build does not
