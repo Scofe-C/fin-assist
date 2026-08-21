@@ -214,3 +214,93 @@ def test_a_restored_snapshot_is_sorted_whatever_order_it_was_stored_in():
         {key: entry(key=key) for key in ("zebra", "a", "mm")}
     )
     assert [item.key for item in prefs.from_snapshot(document)] == ["a", "mm", "zebra"]
+
+
+# -- what a person is allowed to write: Unit 30b -----------------------------------
+
+
+def test_every_key_has_a_control_and_only_the_closed_ones_have_a_vocabulary():
+    """The page renders one card per key and picks the control from `VALUE_KINDS`, so
+    a key missing from it is a card that cannot be drawn. And `VALUE_CHOICES` must
+    cover the choice-kind keys **exactly**: a spare entry is a vocabulary nothing
+    offers, and a missing one is a `SegmentedControl` with no segments."""
+    assert set(prefs.VALUE_KINDS) == set(prefs.PREF_KEYS)
+    assert set(prefs.VALUE_KINDS.values()) <= {"choice", "list", "text"}
+    assert set(prefs.VALUE_CHOICES) == {
+        key for key, kind in prefs.VALUE_KINDS.items() if kind == "choice"
+    }
+
+
+def test_every_default_is_a_value_the_form_would_accept():
+    """The defaults were chosen in Unit 30a and the vocabularies in 30b, in that
+    order, so nothing made them agree. A default outside its own vocabulary would
+    render as a `SegmentedControl` with nothing selected -- and the user could never
+    return to it, because the option would not be there."""
+    for key, value in prefs.DEFAULTS.items():
+        assert prefs.normalise(key, value) == value
+
+
+@pytest.mark.parametrize("key", ["risk_tolerance", "horizon", "report_focus"])
+def test_a_choice_outside_its_vocabulary_is_refused(key: str):
+    with pytest.raises(prefs.InvalidPreferenceValue):
+        prefs.normalise(key, "whatever-the-form-posted")
+    with pytest.raises(prefs.InvalidPreferenceValue):
+        prefs.normalise(key, ["moderate"])
+
+
+def test_an_unknown_key_is_refused_here_too():
+    """Belt and braces with the service's own `key not in PREF_KEYS`, and worth the
+    duplication: this is the function a future caller reaches for, and one that
+    silently accepted an unknown key would write a row nothing can ever render."""
+    with pytest.raises(prefs.InvalidPreferenceValue):
+        prefs.normalise("favourite_colour", "blue")
+
+
+def test_exclusions_are_trimmed_deduplicated_and_left_in_the_readers_order():
+    """Deduplicated case-insensitively keeping the first spelling, because "Defense"
+    and "defense" are one exclusion and the reader's capitalisation is theirs.
+
+    **Not sorted.** Two orderings are two different stored values, and the prompt
+    prefix needs only that equal values render equally -- which order preservation
+    already gives. Sorting would be the system editing what somebody wrote for a
+    determinism it has."""
+    assert prefs.normalise(
+        "exclusions", ["  tobacco ", "Defense", "", "defense", "   "]
+    ) == ["tobacco", "Defense"]
+
+
+def test_exclusions_refuse_a_non_string_member():
+    with pytest.raises(prefs.InvalidPreferenceValue):
+        prefs.normalise("exclusions", ["tobacco", 7])
+    with pytest.raises(prefs.InvalidPreferenceValue):
+        prefs.normalise("exclusions", "tobacco")
+
+
+def test_both_bounds_on_exclusions_are_enforced():
+    """A bound on what one user can spend of the shared prompt budget, not a
+    database constraint -- `pref_value` is `jsonb` and has none."""
+    with pytest.raises(prefs.InvalidPreferenceValue):
+        prefs.normalise("exclusions", ["x" * (prefs.MAX_EXCLUSION_LENGTH + 1)])
+    with pytest.raises(prefs.InvalidPreferenceValue):
+        prefs.normalise("exclusions", [str(n) for n in range(prefs.MAX_EXCLUSIONS + 1)])
+    # The duplicates are dropped **before** the count, so a reader who pasted the
+    # same entry thirty times is not told they exceeded a limit they did not.
+    assert prefs.normalise("exclusions", ["gold"] * (prefs.MAX_EXCLUSIONS + 1)) == ["gold"]
+
+
+def test_empty_text_stores_as_null_rather_than_as_an_empty_string():
+    """Missing and empty are two different things everywhere else in this product,
+    and a stored "" would render as a blank line where "none set" is the truth."""
+    assert prefs.normalise("goals", "   ") is None
+    assert prefs.normalise("goals", None) is None
+    assert prefs.normalise("goals", "  retire at 60 ") == "retire at 60"
+    with pytest.raises(prefs.InvalidPreferenceValue):
+        prefs.normalise("goals", "x" * (prefs.MAX_GOALS_LENGTH + 1))
+
+
+def test_the_write_outcomes_are_a_closed_set_of_four():
+    """Two answers and two refusals. `unchanged` is one of them rather than a flavour
+    of `updated`, because this table is append-only: a no-op save that appended a row
+    would put a change of mind into a history whose whole promise is that it records
+    the ones that happened."""
+    assert prefs.WRITE_OUTCOMES == ("updated", "unchanged", "invalid_value", "unknown_key")

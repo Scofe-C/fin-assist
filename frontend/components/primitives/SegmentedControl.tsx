@@ -27,6 +27,18 @@
  * The branch is real rather than cosmetic: this file has no `"use client"`, so in the link
  * rendering nothing constructs an event handler at all, and a **server** component can use
  * it. The callback rendering can only be used from a client component, as before.
+ *
+ * ## The third rendering: a submit button per segment
+ *
+ * Added in Unit 30b for `/settings`, where choosing a segment is a **write** rather
+ * than navigation. A link would have to encode the write in a URL a crawler could
+ * follow, and a callback would cost the page its zero-JavaScript property -- so the
+ * segments become `<button type="submit" name=... value=...>` inside a form the
+ * caller owns, which is the same mechanism the palette control already uses.
+ *
+ * It is here rather than hand-rolled beside the form for the reason the paragraph
+ * above gives: the border, the height and the fill are one set of numbers, and the
+ * top bar has already been through what happens when they are written twice.
  */
 
 import Link from "next/link";
@@ -78,14 +90,20 @@ export function SegmentedControl({
   hrefFor,
   onSelect,
   onUnavailable,
+  submitName,
   t,
   label,
 }: {
   segments: readonly Segment[];
   value: string;
-  /** Renders each segment as a link. Required unless `onSelect` is given. */
+  /** Renders each segment as a link. One of the three renderings. */
   hrefFor?: (value: string) => string;
   onSelect?: (value: string) => void;
+  /**
+   * Renders each segment as a submit button carrying this field name. The caller
+   * supplies the surrounding `<form>`; nothing here knows where it posts.
+   */
+  submitName?: string;
   /** Called with the reason key instead of `onSelect`, for an unavailable segment. */
   onUnavailable?: (reasonKey: string) => void;
   t: Translate;
@@ -116,6 +134,25 @@ export function SegmentedControl({
             >
               {t(segment.labelKey)}
             </Link>
+          );
+        }
+        if (submitName !== undefined) {
+          return (
+            <button
+              key={segment.value}
+              type="submit"
+              name={submitName}
+              value={segment.value}
+              // `aria-pressed` rather than `aria-current`: this is the state, and
+              // pressing another segment changes it. A submit button that is already
+              // the current value stays operable -- the backend answers `unchanged`,
+              // which is a real outcome and not an error.
+              aria-pressed={active}
+              title={title}
+              className={className}
+            >
+              {t(segment.labelKey)}
+            </button>
           );
         }
         return (

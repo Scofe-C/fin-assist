@@ -1,0 +1,133 @@
+import { AppShell } from "../../components/shell/AppShell";
+import { ChatRail } from "../../components/shell/ChatRail";
+import { ScopeSwitcher } from "../../components/shell/ScopeSwitcher";
+import { PreferenceCard } from "../../components/settings/PreferenceCard";
+import { Panel } from "../../components/ui/Panel";
+import { scopeFromParam } from "../../lib/board";
+import type { Account } from "../../lib/board";
+import { translator } from "../../lib/i18n";
+import { currentLocale } from "../../lib/locale";
+import { collapsedPanels } from "../../lib/panels-server";
+import { fetchJson } from "../../lib/server/api";
+import { markSeen, readPreferences } from "../../lib/server/preferences";
+import { savedFrom } from "../../lib/settings-view";
+
+/**
+ * `/settings` -- `docs/blocks-frontend/page-settings.md`.
+ *
+ * The sixth page of `docs/blocks/06-frontend.md`'s list, and the one that section
+ * calls non-optional. The reason it gives is the whole design: `seen_at` needs a
+ * real viewing to drive it, so two of Block 02 section 8's five prompt tiers have no
+ * producer until a surface shows somebody a value.
+ *
+ * ## The read comes first, and the seen-write follows the render
+ *
+ * `markSeen` is issued **after** `readPreferences`, so a first visit displays
+ * `default_unseen` for every default. That is the honest ordering: what this page
+ * shows is what a chat turn opened at that instant would have been told, because both
+ * are built from the same read through the same `tier_of`. Marking first would make
+ * the page assert a tier no turn in this system's history had ever had -- and would
+ * make the forbidden tier unobservable on the one surface whose job is to show it.
+ *
+ * Its failure is ignored, deliberately and only here. A preference displayed but not
+ * recorded as displayed stays in the forbidden tier, so the assistant keeps declining
+ * to cite it. That is the cautious direction; refusing to render the page because a
+ * timestamp could not be written is the opposite trade.
+ *
+ * ## Zero client JavaScript
+ *
+ * Like `/`, `/holdings` and `/reports`. Nothing here is live and nothing counts down,
+ * so every control is a `<form>` posting to a server action.
+ *
+ * ## `?account=` is carried and does not filter
+ *
+ * The same as `/alerts` and `/reports`. A preference belongs to a user, not to an
+ * account; filtering here would invent a dimension `user_preference` does not have.
+ * The scope still travels so that moving between pages keeps it.
+ *
+ * `force-dynamic` because `next build` runs with no API reachable.
+ */
+export const dynamic = "force-dynamic";
+
+export default async function Settings({
+  searchParams,
+}: {
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}) {
+  const locale = await currentLocale();
+  const t = translator(locale);
+  const collapsed = await collapsedPanels();
+  const params = await searchParams;
+
+  const accountsResult = await fetchJson<Account[]>("/v1/accounts");
+  const accounts = accountsResult.ok ? accountsResult.data : [];
+  const scope = scopeFromParam(params.account, accounts);
+  const saved = savedFrom(params);
+
+  const result = await readPreferences();
+
+  const switcher = (
+    <ScopeSwitcher accounts={accounts} current={scope} t={t} basePath="/settings" />
+  );
+  const shell = (content: React.ReactNode) => (
+    <AppShell
+      accounts={accounts}
+      scope={scope}
+      active="settings"
+      collapsed={collapsed}
+      chat={<ChatRail scope={scope} accounts={accounts} locale={locale} />}
+      t={t}
+    >
+      {content}
+    </AppShell>
+  );
+
+  if (!result.ok) {
+    // An unreachable API is not "you have no preferences", and on this page the
+    // difference matters more than elsewhere: an empty settings page reads as a
+    // feature that does not exist, and the reader would go looking for it.
+    return shell(
+      <Panel title={t("settings.title")} meta={switcher}>
+        <p className="text-fg text-sm">{t("common.unreachable")}</p>
+        <p className="mono text-fg-subtle mt-1 text-xs">
+          {result.status === 0 ? result.detail : `${result.status} ${result.detail}`}
+        </p>
+      </Panel>
+    );
+  }
+
+  const { preferences, missing } = result.data;
+  // After the render decision above and before the return, which is the ordering the
+  // docstring argues for -- `preferences` is already fixed, so nothing below moves.
+  await markSeen(preferences.map((pref) => pref.key));
+
+  return shell(
+    <Panel title={t("settings.title")} meta={switcher}>
+      <p className="text-fg-muted mb-4 max-w-prose text-sm">{t("settings.intro")}</p>
+
+      {/*
+        One banner rather than a card per absent key. A key with no row is a fact
+        about the system -- the startup step never reached this user -- and not a
+        preference whose value is a fallback. Rendering it as a sixth tier would put
+        a claim about provenance on something that has none.
+      */}
+      {missing.length === 0 ? null : (
+        <p className="text-fg mb-4 max-w-prose text-sm" role="status">
+          {t("settings.missing", { keys: missing.join(", "), n: missing.length })}
+        </p>
+      )}
+
+      <div className="flex max-w-prose flex-col gap-3">
+        {preferences.map((pref) => (
+          <PreferenceCard
+            key={pref.key}
+            pref={pref}
+            saved={saved}
+            accountId={scope}
+            t={t}
+          />
+        ))}
+      </div>
+    </Panel>
+  );
+}

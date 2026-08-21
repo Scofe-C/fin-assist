@@ -3,7 +3,7 @@ import Link from "next/link";
 import { scopeHref, type Account } from "../../lib/board";
 import type { Translate } from "../../lib/i18n";
 import { buttonClass } from "../primitives/Button";
-import { BellIcon, BoardIcon, DocIcon, RowsIcon } from "./Icons";
+import { BellIcon, BoardIcon, DocIcon, RowsIcon, SlidersIcon } from "./Icons";
 import { ScopeSwitcher } from "./ScopeSwitcher";
 
 /**
@@ -69,6 +69,11 @@ const PAGES = [
   // itself active, which is the compile error that makes adding a page a deliberate
   // edit to one place.
   { key: "reports", href: "/reports", labelKey: "nav.reports", Icon: DocIcon },
+  // `/settings` joins in Unit 30b. It is the sixth page of
+  // `docs/blocks/06-frontend.md`'s list and was never in the brief's section 7 shell
+  // -- `page-settings.md` is written against that gap. It goes last because it is
+  // the only route here that is not a view of the portfolio.
+  { key: "settings", href: "/settings", labelKey: "nav.settings", Icon: SlidersIcon },
 ] as const;
 
 export type ActivePage = (typeof PAGES)[number]["key"];

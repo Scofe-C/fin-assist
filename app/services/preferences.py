@@ -32,6 +32,9 @@ what the forbidden tier is for.
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
+from typing import TypedDict
+
 from psycopg import AsyncConnection
 
 from app.agent.context import Preferences
@@ -92,3 +95,153 @@ async def ensure_all_defaults(conn: AsyncConnection) -> int:
     for user_id in await user_store.all_ids(conn):
         written += await pref_store.ensure_defaults(conn, user_id=user_id)
     return written
+
+
+# -- the surface ------------------------------------------------------------------
+#
+# Block 07 section 3's `/settings`, and `docs/blocks-frontend/page-settings.md`.
+# Three operations: read the five, change one, record that they were shown.
+
+
+class PreferenceOut(TypedDict):
+    """One preference, as `/settings` and nothing else reads it.
+
+    `value` is typed as the three shapes `domain.preferences.normalise` can produce
+    rather than as a free-form object. `pref_value` is `jsonb` and could hold
+    anything; typing it here is what stops `openapi.json` describing it as `{}` and
+    the frontend receiving `unknown`.
+
+    `kind` and `choices` travel with the value rather than being mirrored in the
+    frontend, because the vocabulary is one decision and a second copy of it would
+    be a second place to add a value. What the frontend does mirror is the *label*
+    for each member, which it has to -- a message key is not something an API sends.
+    """
+
+    key: str
+    value: str | list[str] | None
+    kind: str
+    choices: list[str]
+    tier: str
+    attributable: bool
+    source: str
+    seen_at: str | None
+    evidence_quote: str | None
+
+
+class PreferencesOut(TypedDict):
+    """The five, and the ones that are not there.
+
+    `missing` is separate from `preferences` and is not a per-card state, which is
+    this project's missing-is-not-zero rule applied to a list. A key with no stored
+    row is not a key whose value is a fallback: it is a user the startup step never
+    reached, which is a fact about the system rather than about the preference. It
+    reads as one banner rather than as five cards each inventing a sixth tier.
+    """
+
+    as_of: str
+    preferences: list[PreferenceOut]
+    missing: list[str]
+
+
+class PreferenceWriteOut(TypedDict):
+    """A 200 with a token, the shape `AckOut` already uses.
+
+    `preference` is the new state when there is one and `None` on both refusals, so
+    a page that writes and re-renders does not have to guess which half to trust.
+    """
+
+    outcome: str
+    key: str
+    preference: PreferenceOut | None
+
+
+class SeenOut(TypedDict):
+    marked: int
+
+
+def _out(entry: prefs.PreferenceEntry) -> PreferenceOut:
+    return {
+        "key": entry.key,
+        "value": entry.value,
+        "kind": prefs.VALUE_KINDS[entry.key],
+        "choices": list(prefs.VALUE_CHOICES.get(entry.key, ())),
+        "tier": prefs.tier_of(entry),
+        "attributable": prefs.is_attributable(entry),
+        "source": entry.source,
+        "seen_at": entry.seen_at.isoformat() if entry.seen_at else None,
+        "evidence_quote": entry.evidence_quote,
+    }
+
+
+async def get_preferences(conn: AsyncConnection, *, user_id: int) -> PreferencesOut:
+    """The five preferences in force, in `PREF_KEYS` order.
+
+    Ordered by the closed tuple rather than by the table, so the page's cards do not
+    reorder themselves when somebody changes one -- a row rewritten by
+    `set_from_form` is a new row with a new id, and any ordering derived from the
+    data would move it.
+
+    A key the table does not know is dropped rather than returned. It can only come
+    from a `pref_key` that this build has removed from `PREF_KEYS` while its rows
+    are still active, and there is no rendering for a preference whose meaning the
+    code no longer holds.
+    """
+    active = await pref_store.active_for(conn, user_id=user_id)
+    return {
+        "as_of": datetime.now(UTC).isoformat(),
+        "preferences": [_out(active[key]) for key in prefs.PREF_KEYS if key in active],
+        "missing": [key for key in prefs.PREF_KEYS if key not in active],
+    }
+
+
+async def set_preference(
+    conn: AsyncConnection, *, user_id: int, key: str, value: object
+) -> PreferenceWriteOut:
+    """Write one preference from the settings form.
+
+    Both refusals are answered here rather than raised, because the page has to tell
+    them apart and a `problem+json` body carrying the difference in English prose is
+    forbidden twice over -- `check_openapi_drift` guards what a handler declares, and
+    the frontend may not read prose to decide anything.
+
+    The re-read at the end is not decoration. `set_from_form` returns an outcome and
+    an id, and what the page renders is a *tier*, which is computed from the stored
+    row -- so reading it back is the same argument `open_thread` makes about the
+    snapshot: the answer describes what is in the table, not what we meant to put
+    there.
+    """
+    if key not in prefs.PREF_KEYS:
+        return {"outcome": "unknown_key", "key": key, "preference": None}
+    try:
+        cleaned = prefs.normalise(key, value)
+    except prefs.InvalidPreferenceValue:
+        # The message is deliberately dropped rather than forwarded. It names a
+        # bound in English; the page renders the token in the reader's language.
+        return {"outcome": "invalid_value", "key": key, "preference": None}
+
+    outcome, _ = await pref_store.set_from_form(conn, user_id=user_id, key=key, value=cleaned)
+    active = await pref_store.active_for(conn, user_id=user_id)
+    stored = active.get(key)
+    return {
+        "outcome": outcome,
+        "key": key,
+        "preference": _out(stored) if stored is not None else None,
+    }
+
+
+async def record_seen(
+    conn: AsyncConnection, *, user_id: int, keys: tuple[str, ...]
+) -> SeenOut:
+    """Record that these preferences were rendered to the user.
+
+    The producer of `DEFAULT_SEEN`, and the reason `docs/blocks/06-frontend.md` calls
+    `/settings` non-optional: two of Block 02's five tiers have no producer without a
+    surface that shows a value to somebody.
+
+    Unknown keys are filtered rather than refused. The caller is a page reporting what
+    it rendered, and a page that rendered something this build does not know about has
+    a display problem, not a write to refuse -- the `ANY(%s)` would match nothing in
+    any case, so refusing would only turn a no-op into an error.
+    """
+    known = tuple(key for key in keys if key in prefs.PREF_KEYS)
+    return {"marked": await pref_store.mark_seen(conn, user_id=user_id, keys=known)}

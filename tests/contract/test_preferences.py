@@ -338,3 +338,196 @@ async def test_a_proposed_preference_is_not_frozen_into_a_thread(
     assert "defense" not in (frozen.render() or "")
     assert stored["exclusions"]["value"] == []
     assert all(body["status"] == "active" for body in stored.values())
+
+
+# -- the settings surface: Unit 30b ------------------------------------------------
+#
+# The write is here rather than in a unit test for one reason and it is the same one
+# `ensure_defaults` is here for: the partial unique index `WHERE status = 'active'`
+# is what makes superseding necessary at all, and only Postgres has it. A mock would
+# let two active rows exist and every assertion below would still pass.
+
+
+async def _rows(conn: psycopg.AsyncConnection, key: str) -> list[dict]:
+    cur = await conn.execute(
+        "SELECT id, pref_value, status, source, superseded_by_id, seen_at "
+        "FROM user_preference WHERE user_id = %s AND pref_key = %s ORDER BY id",
+        (FIXTURE_USER, key),
+    )
+    return list(await cur.fetchall())
+
+
+async def test_a_form_write_supersedes_rather_than_overwriting(
+    conn: psycopg.AsyncConnection,
+):
+    """Block 02 lists this table among the append-only ones and gives the reason as
+    a question: how did my risk tolerance move over six months. An `UPDATE` of
+    `pref_value` answers that in the present tense forever."""
+    await pref_store.ensure_defaults(conn, user_id=FIXTURE_USER)
+    await pref_service.set_preference(
+        conn, user_id=FIXTURE_USER, key="risk_tolerance", value="aggressive"
+    )
+    result = await pref_service.set_preference(
+        conn, user_id=FIXTURE_USER, key="risk_tolerance", value="conservative"
+    )
+
+    assert result["outcome"] == "updated"
+    rows = await _rows(conn, "risk_tolerance")
+    assert [r["pref_value"] for r in rows] == ["moderate", "aggressive", "conservative"]
+    assert [r["status"] for r in rows] == ["superseded", "superseded", "active"]
+    # The chain is walkable, which is the only thing that makes the history a
+    # sequence rather than three rows with timestamps.
+    assert rows[0]["superseded_by_id"] == rows[1]["id"]
+    assert rows[1]["superseded_by_id"] == rows[2]["id"]
+    assert rows[2]["superseded_by_id"] is None
+
+
+async def test_saving_the_value_already_stored_writes_nothing(
+    conn: psycopg.AsyncConnection,
+):
+    """`unchanged` is not a formality. A no-op save that appended a row would fill
+    the history above with changes of mind that did not happen, and the reader who
+    pressed the button would be the one who caused it."""
+    await pref_store.ensure_defaults(conn, user_id=FIXTURE_USER)
+    first = await pref_service.set_preference(
+        conn, user_id=FIXTURE_USER, key="horizon", value="short_term"
+    )
+    again = await pref_service.set_preference(
+        conn, user_id=FIXTURE_USER, key="horizon", value="short_term"
+    )
+
+    assert (first["outcome"], again["outcome"]) == ("updated", "unchanged")
+    assert len(await _rows(conn, "horizon")) == 2
+
+
+async def test_the_unchanged_comparison_runs_on_the_normalised_value(
+    conn: psycopg.AsyncConnection,
+):
+    """The reason `normalise` is in `domain/` and not in the route. A form that
+    submits "  Defense  " and one that submits "Defense" are the same preference,
+    and a comparison that could not tell would append a row saying otherwise."""
+    await pref_store.ensure_defaults(conn, user_id=FIXTURE_USER)
+    await pref_service.set_preference(
+        conn, user_id=FIXTURE_USER, key="exclusions", value=["Defense", "tobacco"]
+    )
+    again = await pref_service.set_preference(
+        conn, user_id=FIXTURE_USER, key="exclusions", value=["  Defense  ", "tobacco"]
+    )
+
+    assert again["outcome"] == "unchanged"
+    assert len(await _rows(conn, "exclusions")) == 2
+
+
+async def test_a_form_write_may_be_attributed_to_the_user_at_once(
+    conn: psycopg.AsyncConnection,
+):
+    """No confirmation step, and Block 07 section 3.1 says why: the form is its own
+    evidence. That is the whole difference from the chat path, where a preference
+    the model believes it heard is `proposed` until somebody says so."""
+    await pref_store.ensure_defaults(conn, user_id=FIXTURE_USER)
+    result = await pref_service.set_preference(
+        conn, user_id=FIXTURE_USER, key="report_focus", value="performance"
+    )
+
+    written = result["preference"]
+    assert written is not None
+    assert written["tier"] == prefs.FORM_ACTIVE
+    assert written["attributable"] is True
+    assert written["source"] == "form"
+
+
+async def test_both_refusals_are_tokens_and_neither_touches_the_table(
+    conn: psycopg.AsyncConnection,
+):
+    """A 200 with a token, the shape the ack already uses. The page has to tell
+    them apart, and it may not do that by reading English prose."""
+    await pref_store.ensure_defaults(conn, user_id=FIXTURE_USER)
+    bad_value = await pref_service.set_preference(
+        conn, user_id=FIXTURE_USER, key="risk_tolerance", value="reckless"
+    )
+    bad_key = await pref_service.set_preference(
+        conn, user_id=FIXTURE_USER, key="favourite_colour", value="blue"
+    )
+
+    assert bad_value["outcome"] == "invalid_value"
+    assert bad_key["outcome"] == "unknown_key"
+    assert (bad_value["preference"], bad_key["preference"]) == (None, None)
+    assert [r["pref_value"] for r in await _rows(conn, "risk_tolerance")] == ["moderate"]
+    assert await _rows(conn, "favourite_colour") == []
+
+
+async def test_rendering_is_what_moves_a_default_out_of_the_forbidden_tier(
+    conn: psycopg.AsyncConnection,
+):
+    """The producer `docs/blocks/06-frontend.md` calls `/settings` non-optional for.
+    Two of Block 02's five tiers are unobservable until a surface shows somebody a
+    value -- and the one it moves *to* is still not attributable, because silence is
+    not assent."""
+    await pref_store.ensure_defaults(conn, user_id=FIXTURE_USER)
+    before = await pref_service.get_preferences(conn, user_id=FIXTURE_USER)
+    marked = await pref_service.record_seen(
+        conn, user_id=FIXTURE_USER, keys=prefs.PREF_KEYS
+    )
+    after = await pref_service.get_preferences(conn, user_id=FIXTURE_USER)
+
+    assert {p["tier"] for p in before["preferences"]} == {prefs.DEFAULT_UNSEEN}
+    assert marked == {"marked": len(prefs.PREF_KEYS)}
+    assert {p["tier"] for p in after["preferences"]} == {prefs.DEFAULT_SEEN}
+    assert not any(p["attributable"] for p in after["preferences"])
+
+
+async def test_recording_seen_twice_does_not_move_the_first_timestamp(
+    conn: psycopg.AsyncConnection,
+):
+    """Monotonic, which is what lets a page issue this on every paint without
+    keeping state. `seen_at` is evidence about *when* somebody first had the chance
+    to object, and a value that keeps advancing answers a different question."""
+    await pref_store.ensure_defaults(conn, user_id=FIXTURE_USER)
+    await pref_service.record_seen(conn, user_id=FIXTURE_USER, keys=("goals",))
+    first = (await _rows(conn, "goals"))[0]["seen_at"]
+    again = await pref_service.record_seen(conn, user_id=FIXTURE_USER, keys=("goals",))
+
+    assert again == {"marked": 0}
+    assert (await _rows(conn, "goals"))[0]["seen_at"] == first
+
+
+async def test_a_key_with_no_row_is_listed_rather_than_given_a_sixth_tier(
+    conn: psycopg.AsyncConnection,
+):
+    """Missing is not zero, applied to a list. A key the startup step never reached
+    is a fact about the system, not a preference whose value is a fallback -- so it
+    is one banner rather than five cards each inventing a tier."""
+    await pref_store.ensure_defaults(conn, user_id=FIXTURE_USER)
+    await conn.execute(
+        "DELETE FROM user_preference WHERE user_id = %s AND pref_key = 'goals'",
+        (FIXTURE_USER,),
+    )
+    read = await pref_service.get_preferences(conn, user_id=FIXTURE_USER)
+
+    assert read["missing"] == ["goals"]
+    assert [p["key"] for p in read["preferences"]] == [
+        key for key in prefs.PREF_KEYS if key != "goals"
+    ]
+
+
+async def test_the_page_and_the_prompt_read_the_same_provenance(
+    conn: psycopg.AsyncConnection,
+):
+    """The claim `/settings` exists to make. What the page says about whether the
+    assistant may attribute a value to the user is what a turn opened at that moment
+    would be told, because both go through `tier_of` over `active_for`."""
+    await pref_store.ensure_defaults(conn, user_id=FIXTURE_USER)
+    await pref_service.set_preference(
+        conn, user_id=FIXTURE_USER, key="goals", value="retire at 60"
+    )
+
+    read = await pref_service.get_preferences(conn, user_id=FIXTURE_USER)
+    shown = next(p for p in read["preferences"] if p["key"] == "goals")
+    _, frozen = await pref_service.open_thread(conn, user_id=FIXTURE_USER)
+    rendered = frozen.render() or ""
+
+    assert shown["attributable"] is True
+    assert "goals: retire at 60" in rendered
+    assert "set by the user in settings" in rendered
+    # And the four it did not set are still refused, in the same prompt.
+    assert "system fallback" in rendered

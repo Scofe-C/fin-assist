@@ -239,3 +239,121 @@ def from_snapshot(document: Mapping[str, Any]) -> tuple[PreferenceEntry, ...]:
         )
         for key, body in sorted(document.items())
     )
+
+
+# -- what a person is allowed to write -------------------------------------------
+#
+# Block 02 fixes the five keys and their defaults and says nothing about the space
+# of values, because nothing wrote one until Unit 30b. These are that decision.
+#
+# Three of the five are **closed sets**, and the reason is not validation hygiene:
+# a free-text `risk_tolerance` would have to be displayed in whatever language it
+# was typed in, inside a page that is otherwise translated, and it would reach the
+# prompt as an uncontrolled string. A closed set has a message key per member in
+# both catalogues, which is what makes the value renderable at all.
+
+# Which control a key gets, and which of the three rules below normalises it.
+VALUE_KINDS: Final[Mapping[str, str]] = {
+    "risk_tolerance": "choice",
+    "horizon": "choice",
+    "exclusions": "list",
+    "goals": "text",
+    "report_focus": "choice",
+}
+
+VALUE_CHOICES: Final[Mapping[str, tuple[str, ...]]] = {
+    "risk_tolerance": ("conservative", "moderate", "aggressive"),
+    "horizon": ("short_term", "medium_term", "long_term"),
+    "report_focus": ("risk", "performance", "allocation"),
+}
+
+# Bounds on the two free-form keys. `exclusions` lands in the cached prompt prefix
+# and `goals` lands in a system prompt with a 1500-token budget, so these are a
+# limit on what one user can spend of a shared thing rather than a database
+# constraint -- `pref_value` is `jsonb` and has none.
+MAX_EXCLUSIONS: Final = 20
+MAX_EXCLUSION_LENGTH: Final = 64
+MAX_GOALS_LENGTH: Final = 500
+
+# What a write can answer. A 200 with a token, the shape `AckOut` already uses:
+# the page has to tell an invalid value from an unknown key, and prose in a
+# `problem+json` body is absent from `openapi.json` and forbidden in the frontend.
+#
+# `unchanged` is not a formality. This table is append-only and its promise is that
+# you can ask how your risk tolerance moved over six months; a no-op save that
+# appended a row identical to its predecessor would fill that history with events
+# that did not happen.
+WRITE_OUTCOMES: Final[tuple[str, ...]] = (
+    "updated",
+    "unchanged",
+    "invalid_value",
+    "unknown_key",
+)
+
+
+class InvalidPreferenceValue(ValueError):
+    """A submitted value this key cannot hold.
+
+    Raised rather than returned as a token because `normalise` has one honest
+    answer and several ways of being wrong, and the caller turns it into
+    `invalid_value` at the one boundary that has an outcome vocabulary. The
+    message is for a log, never for a reader: the frontend renders from the token.
+    """
+
+
+def normalise(key: str, value: Any) -> Any:
+    """The value as it will be stored, or `InvalidPreferenceValue`.
+
+    Pure, and here rather than in the route for the reason DEPENDENCIES gives about
+    idempotency: `unchanged` is decided by comparing a submitted value against a
+    stored one, and that comparison is only meaningful if both went through the
+    same normalisation. A form that submits " Defense " and a form that submits
+    "defense" are the same preference, and a store that could not tell would append
+    a row saying somebody changed their mind.
+    """
+    kind = VALUE_KINDS.get(key)
+    if kind is None:
+        raise InvalidPreferenceValue(f"{key!r} is not a known preference key")
+    if kind == "choice":
+        allowed = VALUE_CHOICES[key]
+        if not isinstance(value, str) or value not in allowed:
+            raise InvalidPreferenceValue(f"{key!r} must be one of {list(allowed)}")
+        return value
+    if kind == "text":
+        if value is None:
+            return None
+        if not isinstance(value, str):
+            raise InvalidPreferenceValue(f"{key!r} must be text or null")
+        text = value.strip()
+        if len(text) > MAX_GOALS_LENGTH:
+            raise InvalidPreferenceValue(
+                f"{key!r} is limited to {MAX_GOALS_LENGTH} characters"
+            )
+        # Empty submits as null. "Missing" and "empty" are different everywhere
+        # else in this product, and a stored "" would render as a blank line where
+        # "none set" is the true statement.
+        return text or None
+    if not isinstance(value, list) or any(not isinstance(item, str) for item in value):
+        raise InvalidPreferenceValue(f"{key!r} must be a list of strings")
+    out: list[str] = []
+    seen: set[str] = set()
+    for item in value:
+        text = item.strip()
+        if not text:
+            continue
+        if len(text) > MAX_EXCLUSION_LENGTH:
+            raise InvalidPreferenceValue(
+                f"each entry of {key!r} is limited to {MAX_EXCLUSION_LENGTH} characters"
+            )
+        # Deduplicated case-insensitively, keeping the first spelling. The reader's
+        # own order is kept rather than sorted: two orderings are two different
+        # stored values, and the prefix cache needs only that equal values render
+        # equally. Sorting would be the system editing what somebody wrote.
+        folded = text.casefold()
+        if folded in seen:
+            continue
+        seen.add(folded)
+        out.append(text)
+    if len(out) > MAX_EXCLUSIONS:
+        raise InvalidPreferenceValue(f"{key!r} is limited to {MAX_EXCLUSIONS} entries")
+    return out

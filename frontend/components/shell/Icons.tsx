@@ -184,3 +184,21 @@ export function ChatIcon(props: IconProps) {
     </Svg>
   );
 }
+
+/**
+ * Settings. A slider rack rather than the usual cog: this page is a small number of
+ * discrete choices, and a cog says "configuration" in a product where the other five
+ * routes are all views of data.
+ */
+export function SlidersIcon(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <path d="M4 7h10" />
+      <path d="M18 7h2" />
+      <path d="M4 17h6" />
+      <path d="M14 17h6" />
+      <circle cx="16" cy="7" r="2" />
+      <circle cx="12" cy="17" r="2" />
+    </Svg>
+  );
+}

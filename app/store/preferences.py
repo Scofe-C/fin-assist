@@ -132,3 +132,73 @@ async def all_keys_present(conn: AsyncConnection, *, user_id: int) -> bool:
     """Whether every known key has an active row. For tests and the health of a seed."""
     active = await active_for(conn, user_id=user_id)
     return set(active) >= set(PREF_KEYS)
+
+
+async def set_from_form(
+    conn: AsyncConnection, *, user_id: int, key: str, value: Any
+) -> tuple[str, int | None]:
+    """Write one preference the user filled in. Returns the outcome and the new id.
+
+    `('updated', <id>)` or `('unchanged', None)`. The value must already have been
+    through `domain.preferences.normalise`, and the caller is the one that turns an
+    invalid one into a token: the comparison below is only meaningful if both sides
+    went through the same normalisation, so doing it here would be doing it twice
+    with one of them able to drift.
+
+    ## Superseding is three statements and they are in this order
+
+    The partial unique index `WHERE status = 'active'` permits exactly one active
+    row per key, so the old row has to leave that predicate **before** the new one
+    enters it. Then the pointer: `superseded_by_id` needs the new id, which does not
+    exist until the insert. Hence lock, supersede, insert, point back.
+
+    All four inside the caller's transaction, which is what makes the intermediate
+    state -- a key with no active row at all -- unobservable. A caller that split
+    them across transactions would leave a window in which `active_for` returns four
+    preferences out of five, and the fifth would read as a key that was never seeded.
+
+    ## Why this is not an `UPDATE` of `pref_value`
+
+    Block 02 lists this table among the append-only ones and gives the reason as a
+    question a user can ask: how did my risk tolerance move over six months.
+    `UPDATE` answers it with the present tense forever. The lifecycle columns are
+    updated -- `status`, `superseded_by_id` -- and the claim itself never is.
+
+    ## `unchanged` writes nothing, and that is the point
+
+    Saving the value that is already stored is not an event. Appending a row for it
+    would fill the history above with changes of mind that did not happen, and the
+    reader who pressed the button would be the one who caused it.
+    """
+    cur = await conn.execute(
+        "SELECT id, pref_value FROM user_preference "
+        "WHERE user_id = %s AND pref_key = %s AND status = 'active' FOR UPDATE",
+        (user_id, key),
+    )
+    current = await cur.fetchone()
+    if current is not None and current["pref_value"] == value:
+        return "unchanged", None
+
+    if current is not None:
+        await conn.execute(
+            "UPDATE user_preference SET status = 'superseded' WHERE id = %s",
+            (current["id"],),
+        )
+    cur = await conn.execute(
+        """
+        INSERT INTO user_preference
+            (user_id, pref_key, pref_value, source, status, seen_at, activated_at)
+        VALUES (%s, %s, %s, 'form', 'active', now(), now())
+        RETURNING id
+        """,
+        (user_id, key, Jsonb(value)),
+    )
+    row = await cur.fetchone()
+    assert row is not None  # noqa: S101  a RETURNING insert that wrote nothing
+    new_id = int(row["id"])
+    if current is not None:
+        await conn.execute(
+            "UPDATE user_preference SET superseded_by_id = %s WHERE id = %s",
+            (new_id, current["id"]),
+        )
+    return "updated", new_id

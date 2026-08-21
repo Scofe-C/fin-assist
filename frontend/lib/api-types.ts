@@ -394,6 +394,93 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/preferences": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Every preference in force, and which are missing
+         * @description The read `/settings` renders from, and the same read a prompt is built from.
+         *
+         *     Deliberately the same view of the data. What this page shows about a preference
+         *     -- in particular whether the assistant may attribute it to the user -- is exactly
+         *     what a turn opened at that moment would be told, because both go through
+         *     `domain.preferences.tier_of` over `store.preferences.active_for`. A page with its
+         *     own idea of provenance would be a page that can be wrong about the one thing it
+         *     exists to display.
+         */
+        get: operations["preferences_v1_preferences_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/preferences/seen": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Record that these preferences were shown
+         * @description The producer of `seen_at`, and therefore of two of Block 02's five tiers.
+         *
+         *     `docs/blocks/06-frontend.md` calls `/settings` non-optional for this one reason:
+         *     without a surface that shows somebody a value, `default_seen` has no producer and
+         *     the difference between a default nobody has met and a default somebody left alone
+         *     is unobservable.
+         *
+         *     Monotonic in the store, so a reload, a double render or a retry costs nothing --
+         *     which is what lets a page issue it on every paint without keeping state.
+         *
+         *     A **key** rather than an id. The id-addressed variant Block 07 section 3.3 asks
+         *     for belongs to the proposal card, whose id matters because a report read three
+         *     weeks later may render a proposal that has since been resolved and replaced on the
+         *     same key. An active settings row has no such ambiguity: the partial unique index
+         *     makes (user, key) address exactly one.
+         */
+        post: operations["seen_v1_preferences_seen_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/preferences/{key}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Set one preference from the settings form
+         * @description Write it, or say why not.
+         *
+         *     `source='form'` and `status='active'` directly, which is Block 07 section 3.1's
+         *     rule and its reason: the form is its own evidence. That is the whole difference
+         *     from the chat path, where a preference the model believes it heard is `proposed`
+         *     until somebody confirms it -- because "the model judged that the user said this"
+         *     can itself be wrong.
+         */
+        put: operations["put_preference_v1_preferences__key__put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/reports": {
         parameters: {
             query?: never;
@@ -1095,6 +1182,92 @@ export interface components {
                 [key: string]: unknown;
             }[];
         };
+        /**
+         * PreferenceBody
+         * @description One submitted value.
+         *
+         *     `extra="forbid"` for the reason every job payload has it: a body is a contract
+         *     between a deployed frontend and a deployed API, and a silently ignored field is
+         *     a setting somebody believes they saved.
+         *
+         *     The list bound is generous and exists only to keep a hostile body from reaching
+         *     the normaliser at all; the real limits are `domain.preferences`', and they answer
+         *     `invalid_value` rather than a 422 because they are a rule about preferences
+         *     rather than about wire shape.
+         */
+        PreferenceBody: {
+            /**
+             * Value
+             * @description The new value: a choice, a list of exclusions, or free text.
+             */
+            value?: (string | string[]) | null;
+        };
+        /**
+         * PreferenceOut
+         * @description One preference, as `/settings` and nothing else reads it.
+         *
+         *     `value` is typed as the three shapes `domain.preferences.normalise` can produce
+         *     rather than as a free-form object. `pref_value` is `jsonb` and could hold
+         *     anything; typing it here is what stops `openapi.json` describing it as `{}` and
+         *     the frontend receiving `unknown`.
+         *
+         *     `kind` and `choices` travel with the value rather than being mirrored in the
+         *     frontend, because the vocabulary is one decision and a second copy of it would
+         *     be a second place to add a value. What the frontend does mirror is the *label*
+         *     for each member, which it has to -- a message key is not something an API sends.
+         */
+        PreferenceOut: {
+            /** Attributable */
+            attributable: boolean;
+            /** Choices */
+            choices: string[];
+            /** Evidence Quote */
+            evidence_quote: string | null;
+            /** Key */
+            key: string;
+            /** Kind */
+            kind: string;
+            /** Seen At */
+            seen_at: string | null;
+            /** Source */
+            source: string;
+            /** Tier */
+            tier: string;
+            /** Value */
+            value: string | string[] | null;
+        };
+        /**
+         * PreferenceWriteOut
+         * @description A 200 with a token, the shape `AckOut` already uses.
+         *
+         *     `preference` is the new state when there is one and `None` on both refusals, so
+         *     a page that writes and re-renders does not have to guess which half to trust.
+         */
+        PreferenceWriteOut: {
+            /** Key */
+            key: string;
+            /** Outcome */
+            outcome: string;
+            preference: components["schemas"]["PreferenceOut"] | null;
+        };
+        /**
+         * PreferencesOut
+         * @description The five, and the ones that are not there.
+         *
+         *     `missing` is separate from `preferences` and is not a per-card state, which is
+         *     this project's missing-is-not-zero rule applied to a list. A key with no stored
+         *     row is not a key whose value is a fallback: it is a user the startup step never
+         *     reached, which is a fact about the system rather than about the preference. It
+         *     reads as one banner rather than as five cards each inventing a sixth tier.
+         */
+        PreferencesOut: {
+            /** As Of */
+            as_of: string;
+            /** Missing */
+            missing: string[];
+            /** Preferences */
+            preferences: components["schemas"]["PreferenceOut"][];
+        };
         /** PrevPeriodFacts */
         PrevPeriodFacts: {
             /** Hhi */
@@ -1169,6 +1342,23 @@ export interface components {
             top1_weight: string | components["schemas"]["Unavailable"];
             /** Var95 1D */
             var95_1d: string | components["schemas"]["Unavailable"];
+        };
+        /**
+         * SeenBody
+         * @description Which preferences a page rendered.
+         *
+         *     The keys rather than "all of them", because the server does not know what a page
+         *     chose to show. A card that was not rendered is a preference the reader never had
+         *     the chance to object to, and `seen_at` is evidence about exactly that.
+         */
+        SeenBody: {
+            /** Keys */
+            keys?: string[];
+        };
+        /** SeenOut */
+        SeenOut: {
+            /** Marked */
+            marked: number;
         };
         /** ToolCallOut */
         ToolCallOut: {
@@ -1743,6 +1933,110 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    preferences_v1_preferences_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Internal-Token"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PreferencesOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    seen_v1_preferences_seen_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Internal-Token"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SeenBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SeenOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    put_preference_v1_preferences__key__put: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Internal-Token"?: string | null;
+            };
+            path: {
+                /** @description The preference key. One of the closed set this build knows. */
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PreferenceBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PreferenceWriteOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
             };
         };
     };

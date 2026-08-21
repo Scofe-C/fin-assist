@@ -5,6 +5,7 @@ import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 
 import { postAck } from "../lib/server/alerts";
+import { putPreference } from "../lib/server/preferences";
 
 import { LOCALE_COOKIE } from "../lib/locale";
 import { currentLocale } from "../lib/locale";
@@ -15,6 +16,7 @@ import {
   toggled,
 } from "../lib/panels";
 import { nextLocale, themeChoice } from "../lib/prefs";
+import { UNREACHABLE } from "../lib/settings-view";
 import { THEME_COOKIE, THEME_FIELD } from "../lib/theme";
 
 /**
@@ -178,4 +180,81 @@ export async function acknowledgeAlert(formData: FormData): Promise<void> {
 
   refresh();
   redirect(`/alerts?${query.toString()}`);
+}
+
+
+/**
+ * Save one preference, then land back on `/settings` with the outcome.
+ *
+ * One action for all three control kinds rather than three, because the difference
+ * between them is entirely in **how the new value is assembled** and not at all in
+ * what happens next. Three actions would be three copies of the redirect, the scope
+ * carry and the failure token.
+ *
+ * ## The list kind posts the list it is editing
+ *
+ * `exclusions` has no single field: adding is a text input and removing is a button
+ * per tag, and both need the other entries to survive the round trip. So the form
+ * carries the rendered list in hidden `current` fields and this composes the new one.
+ *
+ * That makes a stale page able to submit a stale list, and the trade is deliberate:
+ * the alternative is a client island holding the array, which costs this page its
+ * zero-JavaScript property for a race between one reader and themselves. The backend
+ * is the arbiter in either case -- it normalises and deduplicates what arrives.
+ *
+ * ## Nothing here validates a value
+ *
+ * `domain/preferences.normalise` is the one place that decides what a preference may
+ * hold, and a second copy in the frontend would be a second thing to change when a
+ * vocabulary grows. A refusal comes back as `invalid_value` and the page renders the
+ * sentence for it, which is the same shape the ack's four outcomes already use.
+ */
+export async function savePreference(formData: FormData): Promise<void> {
+  const one = (name: string): string | null => {
+    const value = formData.get(name);
+    return typeof value === "string" && value.length > 0 ? value : null;
+  };
+  const key = one("key");
+  const kind = one("kind");
+  if (key === null || kind === null) return;
+
+  let value: string | string[] | null;
+  if (kind === "list") {
+    const current = formData
+      .getAll("current")
+      .filter((entry): entry is string => typeof entry === "string");
+    const added = one("add");
+    const removed = one("remove");
+    if (added !== null) {
+      value = [...current, added];
+    } else if (removed !== null) {
+      value = current.filter((entry) => entry !== removed);
+    } else {
+      // Neither button carried a value: an empty "add" box submitted. Changing
+      // nothing is the outcome that cannot corrupt a preference somebody did
+      // express, which is the rule `togglePanel` follows for an unknown panel.
+      return;
+    }
+  } else if (kind === "text") {
+    // Not `one`: an emptied textarea is the way somebody clears a goal, and reading
+    // "" as "no field" would make that the one edit this form cannot make.
+    const submitted = formData.get("value");
+    value = typeof submitted === "string" ? submitted : null;
+  } else {
+    value = one("value");
+    if (value === null) return;
+  }
+
+  const result = await putPreference(key, value);
+  const account = one("account");
+  const query = new URLSearchParams();
+  if (account !== null) query.set("account", account);
+  query.set("saved", key);
+  // `ok: false` is a transport failure rather than an outcome the API reported, and
+  // the two must not read alike: "that is not a valid value" is an answer, and "the
+  // API did not answer" is not.
+  query.set("outcome", result.ok ? result.data.outcome : UNREACHABLE);
+
+  refresh();
+  redirect(`/settings?${query.toString()}`);
 }
