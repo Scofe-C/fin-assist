@@ -587,6 +587,13 @@ diagnosis as a live one
 
 ## `outbox.payload` fields
 
+Three keys are optional and two of them are new. `narrative_fallback` is a
+*report* key and an alert payload must not grow one -- see "A mail whose
+optional half may never arrive" for why the two channels answer an absent
+paragraph differently. `report_id` is what a teardown and every report-scoped
+query joins on, because `outbox` has exactly one foreign key and it points at
+`alert_event`.
+
 `payload` is `jsonb` and carries no CHECK, no default and no index. Migration 006
 constrains `state` and `dedup_key` and says nothing at all about what is inside
 the document, so every rule about the payload's shape lives in application code
@@ -643,6 +650,85 @@ has done since before anything wrote either field. The status decides, because a
 empty string and a failed generation are different things and only the status can
 tell them apart. A change here that starts inferring readiness from the text
 would undo that.
+
+## Anything that enqueues a report mail
+
+**`agent_report` writes it, complete, in the same transaction as `freeze_facts`.**
+Not `report_narrative`, and the difference is not stylistic.
+
+Block 07 section 2.6 requires a mail even when the narrative never arrives --
+`facts_ready` is a state with a user-visible form. Enqueuing from the narrative job
+would put delivery behind the one step that is allowed to fail: a job that goes
+`dead`, or is never dequeued, or runs while the worker is down, would leave a
+report with every figure frozen and total silence. The mail therefore does not
+depend on the prose at all; the prose is merged into a mail that already exists,
+which is the `evaluate_alerts` / `enrich_alert_narrative` shape at a different
+size, and Block 01 section 2's founding outbox argument unchanged.
+
+Four things a change here has to keep:
+
+- **The window is `REPORT_NARRATIVE_WINDOW`, not `NARRATIVE_WINDOW`.** Two windows,
+  two sizes, and picking the wrong one is silent: 20 seconds was sized for
+  `alert_enrich`'s 15-second budget, and a report mail delayed by it leaves before a
+  180-second turn could possibly have written anything. The only symptom would be
+  that reports never carry prose.
+- **It is sized for one attempt**, because there is only one. `run_turn` is total,
+  so a model fault arrives as a `TurnResult`, `write_narrative` returns cleanly, and
+  the runner marks the job **done**. Sizing for a backoff ladder the code does not
+  walk delays every report mail for a retry that cannot happen -- and past about
+  five minutes it also turns `fin_outbox_pending`, Block 01 section 8's "alerts are
+  not being delivered" gauge, into a recurring nonzero reading with nothing wrong.
+- **`alert_event_id` stays NULL.** `store/outbox.latest_by_alert` INNER JOINs that
+  column, so a report mail is invisible to the alerts page by construction rather
+  than by a filter. The cost is that `tests/e2e/conftest.py`'s `DELETE FROM outbox`,
+  which scopes itself *through* `alert_event`, cannot see one either -- so the
+  teardown carries a second statement. An orphan a later `send_outbox` claims and
+  delivers is worse than one that fails a foreign key: the foreign key says so.
+- **The dedup key is the period's natural identity**, `sha256` over
+  `report|{user_id}|{period_kind}|{period_start}` -- the components of
+  `UNIQUE (user_id, period_kind, period_start)` and not `report.id`. A mail is about
+  a *period*, so if a row were ever rewritten under a new id the reader must not
+  receive a second copy of a month they have already read.
+
+**A backfill enqueues nothing**, and that is an absence rather than a flag:
+`scripts/backfill_reports.py` calls `freeze_facts` directly and never runs
+`agent_report`, so there is no `--no-mail` option for anybody to invert. Section
+2.5's reason is not data quality -- it is that nobody wants twelve emails at once.
+`tests/contract/test_report_backfill.py` asserts it on the **count**, unscoped,
+because scoping the count to the periods under test would pass even if the script
+mailed about something else.
+
+## A mail whose optional half may never arrive
+
+Two channels have one now and they answer the absence differently, which is the
+thing to decide rather than to inherit.
+
+An **alert** mail is complete without its paragraph: the template already states
+the symbol, the price, the drawdown, the threshold and the rule. So the absence is
+**silent**, and a sentence apologising for it would be noise on the channel this
+project is most careful about.
+
+A **report** mail is not. `facts_ready` is a state Block 02 section 9 calls the
+report's core value, and section 2.6 requires the mail to go out and to say there
+is no analysis -- a reader who cannot tell "there is none" from "it said nothing"
+has been told the wrong thing. That sentence is `services/report.NARRATIVE_FALLBACK`
+and it travels in the payload, written by the enqueuer, because whoever discovers
+the narrative failed may be a job that never ran.
+
+So `services/outbox.build_message` stays a renderer and branches on a key rather
+than on a channel: `narrative_fallback` present means append it, absent means say
+nothing. Two rules a change has to keep:
+
+- **The fallback fires on `pending` too**, and `pending` is the likeliest of the
+  three. `failed` and `skipped` mean a job ran and decided something; `pending`
+  means nobody ever looked. A fallback wired only to statuses somebody remembered
+  to set is absent in exactly the case where nobody was there to set one.
+- **`ready` replaces the fallback rather than joining it.** Both would be a mail
+  carrying an analysis and an apology for its absence.
+
+`narrative_status` itself stays the closed four of `store/outbox.NARRATIVE_STATUSES`,
+and the distinction between `failed` and `skipped` still earns its place: one sends
+a reader to the run, the other to the environment.
 
 ## Adding an `outbox` channel beyond email
 
@@ -1782,6 +1868,20 @@ one currency is in play, and the fix needs each transaction's own rate, which is
 sell
 
 ## Adding any job
+
+**A job payload's schema is a wire contract between two deploys.** The job sits
+in Postgres and the code that reads it does not, so a field added to a payload
+model is met by whatever worker happens to dequeue it. Every payload here sets
+`extra="forbid"`, which is right and which makes a *new* field breaking
+backwards: an old worker rejects it, and the runner correctly calls an invalid
+payload a **permanent** failure -- straight to `dead`, no retry budget consumed,
+and re-deploying does not resurrect it. This is not hypothetical; Unit 29d added
+`NarrativePayload.outbox_id` and eight queued `report_narrative` jobs died that
+way. The forward direction is covered by giving the field a default, so a job
+queued before the change still validates. The backward direction has no code
+fix and the answer is to drain the kind before deploying, or to accept the
+degradation knowingly -- there it was eight reports keeping every figure and
+mailing without prose, which is the designed outcome.
 
 **An event-driven kind is the case this section did not cover until Unit 29b.**
 `report_narrative` is enqueued by another handler rather than by the scheduler,

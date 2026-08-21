@@ -259,6 +259,23 @@ plus a loader rather than a fourth seed migration, because `txn` is append-only:
 migration's `downgrade` would have to `DELETE FROM txn` and so would be the first
 thing to break the invariant its own table exists to hold.
 
+Reports for the periods that closed before this system existed:
+
+```bash
+uv run python scripts/backfill_reports.py --user 1 --dry-run      # the plan, no writes
+uv run python scripts/backfill_reports.py --user 1 --months 12    # figures only, free
+uv run python scripts/backfill_reports.py --user 1 --months 12 --narrative
+```
+
+Nothing needs it -- `agent_report` writes each week and month as it closes -- but a
+clone's archive is empty until a period ends, and the whole history has always been
+computable: `txn` carries the real `trade_date` and `daily_bar` reaches three years
+back. `--narrative` is opt-in because it spends about $0.02 a report.
+
+**It sends no mail on any path**, and that is not a flag: the `outbox` row for a
+report is written by `agent_report`, a job this script does not run. Nobody wants
+twelve emails at once.
+
 Then ask a question that needs them:
 
 ```bash

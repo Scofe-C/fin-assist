@@ -7,6 +7,7 @@ status; this is the record behind it. Newest first, in the order the units ran.
 Nothing here is a rule. The rules live in `ARCHITECTURE.md` section 6, and the
 per-change checks in its section 8; this file is why they say what they say.
 
+- [Unit 29d: the report mail, a window sized for a retry that cannot happen, and eight jobs an old worker killed](#unit-29d-the-report-mail-a-window-sized-for-a-retry-that-cannot-happen-and-eight-jobs-an-old-worker-killed)
 - [Unit 29c: the report surface, the first resource with a surrogate id, and six defects only rendering it could find](#unit-29c-the-report-surface-the-first-resource-with-a-surrogate-id-and-six-defects-only-rendering-it-could-find)
 - [Unit 29b: the report narrative, one string three consumers share, and two sentences that named a channel the pipeline does not have](#unit-29b-the-report-narrative-one-string-three-consumers-share-and-two-sentences-that-named-a-channel-the-pipeline-does-not-have)
 - [Unit 29a: the report facts, a denominator that was wrong by a factor of ten, and a boundary that must not move](#unit-29a-the-report-facts-a-denominator-that-was-wrong-by-a-factor-of-ten-and-a-boundary-that-must-not-move)
@@ -36,6 +37,196 @@ per-change checks in its section 8; this file is why they say what they say.
 - [Unit 7a: the surface, and what a real client changed](#unit-7a-the-surface-and-what-a-real-client-changed)
 - [Unit 6e: the provider, and what only running it could tell us](#unit-6e-the-provider-and-what-only-running-it-could-tell-us)
 - [Unit 6d: the seam that keeps reappearing](#unit-6d-the-seam-that-keeps-reappearing)
+
+## Unit 29d: the report mail, a window sized for a retry that cannot happen, and eight jobs an old worker killed
+
+Block 07 section 2's last gate. Delivery, and `backfill_reports`. **No new job
+kind, no new table, no migration** -- which is the shape a last gate ought to have
+and is worth saying, because the plan for it had been carrying an unresolved
+contradiction since 29b.
+
+### Which job enqueues the mail, settled
+
+29b's record left this open deliberately and wrote no `outbox` row on any path, so
+that this gate could decide it without unpicking that one. The two candidates:
+
+**The narrative job enqueues on exit.** The mail then always knows whether prose
+exists, and the body is built from the truth rather than merged into. Its failure
+mode is the whole argument against it: a `report_narrative` job that goes `dead`
+leaves a `facts_ready` report and **total silence**, and section 2.6 says that
+exact state must still produce a mail. It puts delivery behind the one step that
+is allowed to fail.
+
+**The facts job enqueues, complete, and the narrative merges in.** This is what
+shipped, and it is not a new mechanism -- it is `evaluate_alerts` /
+`enrich_alert_narrative` at a different size. The mail is written in the same
+transaction as `freeze_facts`, carrying the whole figures table and the sentence
+it will need if no analysis ever arrives; `report_narrative` merges a paragraph
+into it by compare-and-set while it can still change.
+
+So section 2.6's hardest requirement is structural rather than a branch somebody
+has to remember, and it is also the outbox's own founding argument unchanged since
+Block 01 section 2: the figures being frozen and the mail that reports them commit
+together or not at all.
+
+### The window is sized for one attempt, because there is only one
+
+`REPORT_NARRATIVE_WINDOW` is five minutes: 180 seconds of `PRESETS["report"]`, a
+15-second worker poll, a 30-second sender bucket, and slack. The interesting part
+is what it is **not** sized for.
+
+29b's own module docstring said this handler retries -- that unlike `alert_enrich`,
+a transient provider fault here was worth the runner's backoff. **That was never
+true of the code.** `run_turn` is total by design; every outcome arrives as a
+`TurnResult`, `write_narrative` returns cleanly, and the runner marks the job done.
+There is no second attempt and there never was.
+
+The claim was harmless while nothing depended on it. Sizing a window is what made
+it depend on something: believing the docstring gives about ten minutes, and ten
+minutes is a different kind of number. Twenty seconds of deliberate `pending` on
+the alert path is invisible in `fin_outbox_pending`; ten minutes twice a month is a
+recurring nonzero reading on the gauge Block 01 section 8 defines as "alerts are
+not being delivered". Five minutes is a blip somebody can be told about. The
+docstring is corrected rather than the behaviour, because the behaviour is right.
+
+### The fallback fires on `pending`, and that is the common case
+
+`build_message` gains one `elif`: a payload carrying `narrative_fallback` appends
+it when no narrative is ready. Alerts set no such key and their bytes do not move
+-- an alert template already states the symbol, the price, the drawdown and the
+threshold, so a sentence apologising for a missing paragraph would be noise on the
+channel this project is most careful about.
+
+What is easy to get wrong is which statuses reach it. `failed` and `skipped` mean a
+job ran and decided something; **`pending` means nobody ever looked** -- the job
+went `dead`, was never dequeued, or the worker was down when the window closed. That
+is the likeliest route to section 2.6's sentence, not the exception, and a fallback
+that only fired on a status somebody remembered to set would be absent in exactly
+the case where nobody was there to set one. It has its own parametrized test over
+all three.
+
+### Eight jobs an old worker killed, and the deploy shape behind it
+
+Found by running it. `NarrativePayload` gained `outbox_id`, and `model_config` on
+every job payload in this codebase is `{"extra": "forbid"}`. Eight
+`report_narrative` jobs enqueued by the new `agent_report` were dequeued by a
+container still running the old image, and the runner did exactly what it should:
+an invalid payload is a **permanent** failure, so all eight went straight to `dead`
+without consuming a retry budget. Re-deploying does not resurrect them.
+
+The blast radius was the designed degradation -- eight reports kept every figure,
+their mails went out saying no analysis was written -- which is the good version of
+this mistake. But the shape generalises past this field: **a job payload's schema
+is a wire contract between two deploys**, because the job sits in Postgres and the
+code that reads it does not. `extra="forbid"` makes a *new* field breaking in the
+old direction, and a missing default makes it breaking in the new one. The default
+on `outbox_id` covers the second half; the first is a note in DEPENDENCIES' "Adding
+any job" row rather than a code change, because forbidding extras is right and the
+answer is drain-then-deploy.
+
+### `backfill_reports` sends nothing, and there is no flag saying so
+
+Section 2.5's rule is not about data quality: nobody wants to receive twelve emails
+at once. So the script has no `--no-mail` option for anybody to invert. It calls
+`freeze_facts` directly, and the only thing that writes a report mail is
+`agent_report` -- a job this script does not run. `--narrative` enqueues
+`report_narrative` with **no** `outbox_id`, which that handler reads as "no mail is
+waiting", so twelve months of prose cost about $0.24 and send nothing.
+
+The three fields section 2.5 says a backfilled report cannot state are already
+right, and **none of them by a parameter this script passes**:
+
+- `alerts` asks `earliest_done_at('evaluate_alerts')`, so
+  `system_not_running_in_period` is evidence rather than an assertion. A flag from
+  the caller would have been right for a backfill and wrong for the case that
+  matters -- a scheduled report covering a week the queue slept through would say
+  `fired: 0` and read as a quiet week.
+- `data_quality.stale_instruments` refuses unconditionally: current-price freshness
+  is not a fact about a period that ended.
+- News has no producer anywhere in this build.
+
+No facts change and no backfill-only code path is the good outcome, and it is only
+good if somebody checks, so `tests/contract/test_report_backfill.py` asserts all
+three plus the zero-mail count.
+
+The script's loop takes a **connection** rather than opening one, which is not
+convenience: the claim worth testing is that it writes no `outbox` row on any path,
+and a function owning its own connection can only be asked that by running the whole
+script against a real database and counting afterwards.
+
+### `(1)` is not a footnote marker
+
+`_ratio` renders both forms because `verify_within` admits no scale change, so
+`8.48%` and `0.08479618` are two unrelated numbers to it and omitting either makes
+it a form a compliant narrative cannot legally write. That was decided in 29b and
+is unchanged.
+
+What changed is who reads the string. It became an email body this gate, and
+`Priced-day coverage: 4 of 4 sessions priced, 100.00% (1)` in somebody's inbox reads
+as a reference mark rather than as the same figure written another way. The
+parenthetical is now labelled -- `100.00% (ratio 1)` -- which costs a word, adds no
+number, and is masked by nothing in `_NON_FINANCIAL`. Seen by sending one to
+MailHog and reading it; no test would have said anything.
+
+### Verified against the running stack
+
+Not simulated. `agent_report` was driven for two trading days on the dev box, which
+froze nine periods and wrote nine mails. Three were released early and delivered to
+MailHog in the **no-narrative** form, carrying the whole table and the sentence. The
+rebuilt worker then took five narrative jobs on its own: three published -- 41.4s
+and $0.008 for the first, verification passing, paragraph merged into the waiting
+mail by compare-and-set -- and two did not. Both arms of section 2.6 are in that
+inbox, produced by the real worker on real rows rather than by a fixture.
+
+**Two of five turns lost to a provider timeout, and that is the measurement worth
+keeping.** Both failures were `model_error: deepseek request failed: ReadTimeout`,
+recorded on `agent_run` as such, with `report.status` still `facts_ready` and the
+mail delivered with the fallback sentence. Every part of that is the designed
+degradation working. What it prices is the no-retry decision above: a transient
+network fault costs a report its prose **permanently**, and 40% is not a rate that
+can be waved through as unlucky.
+
+It is not fixed here, and the reason is a transaction boundary rather than reluctance.
+`runner` wraps the handler in one connection and one commit, so raising to get the
+backoff discards the whole transaction -- the `agent_run` row that recorded the
+diagnosis, and the `attach_narrative` that told the mail there would be no analysis.
+Retrying therefore means committing the run and the mail status separately from the
+job's own transaction, or re-enqueuing rather than raising, and either is a change to
+how every driver settles rather than a line in this handler. It is named here with its
+constraint so the next gate starts from the real problem.
+
+### Found and left
+
+- **`fmtSignedMoney` renders `+0.00` for zero.** Still. Named in 29c, unchanged
+  here for the same reason: it is a one-line change to a module four pages read.
+- **The mail is plain text and its lines exceed 78 characters**, so
+  `EmailMessage.set_content` quoted-printable-encodes it and the raw body carries
+  soft breaks mid-word. Every mail client decodes them; MailHog's API shows the
+  encoded form, which is what made it look like a defect for a minute. Not one.
+- **No end-to-end test sends a report mail.** `tests/e2e/test_alert_delivery.py` is
+  the precedent and it takes three minutes for one alert; a report tier would need
+  its own metric prerequisite and a frozen period, which is the acceptance for a
+  gate that does not exist yet. What stands in is the manual run above, and the
+  teardown was extended so the next e2e run does not meet a `pending` report mail
+  it cannot see -- `alert_event_id IS NULL` makes those invisible to the existing
+  `DELETE`, and an orphan that a later `send_outbox` claims and delivers is worse
+  than one that fails a foreign key.
+
+### Deliberately not built
+
+- **A `/settings` trigger for the backfill.** Section 2.5 puts it there, and
+  `/settings` waits on Block 07 section 3's preference writes. A script is what
+  exists to be triggered.
+- **A weekly backfill.** Fifty-two model calls for the same year at four times the
+  cost, over periods whose attribution list is trimmed anyway.
+- **Charts in the mail.** Section 2.6 refuses them outright: image mail is filtered,
+  and `as_of` cannot be shown interactively in one.
+- **Truncating the narrative to two paragraphs.** Section 2.6 asks for the first
+  two and this deviates. `report@1` asks the model to name which figures were
+  withheld and why, and that lands last -- so cutting the tail ships the figures
+  without their caveats, which is the withheld-not-partial rule pointed at prose.
+  The mail already carries the entire sixty-line figures table; truncating the words
+  while sending all of the numbers is the wrong half to shorten.
 
 ## Unit 29c: the report surface, the first resource with a surrogate id, and six defects only rendering it could find
 
