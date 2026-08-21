@@ -112,7 +112,9 @@ export function barWidth(s: string | null | undefined): string | null {
  *
  * The domain is padded to **include zero** even when every value is on one side of it, so
  * a month of gains is drawn as a band above the axis rather than as a line that happens to
- * be high. Two areas come back rather than one, because above and below zero are the one
+ * be high. The padding is a *drawing* decision and stays one: `high` and `low` report the
+ * series, not the padded domain, or a caller labelling them says a month's low was zero
+ * when nothing in it ever was. Two areas come back rather than one, because above and below zero are the one
  * place hue is allowed to mean something: gain and loss.
  *
  * `null` when there is nothing to draw: fewer than two points. A single point is not a
@@ -133,7 +135,18 @@ export type Baseline = {
   areaBelow: string;
   /** Where zero sits, as a `y` attribute. */
   zeroY: string;
-  /** The extremes, already formatted, so a caller labels the axis without parsing. */
+  /**
+   * The highest and lowest values **actually in the series**, already formatted.
+   *
+   * Not the axis domain, and that distinction is the whole of this pair. The domain
+   * is padded to include zero, so on a window that never crosses zero one end of it
+   * is a value nobody measured -- and the only consumer prints these under the words
+   * "high" and "low". It printed `low 0.00 USD` for a month whose smallest
+   * unrealised P&L was 36,126.71: a figure on screen that no measurement produced,
+   * which is the one thing this codebase's number rules exist to prevent. The
+   * padding still happens; it is just internal to the scale now, where `zeroY` and
+   * the two area paths are the observable evidence of it.
+   */
   high: string;
   low: string;
 };
@@ -151,17 +164,18 @@ export function baseline(
   }
   if (parsed.length < 2) return null;
 
-  let min = parsed[0];
-  let max = parsed[0];
+  let observedMin = parsed[0];
+  let observedMax = parsed[0];
   for (const d of parsed) {
-    if (d.lessThan(min)) min = d;
-    if (d.greaterThan(max)) max = d;
+    if (d.lessThan(observedMin)) observedMin = d;
+    if (d.greaterThan(observedMax)) observedMax = d;
   }
   // Zero is always inside the domain: a baseline chart whose baseline is off screen is a
-  // line chart with a misleading axis.
+  // line chart with a misleading axis. Kept separate from the observed pair above, because
+  // the padded end is not a value anybody measured and the caller labels the observed one.
   const zero = new Decimal(0);
-  if (min.greaterThan(zero)) min = zero;
-  if (max.lessThan(zero)) max = zero;
+  const min = observedMin.greaterThan(zero) ? zero : observedMin;
+  const max = observedMax.lessThan(zero) ? zero : observedMax;
   const span = max.minus(min);
   // A flat series -- every value identical, including all zeros -- has no span to scale
   // by. Drawing it down the middle is the honest reading: nothing moved.
@@ -188,8 +202,8 @@ export function baseline(
     areaAbove: `M${first},${axis}L${points.join("L")}L${last},${axis}Z`,
     areaBelow: `M${first},${axis}L${points.join("L")}L${last},${axis}Z`,
     zeroY: axis,
-    high: max.toFixed(2),
-    low: min.toFixed(2),
+    high: observedMax.toFixed(2),
+    low: observedMin.toFixed(2),
   };
 }
 

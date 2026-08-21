@@ -288,18 +288,39 @@ describe("baseline", () => {
 
   it("puts zero inside the domain even when every value is above it", () => {
     // The baseline is the point of a baseline chart: a month of gains is a band above the
-    // axis, not a line that happens to be high.
+    // axis, not a line that happens to be high. `zeroY` is the evidence -- at the bottom
+    // edge of a 50px box, so the axis is on screen -- and it is the right assertion,
+    // because the reported extremes are about the series rather than the drawing.
     const geometry = baseline(["100", "200"], 100, 50);
     expect(geometry).not.toBeNull();
-    expect(geometry?.low).toBe("0.00");
-    expect(geometry?.high).toBe("200.00");
     expect(geometry?.zeroY).toBe("50.00");
+    expect(geometry?.low).toBe("100.00");
+    expect(geometry?.high).toBe("200.00");
   });
 
   it("puts zero inside the domain when every value is below it", () => {
     const geometry = baseline(["-100", "-50"], 100, 50);
-    expect(geometry?.high).toBe("0.00");
     expect(geometry?.zeroY).toBe("0.00");
+    expect(geometry?.high).toBe("-50.00");
+    expect(geometry?.low).toBe("-100.00");
+  });
+
+  it("reports the series extremes and never the padded end of the axis", () => {
+    // The defect, pinned. `low` and `high` are printed under the words "low" and "high",
+    // so the padded end is a figure on screen that no measurement produced: this reported
+    // `low 0.00 USD` for a month whose smallest unrealised P&L was 36,126.71.
+    const geometry = baseline(["36126.71", "44345.27"], 100, 50);
+    expect(geometry?.low).toBe("36126.71");
+    expect(geometry?.high).toBe("44345.27");
+    // And the padding still happened, which is why the two cannot be the same value.
+    expect(geometry?.zeroY).toBe("50.00");
+  });
+
+  it("reports one value twice for a flat series rather than zero and the value", () => {
+    // A month that did not move is not a month whose low was zero.
+    const geometry = baseline(["500", "500"], 100, 50);
+    expect(geometry?.low).toBe("500.00");
+    expect(geometry?.high).toBe("500.00");
   });
 
   it("spans the full width and inverts the y axis", () => {
