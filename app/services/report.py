@@ -62,6 +62,7 @@ sentence to whoever reads the output.
 from __future__ import annotations
 
 import csv
+import hashlib
 import io
 import logging
 from collections.abc import Mapping, Sequence
@@ -932,7 +933,12 @@ def _ratio(figure: object) -> str:
         return refusal
     raw = Decimal(str(figure))
     percent = format((raw * 100).quantize(PERCENT_PLACES), "f")
-    return f"{percent}% ({serialize(raw)})"
+    # The parenthetical is labelled, and that word arrived with Unit 29d for a
+    # concrete reason: this string became the body of an email, and a coverage line
+    # reading `100.00% (1)` in somebody's inbox looks like a footnote marker rather
+    # than the same figure written another way. Nothing in `_NON_FINANCIAL` masks a
+    # number preceded by a word, so the ratio stays inside the whitelist.
+    return f"{percent}% (ratio {serialize(raw)})"
 
 
 def _line(label: str, value: str, *, width: int = 30) -> str:
@@ -1140,6 +1146,107 @@ def _render_prev(prev: Mapping[str, Any]) -> list[str]:
 # not taste -- `report` carries `CHECK (period_kind IN ('weekly','monthly'))` and
 # `UNIQUE (user_id, period_kind, period_start)`, so `3M`, `YTD`, `Custom` and
 # `Since hold` have no representation in the table at all.
+
+
+# -- delivery ------------------------------------------------------------------
+#
+# Block 07 section 2.6. The payload is built here rather than in `agent_report`
+# for the reason `services/alerts._mail_payload` sits in `services/alerts`: the
+# handler is scheduling, and what a mail says about a report is this module's
+# subject. It also puts the third consumer of `render_facts` beside the other two,
+# which is what makes DEPENDENCIES' claim -- one producer, three consumers -- a
+# thing a reader can check by opening one file.
+
+MAIL_CHANNEL = "email"
+
+# What the mail says when no narrative arrived. Section 2.6 requires the mail to
+# go out regardless and to say so: `facts_ready` is a state with a user-visible
+# form, and "there is no analysis" must not read as "the analysis said nothing".
+#
+# It names no cause. Withheld, refused, timed out and never-attempted are four
+# different things on `agent_run` and one thing to a reader, and guessing between
+# them in a mail would put a diagnosis in front of somebody who cannot act on it.
+NARRATIVE_FALLBACK = (
+    "Written analysis was not generated for this report. Every figure above is "
+    "final and complete; the report page linked at the top has them too."
+)
+
+
+def report_url(base_url: str, report_id: int) -> str:
+    """Where a recipient goes to read the whole thing.
+
+    `base_url` is passed in rather than read from settings, so this stays pure and
+    a test does not need an environment. The trailing slash is stripped because
+    `PUBLIC_BASE_URL=http://host:3000/` is a thing somebody writes.
+    """
+    return f"{base_url.rstrip('/')}/reports/{report_id}"
+
+
+def report_dedup_key(*, user_id: int, period_kind: str, period_start: date) -> str:
+    """The exactly-one-mail guarantee for a report, as one string.
+
+    The material is the report's own natural key -- `UNIQUE (user_id, period_kind,
+    period_start)` -- and not its `id`, which is the same choice `alerts.dedup_key`
+    makes for a different reason. There it was because the surrogate is not stable
+    across a rule version; here it is because a mail is about a *period*, and if a
+    report row were ever rewritten under a new id the reader must not receive a
+    second copy of a month they have already read.
+
+    `sha256` of a `|`-joined string, so it reads the same as the alert key and a
+    person comparing the two is not asking whether the difference means anything.
+    """
+    material = "|".join(("report", str(user_id), period_kind, period_start.isoformat()))
+    return hashlib.sha256(material.encode("utf-8")).hexdigest()
+
+
+def mail_payload(
+    *,
+    to: str,
+    report_id: int,
+    period_kind: str,
+    period_start: date,
+    period_end: date,
+    facts: Mapping[str, Any],
+    base_url: str,
+) -> dict[str, Any]:
+    """What the sender renders for one report. Complete at write time.
+
+    `rendered` is the whole of `render_facts`, which is what satisfies section
+    2.6's second bullet without any work: the table already carries the coverage
+    ratio, the FX `as_of` and every refusal in words, so Block 06's two display
+    rules survive the change of channel because the string did not change at all.
+
+    **The narrative is appended whole, not truncated to two paragraphs.** Section
+    2.6 asks for the first two, and this deviates deliberately. `report@1` asks the
+    model to name which figures were withheld and why, and that lands last -- so
+    cutting the tail ships the figures without their caveats, which is the
+    withheld-not-partial rule pointed at prose. And the mail already carries the
+    entire sixty-line figures table; truncating the words while sending all of the
+    numbers is the wrong half to shorten.
+    """
+    label = f"{period_kind.capitalize()} report"
+    subject = f"[fin-assist] {label}: {period_start.isoformat()} to {period_end.isoformat()}"
+    header = "\n".join(
+        (
+            f"{label} for {period_start.isoformat()} to {period_end.isoformat()}.",
+            f"Full report: {report_url(base_url, report_id)}",
+            "Every figure below is final. This is an observation, not advice.",
+            "",
+        )
+    )
+    return {
+        "to": to,
+        "subject": subject,
+        # Strings at the JSON boundary; `payload` is jsonb and `render_facts`
+        # already serialized every Decimal it touched.
+        "rendered": f"{header}\n{render_facts(facts)}",
+        # The narrative job has not run yet. It may never run, which is why the
+        # fallback travels now rather than being written by whoever notices.
+        "narrative_status": "pending",
+        "narrative_fallback": NARRATIVE_FALLBACK,
+        "report_id": report_id,
+        "period_kind": period_kind,
+    }
 
 
 # Why a report cannot be read, as a closed set of its own.

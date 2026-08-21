@@ -150,7 +150,7 @@ def test_a_ratio_may_be_quoted_as_a_percentage_or_as_itself():
     """
     table = render_facts(facts())
 
-    assert "8.48% (0.08479618)" in table
+    assert "8.48% (ratio 0.08479618)" in table
     for form in ("8.48%", "0.08479618"):
         assert verify_within(f"the return was {form}", table).passed
 
@@ -366,7 +366,7 @@ def test_the_coverage_line_states_the_count_as_well_as_the_ratio():
     """
     table = render_facts(facts())
 
-    assert "Priced-day coverage: 20 of 22 sessions priced, 90.91% (0.9091)" in table
+    assert "Priced-day coverage: 20 of 22 sessions priced, 90.91% (ratio 0.9091)" in table
     assert Decimal(2026) not in {abs(n.value) for n in extract_numbers(table)}
 
 
@@ -379,4 +379,4 @@ def test_a_document_written_before_the_count_existed_still_renders():
 
     table = render_facts(document)
 
-    assert "Priced-day coverage: 90.91% (0.9091)" in table
+    assert "Priced-day coverage: 90.91% (ratio 0.9091)" in table

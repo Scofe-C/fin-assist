@@ -23,17 +23,40 @@ from psycopg.types.json import Jsonb
 
 # How long a freshly written mail waits before the sender may pick it up.
 #
-# The window belongs to `enrich_alert_narrative` (Block 01 section 7), the one
-# LLM call on the alert path and the one that is allowed to fail: if the
-# narrative is ready when the timer expires the mail goes out with it, otherwise
-# the plain template goes out on its own. A risk notification is never lost
-# because language generation was slow.
+# There are two windows now, at two sizes, and they are the same mechanism: a mail
+# is written **complete** and delayed only so that a job which is allowed to fail
+# gets a chance to merge a paragraph into it. What differs is how long that job
+# is given, so the constant is per caller rather than shared -- one number sized
+# for the shorter budget would silently cut the other pipeline off.
 #
-# The job exists as of Unit 28. It is given 15 seconds of wall clock inside this
-# 20, which leaves five for the runner to pick it up -- and nobody has measured
-# the pickup latency, so losing the race is expected rather than exceptional.
-# Losing it costs a paragraph.
+# The alert window belongs to `enrich_alert_narrative` (Block 01 section 7), the
+# one LLM call on the alert path: if the narrative is ready when the timer expires
+# the mail goes out with it, otherwise the plain template goes out on its own. **A
+# risk notification is never lost because language generation was slow.** That job
+# is given 15 seconds of wall clock inside this 20, which leaves five for the
+# runner to pick it up -- and nobody has measured the pickup latency, so losing
+# the race is expected rather than exceptional. Losing it costs a paragraph.
 NARRATIVE_WINDOW = timedelta(seconds=20)
+
+# The report window, and it is derived rather than chosen.
+#
+# `report_narrative` gets `PRESETS["report"].max_wall_ms` = 180s, the worker polls
+# every 15s, and `send_outbox` runs on a 30-second bucket. So one attempt cannot
+# take longer than 195 seconds from the moment the row is written, and five
+# minutes clears that with slack for the sender's own bucket.
+#
+# **Sized for one attempt, not for a retry ladder**, because there is no ladder:
+# `run_turn` is total, so a model fault comes back as a `TurnResult` and the
+# handler returns cleanly -- the runner marks the job done and never tries again.
+# Sizing for a backoff the code does not walk would delay every report mail for a
+# retry that cannot happen.
+#
+# It is also as long as it should get for a second reason. `fin_outbox_pending`
+# is Block 01 section 8's "alerts are not being delivered" gauge, and a report
+# mail sitting `pending` on purpose is a reading of 1 with nothing wrong. Twenty
+# seconds twice a day is invisible; five minutes twice a month is a blip somebody
+# can be told about. Ten would have been a shift.
+REPORT_NARRATIVE_WINDOW = timedelta(minutes=5)
 
 # `payload.narrative_status`, the closed set Block 02 section 6 fixed and no code
 # held until now. Four values because four things happen, and two of them look

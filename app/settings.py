@@ -70,6 +70,14 @@ class Settings(BaseSettings):
     smtp_password: str = ""
     smtp_from: str = "fin-assist@localhost"
 
+    # Where a link in an outgoing mail points. Not a URL any process here fetches:
+    # it is the address a *recipient* pastes into a browser, so it has to be the
+    # published one. The worker cannot derive it -- inside compose the web UI is
+    # `web-ui:3000`, and which host port that is published on is `WEB_UI_PORT`,
+    # which the worker never sees and which `.env.example` already documents as
+    # not always bindable.
+    public_base_url: str = "http://localhost:3000"
+
     # -- the model --
     # Which provider answers, for every kind of turn. Empty is the normal setting
     # and means "the trigger decides" -- `agent.llm.factory.TRIGGER_PROVIDERS`

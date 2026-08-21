@@ -15,9 +15,16 @@ from psycopg import AsyncConnection
 
 
 async def fetch(conn: AsyncConnection, *, user_id: int) -> dict[str, Any] | None:
-    """One user's id, currency and timezone, or None if there is no such row."""
+    """One user's id, email, currency and timezone, or None if there is no such row.
+
+    `email` joined the three original columns when reports acquired a mail. The
+    alert path never needed it here -- `store/alerts` already carries
+    `u.email AS user_email` on the rule fan-out, because a notification is about a
+    rule and the fan-out is the read that resolves one. A report is about a user
+    and a period, so there is no fan-out to hang it off.
+    """
     cur = await conn.execute(
-        "SELECT id, base_currency, timezone FROM app_user WHERE id = %s", (user_id,)
+        "SELECT id, email, base_currency, timezone FROM app_user WHERE id = %s", (user_id,)
     )
     return await cur.fetchone()
 

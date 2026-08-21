@@ -26,18 +26,31 @@ written, and the failure is a log line an operator reads (Block 04 section 8).
 the schema rather than by remembering to skip the insert -- there is no way to
 record "a narrative, but empty".
 
-It differs from `alert_enrich` on retry as well, and deliberately. That handler
-never retries because a twenty-second mail window has closed by the second
-attempt; this one has no window at all -- nothing is enqueued here and delivery is
-its own gate -- so a transient provider fault is worth the runner's backoff.
+## It does not retry, and it never did
 
-## What it does not do
+Unit 29b's version of this paragraph claimed the opposite -- that unlike
+`alert_enrich`, a transient provider fault here was worth the runner's backoff.
+That was never true of the code. `run_turn` is **total** by design (`core`'s own
+docstring: it does not raise for a model fault, a tool fault or a budget overrun),
+so every outcome arrives as a `TurnResult`, this function returns cleanly, and the
+runner marks the job done. There is no second attempt.
 
-It writes no `outbox` row. Report delivery is a separate gate, and the question of
-*which* job enqueues the mail has a real answer that this handler must not
-pre-empt: a narrative job that goes `dead` would leave a `facts_ready` report with
-no mail at all, and section 2.6 says that state must still produce one. Enqueuing
-from here would quietly settle that against the design.
+The claim was harmless while nothing waited on it. It stopped being harmless in
+Unit 29d, where the mail's delay had to be sized: a window sized for a backoff
+ladder the code does not walk would hold every report mail back for a retry that
+cannot happen. `REPORT_NARRATIVE_WINDOW` is sized for one attempt.
+
+## The mail it merges into
+
+It still writes no `outbox` row, and that is the decision Unit 29b deferred and
+29d settled the other way round from "the narrative job enqueues": `agent_report`
+writes the mail **complete** in the same transaction as the freeze, and this job
+merges a paragraph into it if it arrives in time. A job that goes `dead` therefore
+costs a paragraph and never a mail, which is what section 2.6 requires.
+
+`payload.outbox_id` is how it finds that row, and `None` is a real value meaning
+no mail is waiting -- `scripts/backfill_reports.py` produces exactly that, which is
+how twelve backfilled reports generate prose and zero emails.
 """
 
 from __future__ import annotations
@@ -61,6 +74,7 @@ from app.services.jobs.registry import JobMeta, register
 from app.services.report import SOURCE_NAME, render_facts
 from app.settings import MissingSecretError, get_settings
 from app.store import agent_runs as run_store
+from app.store import outbox as outbox_store
 from app.store import report as report_store
 from app.store import users
 
@@ -99,6 +113,11 @@ class NarrativePayload(BaseModel):
 
     report_id: int
     user_id: int
+    # Which mail is waiting for this paragraph, if one is. `None` means no mail
+    # exists for this report -- the backfill script's case -- and it is a default
+    # rather than a required field so that a `report_narrative` job queued before
+    # Unit 29d still validates instead of dying `dead` with a Pydantic error.
+    outbox_id: int | None = None
 
 
 @register(KIND, NarrativePayload)
@@ -161,6 +180,7 @@ async def write_narrative(
                 "permitted_user": MODEL_SAFE_USER,
             },
         )
+        await _attach(conn, payload, meta, narrative=None, status="skipped")
         return
 
     if client is None:
@@ -173,6 +193,7 @@ async def write_narrative(
                 "narrative skipped: no model is configured",
                 extra={"job_id": meta.id, "report_id": report.id, "reason": str(exc)},
             )
+            await _attach(conn, payload, meta, narrative=None, status="skipped")
             return
 
     user = await users.fetch(conn, user_id=payload.user_id)
@@ -257,6 +278,7 @@ async def write_narrative(
                 "withheld": result.withheld,
             },
         )
+        await _attach(conn, payload, meta, narrative=None, status="failed")
         return
 
     narrative_id = await report_store.append_narrative(
@@ -284,8 +306,12 @@ async def write_narrative(
                 "run_id": result.run_id,
             },
         )
+        # The mail is deliberately untouched. It carries the narrative a reader
+        # received, or the fallback saying there was none, and either way it is
+        # about the *delivered* version -- which this one is not.
         return
 
+    await _attach(conn, payload, meta, narrative=text, status="ready")
     log.info(
         "report published",
         extra={
@@ -296,6 +322,49 @@ async def write_narrative(
             "outcome": result.outcome,
         },
     )
+
+
+async def _attach(
+    conn: AsyncConnection,
+    payload: NarrativePayload,
+    meta: JobMeta,
+    *,
+    narrative: str | None,
+    status: str,
+) -> None:
+    """Merge this outcome into the mail waiting on it, if one is waiting.
+
+    Every exit that decided something about the prose comes through here, and the
+    three statuses are the ones `store/outbox.NARRATIVE_STATUSES` already draws:
+    `ready` when it verified, `failed` when a model was asked and did not deliver,
+    `skipped` when none was asked at all. The mail's own `narrative_fallback`
+    covers all three the same way to a reader -- the distinction is for whoever
+    reads the payload afterwards, and it is the difference between looking at the
+    run and looking at the environment.
+
+    **A `False` return is the tripwire**, and here it is more expected than it is
+    on the alert path: five minutes is generous for one 180-second attempt, but a
+    worker that was down when the window closed loses the race every time. Logged
+    at warning rather than swallowed, because a paragraph that stopped arriving
+    would otherwise be a feature that quietly went away.
+    """
+    if payload.outbox_id is None:
+        # No mail is waiting. The backfill's case, and the reason it can generate
+        # prose for twelve months without sending anything.
+        return
+    merged = await outbox_store.attach_narrative(
+        conn, payload.outbox_id, narrative=narrative, status=status
+    )
+    if not merged:
+        log.warning(
+            "the report mail had already left; it went without this outcome",
+            extra={
+                "job_id": meta.id,
+                "report_id": payload.report_id,
+                "outbox_id": payload.outbox_id,
+                "narrative_status": status,
+            },
+        )
 
 
 def _publishable(result: TurnResult) -> str | None:

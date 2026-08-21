@@ -341,6 +341,18 @@ async def _cleanup(db: psycopg.AsyncConnection, user_id: int, instrument_id: int
     # tests roll back and this is the only tier that deletes a user. The edge is
     # invisible until a teardown meets it -- which is exactly what the note below
     # already says about Unit 28, written before it happened twice.
+    #
+    # Unit 29d adds a fourth thing to reach, and it is not a foreign key: a report
+    # mail carries `alert_event_id IS NULL`, so the `DELETE FROM outbox` above --
+    # which scopes itself through `alert_event` -- cannot see it. Left behind, it
+    # is a `pending` row a later run's `send_outbox` would claim and try to
+    # deliver, which is worse than an orphan: an orphan fails a foreign key and
+    # says so, and this one succeeds.
+    await db.execute(
+        "DELETE FROM outbox WHERE alert_event_id IS NULL AND (payload->>'report_id')::bigint "
+        "IN (SELECT id FROM report WHERE user_id = %s)",
+        (user_id,),
+    )
     await db.execute(
         "UPDATE report SET delivered_narrative_id = NULL WHERE user_id = %s",
         (user_id,),

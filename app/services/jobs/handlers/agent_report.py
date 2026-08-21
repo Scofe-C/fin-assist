@@ -54,7 +54,9 @@ from app.domain.ledger import UnfoldableTxnError
 from app.services import report as report_service
 from app.services.jobs.handlers import report_narrative as narrative_handler
 from app.services.jobs.registry import EmptyPayload, JobMeta, PrerequisiteNotReady, register
+from app.settings import get_settings
 from app.store import jobs as job_store
+from app.store import outbox as outbox_store
 from app.store import report as report_store
 from app.store import users as user_store
 
@@ -157,6 +159,44 @@ async def handle(conn: AsyncConnection, payload: EmptyPayload, meta: JobMeta) ->
             )
             if wrote:
                 written += 1
+                # The mail, written **complete**, in this same transaction.
+                #
+                # This is where Block 07 section 2.6's hardest requirement is met
+                # structurally rather than by a branch: a report whose narrative
+                # never arrives must still produce a mail. Enqueuing from the
+                # narrative job instead would put the mail behind the one step that
+                # is allowed to fail -- a job that went `dead` would leave a
+                # `facts_ready` report and total silence, which is exactly the
+                # state 2.6 says must still be delivered.
+                #
+                # It is also the outbox's own founding argument, unchanged since
+                # Block 01 section 2: the figures being frozen and the mail that
+                # reports them commit together or not at all.
+                #
+                # `alert_event_id` stays NULL -- there is no alert here, and
+                # `outbox.latest_by_alert` joins that column, so a report mail is
+                # invisible to the alerts page by construction rather than by a
+                # filter somebody has to remember.
+                outbox_id = await outbox_store.enqueue(
+                    conn,
+                    dedup_key=report_service.report_dedup_key(
+                        user_id=user_id,
+                        period_kind=period.kind,
+                        period_start=period.start,
+                    ),
+                    channel=report_service.MAIL_CHANNEL,
+                    payload=report_service.mail_payload(
+                        to=user["email"] if user else "",
+                        report_id=report_id,
+                        period_kind=period.kind,
+                        period_start=period.start,
+                        period_end=period.end,
+                        facts=facts,
+                        base_url=get_settings().public_base_url,
+                    ),
+                    traceparent=meta.traceparent,
+                    delay=outbox_store.REPORT_NARRATIVE_WINDOW,
+                )
                 # The prose is a second kind, enqueued here and in this same
                 # transaction: the figures being frozen and the request to write
                 # about them commit together or not at all, which is the outbox
@@ -172,10 +212,20 @@ async def handle(conn: AsyncConnection, payload: EmptyPayload, meta: JobMeta) ->
                 # bucket string. `UNIQUE (kind, idempotency_key)` then makes "one
                 # narrative request per report" structural, in the same way the
                 # scheduler's buckets make "one run per tick" structural.
+                #
+                # `outbox_id` travels with it so the narrative has somewhere to be
+                # merged into. `None` is a real value here and means "no mail is
+                # waiting" -- which is what `scripts/backfill_reports.py` produces,
+                # and the reason that script can enqueue prose without any risk of
+                # sending twelve emails.
                 await job_store.enqueue(
                     conn,
                     narrative_handler.KIND,
-                    {"report_id": report_id, "user_id": user_id},
+                    {
+                        "report_id": report_id,
+                        "user_id": user_id,
+                        "outbox_id": outbox_id,
+                    },
                     meta.traceparent,
                     idempotency_key=f"report:{report_id}",
                 )

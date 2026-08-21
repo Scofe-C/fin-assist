@@ -179,6 +179,27 @@ def build_message(payload: dict) -> EmailMessage:
     never arrives. `narrative_status` is checked rather than the narrative's
     presence, because an empty string and a failed generation are different
     things and only the status can tell them apart.
+
+    ## `narrative_fallback`, and why it is a payload key rather than a rule here
+
+    An alert mail is complete without its paragraph -- the template already states
+    the symbol, the price, the drawdown and the threshold -- so the absence is
+    silent by design, and a sentence apologising for it would be noise on the one
+    channel this project is most careful about.
+
+    A report mail is not. Block 07 section 2.6 requires the mail to go out anyway
+    when the narrative never arrived, and to say so: `facts_ready` is a state with
+    a user-visible form, and a reader who cannot tell "there is no analysis" from
+    "the analysis says nothing" has been told the wrong thing. So the sentence
+    travels in the payload, written by whoever knew it would be wanted, and this
+    function stays a renderer. Alerts set no such key and their bytes do not move.
+
+    **The branch is reached on `pending` as well as on `failed` and `skipped`**,
+    and `pending` is the likeliest of the three: a narrative job that went `dead`,
+    was never dequeued, or ran while the worker was down leaves the status exactly
+    as the enqueuer wrote it. A fallback that only fired on a status somebody
+    remembered to set would be absent in every case where nobody was there to set
+    one.
     """
     settings = get_settings()
     message = EmailMessage()
@@ -189,6 +210,8 @@ def build_message(payload: dict) -> EmailMessage:
     body = payload["rendered"]
     if payload.get("narrative_status") == "ready" and payload.get("narrative"):
         body = f"{body}\n\n{payload['narrative']}"
+    elif payload.get("narrative_fallback"):
+        body = f"{body}\n\n{payload['narrative_fallback']}"
     message.set_content(body)
     return message
 

@@ -53,6 +53,7 @@ from app.services import report as report_service
 from app.services.jobs.handlers import agent_report
 from app.services.jobs.registry import EmptyPayload, JobMeta, PrerequisiteNotReady
 from app.store import jobs as job_store
+from app.store import outbox as outbox_store
 from app.store import portfolio_metric as metric_store
 from app.store import report as report_store
 
@@ -607,3 +608,199 @@ async def test_one_narrative_request_per_report_whatever_asks(
     assert keys == sorted(keys, key=lambda k: int(k.split(":")[1]))
     assert len(set(keys)) == len(keys)
     assert all(key.startswith("report:") for key in keys)
+
+
+# -- the mail the freeze writes --------------------------------------------------
+#
+# Unit 29d. Block 07 section 2.6's hardest requirement is that a report whose
+# narrative never arrives still produces a mail, and this is where that becomes
+# structural: the row is written here, in the same transaction as the freeze, so
+# the only step that can fail is the one that adds a paragraph to it.
+
+
+async def _report_mails(conn: psycopg.AsyncConnection) -> list[dict]:
+    """The mails for reports inside this test's own window.
+
+    Joined through `report` for the reason `_narrative_jobs` gives: `outbox` is a
+    shared sink and a developer's worker writes into it every night. `report_id`
+    lives in the payload rather than in a column because `outbox` has one foreign
+    key and it points at `alert_event`.
+    """
+    cur = await conn.execute(
+        """
+        SELECT o.id, o.dedup_key, o.payload, o.state, o.next_attempt_at, o.created_at,
+               o.alert_event_id
+          FROM outbox o
+          JOIN report r ON r.id = (o.payload ->> 'report_id')::bigint
+         WHERE o.alert_event_id IS NULL
+           AND r.period_start BETWEEN %s AND %s
+         ORDER BY o.id
+        """,
+        (CATCHUP_FIRST, CATCHUP_DAY),
+    )
+    return list(await cur.fetchall())
+
+
+async def _drop_report_mails(conn: psycopg.AsyncConnection) -> None:
+    for mail in await _report_mails(conn):
+        await conn.execute("DELETE FROM outbox WHERE id = %s", (mail["id"],))
+
+
+async def test_freezing_a_period_writes_the_mail_that_reports_it(
+    conn: psycopg.AsyncConnection,
+):
+    """One mail per report written, complete, in the freeze's own transaction.
+
+    Enqueuing from `report_narrative` instead would have put the mail behind the
+    one step that is allowed to fail: a narrative job that went `dead` would leave
+    a `facts_ready` report and total silence, which is precisely the state section
+    2.6 says must still be delivered. So the mail does not depend on the prose at
+    all -- the prose is merged into a mail that already exists.
+    """
+    day = CATCHUP_DAY
+    await _mark_metrics_done(conn, day)
+    await _drop_report_mails(conn)
+
+    await agent_report.handle(
+        conn,
+        EmptyPayload(),
+        JobMeta(id=1, kind="agent_report", traceparent=TRACEPARENT, attempts=0,
+                trading_day=day),
+    )
+
+    cur = await conn.execute(
+        "SELECT id FROM report WHERE period_start BETWEEN %s AND %s",
+        (CATCHUP_FIRST, CATCHUP_DAY),
+    )
+    written = {row["id"] for row in await cur.fetchall()}
+    mails = await _report_mails(conn)
+
+    assert written
+    assert {mail["payload"]["report_id"] for mail in mails} == written
+    for mail in mails:
+        # Complete at write time: the figures table is already in it, and so is the
+        # sentence it will need if no narrative ever arrives.
+        assert mail["payload"]["rendered"]
+        assert mail["payload"]["narrative_status"] == "pending"
+        assert mail["payload"]["narrative_fallback"]
+        assert mail["payload"]["to"]
+
+
+async def test_the_mail_waits_for_the_narrative_and_not_for_the_alert_window(
+    conn: psycopg.AsyncConnection,
+):
+    """Two windows, two sizes, and picking the wrong one is silent.
+
+    Twenty seconds is `enrich_alert_narrative`'s, sized for a fifteen-second
+    budget. A report turn gets 180 seconds, so a mail delayed by the alert window
+    would leave before the narrative could possibly have been written -- and the
+    only symptom would be that reports never carry prose.
+    """
+    day = CATCHUP_DAY
+    await _mark_metrics_done(conn, day)
+    await _drop_report_mails(conn)
+
+    await agent_report.handle(
+        conn,
+        EmptyPayload(),
+        JobMeta(id=1, kind="agent_report", traceparent=TRACEPARENT, attempts=0,
+                trading_day=day),
+    )
+
+    mails = await _report_mails(conn)
+    assert mails
+    for mail in mails:
+        waited = mail["next_attempt_at"] - mail["created_at"]
+        assert waited == outbox_store.REPORT_NARRATIVE_WINDOW
+        assert waited > outbox_store.NARRATIVE_WINDOW
+
+
+async def test_the_narrative_request_carries_the_mail_it_is_to_be_merged_into(
+    conn: psycopg.AsyncConnection,
+):
+    """The two enqueues are one transaction and one has to name the other.
+
+    Rediscovering the mail from the report id would be a query that can disagree
+    with the enqueuer -- `EnrichPayload` made the same choice on the alert path for
+    the same reason.
+    """
+    day = CATCHUP_DAY
+    await _mark_metrics_done(conn, day)
+    await _drop_report_mails(conn)
+    await conn.execute(
+        "DELETE FROM job WHERE kind = 'report_narrative' AND idempotency_key IN "
+        "(SELECT 'report:' || id FROM report WHERE period_start BETWEEN %s AND %s)",
+        (CATCHUP_FIRST, CATCHUP_DAY),
+    )
+
+    await agent_report.handle(
+        conn,
+        EmptyPayload(),
+        JobMeta(id=1, kind="agent_report", traceparent=TRACEPARENT, attempts=0,
+                trading_day=day),
+    )
+
+    by_report = {
+        mail["payload"]["report_id"]: mail["id"] for mail in await _report_mails(conn)
+    }
+    jobs = await _narrative_jobs(conn)
+    assert jobs
+    assert {job["payload"]["report_id"] for job in jobs} == set(by_report)
+    assert all(
+        job["payload"]["outbox_id"] == by_report[job["payload"]["report_id"]]
+        for job in jobs
+    )
+
+
+async def test_a_period_that_was_already_frozen_mails_nobody_a_second_time(
+    conn: psycopg.AsyncConnection,
+):
+    """A catch-up run re-examines every closed period every day.
+
+    Two guards stand behind that and only one of them is this handler's: it
+    enqueues on the `wrote=True` branch, and `outbox.dedup_key` would collapse the
+    duplicate even if it did not. The key is the period's natural identity, so the
+    second guard survives a report row being rewritten under a new id.
+    """
+    day = CATCHUP_DAY
+    await _mark_metrics_done(conn, day)
+    await _drop_report_mails(conn)
+    meta = JobMeta(id=1, kind="agent_report", traceparent=TRACEPARENT, attempts=0,
+                   trading_day=day)
+    await agent_report.handle(conn, EmptyPayload(), meta)
+    first = {mail["id"] for mail in await _report_mails(conn)}
+
+    await agent_report.handle(conn, EmptyPayload(), meta)
+
+    assert first
+    assert {mail["id"] for mail in await _report_mails(conn)} == first
+
+
+async def test_a_report_mail_is_invisible_to_the_alerts_page(
+    conn: psycopg.AsyncConnection,
+):
+    """`alert_event_id` is NULL, and `latest_by_alert` INNER JOINs that column.
+
+    So a report mail cannot appear as an alert's notification state by
+    construction rather than by a filter somebody has to remember to add. Asserted
+    because the alternative -- a monthly report showing up as "notification
+    queued" against whichever rule happened to sort first -- is the kind of defect
+    that only surfaces on a page nobody was testing that month.
+    """
+    day = CATCHUP_DAY
+    await _mark_metrics_done(conn, day)
+    await _drop_report_mails(conn)
+    await agent_report.handle(
+        conn,
+        EmptyPayload(),
+        JobMeta(id=1, kind="agent_report", traceparent=TRACEPARENT, attempts=0,
+                trading_day=day),
+    )
+
+    mails = await _report_mails(conn)
+    assert mails
+    assert all(mail["alert_event_id"] is None for mail in mails)
+    stamps = {mail["created_at"] for mail in mails}
+    for user in (DEMO_USER, FIXTURE_USER):
+        for note in (await outbox_store.latest_by_alert(conn, user)).values():
+            assert note.created_at not in stamps

@@ -40,7 +40,8 @@ from app.services.jobs.handlers.report_narrative import (
     write_narrative,
 )
 from app.services.jobs.registry import JobMeta
-from app.services.report import render_facts
+from app.services.report import mail_payload, render_facts
+from app.store import outbox as outbox_store
 from app.store import report as report_store
 from app.tracing import new_traceparent
 from tests.unit.test_report_render import facts
@@ -57,6 +58,12 @@ PERIOD_END = date(2024, 3, 31)
 # A second user, for the one claim that needs a user the boundary refuses. It only
 # ever exercises the refusal, which is the whole point of it.
 REFUSED_USER = 900_003
+
+# This suite's own outbox rows, and it does not use `report_dedup_key`. That
+# function hashes, and a hash cannot be deleted by prefix -- so a teardown built on
+# it would either delete every report mail on the box or leave this one behind for
+# `send_outbox` to claim and try to deliver. The key's only contract is uniqueness.
+MAIL_PREFIX = "test-report-narrative:"
 
 FACTS = facts(
     period={
@@ -152,6 +159,9 @@ async def _purge(conn: psycopg.AsyncConnection) -> None:
         "DELETE FROM report WHERE user_id IN (%s, %s) AND period_start = %s",
         (DEMO_USER, REFUSED_USER, PERIOD_START),
     )
+    await conn.execute(
+        "DELETE FROM outbox WHERE dedup_key LIKE %s", (f"{MAIL_PREFIX}%",)
+    )
     await conn.execute("DELETE FROM app_user WHERE id = %s", (REFUSED_USER,))
 
 
@@ -161,6 +171,7 @@ async def run(
     client: object,
     *,
     user_id: int = DEMO_USER,
+    outbox_id: int | None = None,
 ) -> str:
     """Drive the handler and return the traceparent its run is filed under.
 
@@ -171,7 +182,7 @@ async def run(
     traceparent = new_traceparent()
     await write_narrative(
         conn,
-        NarrativePayload(report_id=report, user_id=user_id),
+        NarrativePayload(report_id=report, user_id=user_id, outbox_id=outbox_id),
         JobMeta(id=1, kind=KIND, traceparent=traceparent, attempts=0),
         client=client,  # type: ignore[arg-type]
     )
@@ -447,3 +458,156 @@ async def test_a_user_whose_data_may_not_reach_a_model_is_refused_first(
     assert refused is not None
     assert refused.status == "facts_ready"
     assert await report_store.narratives_for(conn, report_id=other) == []
+
+
+# -- the mail waiting on it ------------------------------------------------------
+#
+# Unit 29d. `agent_report` writes the mail complete and delayed; this handler
+# merges its outcome into it while it can still change. Every test here asserts on
+# the payload rather than on a send, because `send_outbox` is a separate job and
+# what is being claimed is what the sender would find.
+
+
+async def queue_mail(conn: psycopg.AsyncConnection, report: int, *, suffix: str = "") -> int:
+    """A pending mail for a report, exactly as `agent_report` would have left it."""
+    mail_id = await outbox_store.enqueue(
+        conn,
+        dedup_key=f"{MAIL_PREFIX}{report}{suffix}",
+        channel="email",
+        payload=mail_payload(
+            to="reader@example.test",
+            report_id=report,
+            period_kind=PERIOD_KIND,
+            period_start=PERIOD_START,
+            period_end=PERIOD_END,
+            facts=FACTS,
+            base_url="http://localhost:3000",
+        ),
+        traceparent=new_traceparent(),
+        delay=outbox_store.REPORT_NARRATIVE_WINDOW,
+    )
+    assert mail_id is not None
+    return mail_id
+
+
+async def mail(conn: psycopg.AsyncConnection, mail_id: int) -> outbox_store.Enrichable:
+    row = await outbox_store.for_enrichment(conn, mail_id)
+    assert row is not None
+    return row
+
+
+async def test_a_verified_summary_is_merged_into_the_mail_waiting_for_it(
+    conn: psycopg.AsyncConnection, report_id: int
+):
+    """The published path and the delivered path are the same transaction.
+
+    The mail was written complete five minutes before this runs, so what the
+    narrative does is change it from a mail that apologises for having no analysis
+    into one that carries it. Both are sendable; only one of them is better.
+    """
+    mail_id = await queue_mail(conn, report_id)
+
+    await run(conn, report_id, replaying(GOOD), outbox_id=mail_id)
+
+    row = await mail(conn, mail_id)
+    assert row.payload["narrative_status"] == "ready"
+    assert row.payload["narrative"].strip() == GOOD.strip()
+    assert row.state == "pending"
+
+
+async def test_a_withheld_summary_leaves_a_sendable_mail_that_says_there_is_none(
+    conn: psycopg.AsyncConnection, report_id: int
+):
+    """Section 2.6's requirement, and the third failure policy reaching a reader.
+
+    The report stops at `facts_ready`; the mail goes anyway. `failed` rather than
+    left at `pending` because a model *was* asked -- which is where somebody
+    diagnosing it should look, and the only thing that distinguishes it from a job
+    that never ran.
+    """
+    mail_id = await queue_mail(conn, report_id)
+
+    await run(conn, report_id, replaying(INVENTED, INVENTED), outbox_id=mail_id)
+
+    row = await mail(conn, mail_id)
+    assert row.payload["narrative_status"] == "failed"
+    assert "narrative" not in row.payload
+    assert row.payload["narrative_fallback"]
+    assert (await stored(conn, report_id)).status == "facts_ready"
+
+
+async def test_a_narrative_with_no_mail_waiting_sends_nothing(
+    conn: psycopg.AsyncConnection, report_id: int
+):
+    """`outbox_id=None` is the backfill's shape, and it is a value rather than a flag.
+
+    Twelve months of prose and zero emails is section 2.5's requirement, and this
+    is the whole of the mechanism: the script never enqueues a mail, so the handler
+    has nothing to attach to and no branch to get wrong.
+    """
+    before = await _report_mail_count(conn)
+
+    await run(conn, report_id, replaying(GOOD), outbox_id=None)
+
+    assert (await stored(conn, report_id)).status == "published"
+    assert await _report_mail_count(conn) == before
+
+
+async def test_a_mail_that_has_already_left_is_not_edited(
+    conn: psycopg.AsyncConnection, report_id: int
+):
+    """The lost race, and it is a log line rather than a failure.
+
+    Five minutes is generous for one 180-second attempt, but a worker that was down
+    when the window closed loses every time. `attach_narrative` is a compare-and-set
+    on `state` for exactly this, and the narrative is still stored and still
+    published -- what was lost is a paragraph in one email, not the analysis.
+    """
+    mail_id = await queue_mail(conn, report_id)
+    await outbox_store.mark_sent(conn, mail_id)
+
+    await run(conn, report_id, replaying(GOOD), outbox_id=mail_id)
+
+    row = await mail(conn, mail_id)
+    assert row.state == "sent"
+    assert row.payload["narrative_status"] == "pending"
+    assert (await stored(conn, report_id)).status == "published"
+
+
+async def test_a_user_the_boundary_refuses_marks_the_mail_skipped(
+    conn: psycopg.AsyncConnection, report_id: int
+):
+    """`skipped` and `failed` differ in whether a model was asked.
+
+    Nothing was asked here -- the refusal happens before `build_client` -- so the
+    reader who has to act on it is looking at configuration, not at a run. The mail
+    itself is unaffected either way: it carries the figures and the sentence saying
+    there is no analysis, which is true.
+    """
+    other, wrote = await report_store.freeze_facts(
+        conn,
+        user_id=REFUSED_USER,
+        period_kind=PERIOD_KIND,
+        period_start=PERIOD_START,
+        period_end=PERIOD_END,
+        facts=FACTS,
+        facts_version="1.0.0",
+    )
+    assert wrote
+    mail_id = await queue_mail(conn, other, suffix=":refused")
+
+    await run(conn, other, replaying(GOOD), user_id=REFUSED_USER, outbox_id=mail_id)
+
+    row = await mail(conn, mail_id)
+    assert row.payload["narrative_status"] == "skipped"
+    assert "narrative" not in row.payload
+
+
+async def _report_mail_count(conn: psycopg.AsyncConnection) -> int:
+    """Report mails only. `outbox` is a shared sink and a developer's worker
+    writes alert mail into it while this runs."""
+    cur = await conn.execute(
+        "SELECT count(*) AS n FROM outbox WHERE alert_event_id IS NULL "
+        "AND payload ? 'report_id'"
+    )
+    return (await cur.fetchone())["n"]
