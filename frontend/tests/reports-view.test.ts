@@ -9,6 +9,7 @@ import {
   REPORT_REASONS,
   type Facts,
   type ReportSummary,
+  coverageLabel,
   coverageState,
   csvHref,
   fieldKey,
@@ -79,12 +80,16 @@ function facts(): Facts {
     base_currency: "USD",
     data_quality: {
       coverage: "0.9091",
+      covered_sessions: 20,
       stale_instruments: {
         available: false,
         reason: "not_meaningful_for_closed_period",
       },
       fx_as_of: "2026-07-31",
-      missing_bars: ["2026-07-06"],
+      // Symbols. `series.incomplete` is "the instruments that withheld at least one
+      // day", and this fixture held ISO dates while the header subtracted its
+      // length from a session count.
+      missing_bars: ["SOLUSDT"],
     },
     value: {
       start: "172430.54",
@@ -216,6 +221,67 @@ describe("coverageState", () => {
     for (const { locale, keys } of MESSAGES) {
       for (const state of ["complete", "partial", "unknown"]) {
         expect(keys.has(`reports.coverage.${state}`), `${locale}: ${state}`).toBe(true);
+      }
+    }
+  });
+});
+
+describe("coverageLabel", () => {
+  it("reads the count and never reconstructs one", () => {
+    // The defect this replaced: `sessions_count - missing_bars.length`, where
+    // `missing_bars` is `series.incomplete` -- "the instruments that withheld at
+    // least one day". A number of holdings subtracted from a number of sessions,
+    // printed as the most important element on the page.
+    const document = facts();
+    expect(coverageLabel(document, "90.91%")).toEqual({
+      // `complete`, not `partial`: 0.9091 is above the 0.9 threshold. The state
+      // and the count are two separate readings of one field and this test asserts
+      // both, which is how the first version of it was wrong about the state while
+      // being right about the number.
+      key: "reports.coverage.complete",
+      params: { covered: "20", sessions: "22" },
+    });
+    // One withheld instrument in the fixture, and it must not move the count.
+    expect(document.data_quality.missing_bars).toHaveLength(1);
+  });
+
+  it("falls back to the ratio for a document written before the count existed", () => {
+    // Facts 1.0.0. A minor bump means old rows stay readable, and the arm that
+    // reads them runs against nothing else -- which is why it is here rather than
+    // inside a component vitest cannot reach.
+    const document = facts();
+    delete (document.data_quality as { covered_sessions?: number }).covered_sessions;
+
+    expect(coverageLabel(document, "90.91%")).toEqual({
+      key: "reports.coverage.complete_ratio",
+      params: { ratio: "90.91%", sessions: "22" },
+    });
+  });
+
+  it("has every key it can produce in both catalogues", () => {
+    for (const { locale, keys } of MESSAGES) {
+      for (const key of [
+        "reports.coverage.complete",
+        "reports.coverage.partial",
+        "reports.coverage.unknown",
+        "reports.coverage.complete_ratio",
+        "reports.coverage.partial_ratio",
+        "reports.coverage.incomplete_instruments",
+      ]) {
+        expect(keys.has(key), `${locale}: ${key}`).toBe(true);
+      }
+    }
+  });
+
+  it("has a body key for every prose state, including the unreachable one", () => {
+    // `proseState` returns "published" whenever `narrative_available` is true, and
+    // the detail page's else-branch renders `reports.prose.${state}.body`. That
+    // pair is reachable if the delivered narrative row cannot be found, and the
+    // failure mode is the raw key on screen -- which is what `reasonKey`'s fallback
+    // exists to prevent one layer up.
+    for (const { locale, keys } of MESSAGES) {
+      for (const state of ["published", "withheld", "pending", "failed"]) {
+        expect(keys.has(`reports.prose.${state}.body`), `${locale}: ${state}`).toBe(true);
       }
     }
   });

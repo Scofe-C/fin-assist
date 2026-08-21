@@ -787,6 +787,10 @@
             ],
             "title": "Coverage"
           },
+          "covered_sessions": {
+            "title": "Covered Sessions",
+            "type": "integer"
+          },
           "fx_as_of": {
             "anyOf": [
               {

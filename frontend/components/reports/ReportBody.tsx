@@ -3,6 +3,7 @@ import {
   type Facts,
   type Figure,
   FIGURE_SECTIONS,
+  coverageLabel,
   coverageState,
   fieldKey,
   figureState,
@@ -11,6 +12,7 @@ import {
   withheldByReason,
   withheldLabel,
 } from "../../lib/reports-view";
+import { fmtPct } from "../../lib/money";
 import { Panel } from "../ui/Panel";
 import { FigureValue } from "./Figure";
 
@@ -75,30 +77,41 @@ function Fact({
   );
 }
 
+/**
+ * "N of M trading sessions priced", and the count comes from the backend.
+ *
+ * The first version derived it as `sessions_count - missing_bars.length`, which is
+ * wrong by a category: `missing_bars` is `series.incomplete`, and that field's own
+ * docstring says it is **the instruments** that withheld at least one day. The page
+ * was subtracting a number of holdings from a number of sessions and printing the
+ * result as the element `page-reports.md` calls the most important on it. It read
+ * correctly only because both were empty on every report that existed.
+ *
+ * `covered_sessions` arrived in facts 1.1.0 for that reason. A document written
+ * under 1.0.0 does not carry it -- that is what a minor bump means -- so the
+ * fallback states the ratio alone rather than reconstructing a count, because a
+ * count nobody computed is exactly what this fixed.
+ */
 export function CoverageHeader({ facts, t }: { facts: Facts; t: Translate }) {
+  const quality = facts.data_quality as { missing_bars: string[] };
   const state = coverageState(facts.data_quality.coverage as Figure);
-  const sessions = String(facts.period.sessions_count);
-  // The covered count, not the ratio: `page-reports.md` writes this as "N of 21
-  // trading days" because a reader can act on a count and cannot act on 0.9091.
-  // Deriving it needs arithmetic on a ratio, which belongs in `lib/money.ts`; the
-  // ratio's own rendering is what the figure component already does, so the count
-  // is the number of days the series actually stated -- `missing_bars` is the
-  // complement and is the honest thing to show beside it.
-  const missing = facts.data_quality.missing_bars.length;
-  const covered = String(facts.period.sessions_count - missing);
+  const ratio = figureState(facts.data_quality.coverage as Figure);
+  const label = coverageLabel(facts, ratio.kind === "value" ? fmtPct(ratio.value) : "");
 
   return (
     <div className="space-y-1">
       <p className={state === "partial" ? "text-sm font-semibold" : "label"}>
-        {state === "unknown"
-          ? t("reports.coverage.unknown")
-          : t(`reports.coverage.${state}`, { covered, sessions })}
+        {t(label.key, label.params)}
       </p>
       {facts.period.partial ? (
         <p className="label">{t("reports.coverage.partial_period")}</p>
       ) : null}
-      {missing > 0 ? (
-        <p className="label">{facts.data_quality.missing_bars.join(", ")}</p>
+      {quality.missing_bars.length > 0 ? (
+        <p className="label">
+          {t("reports.coverage.incomplete_instruments", {
+            symbols: quality.missing_bars.join(", "),
+          })}
+        </p>
       ) : null}
     </div>
   );

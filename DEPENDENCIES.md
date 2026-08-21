@@ -248,6 +248,44 @@ log. Measured before `report@1` was written, and the number it produced is the
 reason the prompt says what it says: sixteen figures in a hand-written compliant
 draft against forty available, and not one false failure.
 
+### Adding a field is a minor bump, and that has a structural half
+
+Section 2.2 says an added optional field stays A/B comparable. Two things have to
+be true for that to hold, and only one of them is about versions.
+
+**The wire type has to mark it `NotRequired`.** `report.facts` is frozen, so a
+document written under the previous minor will never gain the key -- and FastAPI
+validates a response against the declared type. A required key type-checks
+perfectly, passes every unit test that builds its own fixture, and then answers
+**500** for every report the archive already holds. That is not hypothetical:
+`data_quality.covered_sessions` shipped required in Unit 29c and the archive page
+said the API could not be read, on eight real reports, until it was relaxed.
+`tests/contract/test_reports_api.py` stores a document without the key and asserts
+a 200, because `get_type_hints` reports the annotation either way and a fixture
+builder has no reason to omit a field.
+
+**Every renderer has to tolerate its absence.** `render_facts` and
+`lib/reports-view.coverageLabel` both have an arm for the older shape, and the
+second is in `lib/` rather than in the component precisely because that arm runs
+against nothing else -- a branch reached only by legacy documents is a branch no
+one exercises by using the page.
+
+### `data_quality.missing_bars` holds instrument symbols, not dates
+
+`series.PnlSeries.incomplete` says so in its own docstring -- "the instruments that
+withheld at least one day" -- and the name in `facts` reads as dates. Two renderers
+were built on the wrong reading before anybody checked: `render_facts` labelled the
+list "Days with no complete valuation" **inside the table a narrative is grounded
+against**, and the coverage header computed `sessions_count - missing_bars.length`,
+subtracting a number of holdings from a number of sessions and printing it as the
+element `page-reports.md` calls the most important on the page. Both read correctly
+only because every report that existed had the list empty.
+
+Renaming the field would change a field's meaning, which is a **major** bump and
+breaks comparability with every report already written. So the name stays, every
+renderer labels it for what it is, and the count the coverage ratio is built from is
+stated by the function that computes it rather than reconstructed by a page.
+
 ## A second writer on `report`
 
 Block 02 section 9 makes `report.facts` immutable once `status` reaches

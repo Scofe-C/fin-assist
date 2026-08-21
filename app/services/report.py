@@ -67,7 +67,7 @@ import logging
 from collections.abc import Mapping, Sequence
 from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
-from typing import Any, Literal, TypedDict
+from typing import Any, Literal, NotRequired, TypedDict
 
 from psycopg import AsyncConnection
 
@@ -92,7 +92,7 @@ log = logging.getLogger(__name__)
 # Bumped by the rules in section 2.2: a new optional field is a minor bump and
 # stays A/B comparable; changing what a field means, or removing one, is a major
 # bump and breaks comparability with every report already written.
-FACTS_VERSION = "1.0.0"
+FACTS_VERSION = "1.1.0"
 
 # The job whose completion proves alerting was observing a period. Named rather
 # than inlined because it is a cross-module claim: if `evaluate_alerts` is ever
@@ -198,8 +198,22 @@ class PeriodFacts(TypedDict):
 
 class DataQualityFacts(TypedDict):
     coverage: Figure
+    # The numerator of `coverage`, stated rather than left to be re-derived.
+    #
+    # **`NotRequired`, and that is what a minor bump means structurally.** Added in
+    # facts 1.1.0, so no document written under 1.0.0 carries it -- and `report.facts`
+    # is frozen, so none ever will. A required key here type-checks perfectly and
+    # then makes FastAPI reject every stored 1.0.0 report at serialization: the
+    # archive answers 500 and the page says the API could not be read. Measured,
+    # not reasoned about -- it happened the first time this field shipped.
+    covered_sessions: NotRequired[int]
     stale_instruments: Unavailable
     fx_as_of: str | Unavailable
+    # **Instrument symbols, not dates.** `series.PnlSeries.incomplete` is "the
+    # instruments that withheld at least one day", and the name here reads as
+    # dates. Renaming it would change a field's meaning, which is a *major* bump
+    # that breaks A/B comparability with every report already written -- so the
+    # name stays and every renderer labels it for what it is.
     missing_bars: list[str]
 
 
@@ -478,6 +492,7 @@ def _data_quality(
     used = [day for by_day in inputs.rates.values() for day in by_day]
     return {
         "coverage": coverage,
+        "covered_sessions": covered,
         "stale_instruments": unavailable("not_meaningful_for_closed_period"),
         "fx_as_of": max(used).isoformat() if used else unavailable("single_currency_portfolio"),
         "missing_bars": list(pnl.incomplete),
@@ -955,11 +970,24 @@ def render_facts(facts: Mapping[str, Any]) -> str:
         f"Calendar {period['calendar']}, {period['sessions_count']} trading"
         f" sessions.{partial}"
     )
-    out.append(f"Priced-day coverage: {_ratio(quality['coverage'])}")
+    covered = quality.get("covered_sessions")
+    priced = (
+        f"{covered} of {period['sessions_count']} sessions priced, "
+        if covered is not None
+        else ""
+    )
+    out.append(f"Priced-day coverage: {priced}{_ratio(quality['coverage'])}")
     fx_as_of = _refused(quality["fx_as_of"]) or f"rates as at {quality['fx_as_of']}"
     out.append(f"Foreign exchange: {fx_as_of}")
     if quality["missing_bars"]:
-        out.append("Days with no complete valuation: " + ", ".join(quality["missing_bars"]))
+        # Instruments, not days. `series.incomplete` is "the instruments that
+        # withheld at least one day", and this line said "days" for one gate --
+        # inside the table a narrative is grounded against, so the model would have
+        # been told a list of symbols was a list of dates.
+        out.append(
+            "Instruments that withheld at least one day: "
+            + ", ".join(quality["missing_bars"])
+        )
     out.append(f"Current-price freshness: {_refused(quality['stale_instruments'])}")
 
     out.append("")
@@ -1351,8 +1379,9 @@ def facts_csv(stored: report_store.StoredReport) -> str:
     put("report", "base_currency", facts["base_currency"])
 
     quality = facts["data_quality"]
-    for field in ("coverage", "stale_instruments", "fx_as_of"):
-        put("data_quality", field, quality[field])
+    for field in ("coverage", "covered_sessions", "stale_instruments", "fx_as_of"):
+        if field in quality:
+            put("data_quality", field, quality[field])
     put("data_quality", "missing_bars", " ".join(quality["missing_bars"]))
 
     for section in ("value", "pnl", "risk"):

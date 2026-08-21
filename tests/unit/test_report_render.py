@@ -48,9 +48,14 @@ def facts(**overrides: object) -> dict:
         "base_currency": "USD",
         "data_quality": {
             "coverage": "0.9091",
+            "covered_sessions": 20,
             "stale_instruments": unavailable("not_meaningful_for_closed_period"),
             "fx_as_of": "2026-07-31",
-            "missing_bars": ["2026-07-06", "2026-07-07"],
+            # **Symbols, not dates.** `series.PnlSeries.incomplete` is "the
+            # instruments that withheld at least one day". The first version of this
+            # fixture held ISO dates, and two renderings were built on top of it
+            # before anything read the field's own docstring.
+            "missing_bars": ["SOLUSDT", "BTCEUR"],
         },
         "value": {
             "start": "172430.54345218",
@@ -337,11 +342,41 @@ def test_the_same_document_renders_the_same_string():
     assert render_facts(document) == render_facts(document)
 
 
-def test_the_missing_days_are_named_rather_than_counted():
-    """A count would be a summary; the dates are what a reader can act on."""
+def test_the_instruments_that_withheld_are_named_and_labelled_as_instruments():
+    """`missing_bars` holds symbols, and this line said "days" for one whole gate.
+
+    It is inside the table a narrative is grounded against, so the model was being
+    handed a list of symbols under a label claiming they were dates -- and every
+    figure around it was correct, which is the failure class `verify_within` is
+    documented as blind to.
+    """
     table = render_facts(facts())
 
-    assert "2026-07-06, 2026-07-07" in table
-    # And they cost nothing in the whitelist: ISO dates are masked out of both the
-    # text and the source by `mask_non_financial`, symmetrically.
+    assert "Instruments that withheld at least one day: SOLUSDT, BTCEUR" in table
+    assert "Days with no complete valuation" not in table
+
+
+def test_the_coverage_line_states_the_count_as_well_as_the_ratio():
+    """The numerator, from the function that computed it.
+
+    A reader can act on "20 of 22" and cannot act on 0.9091, and the page derived
+    that count wrongly until facts 1.1.0 stated it. Dates in this line are masked
+    out of the whitelist by `mask_non_financial` on both sides, so the counts are
+    the only numbers it contributes.
+    """
+    table = render_facts(facts())
+
+    assert "Priced-day coverage: 20 of 22 sessions priced, 90.91% (0.9091)" in table
     assert Decimal(2026) not in {abs(n.value) for n in extract_numbers(table)}
+
+
+def test_a_document_written_before_the_count_existed_still_renders():
+    """Facts 1.0.0 has no `covered_sessions`, and a minor bump means old rows stay
+    readable. The line falls back to the ratio rather than reconstructing a count --
+    reconstructing one is exactly what this field was added to stop."""
+    document = facts()
+    del document["data_quality"]["covered_sessions"]
+
+    table = render_facts(document)
+
+    assert "Priced-day coverage: 90.91% (0.9091)" in table

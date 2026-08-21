@@ -7,7 +7,7 @@ status; this is the record behind it. Newest first, in the order the units ran.
 Nothing here is a rule. The rules live in `ARCHITECTURE.md` section 6, and the
 per-change checks in its section 8; this file is why they say what they say.
 
-- [Unit 29c: the report surface, the first resource with a surrogate id, and four defects only rendering it could find](#unit-29c-the-report-surface-the-first-resource-with-a-surrogate-id-and-four-defects-only-rendering-it-could-find)
+- [Unit 29c: the report surface, the first resource with a surrogate id, and six defects only rendering it could find](#unit-29c-the-report-surface-the-first-resource-with-a-surrogate-id-and-six-defects-only-rendering-it-could-find)
 - [Unit 29b: the report narrative, one string three consumers share, and two sentences that named a channel the pipeline does not have](#unit-29b-the-report-narrative-one-string-three-consumers-share-and-two-sentences-that-named-a-channel-the-pipeline-does-not-have)
 - [Unit 29a: the report facts, a denominator that was wrong by a factor of ten, and a boundary that must not move](#unit-29a-the-report-facts-a-denominator-that-was-wrong-by-a-factor-of-ten-and-a-boundary-that-must-not-move)
 - [Unit 28: the alert narrative, and a prompt that asked for two things nothing checks](#unit-28-the-alert-narrative-and-a-prompt-that-asked-for-two-things-nothing-checks)
@@ -37,7 +37,7 @@ per-change checks in its section 8; this file is why they say what they say.
 - [Unit 6e: the provider, and what only running it could tell us](#unit-6e-the-provider-and-what-only-running-it-could-tell-us)
 - [Unit 6d: the seam that keeps reappearing](#unit-6d-the-seam-that-keeps-reappearing)
 
-## Unit 29c: the report surface, the first resource with a surrogate id, and four defects only rendering it could find
+## Unit 29c: the report surface, the first resource with a surrogate id, and six defects only rendering it could find
 
 Block 07 section 2's third gate. Three read endpoints, the `/reports` archive, one
 report, a printable view, and a four-column CSV that goes out through the second
@@ -157,6 +157,39 @@ else's. The source is `jsonb`, where the value is `true`, and a spreadsheet read
 
 Three of the four have tests. The fourth is a panel title, and its guard is the
 comment saying what it read as.
+
+### Two more, and the first was the worst thing in the gate
+
+Found in review, after the four above and after the gates were green twice.
+
+**The coverage header derived its count from a field holding something else.** It
+computed `sessions_count - missing_bars.length`, and `missing_bars` is
+`series.PnlSeries.incomplete`, whose own docstring reads "the instruments that
+withheld at least one day". So the page subtracted a number of holdings from a
+number of sessions and printed the result as the element `page-reports.md` calls
+the most important thing on it. It rendered "5 of 5" correctly on every real report
+only because the list was empty on all of them.
+
+The same wrong reading had already reached `render_facts` in Unit 29b, where the
+line said "Days with no complete valuation" **inside the table a narrative is
+grounded against** -- so the model was handed a list of symbols under a label
+claiming they were dates, with every figure around it correct. That is
+`numeric_verify`'s documented blind spot exactly.
+
+The fix is not a better derivation. `_data_quality` already has the count in a
+local, so facts **1.1.0** states it as `data_quality.covered_sessions` and the page
+reads it. One calculation, and the page stops being a second one.
+
+**Adding that field made every stored report 500.** `report.facts` is frozen, so
+the eight documents already written under 1.0.0 will never carry the key -- and
+FastAPI validates a response against the declared type. A required key type-checks,
+passes every unit test that builds its own fixture, and then answers 500 for the
+entire archive; the page said the API could not be read. `NotRequired` is what
+"minor bump" means structurally, and the contract test that says so had to store a
+document without the key, because `get_type_hints` reports the annotation either way.
+
+Both arms are exercised live: a stored 1.0.0 report renders "100.00% of 5 trading
+sessions priced" and a fresh 1.1.0 one renders "22 of 22 trading sessions priced".
 
 ### Rendering, measured rather than assumed
 

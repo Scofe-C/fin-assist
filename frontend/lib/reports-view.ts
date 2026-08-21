@@ -175,6 +175,37 @@ export function coverageState(coverage: Figure): CoverageState {
 }
 
 /**
+ * The coverage header's message key and its placeholders.
+ *
+ * Here rather than in the component for the reason the cross-block table gives:
+ * `vitest.config.ts` is node-only, so a branch inside JSX is a branch with no
+ * possible test -- and this one has three arms, one of which only ever runs against
+ * documents written before `covered_sessions` existed. That arm would be exercised
+ * by nothing and noticed by nobody.
+ *
+ * The count is **read, never derived**. The first version computed it as
+ * `sessions_count - missing_bars.length`, and `missing_bars` is `series.incomplete`,
+ * whose own docstring says it holds the *instruments* that withheld at least one
+ * day. So the page subtracted a number of holdings from a number of sessions and
+ * printed it as the element `page-reports.md` calls the most important on the page.
+ */
+export type CoverageLabel = { key: string; params: Record<string, string> };
+
+export function coverageLabel(facts: Facts, ratioText: string): CoverageLabel {
+  const state = coverageState(facts.data_quality.coverage as Figure);
+  if (state === "unknown") return { key: "reports.coverage.unknown", params: {} };
+
+  const sessions = String(facts.period.sessions_count);
+  const covered = (facts.data_quality as { covered_sessions?: number }).covered_sessions;
+  // Facts 1.0.0 carries no count, which is what a minor bump means. The ratio is
+  // stated on its own rather than a count being reconstructed from it -- that
+  // reconstruction is the defect this function exists to have removed.
+  return covered === undefined
+    ? { key: `reports.coverage.${state}_ratio`, params: { ratio: ratioText, sessions } }
+    : { key: `reports.coverage.${state}`, params: { covered: String(covered), sessions } };
+}
+
+/**
  * Which fields this report cannot state, grouped by why.
  *
  * Grouped rather than listed because the reasons repeat: five risk metrics share

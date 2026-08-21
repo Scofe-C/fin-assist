@@ -51,11 +51,14 @@ pytestmark = pytest.mark.asyncio
 TOKEN = "contract-internal-token"
 HEADERS = {TOKEN_HEADER: TOKEN}
 
-# A month no scheduled `agent_report` reaches: its catch-up looks back four
-# periods, so nothing the worker does can collide with 2024 and nothing this file
-# deletes can be a real archive row.
-PERIOD_START = date(2024, 5, 1)
-PERIOD_END = date(2024, 5, 31)
+# A month **in the future**, and the tense is the point twice over. Nothing can
+# collide with it -- `periods_closed_on` writes only periods that have closed -- so
+# nothing this file deletes can be a real archive row. And `list_for_user` is
+# `ORDER BY period_start DESC LIMIT 100`, so a fixture in the past falls off page
+# one once the archive passes a hundred rows, which at roughly 64 a year is about
+# eighteen months away. A future period sorts first for as long as this test exists.
+PERIOD_START = date(2030, 1, 1)
+PERIOD_END = date(2030, 1, 31)
 
 # The other user, whose report must be unreachable through every route here.
 OTHER_USER = 900_004
@@ -277,6 +280,58 @@ async def test_a_report_arrives_with_its_whole_facts_tree(
     assert payload["facts"]["attribution"][0]["return"] == "0.24583132"
 
 
+async def test_a_document_written_before_a_minor_bump_still_serializes(
+    api: httpx.AsyncClient, archive: Archive
+):
+    """The thing a minor bump has to mean structurally, and it is not a convention.
+
+    `report.facts` is frozen, so a document written under 1.0.0 will never gain
+    `data_quality.covered_sessions` -- and FastAPI validates a response against the
+    declared type and rejects what does not fit. A required key there type-checks
+    perfectly, passes every unit test, and then answers **500** for every report the
+    archive already holds. That is what happened the first time that field shipped:
+    the page said the API could not be read, on eight real reports.
+
+    So the field is `NotRequired`, and this is the test that says so from outside.
+    Only a real serialization can: `get_type_hints` reports the annotation either
+    way, and the fixture builder has no reason to omit a key.
+    """
+    older = dict(FACTS)
+    quality = dict(older["data_quality"])
+    quality.pop("covered_sessions", None)
+    older["data_quality"] = quality
+
+    conn = await fresh_connection()
+    try:
+        legacy, _ = await report_store.freeze_facts(
+            conn,
+            user_id=DEMO_USER,
+            period_kind="weekly",
+            period_start=PERIOD_START,
+            period_end=PERIOD_END,
+            facts=older,
+            facts_version="1.0.0",
+        )
+        detail = await api.get(f"/v1/reports/{legacy}", headers=HEADERS)
+        listing = await api.get("/v1/reports", headers=HEADERS)
+
+        assert detail.status_code == 200, detail.text[:300]
+        assert "covered_sessions" not in detail.json()["facts"]["data_quality"]
+        # And it is still comparable: `_summary` checks the **major** version, so
+        # the headline figures are stated rather than refused.
+        assert listing.status_code == 200
+        row = find(listing.json(), legacy)
+        assert row is not None
+        assert row["coverage"] == "0.9091"
+    finally:
+        await conn.execute(
+            "DELETE FROM report WHERE user_id = %s AND period_kind = 'weekly' "
+            "AND period_start = %s",
+            (DEMO_USER, PERIOD_START),
+        )
+        await conn.close()
+
+
 async def test_the_narrative_returned_is_the_one_that_was_delivered(
     api: httpx.AsyncClient, archive: Archive
 ):
@@ -333,7 +388,7 @@ async def test_the_csv_is_a_file_a_browser_will_save(
     assert "attachment" in response.headers["content-disposition"]
     # The period, not the id: a folder of downloads sorted by name is what a person
     # actually does with these.
-    assert "report-monthly-2024-05-01.csv" in response.headers["content-disposition"]
+    assert "report-monthly-2030-01-01.csv" in response.headers["content-disposition"]
     assert response.text.startswith("section,field,value,unavailable_reason\r\n")
 
 

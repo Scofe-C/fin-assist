@@ -745,6 +745,8 @@ export interface components {
         DataQualityFacts: {
             /** Coverage */
             coverage: string | components["schemas"]["Unavailable"];
+            /** Covered Sessions */
+            covered_sessions?: number;
             /** Fx As Of */
             fx_as_of: string | components["schemas"]["Unavailable"];
             /** Missing Bars */
