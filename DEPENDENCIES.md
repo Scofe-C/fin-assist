@@ -690,6 +690,14 @@ Four things a change here has to keep:
   a *period*, so if a row were ever rewritten under a new id the reader must not
   receive a second copy of a month they have already read.
 
+**A URL in a mail is the one thing here that fails silently.** `PUBLIC_BASE_URL`
+empty means "derive it from `WEB_UI_PORT`", and `settings.report_base_url` is the
+one resolver -- a literal default repeating the port is how the two came to
+disagree, and every mail written that day carried a link to a port nothing listens
+on while every test and the manual MailHog read passed. The failure lives past the
+last thing any of them does. Verify it by resolving it **inside the container** and
+fetching the URL, not by reading the payload.
+
 **A backfill enqueues nothing**, and that is an absence rather than a flag:
 `scripts/backfill_reports.py` calls `freeze_facts` directly and never runs
 `agent_report`, so there is no `--no-mail` option for anybody to invert. Section

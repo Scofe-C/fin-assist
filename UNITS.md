@@ -195,6 +195,57 @@ job's own transaction, or re-enqueuing rather than raising, and either is a chan
 how every driver settles rather than a line in this handler. It is named here with its
 constraint so the next gate starts from the real problem.
 
+### The link went to a port nothing listens on
+
+Found in review, after the gates were green and after the mails had been read out
+of MailHog. `public_base_url` shipped defaulting to the literal
+`http://localhost:3000`; this box publishes the UI on **3100**, which its `.env`
+says as `WEB_UI_PORT=3100`. So every report mail this gate wrote carried a link
+that answers nothing.
+
+The interesting part is why none of the verification caught it. The mail was
+written, queued, delivered, decoded and read -- the whole pipeline was exercised
+and every assertion in it held. **A wrong URL is the one part of this feature that
+fails silently**, because the failure lives past the last thing any test does. Only
+clicking it says anything, and nothing clicked.
+
+The fix removes the class rather than the instance: `PUBLIC_BASE_URL` empty now
+means "derive it from `WEB_UI_PORT`", which is the `LLM_PROVIDER` convention this
+project already uses -- a default expressed as an absence rather than as a repeated
+literal, and repeating a literal is precisely how the two came to disagree. An
+explicit value still wins, because behind a proxy or a real hostname there is no
+port to derive from. Verified the way it should have been the first time: resolved
+inside the **worker container** (3100, from `env_file`), a fresh mail written, and
+the URL in it fetched -- 200.
+
+### A missing recipient rendered as a value
+
+Same review. `agent_report` read `to=user["email"] if user else ""`, mirroring the
+`base_currency ... else "USD"` line above it, and the two are not alike: a missing
+currency has a sane fallback and a missing address does not. `""` is a missing
+recipient rendered as a value, on the one channel with no undo, and it would have
+surfaced five minutes later as a `PermanentSendError` for somebody to interpret.
+
+Unreachable -- `all_ids` and the read share a connection and `app_user.email` is
+`NOT NULL` -- and refused anyway, which is what `_mail_payload` already does for a
+notification with no severity. A user that cannot be resolved has nobody to mail,
+so the period is refused and logged.
+
+### The catch-up sends four or five mails on its first night, and that is accepted
+
+`periods_closed_on` looks back `MAX_CATCHUP_PERIODS = 4` **per kind**, so a fresh
+deployment's first `agent_report` freezes up to eight periods and now writes a mail
+for each. Section 2.5's stated objection -- nobody wants twelve emails at once --
+is the same product situation with a different caller, and `backfill_reports`
+honours it structurally while this does not.
+
+Accepted rather than overlooked, for two reasons. The bound is already four and not
+twelve, so the worst case is a handful rather than a year. And the catch-up exists
+because a queue that slept through a week must not lose it: suppressing its mail
+would make "the week the worker was down" the one week nobody hears about, which is
+the failure the catch-up was built to prevent. Named here so the next person meets
+a decision rather than an omission.
+
 ### Found and left
 
 - **`fmtSignedMoney` renders `+0.00` for zero.** Still. Named in 29c, unchanged

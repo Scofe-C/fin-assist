@@ -23,6 +23,7 @@ from app.services.report import (
     report_dedup_key,
     report_url,
 )
+from app.settings import Settings, report_base_url
 from tests.unit.test_report_render import facts
 
 BASE = "http://localhost:3000"
@@ -178,3 +179,45 @@ def test_the_key_reads_like_the_alert_key_because_it_is_built_the_same_way():
     key = report_dedup_key(user_id=1, period_kind="monthly", period_start=date(2026, 7, 1))
     assert len(key) == 64
     assert set(key) <= set("0123456789abcdef")
+
+
+# -- the link points somewhere ----------------------------------------------------
+#
+# The one part of this feature that fails **silently**. A wrong base URL still
+# produces a mail that is written, queued, delivered and read; only clicking it
+# says anything, and nothing in this suite or in `tests/contract/` clicks.
+
+
+def settings(**overrides: object) -> Settings:
+    """A Settings with the developer's own `.env` deliberately out of the way.
+
+    `_env_file=None` because `model_config` names `.env`, and this box has
+    `WEB_UI_PORT=3100` in it -- so without this the "unset" case reads 3100 and the
+    test asserts the machine it happens to run on rather than the default.
+    """
+    base = dict(database_url="postgresql://x", redis_url="redis://y")
+    base.update(overrides)
+    return Settings(_env_file=None, **base)  # type: ignore[arg-type]
+
+
+def test_the_default_link_follows_the_port_the_ui_is_published_on():
+    """One variable says which port, not two that can disagree.
+
+    This shipped for one commit as a literal `http://localhost:3000` default, on a
+    box whose `.env` says `WEB_UI_PORT=3100` -- so every report mail written that
+    day carried a link to a port nothing listens on, and the live verification that
+    read those mails out of MailHog could not have noticed.
+    """
+    assert report_base_url(settings(web_ui_port=3100)) == "http://localhost:3100"
+    assert report_base_url(settings()) == "http://localhost:3000"
+
+
+def test_an_explicit_url_wins_and_needs_no_port_at_all():
+    """Deriving is the default, not the rule. Behind a proxy or a real hostname
+    there is no port to derive from, which is the case the override exists for --
+    the `llm_provider` convention, where empty means "decide for me"."""
+    resolved = report_base_url(
+        settings(web_ui_port=3100, public_base_url="https://fin.example.com")
+    )
+    assert resolved == "https://fin.example.com"
+    assert report_url(resolved, 42) == "https://fin.example.com/reports/42"

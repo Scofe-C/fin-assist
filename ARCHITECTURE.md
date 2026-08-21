@@ -353,6 +353,7 @@ app/
   tracing.py           W3C traceparent, propagated into job payloads           built
   settings.py          fail loud at startup and name the missing variable, and
                        `public_base_url` -- the one setting nothing here fetches,
+                       and empty means derive it from `web_ui_port`,
                        because it is what a mail's recipient clicks           built
 
 migrations/versions/   001-023: 26 tables, 5 DOMAIN types, partitions, seed,

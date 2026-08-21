@@ -54,7 +54,7 @@ from app.domain.ledger import UnfoldableTxnError
 from app.services import report as report_service
 from app.services.jobs.handlers import report_narrative as narrative_handler
 from app.services.jobs.registry import EmptyPayload, JobMeta, PrerequisiteNotReady, register
-from app.settings import get_settings
+from app.settings import get_settings, report_base_url
 from app.store import jobs as job_store
 from app.store import outbox as outbox_store
 from app.store import report as report_store
@@ -88,7 +88,19 @@ async def handle(conn: AsyncConnection, payload: EmptyPayload, meta: JobMeta) ->
     refused = 0
     for user_id in await user_store.all_ids(conn):
         user = await user_store.fetch(conn, user_id=user_id)
-        base_currency = user["base_currency"] if user else "USD"
+        if user is None:
+            # `all_ids` and this read share a connection, so this cannot happen --
+            # and it is refused rather than defaulted anyway, because the two
+            # defaults it would need are not alike. A missing `base_currency` has a
+            # sane fallback; a missing address does not, and `to: ""` is a missing
+            # recipient rendered as a value, on the one channel with no undo. It
+            # would reach `send_outbox` five minutes later as a
+            # `PermanentSendError` an operator has to interpret.
+            log.warning("user vanished between reads; no report written",
+                        extra={"user_id": user_id})
+            refused += 1
+            continue
+        base_currency = user["base_currency"]
         try:
             calendar = report_period.calendar_for(base_currency)
         except report_period.UnknownReportingCalendar:
@@ -186,13 +198,13 @@ async def handle(conn: AsyncConnection, payload: EmptyPayload, meta: JobMeta) ->
                     ),
                     channel=report_service.MAIL_CHANNEL,
                     payload=report_service.mail_payload(
-                        to=user["email"] if user else "",
+                        to=user["email"],
                         report_id=report_id,
                         period_kind=period.kind,
                         period_start=period.start,
                         period_end=period.end,
                         facts=facts,
-                        base_url=get_settings().public_base_url,
+                        base_url=report_base_url(get_settings()),
                     ),
                     traceparent=meta.traceparent,
                     delay=outbox_store.REPORT_NARRATIVE_WINDOW,

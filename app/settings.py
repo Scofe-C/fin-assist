@@ -70,13 +70,23 @@ class Settings(BaseSettings):
     smtp_password: str = ""
     smtp_from: str = "fin-assist@localhost"
 
+    # Which host port compose publishes the web UI on. Declared here purely so
+    # that `public_base_url` below can default to something that works, and it is
+    # the same variable compose already interpolates -- one place says which port,
+    # rather than two that can disagree.
+    web_ui_port: int = 3000
+
     # Where a link in an outgoing mail points. Not a URL any process here fetches:
     # it is the address a *recipient* pastes into a browser, so it has to be the
-    # published one. The worker cannot derive it -- inside compose the web UI is
-    # `web-ui:3000`, and which host port that is published on is `WEB_UI_PORT`,
-    # which the worker never sees and which `.env.example` already documents as
-    # not always bindable.
-    public_base_url: str = "http://localhost:3000"
+    # published one, and inside compose the UI is `web-ui:3000` for nobody outside.
+    #
+    # Empty means "derive it", which is the `llm_provider` convention: a default
+    # expressed as an absence rather than as a repeated literal. The literal is
+    # what went wrong -- this field shipped defaulting to `http://localhost:3000`
+    # on a box whose `.env` says `WEB_UI_PORT=3100`, so every report mail written
+    # before this line carried a link to a port nothing listens on. Nothing failed;
+    # the mail was delivered and read, and only clicking it would have said so.
+    public_base_url: str = ""
 
     # -- the model --
     # Which provider answers, for every kind of turn. Empty is the normal setting
@@ -174,6 +184,18 @@ class Settings(BaseSettings):
                 f"environment variable {field.upper()} is not set; see .env.example"
             )
         return value
+
+
+def report_base_url(settings: Settings) -> str:
+    """The base URL a mail's recipient clicks, resolved.
+
+    A function rather than a field default, because the default depends on another
+    field and pydantic-settings evaluates defaults before the instance exists. A
+    `model_validator` could write it back, but then `public_base_url` would hold a
+    derived value that looks configured -- and the whole failure this exists to
+    prevent was a configured-looking literal that nobody had configured.
+    """
+    return settings.public_base_url or f"http://localhost:{settings.web_ui_port}"
 
 
 @lru_cache(maxsize=1)
