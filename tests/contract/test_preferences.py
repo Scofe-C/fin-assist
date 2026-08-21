@@ -153,12 +153,17 @@ async def test_a_value_the_user_set_is_never_overwritten_by_a_restart(
     """
     await _insert(conn, key="risk_tolerance", value="conservative", source="form")
 
-    await pref_store.ensure_defaults(conn, user_id=FIXTURE_USER)
+    written = await pref_store.ensure_defaults(conn, user_id=FIXTURE_USER)
 
     active = await pref_store.active_for(conn, user_id=FIXTURE_USER)
     assert active["risk_tolerance"].value == "conservative"
     assert active["risk_tolerance"].source == "form"
     assert len(active) == len(prefs.PREF_KEYS)
+    # One short, and this is the assertion that proves the `ON CONFLICT` really
+    # targets the partial index. If the predicate failed to infer it, the insert
+    # would either raise or duplicate -- what it would not do is quietly return
+    # nothing for exactly the one key that was already taken.
+    assert written == len(prefs.PREF_KEYS) - 1
 
 
 # -- proposed never leaves the store -------------------------------------------------

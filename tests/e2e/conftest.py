@@ -374,6 +374,16 @@ async def _cleanup(db: psycopg.AsyncConnection, user_id: int, instrument_id: int
         (user_id,),
     )
     await db.execute("DELETE FROM agent_run WHERE user_id = %s", (user_id,))
+    # Unit 30a, and the fourth gate in a row to add an edge here. The worker writes
+    # five `user_preference` rows for **every** user in `all_ids` at every boot, so
+    # this tier's user acquires them without the tier doing anything -- exactly the
+    # shape `report` had in 29a. Invisible to `check_all.py` without `--e2e`.
+    #
+    # `conversation` is deliberately **not** deleted beside it. Nothing loops users
+    # to open one, so this tier's user never acquires a row, and the docstring above
+    # says this teardown removes only what the tier created. Named so the next person
+    # meeting this list does not have to re-derive why one edge is here and one is not.
+    await db.execute("DELETE FROM user_preference WHERE user_id = %s", (user_id,))
     await db.execute("DELETE FROM app_user WHERE id = %s", (user_id,))
 
 

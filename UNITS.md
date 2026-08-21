@@ -146,6 +146,13 @@ carried. `conversation.preference_snapshot` on that row is the five keys with
   makes `__name__` that, so this module's log lines are the only ones in the system
   that do not name their module. Pre-existing, cosmetic, and a change to how the
   worker is invoked rather than to a logger.
+- **A fourth foreign-key edge in the e2e teardown**, found in review rather than by
+  a run: the worker writes five `user_preference` rows for **every** user at every
+  boot, so the e2e fixture user acquires them without that tier doing anything, and
+  `DELETE FROM app_user` fails. Identical in shape to the three `report` edges 29b
+  added and the report-mail one 29d added, and invisible without `--e2e` -- which
+  this gate had skipped on every run until then. `conversation` is deliberately not
+  deleted beside it: nothing loops users to open one.
 - **`web-api` started without a worker serves a user with no preference rows.** An
   empty snapshot and no preference block, so the agent knows it knows nothing --
   the honest degradation, and exactly what the forbidden tier exists to make
@@ -164,7 +171,12 @@ carried. `conversation.preference_snapshot` on that row is the five keys with
   calls it: what sets it is a card being *rendered*, which is 30b's page. Written
   here because it is the one write this table's read path needs, and because the
   monotonic `seen_at IS NULL` guard belongs beside the read that interprets it.
-- **Preferences reaching the report narrative or the facts.** Section 3.5, and 30c.
+- **Preferences reaching the report narrative or the facts.** Section 3.5, and 30c,
+  which starts with a constraint worth writing down now rather than rediscovering:
+  `report_focus` affects **facts**, `report.facts` is frozen at write time, and Unit
+  29c already paid for what that means. A `report_focus`-driven field is a **minor**
+  bump *and* a `NotRequired` key *and* a `lib/reports-view.ts` mirror *and* a message
+  key in both catalogues -- or every stored document answers 500.
   `report_narrative` and `enrich_alert_narrative` still build a context with no
   preferences at all, which is honest: neither is a conversation and neither has a
   `conversation` row to freeze against.
