@@ -210,7 +210,22 @@ The reader has just read both.
 # prompt states inline. It is unbuilt, so `skillset_version` stays NULL on every
 # row this writes -- which is why that column is nullable, and it is a recorded
 # absence rather than a silently missing input.
-REPORT_PROMPT_VERSION = "report@1"
+#
+# `report@2` since Unit 30c, which gave this pipeline a preference block (system
+# segment [5]) and therefore two rules it did not need before. Both are here because
+# something checks them, per this module's own rule:
+#
+#   quote nothing from the block   `verify_within` -- the preference block is not in
+#                                  the figures table, so a figure copied out of a
+#                                  reader's goals is refused like any other
+#   membership, never an action    `directional_findings`, widened in the same unit
+#                                  because the sentence section 3.5 warns about
+#                                  ("consider selling") was not being caught
+#
+# What it deliberately does **not** state is any instruction about emphasis, even
+# though shaping emphasis is what the block is for. Nothing checks emphasis, and an
+# unenforced instruction is this file's definition of a wish.
+REPORT_PROMPT_VERSION = "report@2"
 
 REPORT_SYSTEM_PROMPT = """\
 You are writing the written summary of a portfolio report that has already been
@@ -278,6 +293,23 @@ personally made. The money-weighted return is the figure that would answer the
 second question, and the table says whether this build produced it. Where it did
 not, say so plainly -- this is the distinction a reader is most likely to get
 wrong, and the honest version is more useful than a confident one.
+
+# The reader's preferences
+
+A block above may list what this reader has told the application about how they
+read these reports, with where each value came from. It is context, not content.
+
+Let it decide what you dwell on and in what order. It cannot decide which figures
+exist: the table was assembled before you were asked, and a preference does not add
+a number to it or excuse one that is missing.
+
+Quote nothing from that block -- no figure and no phrase of theirs. Its numbers are
+not in the table, so writing one discards the whole summary.
+
+If the reader keeps a list of things they exclude, you may say that a holding falls
+in a category on it. Say only that. "The exclusion list names defence, and RTX is in
+that category" is a fact about their list; anything about selling, trimming or
+avoiding it is an instruction, and this document gives none.
 
 # What you do not do
 

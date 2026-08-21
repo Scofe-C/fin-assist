@@ -113,6 +113,33 @@ def facts(**overrides: object) -> dict:
             "hhi": "0.1998",
             "portfolio_sigma_ann": "0.1602",
         },
+        # Facts 1.2.0's section. **No figure anywhere inside it**, and `goals` in
+        # particular is prose with no number: this document also drives the
+        # round-trip test that every printed figure is grounded, so a number here
+        # would build section 3.5's accepted risk into a test that is about
+        # something else and fail it for the wrong reason. That case has its own
+        # local document beside its own test.
+        "preferences": {
+            "snapshot": {
+                "report_focus": {
+                    "value": "risk",
+                    "source": "form",
+                    "status": "active",
+                    "inference_strength": None,
+                    "seen_at": "2026-08-01T09:00:00+00:00",
+                    "evidence_quote": None,
+                },
+                "goals": {
+                    "value": "retire early and stop reading these",
+                    "source": "form",
+                    "status": "active",
+                    "inference_strength": None,
+                    "seen_at": "2026-08-01T09:00:00+00:00",
+                    "evidence_quote": None,
+                },
+            },
+            "focus_applied": True,
+        },
     }
     document.update(overrides)  # type: ignore[arg-type]
     return document
@@ -380,3 +407,57 @@ def test_a_document_written_before_the_count_existed_still_renders():
     table = render_facts(document)
 
     assert "Priced-day coverage: 90.91% (ratio 0.9091)" in table
+
+
+# -- section 3.5: the table is figures, and preferences are not figures -----------
+
+
+def test_the_table_says_nothing_about_the_reader():
+    """`preferences` is the one facts section this renderer skips.
+
+    Three consumers share this string: the model's input, the whitelist, and the
+    notification email. Printing the block would put a reader's stated goals into
+    every mail they receive and would whitelist any figure inside them. The
+    narrative reaches the snapshot the other way, as system segment [5].
+    """
+    document = facts()
+    table = render_facts(document)
+
+    assert "retire early" not in table
+    assert "report_focus" not in table
+    assert "focus_applied" not in table
+
+    without = facts()
+    del without["preferences"]
+    assert render_facts(without) == table
+
+
+def test_a_figure_inside_a_reader_s_goal_is_not_grounded():
+    """Section 3.5's accepted risk, asserted rather than left to be discovered.
+
+    A goal reading "reach 1000000 by 2040" puts a number in front of the model that
+    is not in the table, so a summary repeating it is withheld whole. That is the
+    right outcome -- the check cannot tell a copied goal from an invented figure, and
+    the one thing it must never do is guess -- but it is a way for a preference to
+    cost somebody their paragraph, so it is written down here.
+    """
+    document = facts(
+        preferences={
+            "snapshot": {
+                "goals": {
+                    "value": "reach 1000000 in the account",
+                    "source": "form",
+                    "status": "active",
+                    "inference_strength": None,
+                    "seen_at": "2026-08-01T09:00:00+00:00",
+                    "evidence_quote": None,
+                }
+            },
+            "focus_applied": False,
+        }
+    )
+    table = render_facts(document)
+
+    result = verify_within("Progress towards 1000000 continued.", table)
+
+    assert not result.passed

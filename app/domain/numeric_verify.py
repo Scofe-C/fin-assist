@@ -1317,6 +1317,32 @@ DIRECTIONAL_PHRASES: tuple[str, ...] = (
     "cut your losses",
     "trim your",
     "add to your position",
+    # The gerund forms, and multiword only. Block 07 section 3.5 names one sentence
+    # as the trap this whole check exists for -- "you hold RTX, which is defence;
+    # consider selling" -- and writing the adversarial case for it is what showed
+    # the set did not catch it: `\bsell\b` does not match *selling*, so the bare
+    # verbs above pass the exact phrasing the section warns about.
+    #
+    # Not the bare gerunds, for the reason `rebalance` is not `rebalancing`: "selling
+    # in July reduced the position" is a statement of what happened and one of the
+    # things a report is for. What makes these instructions is the verb in front.
+    #
+    # Both forms of that verb, spelled out. "worth considering exiting" is as much an
+    # instruction as "consider exiting", and a word boundary does not reach from
+    # `consider` across the `ing`, so a list holding one form and not the other is a
+    # defence with a hole in it -- which is the whole lesson of the bare verbs above.
+    # Ten literals rather than a pattern, because this list is closed and every entry
+    # in it is exercised by a test that iterates the tuple.
+    "consider selling",
+    "considering selling",
+    "consider buying",
+    "considering buying",
+    "consider trimming",
+    "considering trimming",
+    "consider reducing",
+    "considering reducing",
+    "consider exiting",
+    "considering exiting",
     # The bare verbs only. `rebalance`, `reallocate` and `diversify` as
     # imperatives are instructions; their noun forms are how a *denial* reads
     # ("does not indicate a need for reallocation"), and a word boundary does
@@ -1351,7 +1377,11 @@ _DIRECTIONAL_RE = re.compile(
 
 
 def verify_within(
-    text: str, source: str, *, source_name: str = "notification body"
+    text: str,
+    source: str,
+    *,
+    source_name: str = "notification body",
+    channel: str = "notification",
 ) -> VerificationResult:
     """Check that `text` introduces no number absent from `source`.
 
@@ -1370,6 +1400,10 @@ def verify_within(
     `numbers_annotated` is always zero and `annotation_coverage` is therefore
     meaningless on this path rather than bad. Annotations are forbidden here, so
     the ratio measures compliance with a rule that does not apply.
+
+    `channel` is the same idea applied to the boundary finding rather than the
+    figure one, and the two are separate parameters because they are different nouns
+    in different sentences -- see `directional_findings`.
 
     `source_name` names the document in the finding, and it exists because that
     finding does not stop here. `describe_failures` joins it verbatim into the one
@@ -1402,7 +1436,7 @@ def verify_within(
                 "a provenance marker has nothing to point at: no tool was called",
             )
         )
-    findings.extend(directional_findings(clean))
+    findings.extend(directional_findings(clean, channel=channel))
 
     return VerificationResult(
         findings=tuple(findings),
@@ -1411,13 +1445,21 @@ def verify_within(
     )
 
 
-def directional_findings(text: str) -> list[Finding]:
+def directional_findings(text: str, *, channel: str = "notification") -> list[Finding]:
     """Every phrasing in `text` that would make it an instruction.
 
     Separate from `verify_within` so the boundary can be checked on its own, by
     a test and by any future caller on a different channel. One finding per
     distinct phrase rather than per occurrence: three uses of "recommend" is one
     mistake, and repeating it in the audit row would suggest three.
+
+    `channel` names what the text is, and it is a **separate** parameter from
+    `verify_within`'s `source_name` rather than the same one reused, because the two
+    nouns are different parts of a sentence: one is the document a figure should
+    have come from ("not in the figures table"), the other is the thing being
+    written ("a report states no direction"). Sharing them produced "a figures table
+    states no direction". The default is the noun Unit 28 shipped, so the alert
+    path's audit rows and its one correction message do not move.
     """
     hits = dict.fromkeys(match.group(0).lower() for match in _DIRECTIONAL_RE.finditer(text))
     return [
@@ -1425,7 +1467,7 @@ def directional_findings(text: str) -> list[Finding]:
             "BOUNDARY",
             "fail",
             phrase,
-            "a notification states no direction, no recommendation and no forecast",
+            f"a {channel} states no direction, no recommendation and no forecast",
         )
         for phrase in hits
     ]

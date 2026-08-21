@@ -7,6 +7,8 @@ import {
   coverageState,
   fieldKey,
   figureState,
+  focusKey,
+  focusState,
   isRefusal,
   reasonKey,
   withheldByReason,
@@ -114,6 +116,36 @@ export function CoverageHeader({ facts, t }: { facts: Facts; t: Translate }) {
         </p>
       ) : null}
     </div>
+  );
+}
+
+/**
+ * What reading this report was written for, when that changed anything.
+ *
+ * Block 07 section 3.5 lets one preference decide which figures a weekly report
+ * states, so two reports of the same period kind can legitimately carry different
+ * fields. Without this line the difference has no explanation anywhere on the page,
+ * and a reader comparing two weeks would be comparing documents shaped by something
+ * invisible.
+ *
+ * Structural, not coloured: a reading preference is not a direction of money, and
+ * hue on this page means one thing only.
+ *
+ * Renders nothing at all for a document written before facts 1.2.0. That absence is
+ * honest -- there was no decision to report -- and it is the third arm of a state
+ * `lib/reports-view.focusState` keeps as three, because "no preference was applied"
+ * and "this document predates preferences" are different claims about a frozen
+ * artefact.
+ */
+export function FocusNote({ facts, t }: { facts: Facts; t: Translate }) {
+  const state = focusState(facts);
+  if (state.kind === "absent") return null;
+  return (
+    <p className="label">
+      {state.kind === "applied"
+        ? t("reports.prose.focus.applied", { focus: t(focusKey(state.focus)) })
+        : t("reports.prose.focus.default")}
+    </p>
   );
 }
 

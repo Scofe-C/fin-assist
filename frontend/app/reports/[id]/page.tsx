@@ -1,6 +1,6 @@
 import Link from "next/link";
 
-import { CoverageHeader, ReportBody } from "../../../components/reports/ReportBody";
+import { CoverageHeader, FocusNote, ReportBody } from "../../../components/reports/ReportBody";
 import { buttonClass } from "../../../components/primitives/Button";
 import { AppShell } from "../../../components/shell/AppShell";
 import { ChatRail } from "../../../components/shell/ChatRail";
@@ -144,6 +144,9 @@ export default async function Report({
         ) : (
           <p className="text-fg-muted text-sm">{t(`reports.prose.${prose}.body`)}</p>
         )}
+        <div className="mt-3">
+          <FocusNote facts={facts} t={t} />
+        </div>
       </Panel>
 
       <ReportBody facts={facts} t={t} />

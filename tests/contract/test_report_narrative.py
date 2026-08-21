@@ -195,6 +195,52 @@ async def stored(conn: psycopg.AsyncConnection, report: int) -> report_store.Sto
     return row
 
 
+# -- section 3.5: what the model is told about the reader ------------------------
+
+
+async def test_the_prompt_carries_the_preferences_the_report_was_frozen_with(
+    conn: psycopg.AsyncConnection, report_id: int
+):
+    """Segment [5], on a channel that had none before Unit 30c.
+
+    Read out of the frozen document rather than off the table: this is the assertion
+    that a regenerated narrative sees the same preferences the delivered one did,
+    which is what makes `delivered_narrative_id` a control in an A/B comparison
+    instead of a pointer at a run whose inputs have moved.
+    """
+    client = replaying(GOOD)
+    await run(conn, report_id, client)
+
+    system = " ".join(block["text"] for block in client.requests[0]["system"])
+
+    assert "Reader preferences (as they stood when this period was frozen):" in system
+    assert "report_focus: risk (set by the user in settings)" in system
+    # The chat channel's two sentences name things a report does not have.
+    assert "changes apply to the next conversation" not in system
+    assert "invite them to set it" not in system
+
+
+async def test_the_reader_s_own_words_do_not_reach_the_figures_table(
+    conn: psycopg.AsyncConnection, report_id: int
+):
+    """The preference block is context and the table is figures.
+
+    `render_facts` is the model's user message, `verify_within`'s whitelist and the
+    body of the mail. A goal that arrived in the table would be quotable, and it
+    would be in somebody's inbox.
+    """
+    client = replaying(GOOD)
+    await run(conn, report_id, client)
+
+    sent = client.requests[0]
+    user_message = " ".join(str(message["content"]) for message in sent["messages"])
+    system = " ".join(block["text"] for block in sent["system"])
+
+    assert "retire early" in system
+    assert "retire early" not in user_message
+    assert "retire early" not in TABLE
+
+
 # -- the published path ---------------------------------------------------------
 
 

@@ -211,6 +211,59 @@ def test_every_phrase_in_the_list_is_actually_caught():
         assert directional_findings(f"Some prose, {phrase}, and more prose."), phrase
 
 
+# -- Block 07 section 3.5's own trap ---------------------------------------------
+#
+# The sentence that section warns about is what a reader's exclusion list induces:
+# "you hold RTX, which is defence -- consider selling". Writing the adversarial case
+# is what showed the set did not catch it: a word boundary after the bare verb
+# `sell` never lands inside *selling*, so every bare verb in the list walked
+# straight past the one phrasing the section names, on a channel that already runs
+# this check.
+
+
+@pytest.mark.parametrize(
+    "sentence",
+    [
+        "Your exclusion list names defence, so consider selling RTX.",
+        "Given that preference you might consider reducing the position.",
+        "It may be worth considering exiting the holding.",
+        "You could consider trimming it back towards the rest of the book.",
+    ],
+)
+def test_an_exclusion_turned_into_an_instruction_is_refused(sentence: str):
+    assert directional_findings(sentence)
+
+
+@pytest.mark.parametrize(
+    "sentence",
+    [
+        # Section 3.5's own wording for the correct behaviour: state the membership,
+        # give no action. The whole point of the widening is that this still passes.
+        "The exclusion list names defence, and RTX is in that category.",
+        "Two holdings fall into a category the reader excludes.",
+        # The factual past tense the bare gerunds would have refused.
+        "Selling in July reduced the position to nine holdings.",
+        "Buying continued through the second week.",
+    ],
+)
+def test_stating_the_category_is_not_an_instruction(sentence: str):
+    assert not directional_findings(sentence)
+
+
+def test_the_finding_names_the_channel_it_is_about():
+    """A report failing this check was being told a *notification* states no
+    direction -- the third time a string named the wrong channel across a seam,
+    after `verify_within.source_name` and `TurnContext.repair_instruction`.
+
+    The default is unchanged to the byte, so the alert path's audit rows and its one
+    correction message do not move.
+    """
+    assert "a notification states" in directional_findings("we recommend it")[0].detail
+    report = directional_findings("we recommend it", channel="report")
+    assert "a report states" in report[0].detail
+    assert "notification" not in report[0].detail
+
+
 # -- the budget -----------------------------------------------------------------
 
 

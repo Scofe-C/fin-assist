@@ -99,6 +99,32 @@ _FALLBACK_WARNING = (
     " user's preference on that point and invite them to set it."
 )
 
+# The two sentences that name the channel, per channel.
+#
+# Both of the chat ones say something untrue of a report. The header promises the
+# snapshot lasts until "the next conversation", and a report has none; the warning
+# ends "invite them to set it", which asks a filed document to do the one thing only
+# a conversation can -- and, since it means naming the settings page, does it in a
+# way `report@2` forbids two paragraphs later. This is the third time a string
+# naming the wrong channel has crossed a seam, after `verify_within.source_name` and
+# `TurnContext.repair_instruction`, and it is fixed the same way both of those were:
+# the chat strings stay the **byte-identical default**, because segment [5] sits
+# inside the cached prefix and a moved byte there is a cache miss with nothing in the
+# diff to explain it.
+CHANNELS: tuple[str, ...] = ("chat", "report")
+
+_CHANNEL_COPY: dict[str, tuple[str, str]] = {
+    "chat": (
+        "User preferences (snapshot; changes apply to the next conversation):",
+        _FALLBACK_WARNING,
+    ),
+    "report": (
+        "Reader preferences (as they stood when this period was frozen):",
+        'Values marked "system fallback" are not this reader\'s preferences and must'
+        " never be described as such. Say nothing that turns on one.",
+    ),
+}
+
 
 @dataclass(frozen=True, slots=True)
 class Preferences:
@@ -115,14 +141,27 @@ class Preferences:
     `Mapping[str, Any]` with an optional inner dict, which meant the renderer had to
     guess whether it had been given provenance at all -- and a missing `source` fell
     through to the branch that says the user stated it.
+
+    Since Unit 30c there are two channels and two freezes. A chat thread freezes the
+    snapshot on `conversation.preference_snapshot`; a report has no conversation row
+    and freezes it inside `facts` instead, at the same moment it freezes the figures.
+    Both read it back through `prefs.from_snapshot`, so this class is handed rows
+    rather than tiers and `tier_of` stays the only classifier.
     """
 
     entries: tuple[prefs.PreferenceEntry, ...] = ()
+    # Which of `CHANNELS` is reading this block. Defaults to `chat`, which is both
+    # the only channel that had one before Unit 30c and the one whose bytes must not
+    # move; a report passes `"report"` and gets the two sentences that do not name a
+    # conversation. A field rather than two overridable strings, so a caller picks a
+    # channel and cannot invent copy: prompt wording stays in this module.
+    channel: str = "chat"
 
     def render(self) -> str | None:
         if not self.entries:
             return None
-        lines = ["User preferences (snapshot; changes apply to the next conversation):"]
+        header, fallback = _CHANNEL_COPY[self.channel]
+        lines = [header]
         warn = False
         # Sorted by key, because dict or row order would make the cached prefix
         # depend on how the snapshot happened to be built -- and two processes
@@ -138,7 +177,7 @@ class Preferences:
                 line += f': "{entry.evidence_quote}"'
             lines.append(line + ")")
         if warn:
-            lines.append(_FALLBACK_WARNING)
+            lines.append(fallback)
         return "\n".join(lines)
 
 

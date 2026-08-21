@@ -35,6 +35,7 @@ from app.services.report import (
     PeriodFacts,
     PnlFacts,
     PositionsFacts,
+    PreferencesFacts,
     PrevPeriodFacts,
     ReportListOut,
     ReportOut,
@@ -115,6 +116,7 @@ def test_the_facts_tree_is_declared_all_the_way_down():
         "risk": RiskFacts,
         "positions": PositionsFacts,
         "prev_period": PrevPeriodFacts,
+        "preferences": PreferencesFacts,
     }
     for key, shape in nested.items():
         assert set(document[key]) == set(get_type_hints(shape)), key

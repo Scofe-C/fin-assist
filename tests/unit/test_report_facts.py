@@ -22,7 +22,9 @@ from app.services.report import (
     FACTS_VERSION,
     WEEKLY_ATTRIBUTION_ENDS,
     FactsV1,
+    _attribution_length,
     _data_quality,
+    _focus_of,
     _period_facts,
     _risk_facts,
     _trim_weekly,
@@ -98,7 +100,13 @@ def test_the_version_is_a_three_part_number_because_the_major_carries_a_rule():
 
 
 def test_the_schema_declares_every_section_section_two_one_names():
-    """The key tree, compared against the design document's own literal list."""
+    """The key tree, compared against the design document's own literal list.
+
+    `preferences` is the one key section 2.1's listing does not have, because it
+    arrived with section 3.5 rather than with the schema. It is asserted here all
+    the same: this list is what a reader checks the document against, and a section
+    missing from it would read as undeclared rather than as later.
+    """
     assert set(FactsV1.__annotations__) == {
         "facts_version",
         "period",
@@ -113,6 +121,7 @@ def test_the_schema_declares_every_section_section_two_one_names():
         "alerts",
         "positions",
         "prev_period",
+        "preferences",
     }
 
 
@@ -193,6 +202,98 @@ def test_value_at_risk_is_withheld_from_a_weekly_report_by_choice_not_by_failure
 
 def test_max_drawdown_names_its_own_blocker():
     assert _risk_facts({}, JULY)["max_drawdown"]["reason"] == "not_implemented"
+
+
+# -- section 3.5: which preference may change what the document states ---------
+#
+# The gates are the two places section 2.2 point 5 withheld something on a
+# judgement about a reader's attention rather than on missing data. A reader who
+# has said which one they read these for has answered that judgement -- and a
+# reader who has said nothing has not, which is the whole of the tier rule below.
+
+
+def snapshot(value: object, *, source: str = "form", seen: bool = True) -> dict:
+    return {
+        "report_focus": {
+            "value": value,
+            "source": source,
+            "status": "active",
+            "inference_strength": "stated" if source == "chat" else None,
+            "seen_at": "2026-08-01T09:00:00+00:00" if seen else None,
+            "evidence_quote": None,
+        }
+    }
+
+
+def test_a_focus_the_reader_chose_is_the_one_that_counts():
+    assert _focus_of(snapshot("performance")) == "performance"
+    assert _focus_of(snapshot("risk", source="chat")) == "risk"
+
+
+def test_a_default_is_not_a_preference_and_shapes_nothing():
+    """`DEFAULTS["report_focus"]` is `"risk"`, so the other reading would make every
+    weekly report in the system risk-focused on behalf of somebody who never said
+    so -- overturning a decision section 2.2 took on the merits, invisibly."""
+    assert _focus_of(snapshot("risk", source="default")) is None
+    assert _focus_of(snapshot("risk", source="default", seen=False)) is None
+
+
+def test_no_preference_at_all_is_not_an_error():
+    """The `web-api`-without-a-worker case: a user with no rows still gets a report,
+    and it states what a report of that period kind states."""
+    assert _focus_of({}) is None
+    assert _focus_of({"goals": snapshot("risk")["report_focus"] | {"value": "x"}}) is None
+
+
+def test_a_focus_outside_the_vocabulary_changes_nothing():
+    """A value this build does not recognise reads as no preference rather than as a
+    reason to refuse: the reader still wants the report."""
+    assert _focus_of(snapshot("everything")) is None
+
+
+def test_a_risk_reader_gets_the_weekly_value_at_risk_the_period_kind_withheld():
+    metrics = {"var95_1d": stored("var95_1d", "0.0231")}
+    assert _risk_facts(metrics, WEEK, focus="risk")["var95_1d"] == "0.0231"
+    assert _risk_facts(metrics, WEEK, focus="performance")["var95_1d"] == {
+        "available": False,
+        "reason": "not_applicable_to_period_kind",
+    }
+
+
+def test_a_preference_cannot_conjure_a_row_no_job_wrote():
+    """The gate reopens a judgement, not a data absence. `metric_not_computed` and a
+    metric's own refusal are untouched by any preference, or a reader would be told
+    a figure exists because they asked for it."""
+    assert _risk_facts({}, WEEK, focus="risk")["var95_1d"]["reason"] == "metric_not_computed"
+    declined = {"var95_1d": stored("var95_1d", None, "insufficient_history")}
+    assert (
+        _risk_facts(declined, WEEK, focus="risk")["var95_1d"]["reason"] == "insufficient_history"
+    )
+
+
+def test_a_monthly_report_is_the_same_document_whatever_the_reader_prefers():
+    """Both gates are weekly-only, because both defaults were about a week's noise.
+    A preference that changed a monthly report would be changing something no
+    judgement was standing in for."""
+    metrics = {"var95_1d": stored("var95_1d", "0.0231")}
+    plain = _risk_facts(metrics, JULY)
+    for focus in ("risk", "performance", "allocation"):
+        assert _risk_facts(metrics, JULY, focus=focus) == plain
+
+
+def test_allocation_changes_no_field_and_that_is_deliberate():
+    """`hhi` and `top1_weight` are stated on every report already. An
+    allocation-only field would be a facts field with no producer, which is the
+    thing section 2.5 refused to do for five other sections."""
+    metrics = {"var95_1d": stored("var95_1d", "0.0231")}
+    assert _risk_facts(metrics, WEEK, focus="allocation") == _risk_facts(metrics, WEEK)
+
+
+def test_a_performance_reader_gets_every_contributor_on_a_weekly_too():
+    assert _attribution_length(MOVERS, WEEK, "performance") == MOVERS
+    assert _attribution_length(MOVERS, WEEK, None) == _trim_weekly(MOVERS)
+    assert _attribution_length(MOVERS, WEEK, "risk") == _trim_weekly(MOVERS)
+    assert _attribution_length(MOVERS, JULY, None) == MOVERS
 
 
 # -- value --------------------------------------------------------------------

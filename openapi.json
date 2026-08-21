@@ -903,6 +903,9 @@
           "positions": {
             "$ref": "#/components/schemas/PositionsFacts"
           },
+          "preferences": {
+            "$ref": "#/components/schemas/PreferencesFacts"
+          },
           "prev_period": {
             "anyOf": [
               {
@@ -1929,6 +1932,26 @@
           "preference"
         ],
         "title": "PreferenceWriteOut",
+        "type": "object"
+      },
+      "PreferencesFacts": {
+        "description": "What the reader had told this system when the period was frozen.\n\nBlock 07 section 3.5's criterion is that a preference a *code* path can consume\naffects `facts` while one only language can consume affects the prompt. This\nsection is both halves of that: `report_focus` is read here to decide two\nfields, and the whole snapshot is what `report_narrative` builds its preference\nblock out of -- from the frozen document, never from a live read, so a\nregenerated narrative is comparable against the delivered one.\n\n`snapshot` is `domain/preferences.to_snapshot` output, which is the same shape\n`conversation.preference_snapshot` holds: one frozen preference snapshot shape\nin the system rather than two. Typed as a loose mapping the way\n`AlertsFired.by_rule` is, because the shape has an owner and it is not this\nmodule -- `from_snapshot` reads it back and `tier_of` classifies it, so\n`services/` never learns what makes a preference attributable.",
+        "properties": {
+          "focus_applied": {
+            "title": "Focus Applied",
+            "type": "boolean"
+          },
+          "snapshot": {
+            "additionalProperties": true,
+            "title": "Snapshot",
+            "type": "object"
+          }
+        },
+        "required": [
+          "snapshot",
+          "focus_applied"
+        ],
+        "title": "PreferencesFacts",
         "type": "object"
       },
       "PreferencesOut": {

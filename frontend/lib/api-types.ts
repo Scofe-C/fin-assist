@@ -884,6 +884,7 @@ export interface components {
             period: components["schemas"]["PeriodFacts"];
             pnl: components["schemas"]["PnlFacts"];
             positions: components["schemas"]["PositionsFacts"];
+            preferences?: components["schemas"]["PreferencesFacts"];
             /** Prev Period */
             prev_period: components["schemas"]["PrevPeriodFacts"] | components["schemas"]["Unavailable"];
             risk: components["schemas"]["RiskFacts"];
@@ -1260,6 +1261,32 @@ export interface components {
             /** Outcome */
             outcome: string;
             preference: components["schemas"]["PreferenceOut"] | null;
+        };
+        /**
+         * PreferencesFacts
+         * @description What the reader had told this system when the period was frozen.
+         *
+         *     Block 07 section 3.5's criterion is that a preference a *code* path can consume
+         *     affects `facts` while one only language can consume affects the prompt. This
+         *     section is both halves of that: `report_focus` is read here to decide two
+         *     fields, and the whole snapshot is what `report_narrative` builds its preference
+         *     block out of -- from the frozen document, never from a live read, so a
+         *     regenerated narrative is comparable against the delivered one.
+         *
+         *     `snapshot` is `domain/preferences.to_snapshot` output, which is the same shape
+         *     `conversation.preference_snapshot` holds: one frozen preference snapshot shape
+         *     in the system rather than two. Typed as a loose mapping the way
+         *     `AlertsFired.by_rule` is, because the shape has an owner and it is not this
+         *     module -- `from_snapshot` reads it back and `tier_of` classifies it, so
+         *     `services/` never learns what makes a preference attributable.
+         */
+        PreferencesFacts: {
+            /** Focus Applied */
+            focus_applied: boolean;
+            /** Snapshot */
+            snapshot: {
+                [key: string]: unknown;
+            };
         };
         /**
          * PreferencesOut

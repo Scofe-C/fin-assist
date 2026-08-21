@@ -14,7 +14,10 @@ import {
   csvHref,
   fieldKey,
   figureFormat,
+  REPORT_FOCUS,
   figureState,
+  focusKey,
+  focusState,
   isRefusal,
   printHref,
   proseState,
@@ -418,6 +421,66 @@ describe("figureFormat", () => {
     expect(figureFormat("attribution", "contribution")).toBe("money");
     expect(figureFormat("attribution", "weight_avg")).toBe("ratio");
     expect(figureFormat("positions", "count_end")).toBe("count");
+  });
+});
+
+describe("focusState", () => {
+  // Facts 1.2.0. Three answers rather than a boolean, because "no reading
+  // preference was applied" and "this document was frozen before preferences could
+  // apply" are different claims about a frozen artefact, and a page that renders
+  // them the same way asserts a decision that was never taken.
+  it("says nothing about a document written before preferences could shape one", () => {
+    expect(focusState(facts())).toEqual({ kind: "absent" });
+  });
+
+  it("distinguishes no preference applied from no preference recorded", () => {
+    const document = facts() as Facts & { preferences?: unknown };
+    document.preferences = { snapshot: {}, focus_applied: false };
+    expect(focusState(document)).toEqual({ kind: "default" });
+  });
+
+  it("names the focus that shaped the document", () => {
+    const document = facts() as Facts & { preferences?: unknown };
+    document.preferences = {
+      snapshot: { report_focus: { value: "performance", source: "form" } },
+      focus_applied: true,
+    };
+    expect(focusState(document)).toEqual({ kind: "applied", focus: "performance" });
+  });
+
+  it("reads focus_applied off the wire rather than recomputing it", () => {
+    // Which tiers count as the reader's own is `domain/preferences.ATTRIBUTABLE`'s
+    // decision. A page re-deriving it from `source` is a second classifier, and the
+    // one that can disagree with the prompt -- the rule Unit 30b wrote for
+    // `attributable`, one page over.
+    const document = facts() as Facts & { preferences?: unknown };
+    document.preferences = {
+      snapshot: { report_focus: { value: "risk", source: "default", seen_at: null } },
+      focus_applied: false,
+    };
+    expect(focusState(document)).toEqual({ kind: "default" });
+  });
+});
+
+describe("focusKey", () => {
+  it("has a label for every value the vocabulary allows, in both catalogues", () => {
+    for (const focus of REPORT_FOCUS) {
+      for (const { locale, keys } of MESSAGES) {
+        expect(keys.has(focusKey(focus)), `${locale} is missing ${focusKey(focus)}`).toBe(
+          true,
+        );
+      }
+    }
+  });
+
+  it("never prints an unrecognised value raw", () => {
+    // A bare token on a page reads as deliberate, which is worse than a blank.
+    expect(focusKey("apocalypse")).toBe("reports.focus.unknown");
+    for (const { keys } of MESSAGES) {
+      expect(keys.has("reports.focus.unknown")).toBe(true);
+      expect(keys.has("reports.prose.focus.applied")).toBe(true);
+      expect(keys.has("reports.prose.focus.default")).toBe(true);
+    }
   });
 });
 

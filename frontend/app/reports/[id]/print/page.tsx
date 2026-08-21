@@ -1,4 +1,4 @@
-import { CoverageHeader, ReportBody } from "../../../../components/reports/ReportBody";
+import { CoverageHeader, FocusNote, ReportBody } from "../../../../components/reports/ReportBody";
 import { dateOnlyUtc } from "../../../../lib/board";
 import { translator } from "../../../../lib/i18n";
 import { currentLocale } from "../../../../lib/locale";
@@ -86,6 +86,8 @@ export default async function PrintableReport({
       ) : (
         <p className="text-fg-muted text-sm">{t(`reports.prose.${prose}.body`)}</p>
       )}
+
+      <FocusNote facts={facts} t={t} />
 
       <ReportBody facts={facts} t={t} />
     </main>

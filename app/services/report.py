@@ -73,6 +73,7 @@ from typing import Any, Literal, NotRequired, TypedDict
 from psycopg import AsyncConnection
 
 from app.domain import performance, report_period, risk_model
+from app.domain import preferences as prefs
 from app.domain import series as series_domain
 from app.domain.money import serialize
 from app.domain.report_period import Period
@@ -85,6 +86,7 @@ from app.store import instruments as instrument_store
 from app.store import jobs as job_store
 from app.store import ledger as ledger_store
 from app.store import portfolio_metric as metric_store
+from app.store import preferences as preference_store
 from app.store import report as report_store
 from app.store import users as user_store
 
@@ -93,7 +95,9 @@ log = logging.getLogger(__name__)
 # Bumped by the rules in section 2.2: a new optional field is a minor bump and
 # stays A/B comparable; changing what a field means, or removing one, is a major
 # bump and breaks comparability with every report already written.
-FACTS_VERSION = "1.1.0"
+# 1.2.0 added `preferences`, which is the whole of Unit 30c's facts half: the
+# frozen preference snapshot plus the one bit saying whether it changed anything.
+FACTS_VERSION = "1.2.0"
 
 # The job whose completion proves alerting was observing a period. Named rather
 # than inlined because it is a cross-module claim: if `evaluate_alerts` is ever
@@ -273,6 +277,40 @@ class PrevPeriodFacts(TypedDict):
     portfolio_sigma_ann: Figure
 
 
+class PreferencesFacts(TypedDict):
+    """What the reader had told this system when the period was frozen.
+
+    Block 07 section 3.5's criterion is that a preference a *code* path can consume
+    affects `facts` while one only language can consume affects the prompt. This
+    section is both halves of that: `report_focus` is read here to decide two
+    fields, and the whole snapshot is what `report_narrative` builds its preference
+    block out of -- from the frozen document, never from a live read, so a
+    regenerated narrative is comparable against the delivered one.
+
+    `snapshot` is `domain/preferences.to_snapshot` output, which is the same shape
+    `conversation.preference_snapshot` holds: one frozen preference snapshot shape
+    in the system rather than two. Typed as a loose mapping the way
+    `AlertsFired.by_rule` is, because the shape has an owner and it is not this
+    module -- `from_snapshot` reads it back and `tier_of` classifies it, so
+    `services/` never learns what makes a preference attributable.
+    """
+
+    snapshot: dict[str, Any]
+    # Did an attributable `report_focus` change what this document states?
+    #
+    # Derivable from `snapshot`, and recorded anyway, because it is the decision
+    # this builder made rather than a fact about the rows: a document frozen under
+    # today's rule has to keep saying what happened after the rule moves.
+    #
+    # **`False` covers two states on purpose.** A focus on a default tier, and no
+    # `report_focus` row at all -- the `web-api`-without-a-worker case Unit 30a
+    # recorded as the honest degradation. This key answers one question, "was the
+    # period-kind default overridden", and the other one is readable from
+    # `snapshot`; a renderer re-deriving it would be re-deciding what was already
+    # decided here.
+    focus_applied: bool
+
+
 class FactsV1(TypedDict):
     facts_version: str
     period: PeriodFacts
@@ -287,6 +325,13 @@ class FactsV1(TypedDict):
     alerts: AlertsFired | Unavailable
     positions: PositionsFacts
     prev_period: PrevPeriodFacts | Unavailable
+    # `NotRequired` for the reason `covered_sessions` above carries it, and the
+    # reason is measured rather than argued: added in 1.2.0, `report.facts` is
+    # frozen, so no document written before this unit carries the key and none ever
+    # will. A required key type-checks perfectly and then makes FastAPI reject every
+    # stored 1.0.0 and 1.1.0 report at serialization -- the archive answers 500 and
+    # the page says the API could not be read.
+    preferences: NotRequired[PreferencesFacts]
 
 
 # -- assembly ------------------------------------------------------------------
@@ -349,6 +394,14 @@ async def build_facts(
 
     metrics = await metric_store.on_or_before(conn, user_id, period.end)
 
+    # Block 07 section 3.5. A preference is part of the database, so reading one
+    # here keeps the determinism this function promises -- and reading it *here*,
+    # at the freeze, is what makes the document say which reading it was written
+    # for. `active_for` excludes `proposed` in its own WHERE clause, so nothing
+    # unconfirmed can reach a report any more than it can reach a prompt.
+    snapshot = prefs.to_snapshot(await preference_store.active_for(conn, user_id=user_id))
+    focus = _focus_of(snapshot)
+
     return {
         "facts_version": FACTS_VERSION,
         "period": _period_facts(period, first_trade, len(session_days)),
@@ -356,14 +409,45 @@ async def build_facts(
         "data_quality": _data_quality(pnl, session_days, inputs),
         "value": _value_facts(points, flows, twr, pnl),
         "pnl": await _pnl_facts(pnl, points, flows, inputs, base_currency, days),
-        "attribution": _attribution(pnl, period, inputs, base_currency, days, opening),
+        "attribution": _attribution(
+            pnl, period, inputs, base_currency, days, opening, focus=focus
+        ),
         "benchmark": unavailable("no_benchmark"),
-        "risk": _risk_facts(metrics, period),
+        "risk": _risk_facts(metrics, period, focus=focus),
         "risk_context": unavailable("no_benchmark"),
         "alerts": await _alerts_facts(conn, user_id, period),
         "positions": _positions_facts(inputs, opening, period.end),
         "prev_period": await _prev_period(conn, user_id, period),
+        "preferences": {"snapshot": snapshot, "focus_applied": focus is not None},
     }
+
+
+def _focus_of(snapshot: Mapping[str, Any]) -> str | None:
+    """The `report_focus` this document may be shaped by, or `None`.
+
+    `None` for three different situations, and none of them is a failure: no
+    `report_focus` row, a row on a default tier, or a value outside the vocabulary.
+    All three mean the same thing to a caller -- state what a report of this period
+    kind states -- and section 2.2 point 5's defaults stand.
+
+    **A default is not a preference**, which is the rule Unit 30a made structural
+    and the reason this is the one gate here. `DEFAULTS["report_focus"]` is
+    `"risk"`, so admitting a default tier would make every weekly report in the
+    system risk-focused on behalf of a user who never said anything -- silently
+    overturning a decision section 2.2 took on the merits.
+
+    It goes through `domain/` rather than reading `source`, `status` and `seen_at`
+    off the mapping: `tier_of` is the only classifier, which is exactly why the
+    document stores the row instead of a tier this module computed.
+    """
+    entry = next(
+        (item for item in prefs.from_snapshot(snapshot) if item.key == "report_focus"),
+        None,
+    )
+    if entry is None or not prefs.is_attributable(entry):
+        return None
+    value = entry.value
+    return value if value in prefs.VALUE_CHOICES["report_focus"] else None
 
 
 class _Inputs:
@@ -601,12 +685,20 @@ def _attribution(
     base_currency: str,
     days: Sequence[date],
     opening: date,
+    *,
+    focus: str | None = None,
 ) -> list[AttributionRow]:
     """Which holdings moved the number, ranked, with their weight and own return.
 
     Weekly reports carry the five best and five worst contributors; monthly carry
     every row (section 2.2 point 5). One schema with an optional length rather than
     two schemas, which is that section's own instruction.
+
+    `focus` is section 3.5's other half: a reader who has said they read these for
+    performance gets the untrimmed list on a weekly too. Keyword-only and defaulting
+    to `None` so that every caller who does not have an attributable preference --
+    which is every caller that existed before Unit 30c -- gets the period-kind rule
+    unchanged.
 
     `contribution` comes from the series and `return` is the instrument's **market**
     return over the window -- two different questions, and the second is deliberately
@@ -654,7 +746,23 @@ def _attribution(
             }
         )
 
-    return _trim_weekly(rows) if period.kind == "weekly" else rows
+    return _attribution_length(rows, period, focus)
+
+
+def _attribution_length(
+    rows: list[AttributionRow], period: Period, focus: str | None
+) -> list[AttributionRow]:
+    """How many contributors this report carries. Its own function so it has a test.
+
+    The decision used to be one conditional expression at the end of `_attribution`,
+    which is a decision reachable only by assembling four loads and a ledger. Now
+    that a preference can change it there are six cases, and a rule nothing can call
+    directly is a rule nothing can check -- the same argument `frontend/lib` makes
+    about a decision living inside JSX.
+    """
+    if period.kind != "weekly" or focus == "performance":
+        return rows
+    return _trim_weekly(rows)
 
 
 def _trim_weekly(rows: list[AttributionRow]) -> list[AttributionRow]:
@@ -681,7 +789,9 @@ def _trim_weekly(rows: list[AttributionRow]) -> list[AttributionRow]:
     return [row for row in rows if row["symbol"] in keep]
 
 
-def _risk_facts(metrics: Mapping[str, Any], period: Period) -> RiskFacts:
+def _risk_facts(
+    metrics: Mapping[str, Any], period: Period, *, focus: str | None = None
+) -> RiskFacts:
     """The stored metrics, each carrying its own absence.
 
     Read from `portfolio_metric` rather than recomputed. The stored row is the one
@@ -708,9 +818,16 @@ def _risk_facts(metrics: Mapping[str, Any], period: Period) -> RiskFacts:
     # Section 2.2 point 5: a one-day value at risk is too noisy to be worth stating
     # over a week. Its own token, because "we chose not to" and "we could not" send
     # a reader to completely different places.
+    #
+    # Section 3.5 is what can overturn it, and only that: the figure was withheld
+    # on a judgement about what is worth a reader's attention, so a reader who has
+    # said they read these for risk has answered the question the judgement was
+    # standing in for. `metric_not_computed` and a stored refusal are untouched --
+    # a preference cannot conjure a row that no job wrote.
+    withheld_by_period = period.kind == "weekly" and focus != "risk"
     var95: Figure = (
         unavailable("not_applicable_to_period_kind")
-        if period.kind == "weekly"
+        if withheld_by_period
         else figure("var95_1d")
     )
     return {
@@ -869,6 +986,12 @@ PERCENT_PLACES = Decimal("1E-2")
 # against and the wrong word for a page of figures.
 SOURCE_NAME = "figures table"
 
+# And the noun for the thing being *written*, which is a different word in a
+# different sentence: a figure is missing from the figures table, while it is the
+# report -- not the table -- that states no direction. One shared parameter produced
+# "a figures table states no direction, no recommendation and no forecast".
+CHANNEL_NAME = "report"
+
 # Every token in `FACT_UNAVAILABLE_KINDS`, in words a reader can act on. The
 # tokens themselves must never reach a reader: rendered raw they look deliberate,
 # which is worse than a blank. A test asserts this map covers the tuple exactly,
@@ -957,6 +1080,17 @@ def render_facts(facts: Mapping[str, Any]) -> str:
     the missing-is-not-zero rule surviving the trip from `facts` into prose, and it
     is also what lets `report@1` ask for the withheld figures to be named: the
     reasons are inside the whitelist, so saying them is grounded.
+
+    **`preferences` is the one section this does not print, and that is a decision
+    rather than an omission.** This string is the model's whole user message, the
+    whitelist its output is checked against *and* the mail body, so printing the
+    block would put a reader's stated goals into every notification email and would
+    whitelist any figure inside them. The narrative reaches the snapshot the other
+    way, as system segment [5], which is where context belongs and where the
+    per-entry provenance is already rendered. The consequence is accepted and
+    tested: a number inside free-text `goals` is not in this table, so a summary
+    quoting it is withheld whole -- which is the right outcome, since the check
+    cannot tell a copied goal from an invented figure.
     """
     period = facts["period"]
     quality = facts["data_quality"]
@@ -1523,6 +1657,17 @@ def facts_csv(stored: report_store.StoredReport) -> str:
     else:
         for field, figure in prev.items():
             put("prev_period", field, figure)
+
+    # Guarded, the way `covered_sessions` above is: a document frozen before facts
+    # 1.2.0 has no such key and this export has to keep working for the whole
+    # archive. Only the values and the one decision -- a tier is provenance for a
+    # sentence, not something a spreadsheet computes with.
+    if "preferences" in facts:
+        preferences = facts["preferences"]
+        put("preferences", "focus_applied", preferences["focus_applied"])
+        for key, body in sorted(preferences["snapshot"].items()):
+            value = body.get("value")
+            put("preferences", key, " ".join(value) if isinstance(value, list) else value)
 
     buffer = io.StringIO()
     # `\r\n` is what RFC 4180 says and what Excel expects; `lineterminator` has to

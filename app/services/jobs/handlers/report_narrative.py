@@ -55,23 +55,26 @@ how twelve backfilled reports generate prose and zero emails.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from datetime import UTC, datetime
+from typing import Any
 
 from psycopg import AsyncConnection
 from pydantic import BaseModel
 
 from app.agent.budget import preset_for
-from app.agent.context import EnvironmentContext, ThreadContext
+from app.agent.context import EnvironmentContext, Preferences, ThreadContext
 from app.agent.core import TurnContext, TurnResult, run_turn
 from app.agent.llm.base import LLMClient
 from app.agent.llm.factory import MODEL_SAFE_USER, build_client, may_reach_model
 from app.agent.prompts import REPORT_PROMPT_VERSION, REPORT_SYSTEM_PROMPT
 from app.agent.tools.registry import Registry
+from app.domain import preferences as prefs
 from app.domain.numeric_verify import VerificationResult, verify_within
 from app.logging_setup import get_logger
 from app.services.agent_runs import PostgresTurnStore
 from app.services.jobs.registry import JobMeta, register
-from app.services.report import SOURCE_NAME, render_facts
+from app.services.report import CHANNEL_NAME, SOURCE_NAME, render_facts
 from app.settings import MissingSecretError, get_settings
 from app.store import agent_runs as run_store
 from app.store import outbox as outbox_store
@@ -205,6 +208,24 @@ async def write_narrative(
     # `render_facts` is the single producer, so the three cannot drift apart.
     table = render_facts(report.facts)
 
+    # Block 07 section 3.5's prompt half, read out of the **frozen** document rather
+    # than out of the table it was frozen beside.
+    #
+    # A live read would have been one line shorter and wrong twice. The freeze and
+    # this job are minutes apart, so a preference edited in between would make the
+    # figures and the prose disagree about what the report was written for. And
+    # `delivered_narrative_id` is the control in every A/B comparison: regenerating
+    # a summary is supposed to change the prompt and nothing else, which is only
+    # true if the preferences it saw are part of the frozen input.
+    #
+    # A document written before facts 1.2.0 has no such key, so no entries, so
+    # `render()` returns `None` and segment [5] is simply absent -- which is exactly
+    # how every report in the archive behaved before this unit.
+    preferences = Preferences(
+        entries=prefs.from_snapshot(_frozen_snapshot(report.facts)),
+        channel="report",
+    )
+
     store = PostgresTurnStore(
         conn,
         user_id=payload.user_id,
@@ -224,7 +245,7 @@ async def write_narrative(
         give -- against a document a person is about to read, a rescale is a
         different number rather than a rendering choice.
         """
-        return verify_within(text, table, source_name=SOURCE_NAME)
+        return verify_within(text, table, source_name=SOURCE_NAME, channel=CHANNEL_NAME)
 
     ctx = TurnContext(
         thread=ThreadContext(
@@ -241,6 +262,7 @@ async def write_narrative(
                 # the default says "we did not look" rather than inventing one.
             ),
             user_message=table,
+            preferences=preferences,
         ),
         llm=client,
         tools=Registry(()),
@@ -365,6 +387,21 @@ async def _attach(
                 "narrative_status": status,
             },
         )
+
+
+def _frozen_snapshot(facts: Mapping[str, Any]) -> Mapping[str, Any]:
+    """The preference snapshot this report was frozen with, or nothing.
+
+    Two absences and one shape. A pre-1.2.0 document has no `preferences` key at
+    all; a 1.2.0 document written for a user with no rows carries an empty snapshot.
+    Both mean the same thing to this caller -- no preference block -- and neither is
+    a failure, so this returns an empty mapping rather than raising.
+    """
+    block = facts.get("preferences")
+    if not isinstance(block, Mapping):
+        return {}
+    snapshot = block.get("snapshot")
+    return snapshot if isinstance(snapshot, Mapping) else {}
 
 
 def _publishable(result: TurnResult) -> str | None:

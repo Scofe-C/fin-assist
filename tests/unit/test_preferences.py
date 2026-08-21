@@ -16,6 +16,7 @@ from datetime import UTC, datetime
 
 import pytest
 
+from app.agent import context
 from app.agent.context import _FALLBACK_WARNING, _TIER_PHRASE, Preferences
 from app.domain import preferences as prefs
 
@@ -178,6 +179,56 @@ def test_a_list_value_renders_deterministically():
     assert built.render() == built.render()
     assert "exclusions: [\"tobacco\", \"defense\"]" in (built.render() or "")
 
+
+
+# -- two channels, and one of them arrived later ----------------------------------
+
+
+def test_every_channel_has_both_sentences():
+    """A channel with no header renders a block with no introduction; a channel with
+    no warning drops the one instruction the forbidden tiers exist for. Same
+    argument as `_TIER_PHRASE`'s key set, one level up."""
+    assert set(context.CHANNELS) == set(context._CHANNEL_COPY)
+    for channel in context.CHANNELS:
+        header, fallback = context._CHANNEL_COPY[channel]
+        assert header.strip()
+        assert fallback.strip()
+
+
+def test_the_chat_block_is_unchanged_to_the_byte():
+    """Segment [5] is inside the cached prefix, so a reworded header on the channel
+    that already had one is a cache miss with nothing in the diff to explain it.
+    The chat strings are the default for exactly that reason."""
+    entries = (entry(), entry(key="goals", value=None, source="form"))
+    assert Preferences(entries).render() == Preferences(entries, channel="chat").render()
+    rendered = Preferences(entries).render() or ""
+    assert rendered.startswith(
+        "User preferences (snapshot; changes apply to the next conversation):"
+    )
+    assert _FALLBACK_WARNING in rendered
+
+
+def test_the_report_block_names_no_conversation_and_no_screen():
+    """A report has neither. The chat header promises the snapshot holds until "the
+    next conversation" and the chat warning ends "invite them to set it" -- which on
+    this channel means pointing at a settings page, two paragraphs after `report@2`
+    forbids naming a screen."""
+    rendered = Preferences((entry(),), channel="report").render() or ""
+
+    assert "conversation" not in rendered
+    assert "invite them" not in rendered
+    assert "settings" not in rendered
+    # The rule itself survives the rewording -- that is the half that is not copy.
+    assert "system fallback" in rendered
+    assert "never be described as such" in rendered
+
+
+def test_an_unknown_channel_fails_loudly_rather_than_rendering_nothing():
+    """The failure mode being refused is a block with no warning in it, which reads
+    as "this reader has preferences" while dropping the one sentence saying two of
+    the tiers are not preferences at all."""
+    with pytest.raises(KeyError):
+        Preferences((entry(),), channel="mail").render()
 
 # -- the snapshot round trip ------------------------------------------------------
 

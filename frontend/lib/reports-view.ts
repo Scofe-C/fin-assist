@@ -355,3 +355,60 @@ export function printHref(id: number): string {
 export function csvHref(id: number): string {
   return `/api/reports/${id}/csv`;
 }
+
+/**
+ * Which reading this report was written for, if any.
+ *
+ * Block 07 section 3.5 lets one preference change what a report states -- a reader
+ * who says they read these for risk gets figures a weekly report otherwise withholds
+ * -- so the document has to be able to say so. Two reports of the same period kind
+ * with different fields in them, and nothing on the page explaining why, is worse
+ * than either report alone.
+ *
+ * Three answers, and the middle one is the reason this is a function rather than a
+ * boolean read inline:
+ *
+ *   `absent`   facts 1.1.0 or earlier. The key does not exist, and inventing
+ *              "no focus" for it would claim a decision was taken.
+ *   `default`  the document was frozen with no attributable focus, so the period
+ *              kind decided everything. Not the same claim as `absent`.
+ *   `applied`  a focus the reader chose shaped it, and it is named.
+ *
+ * `focus_applied` is read, never recomputed from the snapshot. Which tiers count as
+ * the reader's own is `domain/preferences.ATTRIBUTABLE`'s decision, and Unit 30b's
+ * rule about `attributable` on the wire applies here for the same reason: a page
+ * that re-derives it is a second classifier that can disagree with the prompt.
+ */
+export type FocusState =
+  | { kind: "absent" }
+  | { kind: "default" }
+  | { kind: "applied"; focus: string };
+
+/**
+ * The vocabulary `report_focus` can hold, mirroring
+ * `domain/preferences.VALUE_CHOICES["report_focus"]`.
+ *
+ * Mirrored for the reason `FACT_REASONS` is: the snapshot crosses the wire as a
+ * loose object, so no closed set survives the schema. A value outside it renders as
+ * the unknown label rather than as itself -- a raw token on a page reads as
+ * deliberate.
+ */
+export const REPORT_FOCUS = ["risk", "performance", "allocation"] as const;
+
+export function focusState(facts: Facts): FocusState {
+  const block = (facts as { preferences?: { focus_applied?: boolean; snapshot?: unknown } })
+    .preferences;
+  if (block === undefined) return { kind: "absent" };
+  if (block.focus_applied !== true) return { kind: "default" };
+
+  const snapshot = (block.snapshot ?? {}) as Record<string, { value?: unknown } | undefined>;
+  const focus = snapshot.report_focus?.value;
+  return { kind: "applied", focus: typeof focus === "string" ? focus : "" };
+}
+
+/** The focus label's message key. An unrecognised value is not printed raw. */
+export function focusKey(focus: string): string {
+  return (REPORT_FOCUS as readonly string[]).includes(focus)
+    ? `reports.focus.${focus}`
+    : "reports.focus.unknown";
+}

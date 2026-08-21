@@ -55,6 +55,7 @@ from app.services.jobs.registry import EmptyPayload, JobMeta, PrerequisiteNotRea
 from app.store import jobs as job_store
 from app.store import outbox as outbox_store
 from app.store import portfolio_metric as metric_store
+from app.store import preferences as preference_store
 from app.store import report as report_store
 
 DEMO_USER = 1
@@ -94,8 +95,17 @@ async def fixture_user(conn: psycopg.AsyncConnection):
         (FIXTURE_USER, f"reports-{FIXTURE_USER}@example.test"),
     )
     await conn.execute("DELETE FROM report WHERE user_id = %s", (FIXTURE_USER,))
+    await conn.execute("DELETE FROM user_preference WHERE user_id = %s", (FIXTURE_USER,))
     yield
     await conn.execute("DELETE FROM report WHERE user_id = %s", (FIXTURE_USER,))
+    # `user_preference` before `app_user`, which is the same foreign-key edge Unit
+    # 30a found in the e2e teardown. It became reachable here the moment `build_facts`
+    # started reading the table, and a worker rebooting mid-session would have written
+    # rows for this user whether a test asked for them or not.
+    await conn.execute("DELETE FROM user_preference WHERE user_id = %s", (FIXTURE_USER,))
+    await conn.execute(
+        "DELETE FROM portfolio_metric WHERE user_id = %s", (FIXTURE_USER,)
+    )
     await conn.execute("DELETE FROM app_user WHERE id = %s", (FIXTURE_USER,))
 
 
@@ -281,6 +291,64 @@ async def test_every_section_of_the_schema_is_present(conn: psycopg.AsyncConnect
         "top1_weight",
         "avg_pairwise_corr",
     }
+
+
+async def test_a_report_records_the_preferences_it_was_frozen_with(
+    conn: psycopg.AsyncConnection,
+):
+    """Section 3.5's facts half, and the reason it is in the document at all.
+
+    A reader with nothing set gets `focus_applied: false`, which is not the same
+    claim as "no preferences exist" -- that is readable from the snapshot. Both are
+    frozen, so a narrative regenerated in a month is built from the same block the
+    delivered one was.
+    """
+    week = period_containing("weekly", date(2026, 7, 13), XNYS)
+    facts = await report_service.build_facts(conn, user_id=FIXTURE_USER, period=week)
+
+    assert facts["preferences"] == {"snapshot": {}, "focus_applied": False}
+    assert facts["facts_version"] == report_service.FACTS_VERSION
+
+
+async def test_a_reader_who_asked_for_risk_gets_the_weekly_value_at_risk(
+    conn: psycopg.AsyncConnection,
+):
+    """The gate, end to end through the store rather than through a stub.
+
+    Section 2.2 point 5 withholds a one-day value at risk from a weekly report
+    because it is noisy over a week -- a judgement about what is worth a reader's
+    attention. A reader who has said they read these for risk has answered it. The
+    write goes through `set_from_form`, so the row carries `source='form'` and the
+    tier is one `is_attributable` accepts; nothing else in this test would change if
+    it did not.
+    """
+    week = period_containing("weekly", date(2026, 7, 13), XNYS)
+    await metric_store.upsert_metrics(
+        conn,
+        user_id=FIXTURE_USER,
+        metric_date=week.end,
+        metrics=[Metric("var95_1d", Decimal("0.02310000"), None, 250, 8, 365)],
+        computed_at=datetime(2026, 7, 13, tzinfo=UTC),
+    )
+
+    before = await report_service.build_facts(conn, user_id=FIXTURE_USER, period=week)
+    assert before["risk"]["var95_1d"] == {
+        "available": False,
+        "reason": "not_applicable_to_period_kind",
+    }
+
+    outcome, _ = await preference_store.set_from_form(
+        conn, user_id=FIXTURE_USER, key="report_focus", value="risk"
+    )
+    assert outcome == "updated"
+
+    after = await report_service.build_facts(conn, user_id=FIXTURE_USER, period=week)
+
+    assert after["risk"]["var95_1d"] == "0.0231"
+    assert after["preferences"]["focus_applied"] is True
+    assert after["preferences"]["snapshot"]["report_focus"]["value"] == "risk"
+    # Everything else about the document is the same period.
+    assert after["period"] == before["period"]
 
 
 async def test_the_five_blocked_sections_name_their_own_blocker(
