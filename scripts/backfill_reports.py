@@ -289,6 +289,14 @@ def main() -> int:
     if not 1 <= args.months <= MAX_PERIODS:
         print(f"--months must be between 1 and {MAX_PERIODS}")
         return 2
+    if sys.platform == "win32":
+        # psycopg3's async path cannot run on the Proactor loop. Four other scripts
+        # in this directory carry this line and this one did not, so it could not run
+        # at all on the platform this project is developed on -- and it failed as a
+        # 30-second `PoolTimeout` behind five "cannot use the 'ProactorEventLoop'"
+        # lines, which names psycopg rather than the missing policy. Found by writing
+        # a throwaway script that read like this one and hitting the same wall.
+        asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
     return asyncio.run(
         backfill(
             user_id=args.user,

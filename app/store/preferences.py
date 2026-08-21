@@ -169,14 +169,37 @@ async def set_from_form(
     Saving the value that is already stored is not an event. Appending a row for it
     would fill the history above with changes of mind that did not happen, and the
     reader who pressed the button would be the one who caused it.
+
+    ## But the value is not the whole claim, and Unit 30c found out the hard way
+
+    "Same value" was the whole test until a consumer started acting on *provenance*.
+    `DEFAULTS["report_focus"]` is `"risk"`, so a reader choosing risk from the form
+    was submitting the value already sitting there on a `default` row -- and getting
+    `unchanged`, no row, and a tier still reading "system fallback". The one thing
+    they cannot express is agreement with the default, which is the exact preference
+    the page displays first.
+
+    That is not a cosmetic gap: `report_focus` on a default tier shapes no report and
+    reaches no prompt as the reader's own, so the whole of section 3.5 was
+    unreachable for the value most readers would pick.
+
+    So `unchanged` now means the same value **from the same channel**. Adopting a
+    default is a change -- `source` moves `default` -> `form` and the provenance line
+    stops saying the system chose it -- and an append-only history whose promise is
+    "what changed" has to record it. Re-saving a value already on a `form` row is
+    still nothing.
     """
     cur = await conn.execute(
-        "SELECT id, pref_value FROM user_preference "
+        "SELECT id, pref_value, source FROM user_preference "
         "WHERE user_id = %s AND pref_key = %s AND status = 'active' FOR UPDATE",
         (user_id, key),
     )
     current = await cur.fetchone()
-    if current is not None and current["pref_value"] == value:
+    if (
+        current is not None
+        and current["pref_value"] == value
+        and current["source"] == "form"
+    ):
         return "unchanged", None
 
     if current is not None:

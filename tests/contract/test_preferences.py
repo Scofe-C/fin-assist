@@ -418,6 +418,44 @@ async def test_the_unchanged_comparison_runs_on_the_normalised_value(
     assert len(await _rows(conn, "exclusions")) == 2
 
 
+async def test_agreeing_with_the_default_is_a_change(conn: psycopg.AsyncConnection):
+    """The one thing `unchanged` used to make inexpressible, found by running it.
+
+    `DEFAULTS["report_focus"]` is `"risk"`, so a reader who chooses risk from the
+    form is submitting the value already sitting on a `default` row -- and the old
+    comparison said "same value, nothing written". The tier stayed a default, so
+    section 3.5 could not shape a report and the prompt could not call it theirs.
+    The one preference a reader could not express was agreement.
+
+    So `unchanged` compares the value **and** the channel: adopting a default moves
+    `source` from `default` to `form`, which is a change the provenance line shows
+    and an append-only history owes a row.
+    """
+    await pref_store.ensure_defaults(conn, user_id=FIXTURE_USER)
+    stored = await pref_store.active_for(conn, user_id=FIXTURE_USER)
+    assert stored["report_focus"].value == prefs.DEFAULTS["report_focus"]
+    assert stored["report_focus"].source == "default"
+
+    adopted = await pref_service.set_preference(
+        conn, user_id=FIXTURE_USER, key="report_focus", value="risk"
+    )
+
+    assert adopted["outcome"] == "updated"
+    written = adopted["preference"]
+    assert written is not None
+    assert written["value"] == "risk"
+    assert written["attributable"] is True
+    assert len(await _rows(conn, "report_focus")) == 2
+
+    # And the second identical save is still nothing: it is the same value from the
+    # same channel now, which is what this rule was always trying to say.
+    again = await pref_service.set_preference(
+        conn, user_id=FIXTURE_USER, key="report_focus", value="risk"
+    )
+    assert again["outcome"] == "unchanged"
+    assert len(await _rows(conn, "report_focus")) == 2
+
+
 async def test_a_form_write_may_be_attributed_to_the_user_at_once(
     conn: psycopg.AsyncConnection,
 ):
