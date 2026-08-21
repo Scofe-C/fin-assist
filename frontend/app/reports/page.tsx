@@ -179,13 +179,19 @@ export default async function Reports({
               const twr = figureState(row.twr as Figure);
               const total = figureState(row.pnl_total as Figure);
               return (
-                <tr key={row.id} className="row-link">
+                // `relative` is the containing block `.row-link::after` stretches
+                // against, and the class belongs on the **anchor**. Both halves,
+                // because this row had neither: the class sat on the `<tr>`, whose
+                // `::after` is not a link and had no positioned ancestor either, so
+                // eight invisible viewport-sized boxes covered the page and every
+                // click on it did nothing. `HoldingsTable` is the pairing to copy.
+                <tr key={row.id} className="relative">
                   <th scope="row" className="text-left font-normal">
                     {/* One anchor per row, and the whole row is the target through
                         `.row-link::after` in globals.css. The destination exists --
                         a link into an unbuilt route cannot be told from a broken
                         one, which is why this page and its detail landed together. */}
-                    <Link href={reportHref(row.id, scope)}>
+                    <Link className="row-link" href={reportHref(row.id, scope)}>
                       {t(`reports.kind.${row.period_kind}`)} {dateOnlyUtc(row.period_start)}
                     </Link>
                   </th>

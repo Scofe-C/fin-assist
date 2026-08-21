@@ -86,11 +86,13 @@ function AlertCard({
   live: Messages;
 }) {
   const selected = isSelected(row, selection);
-  // A portfolio-scoped row has no address -- the identity is the pair, and it has no
-  // instrument -- so it is not a link. Rendering it as one that returns to the bare list
-  // would be a control that appears to do something and does not, which is the honesty rule
-  // the rail toggles already follow below 1024.
-  const href = row.symbol === null ? null : alertHref(row, accountId);
+  // Every row is a link, portfolio-scoped ones included. The guard that used to sit here
+  // said a portfolio row "has no address", which was true until the route landed:
+  // `alertHref` carries `scope=portfolio`, `parseSelection` reads it and
+  // `/v1/alerts/{rule}/portfolio` answers it. It is the same guard `AckForm` carried and
+  // Unit 27 removed for the same reason -- a rule that can fire and cannot be opened is a
+  // rule nobody can acknowledge.
+  const href = alertHref(row, accountId);
   const subject = subjectKey(row);
   const capability = capabilityLabelKey(row);
   const notification = notificationKey(row);
@@ -172,7 +174,6 @@ function AlertCard({
     </div>
   );
 
-  if (href === null) return body;
   return (
     <a href={href} className="block rounded-control focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fg-interactive">
       {body}

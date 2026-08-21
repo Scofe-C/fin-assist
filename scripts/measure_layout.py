@@ -32,6 +32,23 @@ actually on top of what.
 `columns`     the resolved `<col>` widths and each header and first-row cell's box, so a
               collapsed column shows up as a number rather than as a symptom.
 
+## The hit mode
+
+`--hit SELECTOR` asks where a click actually lands: `elementFromPoint` at 5%, 50% and
+90% across each match's row, and the check is that it resolves to **that row's own
+anchor**. Unit 17 did this by hand for the holdings table and nothing did it again, so
+`/reports` shipped with `.row-link` on the `<tr>` instead of the anchor and no positioned
+ancestor -- eight `::after` boxes the width of the viewport, over the whole page, none of
+them a link. 87 probes missed and every one resolved to `TR`.
+
+The assertion is deliberately about the anchor rather than the overlay:
+`elementFromPoint` never returns a pseudo-element, so "did I hit the ::after" cannot be
+asked here and would pass for the wrong reason. The `::after` position and used width are
+printed beside a miss instead, which is where `1440px` gives the defect away.
+
+A match that is not rendered at the width under test -- the mobile cards above 768 -- is
+reported as **skipped** and not counted as passing.
+
 ## The fit mode
 
 `--fit SELECTOR` answers "how narrow can this cell be before its content overflows", by
@@ -47,6 +64,7 @@ Usage:
     uv run python scripts/measure_layout.py --url http://127.0.0.1:3000/holdings --shots out/
     uv run python scripts/measure_layout.py --locale zh --theme dark
     uv run python scripts/measure_layout.py --cookie panel-chat=collapsed
+    uv run python scripts/measure_layout.py --hit ".row-link"
     uv run python scripts/measure_layout.py --fit "table tbody td:first-child"
     uv run python scripts/measure_layout.py --fit "table tbody td" --nowrap
     uv run python scripts/measure_layout.py --shots out/          # a PNG per width
@@ -261,6 +279,59 @@ GEOMETRY_JS = r"""
 })()
 """
 
+# Where a click actually lands. `elementFromPoint` at three points across a row, which is
+# what Unit 17 did by hand for the holdings table and what nothing has done since -- and
+# `/reports` shipped a row whose hit area was an inert box over the whole page.
+#
+# The assertion is about the **anchor**, not the overlay: `elementFromPoint` never returns
+# a pseudo-element, so asking "did I hit the ::after" cannot be answered here and would
+# pass for the wrong reason. Asking "did I land on this row's own link" fails whenever the
+# row-wide target is broken, whatever the cause. The `::after` used width is printed beside
+# it as a diagnostic, because a box sized to the viewport is the shape of the defect.
+HIT_JS = r"""
+((selector) => {
+  const targets = [...document.querySelectorAll(selector)];
+  if (targets.length === 0) return JSON.stringify({ error: "no element matched " + selector });
+  const rows = [];
+  for (const target of targets) {
+    const row = target.closest("tr, li") || target.parentElement;
+    row.scrollIntoView({ block: "center" });
+    const rect = row.getBoundingClientRect();
+    // A match that is not rendered at this width -- the mobile cards above 768, say --
+    // has a zero rect, and probing it lands wherever (0, 0) happens to be. Reported as
+    // skipped rather than passed: a check that did not run must not read as one that did.
+    if (rect.width === 0 || rect.height === 0) {
+      rows.push({ row: row.tagName, href: null, rendered: false, probes: [] });
+      continue;
+    }
+    const anchor = target.matches("a") ? target : row.querySelector("a");
+    const want = anchor ? anchor.getAttribute("href") : null;
+    const probes = [];
+    for (const share of [0.05, 0.5, 0.9]) {
+      const x = rect.left + rect.width * share;
+      const y = rect.top + rect.height / 2;
+      const hit = document.elementFromPoint(x, y);
+      const link = hit ? hit.closest("a") : null;
+      probes.push({
+        at: Math.round(share * 100),
+        tag: hit ? hit.tagName : "none",
+        href: link ? link.getAttribute("href") : null,
+        inRow: hit ? row.contains(hit) : false,
+      });
+    }
+    const after = getComputedStyle(target, "::after");
+    rows.push({
+      row: row.tagName,
+      href: want,
+      afterPosition: after.position,
+      afterWidth: after.width,
+      probes,
+    });
+  }
+  return JSON.stringify({ rows });
+})
+"""
+
 # Binary search for the narrowest column that does not overflow. The clone goes into a
 # one-column `table-fixed` probe, so the width set is the width the cell gets -- reading
 # it off the live table cannot work, because the live column width is the thing under
@@ -425,6 +496,11 @@ async def measure(args: argparse.Namespace) -> int:
             await page.send("Page.navigate", url=args.url)
             await asyncio.sleep(args.settle)
 
+            if args.hit:
+                probed = await page.evaluate(HIT_JS, args.hit)
+                findings += report_hit(width, args.hit, probed)
+                continue
+
             if args.fit:
                 measured = await page.evaluate(FIT_JS, args.fit, args.nowrap)
                 report_fit(width, args.fit, measured, args.nowrap)
@@ -452,6 +528,41 @@ async def measure(args: argparse.Namespace) -> int:
         # what the caller came for.
         shutil.rmtree(profile, ignore_errors=True)
     return findings
+
+
+def report_hit(width: int, selector: str, report: dict) -> int:
+    """One line per probe, and a count of the ones that did not reach the row's link.
+
+    A failure is a point inside a row that resolves to something other than that row's
+    own anchor. That is the whole claim `.row-link` makes, and the only way to check it
+    is to ask the browser where a click goes.
+    """
+    print(f"\n=== hit {selector} at {width}px ===")
+    if "error" in report:
+        print("  " + str(report["error"]))
+        return 0
+    failures = 0
+    skipped = 0
+    for index, row in enumerate(report["rows"]):
+        if not row.get("rendered", True):
+            skipped += 1
+            continue
+        want = row["href"]
+        misses = [p for p in row["probes"] if p["href"] != want or not p["inRow"]]
+        failures += len(misses)
+        mark = "ok  " if not misses else "MISS"
+        reached = " ".join(f"{p['at']}%={p['tag']}" for p in row["probes"])
+        print(f"  {mark} {row['row']}[{index}] -> {want}   {reached}")
+        if misses:
+            print(f"       ::after {row['afterPosition']} {row['afterWidth']}")
+    probed = len(report["rows"]) - skipped
+    if failures:
+        print(f"  {failures} probe(s) did not reach the row's own link")
+    else:
+        print(f"  every probe reached its row's link ({probed} rows)")
+    if skipped:
+        print(f"  {skipped} match(es) are not rendered at this width and were NOT checked")
+    return failures
 
 
 def report_fit(width: int, selector: str, report: dict, nowrap: bool) -> None:
@@ -538,6 +649,11 @@ def main(argv: list[str] | None = None) -> int:
         ),
     )
     parser.add_argument(
+        "--hit",
+        default=None,
+        help="hit-test every match: does a click inside the row reach the row's own link",
+    )
+    parser.add_argument(
         "--fit",
         default=None,
         help="binary-search the narrowest width at which this selector stops overflowing",
@@ -559,6 +675,14 @@ def main(argv: list[str] | None = None) -> int:
     if args.fit:
         return 0
     print()
+    if args.hit:
+        if findings:
+            print(f"{findings} probe(s) landed somewhere other than the row's own link.")
+            print("A row-wide hit area that does not reach its anchor is a row nobody can")
+            print("open, whatever the accessible name says.")
+            return 1
+        print("Every probe reached its row's link at every width measured.")
+        return 0
     if findings:
         print(f"{findings} findings, and every one is a defect: two in-flow boxes must")
         print("not intersect, and content overflowing with nothing to scroll cannot be")
