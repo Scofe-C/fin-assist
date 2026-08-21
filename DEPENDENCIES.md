@@ -208,6 +208,17 @@ Two pairs must never be collapsed, and both were nearly one token:
   `var95_1d` by choice, and reporting that as `not_implemented` would put a
   permanent item on somebody's backlog.
 
+**A field a preference decides carries one extra rule.** Unit 30c let
+`report_focus` reopen two weekly withholdings -- `var95_1d` and the attribution trim
+-- and both were withheld on a *judgement* about what is worth a reader's attention,
+never on missing data. That is the line: a preference may reopen a judgement and may
+never conjure a row, so `metric_not_computed` and a metric's own refusal are
+untouched. Only an attributable tier may move a field, because
+`DEFAULTS["report_focus"]` is `"risk"` and admitting a default would silently
+overturn section 2.2 point 5 for every reader who never chose. And the document has
+to record which reading shaped it, or two reports of one period kind carry different
+fields for a reason nothing on the page explains.
+
 ## A figure a narrative is allowed to write
 
 `services/report.render_facts` is the only producer of the rendered figures table,
@@ -1727,6 +1738,15 @@ Two smaller things a change here has to keep:
   a direction on a zero. Colour encodes the direction of money and nothing else, so
   widening the signed set is widening what colour means.
 
+- **`focusState` is three answers and not a boolean.** A document written before
+  facts 1.2.0 has no `preferences` key at all; one frozen with no attributable focus
+  has the key and applied nothing. Rendering both the same way would claim a decision
+  that was never taken for the older document, so the absent case renders nothing.
+  And `focus_applied` is read off the wire, never recomputed from the snapshot's
+  `source`: which tiers count as the reader's own is `domain/preferences`' decision,
+  and a page that re-derives it is the second classifier that can disagree with the
+  prompt -- Unit 30b's rule for `attributable`, one page over.
+
 ## A rendering decision inside a component
 
 Move it to a pure function in `frontend/lib/` with a test before adding a second
@@ -1917,7 +1937,36 @@ Two smaller things:
   `agent/context.py`'s own argument is that an unnecessary instruction is not
   neutral -- it is a conflict the model has to adjudicate before starting.
 
+**Two channels since Unit 30c, and the copy is per channel.** Wiring the block into
+the report pipeline needed no new renderer -- `ThreadContext.preferences` already
+existed and `build_context` already assembled segment [5] -- but both of its
+sentences named a channel a report does not have. The header promised the snapshot
+held until "the next conversation"; the warning ended "invite them to set it", which
+on this channel means pointing at a settings page one paragraph after `report@2`
+forbids naming a screen. `CHANNELS` and `_CHANNEL_COPY` are the fix, chat's strings
+are the **byte-identical default** because segment [5] sits inside the cached prefix,
+and this is the third instance of the pattern after `verify_within.source_name` and
+`TurnContext.repair_instruction`.
+
+**A report has no `conversation` row, so the freeze lives in `facts`.** The snapshot
+goes into the frozen document and the narrative reads it back from there. Two reasons
+and both are about comparison: `delivered_narrative_id` is the control in every A/B
+comparison, so regenerating a summary must change the prompt and nothing else; and
+the freeze and the narrative job are minutes apart, so a live read lets the figures
+and the prose disagree about which reading the report was written for.
+
 ## A preference a person can write
+
+**`unchanged` compares the value and the channel, not the value alone.** Unit 30c
+found the cost of the narrower rule by running it: `DEFAULTS["report_focus"]` is
+`"risk"`, so a reader choosing risk from the form submitted the value already sitting
+on a `default` row, got `unchanged`, and left the tier reading as a system fallback.
+The one preference nobody could express was agreement with the default -- and since
+only an attributable tier shapes a report, that made the whole of section 3.5
+unreachable for the value most readers would pick. Adopting a default moves `source`
+from `default` to `form`, which the provenance line shows and an append-only history
+whose promise is "what changed" owes a row. Re-saving a value already on a `form` row
+still writes nothing.
 
 Three closed sets have to keep agreeing and one of them did not exist until Unit 30b.
 `PREF_KEYS` says which preferences there are, `DEFAULTS` says what each falls back to,

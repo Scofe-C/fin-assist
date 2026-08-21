@@ -7,6 +7,7 @@ status; this is the record behind it. Newest first, in the order the units ran.
 Nothing here is a rule. The rules live in `ARCHITECTURE.md` section 6, and the
 per-change checks in its section 8; this file is why they say what they say.
 
+- [Unit 30c: a preference that shapes a report, and the sentence a report cannot say](#unit-30c-a-preference-that-shapes-a-report-and-the-sentence-a-report-cannot-say)
 - [Unit 30b: the surface two prompt tiers had no producer for, and a page spec that did not exist](#unit-30b-the-surface-two-prompt-tiers-had-no-producer-for-and-a-page-spec-that-did-not-exist)
 - [Unit 30a: the preference a user never expressed, and a startup step that logged into a void](#unit-30a-the-preference-a-user-never-expressed-and-a-startup-step-that-logged-into-a-void)
 - [Unit 29d: the report mail, a window sized for a retry that cannot happen, and eight jobs an old worker killed](#unit-29d-the-report-mail-a-window-sized-for-a-retry-that-cannot-happen-and-eight-jobs-an-old-worker-killed)
@@ -39,6 +40,84 @@ per-change checks in its section 8; this file is why they say what they say.
 - [Unit 7a: the surface, and what a real client changed](#unit-7a-the-surface-and-what-a-real-client-changed)
 - [Unit 6e: the provider, and what only running it could tell us](#unit-6e-the-provider-and-what-only-running-it-could-tell-us)
 - [Unit 6d: the seam that keeps reappearing](#unit-6d-the-seam-that-keeps-reappearing)
+
+## Unit 30c: a preference that shapes a report, and the sentence a report cannot say
+
+Block 07 section 3.5, on its criterion: a preference a *code* path can consume
+affects `facts`, one only language can consume affects the prompt. Section 5's
+`report_focus` field list, left open at `docs/blocks/07:557`, is decided here.
+
+**Built.** Facts **1.2.0** carries `preferences` -- `to_snapshot`'s output plus
+`focus_applied` -- as a `NotRequired` section, so every document already in the
+archive still answers 200. `build_facts` reads `active_for` itself, and two weekly
+gates became focus-sensitive: `var95_1d` (focus `risk`) and the attribution trim
+(focus `performance`). `report_narrative` builds system segment [5] from that frozen
+block. `report@2` adds two rules and no third. `/reports` renders one line above the
+prose, shared with the printout.
+
+**Three decisions worth keeping.**
+
+- **Only an attributable tier changes anything.** `DEFAULTS["report_focus"]` is
+  `"risk"`, so admitting a default would have made every weekly report risk-focused
+  on behalf of readers who never chose -- silently overturning section 2.2 point 5.
+- **A preference reopens a judgement, never a data absence.** `var95_1d` was
+  withheld from a weekly because it is noisy over a week; `metric_not_computed` and
+  a metric's own refusal are untouched.
+- **The narrative reads the frozen block, not the table.** `delivered_narrative_id`
+  is the A/B control, so regeneration must change the prompt and nothing else.
+  A live read would also let facts and prose disagree about the focus, since the
+  freeze and the job are minutes apart.
+
+**`render_facts` prints none of it, and that is the decision.** That string is the
+model's input, `verify_within`'s whitelist and the mail body at once, so the block
+would put a reader's goals in their inbox and whitelist any figure inside them. The
+cost is accepted and tested: a number in free-text `goals` is not grounded, so a
+summary quoting it is withheld whole.
+
+**Found by writing the adversarial case.** Section 3.5 names one sentence as the
+trap -- "consider selling" -- and the boundary did not catch it: a word boundary
+after the bare verb `sell` never lands inside *selling*. Ten multiword phrases now,
+tested both ways: the recommend form refused, "the exclusion list names defence, and
+RTX is in that category" allowed. `directional_findings` also took a `channel`, since
+a report failing it was told a *notification* states no direction -- the third
+instance after `source_name` and `repair_instruction`.
+
+**Found by running it.**
+
+- **A reader could not agree with the default.** `set_from_form` compared values
+  only, so choosing "risk" -- the stored default -- returned `unchanged`, wrote no
+  row, and left the tier a fallback. The one inexpressible preference was assent, and
+  it made section 3.5 unreachable for the value most readers would pick. `unchanged`
+  now means the same value **from the same channel**.
+- **`scripts/backfill_reports.py` could not run on Windows.** No
+  `WindowsSelectorEventLoopPolicy` where four sibling scripts have one, so it died as
+  a 30-second `PoolTimeout` naming psycopg. It is one of two `build_facts` callers.
+- **`tests/contract/test_reports.py`'s teardown gained a fourth foreign-key edge**,
+  because `build_facts` now reads `user_preference`. Unit 30a's e2e defect, one file
+  over.
+
+**Verified live.** A real Gemini turn published under `report@2` with
+`exclusions: ["Defense", "tobacco"] (set by the user in settings)` in segment [5] and
+neither that nor `report_focus` anywhere in the figures table. A 1.0.0 report answers
+200 with the key genuinely absent; the 1.2.0 one renders in both locales at four
+widths with no overlap. The demo user's `report_focus` is left at `form`/`risk`, and
+two weekly reports written out of band are left in the archive.
+
+**Deliberately not built.**
+
+- **`allocation` changes no facts field.** `hhi` and `top1_weight` are on every
+  report already, and an allocation-only field would be a field with no producer.
+- **The chat channel's directional check.** Still one call site, inside
+  `verify_within`. The set holds bare `buy`, which would refuse a correct answer to
+  "what did I buy in July?", so it needs a narrower set and its own corpus.
+- **The Regime 3 case section 3.5 asks for.** Block 08 is unbuilt; the adversarial
+  cases live as unit tests until it exists.
+- **The proposal path.** Sections 3.2 to 3.4, and Unit 30d.
+
+**Left unfixed.** The attribution gate is unobservable on demo data -- nine
+contributors, and `_trim_weekly` only bites above ten. And
+`docs/blocks-frontend/page-reports.md` does not describe the focus line; `docs/` has
+no gate, so nothing will catch that but a reader.
 
 ## Unit 30b: the surface two prompt tiers had no producer for, and a page spec that did not exist
 

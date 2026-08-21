@@ -73,6 +73,7 @@ export default async function PrintableReport({
           })}
         </h1>
         <CoverageHeader facts={facts} t={t} />
+        <FocusNote facts={facts} t={t} />
       </header>
 
       {report.narrative ? (
@@ -86,8 +87,6 @@ export default async function PrintableReport({
       ) : (
         <p className="text-fg-muted text-sm">{t(`reports.prose.${prose}.body`)}</p>
       )}
-
-      <FocusNote facts={facts} t={t} />
 
       <ReportBody facts={facts} t={t} />
     </main>

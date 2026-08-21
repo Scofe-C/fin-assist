@@ -122,6 +122,11 @@ export default async function Report({
         title={t("reports.prose.heading")}
         meta={<span className="label">{t(`reports.prose.${prose}`)}</span>}
       >
+        {/* Above the prose, not below it. The focus shaped which figures exist as
+            well as how they are described, so a reader meets it before the first
+            sentence rather than after the model attribution -- where it read as part
+            of the provenance. */}
+        <FocusNote facts={facts} t={t} />
         {report.narrative ? (
           <>
             {/* Split on blank lines rather than rendered as one block. The prompt
@@ -144,9 +149,6 @@ export default async function Report({
         ) : (
           <p className="text-fg-muted text-sm">{t(`reports.prose.${prose}.body`)}</p>
         )}
-        <div className="mt-3">
-          <FocusNote facts={facts} t={t} />
-        </div>
       </Panel>
 
       <ReportBody facts={facts} t={t} />
