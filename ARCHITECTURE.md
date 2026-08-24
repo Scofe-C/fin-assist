@@ -418,10 +418,11 @@ app/
                        and empty means derive it from `web_ui_port`,
                        because it is what a mail's recipient clicks           built
 
-migrations/versions/   001-023: 26 tables, 5 DOMAIN types, partitions, seed,
+migrations/versions/   001-024: 26 tables, 5 DOMAIN types, partitions, seed,
                        eleven instruments the demo ledger holds ten of, the
                        account dimension, the alpaca bar aliases, the reason a
-                       portfolio metric has no value, and one trend rule       built
+                       portfolio metric has no value, one trend rule, and the
+                       fourth trigger `agent_run`'s CHECK had to learn         built
 schemas/               alert_rule.v1.json (one of four types consumed)         partial
 scripts/               seven gates + check_all.py, and eight developer tools
                        that are deliberately not gates                         built

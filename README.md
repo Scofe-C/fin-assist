@@ -13,9 +13,12 @@ versioned evaluation + a single agent whose cost is accountable.**
 > runtime, database schema, alerting, the ledger and the agent exist and run:
 > `POST /v1/chat` streams a real turn whose numbers are checked before they are
 > published, and `GET /v1/positions` feeds a board that says how old every figure
-> is. All six pages are built: `/reports` closed the list in Unit 29c, with a
-> report's figures, its written summary, a printable view and a CSV. What reports
-> still lack is delivery -- nothing puts one in an inbox yet.
+> is. Seven routes are built -- every page either of the project's two six-page
+> lists names: the board, `/holdings`, one holding, `/chat`, `/alerts`, `/reports`
+> and `/settings`. A weekly or monthly report freezes its own figures, has a
+> written summary checked figure by figure against them, and is **delivered**: the
+> mail is written in the freeze's own transaction, so a report whose analysis never
+> arrives still puts its numbers in an inbox.
 > See [ARCHITECTURE.md](ARCHITECTURE.md) for the full target structure with every
 > unbuilt part marked, and the *What is not built yet* section below for the short
 > version.
@@ -282,6 +285,40 @@ Then ask a question that needs them:
 uv run python scripts/try_agent_turn.py "what do I hold and what is my unrealized P&L?"
 ```
 
+### Reports, and their delivery
+
+A `report` row per week or month that has closed, for each user, frozen by a
+compare-and-set so a period's figures are written exactly once. Every section of
+the Block 07 facts schema is present, and the five it cannot compute carry a
+named reason token rather than a zero or an absent key.
+
+The prose is a separate job with no tools, grounded by `verify_within` against
+the *rendered* figures table rather than against a tool transcript -- and stricter
+for it, because in a string a person is about to read a scale change is a
+different number rather than a rendering choice. A summary that does not verify
+leaves the report at `facts_ready` with every figure intact.
+
+The mail is written in the freeze's own transaction rather than by the narrative
+job, so the requirement that a report with no analysis still sends its numbers is
+structural instead of a branch. `/reports` serves the archive, one report, a
+printable view sharing one renderer with the page, and a CSV that keeps full
+precision where the page rounds.
+
+### Preferences, and the ones a model proposes
+
+Five preferences on an append-only table, each rendering as one of five tiers,
+and two of those tiers may not be called the user's own: a default nobody has
+seen is not a preference. `/settings` shows the same verdict the prompt is built
+from, because both read one classifier over one statement rather than each
+deciding for itself. One of them, `report_focus`, changes which fields a weekly
+report states, and the document records which reading shaped it.
+
+The model may also **propose** one from a conversation. What makes that safe is
+not the row's status: it is that the quote must appear verbatim in a `user`
+message of that same conversation, or nothing is written at all. A proposal
+enters no prompt, waits on a card at the top of `/settings` and at the end of a
+report, and expires on a daily job if nobody ever answers it.
+
 ### Reading the logs
 
 Every service logs one JSON object per line with `trace_id` as a top-level field.
@@ -376,16 +413,23 @@ Designed in full, not yet implemented:
   from. Everything unimplemented is recognised and skipped with a log line rather
   than silently ignored, and the skip names **which** of five reasons it is,
   because they are five different fixes.
-- **Watchlist, preferences and report endpoints.** `/v1/positions`,
-  `/v1/accounts`, `/v1/pnl`, `/v1/holdings/{symbol}`, `/v1/txn`, the three
-  `/v1/alerts` reads and the two acknowledgement writes, plus `/v1/chat` and its
-  run fetch, are all live -- so `FIRING -> ACKED` has had a trigger since Unit 18.
-  `/v1/watchlist`, `/v1/preferences` and `/v1/reports` do not exist, and rule
-  creation and deletion are blocked on a design decision about whether a rule
-  belongs to a user or to an account.
-- **Multi-turn chat.** One question, one answer, one `conversation` row. History
-  loading and the frozen preference snapshot land together, because a snapshot
-  frozen for a thread with a single turn cannot be observed to be frozen.
+- **Watchlist, and alert rule creation.** `/v1/positions`, `/v1/accounts`,
+  `/v1/pnl`, `/v1/holdings/{symbol}`, `/v1/txn`, the three `/v1/alerts` reads and
+  the acknowledgement write, the three `/v1/reports` reads, the five
+  `/v1/preferences` routes, plus `/v1/chat` and its run fetch, are all live -- so
+  `FIRING -> ACKED` has had a trigger since Unit 18 and a preference has had a
+  writer since Unit 30b. `/v1/watchlist` does not exist, which is what blocks
+  watchlist tier management on `/settings`; rule creation and deletion are blocked
+  on a design decision about whether a rule belongs to a user or to an account,
+  and on the fact that "delete" cannot be a `DELETE` -- `alert_rule` versions are
+  kept forever for `alert_event.rule_version`.
+- **Multi-turn chat.** One question, one answer, one `conversation` row. The
+  frozen preference snapshot landed without it in Unit 30a -- written to
+  `conversation.preference_snapshot` and read **back** from the row, so the freeze
+  survives a second turn served by another process. What a single-turn thread
+  cannot do is *observe* that it is frozen, and one consequence is already
+  recorded: the per-conversation cap on proposed preferences is correct code with
+  nothing to limit, because `api/v1/chat.py` opens a thread per request.
 - **The rest of the agent.** Four tools over data that already exists, plus
   `context_retrieve`. No skills, no evaluation harness, and `numeric_verify`'s L4
   async judge waits on Block 08. Of the three compaction layers, 1 and 3 are in;
@@ -396,30 +440,29 @@ Designed in full, not yet implemented:
   read by human reviewers, and DeepSeek -- which has no free tier at all -- says
   in its privacy policy that inputs train its models. So both drivers run as the
   seeded user and never a real portfolio.
-- **`/settings`.** All six pages of the design's own list are built -- the board,
-  `/holdings`, one holding's detail, `/chat`, `/alerts` and `/reports` -- inside the
-  three-column shell. `/settings` is not among those six and waits on Block 07
-  section 3's preference writes, which have a schema and no writer.
+- **The rail's status block.** The nav rail's footer is designed to show streamer
+  liveness, last tick age and the worker heartbeat, and none of the three has an
+  HTTP surface a server component can read -- `/metrics` is Prometheus text, not
+  JSON. That is a backend endpoint before it is a frontend change.
 
   No chart library is used, and that is now a refusal rather than a gap. The P&L
   series, the allocation bar and the contribution bars are all hand-built from the
   geometry in `frontend/lib/money.ts`, which is what keeps the one module allowed a
   JS number the only one that has one.
-- **The report email, and `backfill_reports`.** Units 29a to 29c built the document
-  and every way of reading it: a `report` row per week or month that has closed,
-  frozen with **every** section of the Block 07 schema -- five of them as a named
-  refusal rather than a number, because this build has no benchmark series, no
-  drawdown evaluator, no root finder for a money-weighted return and no FX
-  attribution -- a written summary checked figure by figure against the rendered
-  table, three endpoints, the `/reports` archive, one report, a printable view and a
-  CSV.
+- **Five of a report's figures, and the skills layer.** Units 29a to 29d built the
+  document, every way of reading it and its delivery; Units 30a to 30d built the
+  preferences that shape it and the proposal path a model writes one through.
+  Block 07 is closed. What a report still cannot state is five fields that carry a
+  named refusal rather than a number, because this build has no benchmark series,
+  no drawdown evaluator, no root finder for a money-weighted return and no FX
+  attribution -- each of which is its own piece of work rather than a report
+  problem.
 
-  What is missing is delivery. Nothing enqueues a report mail on any path, which is
-  deliberate: Block 07 section 2.6 says a report with no narrative must still send
-  its numbers, so the mail belongs to the job that freezes the figures rather than
-  to the one that writes the prose, and settling that is the next gate's work.
-  `backfill_reports` -- twelve months of history on demand, sending nothing -- is
-  the other half of it.
+  Block 05, the skills layer, is unbuilt: `skills/` does not exist, and the one
+  gate `scripts/check_all.py` reports as skipped is the one guarding a directory
+  with nothing in it. The `portfolio-review` analysis framework is written inline
+  in the report prompt for exactly that reason, which is why
+  `report_narrative.skillset_version` is NULL on every row.
 
 - **One calendar-day stand-in, of the six there were.** Counting landed in Unit
   26b, so `REFERENCE_MAX_AGE_DAYS` became `REFERENCE_MAX_MISSED_SESSIONS` and the
@@ -704,21 +747,22 @@ Development uses MailHog as the mail sink, so no real mail is ever sent.
 app/
   agent/       the tool loop, budget, context, verification, the model client
   api/         FastAPI app, health endpoints, /metrics, /v1/chat and its SSE
-               framing, /v1/positions
+               framing, and the read-only resources: positions, accounts, pnl,
+               holdings, txn, alerts, reports, preferences
   domain/      pure functions, zero I/O, import-linter enforced -- the ledger fold,
                valuation, the alert machine, both staleness tables
   health/      liveness, readiness, heartbeat, exec probes
   providers/   external market data adapters (the websocket half)
   services/    streamer, worker, job runtime, ingestion, alerts, outbox, DTOs
   store/       Postgres and Redis access
-migrations/    17 Alembic migrations
+migrations/    24 Alembic migrations
 schemas/       JSON Schema for alert rules
 scripts/       CI gates, the local check runner, and the developer tools that are
                deliberately not gates: the fixture captures, the portfolio seeder,
                and logs.py, which reads the whole stack as one timeline
 tests/         unit (no I/O, property-based over the ledger), contract (needs
                Postgres) and e2e (needs the whole stack, opt-in)
-frontend/      Next.js App Router -- the board, the chat page, and one BFF route
+frontend/      Next.js App Router -- seven routes and two BFF routes
 fixtures/      recorded provider frames, synthetic ticks, and the demo portfolio
 ```
 
