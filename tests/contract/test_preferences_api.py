@@ -59,6 +59,22 @@ async def restored() -> AsyncIterator[None]:
     `status` alone would leave a `superseded_by_id` pointing at a deleted row, which
     the foreign key would refuse -- loudly, in the *next* run, from a fixture rather
     than from a test.
+
+    ## And it establishes the precondition two tests had never stated
+
+    `ensure_all_defaults` is startup work the **worker** does and `web-api` does not,
+    which `services/preferences` names as a cost rather than a bug: an API started
+    with no worker serves a user who has no preference rows. `ASGITransport` runs no
+    lifespan either, so nothing in this file writes them. Two tests then read a
+    `report_focus` preference *in force* -- which exists on a developer's database
+    because a worker put it there weeks ago, and does not exist on a database that has
+    only ever been migrated. They passed here and failed on a fresh one, which is the
+    shape of every "old data made the check pass" entry in this project's notes.
+
+    So the defaults are ensured **after** the snapshot rather than before it: rows this
+    fixture creates are absent from `before` and the restore below deletes them, which
+    leaves a fresh database as fresh as it was found. `ensure_defaults` is idempotent
+    and writes nothing on a database that already has them.
     """
     conn = await fresh_connection()
     cur = await conn.execute(
@@ -67,6 +83,7 @@ async def restored() -> AsyncIterator[None]:
         (DEMO_USER,),
     )
     before = list(await cur.fetchall())
+    await pref_store.ensure_defaults(conn, user_id=DEMO_USER)
     try:
         yield
     finally:
