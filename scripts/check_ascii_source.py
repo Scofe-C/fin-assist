@@ -61,6 +61,12 @@ SOURCE_ROOTS = (
 # the alternative was a wall of `\uXXXX` escapes, and `lib/money.ts` shows how
 # unreadable that gets at one em dash.
 
+# `.md` is deliberately absent from SOURCE_SUFFIXES below, so the SKILL.md files
+# under `app/agent/skills/` are not scanned here. They are not exempt: since Unit 31
+# `scripts/check_skills.py` calls `offenders()` on each one, so the rule is enforced
+# by the gate that already opens those files and can name the skill in its message.
+# One owner per file, and this comment is the record of which.
+
 # Individual files outside those roots that must also stay ASCII.
 SOURCE_FILES = (
     "README.md",

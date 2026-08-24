@@ -20,7 +20,7 @@ sys.path.insert(0, str(REPO_ROOT / "scripts"))
 from check_all import PASS, SKIP, decide_skills_gate  # noqa: E402
 from check_ascii_source import offenders  # noqa: E402
 from check_no_float_money import FloatFinder  # noqa: E402
-from check_skills import estimate_tokens, split_frontmatter  # noqa: E402
+from check_skills import estimate_tokens  # noqa: E402
 
 from app.agent.results import MemoryTurnStore  # noqa: E402
 from app.agent.tools.impl import default_registry  # noqa: E402
@@ -128,15 +128,11 @@ def test_ascii_gate_reports_at_most_one_hit_per_line(tmp_path: Path):
 # -- check_skills -------------------------------------------------------------
 
 
-def test_frontmatter_split():
-    meta, body = split_frontmatter("---\nname: a-b\nx-loading: always\n---\nbody text\n")
-    assert meta == {"name": "a-b", "x-loading": "always"}
-    assert body.strip() == "body text"
-
-
-def test_frontmatter_missing_returns_none():
-    assert split_frontmatter("no frontmatter here") is None
-    assert split_frontmatter("---\nname: a\n") is None
+# The frontmatter parser moved into `app.agent.skills` in Unit 31, so the gate and
+# the runtime cannot disagree about what a file says, and it raises rather than
+# returning None. Its tests moved with it, to `tests/unit/test_skills.py`, together
+# with every other rule of that gate -- each of which is a defence, and none of
+# which had ever been watched fire, because there were no skills to fire it on.
 
 
 def test_token_estimate_counts_cjk_heavier_than_ascii():
@@ -148,20 +144,37 @@ def test_token_estimate_counts_cjk_heavier_than_ascii():
 # -- check_all: a skipped check must never be reported as a pass ---------------
 
 
-def test_skills_gate_skips_when_skills_dir_absent(tmp_path: Path):
-    """The regression: check_skills.py exits 0 before Block 05, and check_all
-    reads status from the exit code, so this gate printed PASS while checking
-    nothing. Absent is not OK, in gate output as much as in the domain model."""
+def test_skills_gate_skips_when_the_package_is_absent(tmp_path: Path):
+    """The original regression, kept: check_skills.py used to exit 0 before Block 05
+    and check_all reads status from the exit code, so this gate printed PASS while
+    checking nothing. Absent is not OK, in gate output as much as in the domain model.
+
+    The condition it reads has moved. Skills live at `app/agent/skills/`, because that
+    is a path the Dockerfile copies; a repo-root `skills/` would have been absent from
+    every container with no symptom other than a model that had forgotten how to work.
+    """
     result = decide_skills_gate(tmp_path)
     assert result is not None
     assert result.status == SKIP
     assert result.status != PASS
 
 
-def test_skills_gate_runs_for_real_once_skills_exist(tmp_path: Path):
-    (tmp_path / "skills").mkdir()
+def test_skills_gate_runs_for_real_once_the_package_exists(tmp_path: Path):
+    (tmp_path / "app" / "agent" / "skills").mkdir(parents=True)
     # None means "no pre-supplied result" -- the caller runs the subprocess.
     assert decide_skills_gate(tmp_path) is None
+
+
+def test_the_shipped_skills_sit_where_the_image_looks():
+    """Not a style point. The Dockerfile copies `app/`, `migrations/`, `schemas/`,
+    `fixtures/` and `alembic.ini` and nothing else, so a skills directory anywhere
+    else is missing at runtime while every test on a developer machine passes."""
+    dockerfile = (REPO_ROOT / "Dockerfile").read_text(encoding="utf-8")
+    copied = [
+        line.split()[-2] for line in dockerfile.splitlines() if line.startswith("COPY --chown")
+    ]
+    assert "app/" in copied
+    assert (REPO_ROOT / "app" / "agent" / "skills").is_dir()
 
 
 # -- the free-tier data boundary ------------------------------------------------

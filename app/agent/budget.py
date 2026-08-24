@@ -236,10 +236,17 @@ class BudgetSpec:
 # make a turn that reads one skill and then answers indistinguishable from one
 # that read eight instruments.
 PRESETS: dict[str, BudgetSpec] = {
+    # `max_cost_usd` moved from 0.05 to 0.08 in Unit 31, measured rather than
+    # estimated: an analytical question that loads a skill and then makes three data
+    # calls cost $0.0518 and $0.0567 on two real turns, so the ceiling was ending
+    # every such turn as `budget_exceeded`. The number matters beyond the label,
+    # because `can_afford_round_trip` reads the same budget: at 0.05 the **correction
+    # retry** was unaffordable, so a verification failure could not be repaired and
+    # the two failures arrived together looking like one.
     "chat": BudgetSpec(
         max_tool_calls=10,
         max_tokens_total=60_000,
-        max_cost_usd=Decimal("0.05"),
+        max_cost_usd=Decimal("0.08"),
         max_wall_ms=45_000,
         max_compactions=2,
     ),

@@ -446,7 +446,10 @@ async def test_the_tool_is_registered_and_answers_through_the_registry(
 
     registry = default_registry(conn, redis_client, TEST_USER, MemoryTurnStore())
     assert "get_risk_metrics" in {d["name"] for d in registry.definitions()}
-    assert TOOLSET_VERSION == "6"
+    # Bumped to 7 by Unit 31's `load_skill`. The unit-level guard in
+    # `test_context_retrieve.py` compares the names and the version as one tuple;
+    # this line only needs the tool set this test was written against to be current.
+    assert TOOLSET_VERSION == "7"
 
     outcome = await registry.invoke("get_risk_metrics", {})
     assert not outcome.is_error, outcome.payload

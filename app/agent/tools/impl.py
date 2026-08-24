@@ -26,6 +26,7 @@ from typing import Any
 from psycopg import AsyncConnection
 from redis.asyncio import Redis
 
+from app.agent import skills
 from app.agent.results import ResultSource, RetrievedCall, format_ref, parse_ref
 from app.agent.tools.registry import Registry, ToolError, ToolSpec
 from app.domain.ledger import UnfoldableTxnError
@@ -50,11 +51,14 @@ MAX_SYMBOLS = 25
 # a name is not a value -- a model writing the standard "1-day 95% value-at-risk" had the
 # 95 reported as fabricated and a correct answer withheld.
 #
+# "7" adds `load_skill`, which is Block 05's tier 2 and the first tool that returns
+# instructions rather than observations.
+#
 # It has to move for a mechanical reason as well as a bookkeeping one: tool
 # definitions render at the very front of the cached prefix, so a new tool
 # invalidates every prefix, and an evaluation run against toolset 2 is not
 # comparable with one against toolset 3.
-TOOLSET_VERSION = "6"
+TOOLSET_VERSION = "7"
 
 
 def _symbols_arg(args: Mapping[str, Any]) -> list[str]:
@@ -393,6 +397,62 @@ def risk_metrics_tool(conn: AsyncConnection, client: Redis, user_id: int) -> Too
     )
 
 
+def load_skill_tool(cat: skills.Catalogue) -> ToolSpec:
+    """Block 05 tier 2: the full body of one `on_demand` skill.
+
+    The **second** tool that wraps no service, and the second written-down
+    exception to the result envelope: `as_of` and `data_quality` describe an
+    observation, and this returns instructions. A skill body has no `as_of`
+    because it is not about the market; giving it one would be a timestamp a
+    model could quote as a figure.
+
+    `body` is one string and must stay one string. `numeric_verify.harvest` walks
+    a result for leaves it can parse as numbers, and a markdown document is not
+    parseable as one -- so a skill contributes nothing to the whitelist. Split it
+    into lines or sections and every example figure inside a SKILL.md becomes a
+    value the model may cite as though a tool had returned it.
+
+    An unknown name answers with the available list rather than an empty result,
+    which is the design's own instruction: a model that mistyped a name can
+    correct itself inside the same round rather than spending a repair loop.
+    `always` skills are absent from that list, because their text is already in
+    the prefix.
+    """
+
+    async def handler(args: Mapping[str, Any]) -> Mapping[str, Any]:
+        name = args.get("name")
+        body = cat.body_of(name) if isinstance(name, str) else None
+        if body is None:
+            available = ", ".join(cat.on_demand_names()) or "none"
+            raise ToolError(f"no skill named {name!r} (available: {available})")
+        return {"name": name, "body": body}
+
+    return ToolSpec(
+        name="load_skill",
+        description=(
+            "Load the full text of one of the skills listed in your instructions. "
+            "Call this when a listed skill's description matches what the user is "
+            "asking for, before answering: what comes back is a method to follow, "
+            "not data. It contains no figures about this portfolio, so every "
+            "number in your answer still has to come from a tool result. This call "
+            "counts in the tool numbering like any other: if it is your first call, "
+            "the next tool you call returns t2, not t1."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "name": {
+                    "type": "string",
+                    "description": "The skill's name, exactly as listed in your instructions.",
+                }
+            },
+            "required": ["name"],
+            "additionalProperties": False,
+        },
+        handler=handler,
+    )
+
+
 def default_registry(
     conn: AsyncConnection, client: Redis, user_id: int, source: ResultSource
 ) -> Registry:
@@ -415,5 +475,6 @@ def default_registry(
             risk_metrics_tool(conn, client, user_id),
             alert_status_tool(conn, user_id),
             context_retrieve_tool(source),
+            load_skill_tool(skills.catalogue()),
         ]
     )

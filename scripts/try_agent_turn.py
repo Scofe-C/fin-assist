@@ -59,6 +59,7 @@ from psycopg import AsyncConnection  # noqa: E402
 from psycopg.rows import dict_row  # noqa: E402
 from redis.asyncio import Redis  # noqa: E402
 
+from app.agent import skills  # noqa: E402
 from app.agent.budget import preset_for  # noqa: E402
 from app.agent.compaction import (  # noqa: E402
     DEFAULT_COMPACT_THRESHOLD,
@@ -124,6 +125,7 @@ async def one_turn(question: str, *, trigger: str) -> int:
         decode_responses=True,
     )
     try:
+        catalogue = skills.catalogue()
         store = PostgresTurnStore(
             conn,
             user_id=DEMO_USER,
@@ -131,6 +133,7 @@ async def one_turn(question: str, *, trigger: str) -> int:
             trace_id=new_traceparent(),
             prompt_version=PROMPT_VERSION,
             toolset_version=TOOLSET_VERSION,
+            skillset_version=catalogue.version,
             # The client's model, not the setting. `LLM_MODEL` is now optional --
             # empty means the provider's default chain -- so reading the setting
             # would write an empty string into the column that says who answered.
@@ -150,6 +153,9 @@ async def one_turn(question: str, *, trigger: str) -> int:
                 system_prompt=CHAT_SYSTEM_PROMPT,
                 prompt_version=PROMPT_VERSION,
                 toolset_version=TOOLSET_VERSION,
+                always_skills=catalogue.always,
+                skill_index=catalogue.index,
+                skillset_version=catalogue.version,
                 tool_definitions=registry.definitions(),
                 environment=EnvironmentContext(
                     now=datetime.now(UTC),

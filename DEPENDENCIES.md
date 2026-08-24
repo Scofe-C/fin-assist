@@ -2654,3 +2654,113 @@ cap twice in one day. And `acknowledge_alert` still computes its own
 `datetime.now(UTC).date()` -- annotated rather than changed, because that branch
 runs only where no state row exists, so the value is never persisted and has
 nothing to disagree with. Making it a second real producer is the thing not to do
+
+## A new tool, or a renamed tool
+
+The claim in section 8 used to be "CI catches skill references automatically",
+and it was false for as long as it stood there. `scripts/check_skills.py` did
+`from app.agent.tools import TOOL_NAMES` inside a `try`, caught **every**
+exception, and returned `None` on failure -- and `app/agent/tools/__init__.py`
+had never exported that name. So the gate printed "(toolset registry absent,
+tool-name check skipped)", which was a true sentence before Block 03 and a false
+one afterwards, and the single most valuable rule in that file had never run.
+
+Two things about the fix are worth keeping. The bare `except Exception` is gone:
+an import failure now fails the gate, because "I could not tell" and "there is
+nothing to check" are the missing-is-not-zero distinction applied to a gate's own
+output. And the vocabulary lives in `app/agent/tools/__init__.py` rather than
+being derived from a built registry, because building one needs a connection, a
+Redis client and a store -- a gate that needs a database is a gate that gets
+skipped in the environment where it matters. `TOOL_NAMES` is therefore a written
+tuple pinned by a test against `default_registry`, the same mirrored-closed-set
+shape used for every vocabulary the frontend copies from Python.
+
+`RESULT_FIELDS` is derived, recursively, from the TypedDicts the tool results are
+annotated with, plus `PORTFOLIO_METRICS` and `METRIC_UNAVAILABLE_KINDS` -- whose
+members travel as **values** rather than as keys, so `hhi` is not a field of
+anything and a skill telling the model which metric to read has to be allowed to
+name it. The asymmetry that makes the whole check worth having: `fallback_from`
+exists on `risk_model.VolEstimate` and never reaches a tool result, so a skill
+naming it sends the model looking for a field that is not there. Only a
+wire-derived vocabulary catches that. And two tool results are still
+`dict[str, object]` -- `get_quote` and `get_alert_status` -- so their fields are
+deliberately absent: a skill that needs one has to type that result first, which
+section 8's response-shape row already asks for.
+
+## A skill
+
+Block 05's file format is portable and its loading is ours, so almost every rule
+in this row is a consequence of *our* runtime rather than of the format. Five of
+them, each with something behind it.
+
+**Location.** `app/agent/skills/`, not the repo root, and this is not a taste
+question. The Dockerfile copies `app/`, `migrations/`, `schemas/`, `fixtures/` and
+`alembic.ini` and nothing else. A repo-root `skills/` therefore passes every gate
+and every test on a developer machine and is **absent from every container**, and
+the only symptom is a model that has forgotten how to work -- no error, no log
+line, an empty index rendering as an empty segment. `scripts/check_skills.py` and
+`scripts/check_all.py` both pointed at the repo root before Unit 31, so the design
+and the two gates disagreed about where skills live while none of them was wrong
+out loud. `load()` raises `SkillsUnavailable` rather than returning an empty
+catalogue for exactly this failure, and a test asserts the Dockerfile copies the
+path the loader reads.
+
+**Frontmatter, and no YAML.** `pyyaml` is in the `dev` dependency group and the
+image builds with `--no-dev`, so a loader importing it works in every test and
+raises `ModuleNotFoundError` in every container -- the same class of failure that
+moved `httpx` into the runtime dependencies in Unit 6e. The parser in
+`app/agent/skills/__init__.py` is deliberately narrow (flat `key: value` plus one
+nesting level under `metadata:`) and raises on anything else, and the **gate uses
+that same parser**, so the check and the runtime cannot disagree about what a file
+says. That narrowness is affordable only because no third-party skill is ever
+installed, which is a settled decision rather than a temporary state.
+
+**`metadata.loading`, not `x-loading`.** The design chose a top-level `x-loading`
+from second-hand summaries of the format. Read directly, the specification
+enumerates the top-level fields it defines -- `name`, `description`, `license`,
+`compatibility`, `metadata`, `allowed-tools` -- and defines `metadata` as "a map
+from string keys to string values" for client-specific properties. A compliant
+runtime ignores keys it does not recognise, so `x-loading` would not have broken
+anything at runtime; a strict validator would reject it, and portability is the
+entire reason this project adopted somebody else's file format. The same reading
+added three `name` rules the gate did not have (no leading or trailing hyphen, no
+consecutive hyphens, and the name must equal the parent directory) and revealed
+that two rules the gate treats as spec rules -- the reserved words `anthropic`
+and `claude`, and no XML tags -- are **platform** rules. They are kept, and now
+labelled, because being loadable by Claude Code is why the format was adopted.
+
+**The `always` budget is a sum.** One `always` skill's body is capped at 300
+tokens because it sits in the cached prefix on every turn. Three 250-token skills
+sit there just as heavily as one 750-token skill, so the gate checks the total as
+well as each file. `number-citation` as the design described it -- the annotation
+grammar, the operator list, when to skip -- measures **402 tokens** by the gate's
+own estimator, so it could not have been that skill at that limit. What shipped is
+the half the prompt does not carry: the digits that are not quantities. Its
+enforcing counterpart is `numeric_verify.mask_non_financial`, which is what makes
+it a rule rather than a wish, and the historical evidence is that every answer this
+system has ever withheld was correct and was refused for a marker on a
+non-quantity.
+
+**`load_skill` returns one string.** `numeric_verify.harvest` walks a tool result
+for leaves it can read as a number, and a markdown document is not one -- so a
+skill body contributes nothing to the whitelist. Return `{"body": [lines]}` or
+`{"sections": {...}}` instead and every example figure inside a SKILL.md becomes a
+value the model may cite as though a tool had returned it, which is the whitelist
+laundering the whole module exists to prevent. Two tests assert both directions:
+`harvest` over a `load_skill` receipt is empty, and a figure attributed to
+`t1:body` fails `verify`. The result also carries no `as_of` and no
+`data_quality`, which makes it the second written-down exception to the envelope
+beside `context_retrieve`: an `as_of` on a method is a timestamp a model can quote
+as a figure.
+
+**And the thing measurement found.** A model does not count `load_skill` in the
+tool ordinals. Two live turns cited `t1:` for what was `t2:` and `t2:` for what
+was `t3:` -- every value correct, every ordinal one low -- and adding a sentence to
+the tool description saying the call is numbered like any other did not change it.
+What fixed it was the correction retry, which had been **unaffordable**: chat's
+`max_cost_usd` was 0.05 and a turn that loads a skill and makes three data calls
+costs about 0.052 to 0.069, so `can_afford_round_trip` refused the repair at
+exactly the moment the repair was the answer. The ceiling is 0.08 and the third
+turn completed and verified. The same off-by-one shape as Unit 6c's finding, one
+layer out: a limit that made the recovery path unreachable, so a recoverable
+failure read as two unrelated ones.

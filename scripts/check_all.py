@@ -101,17 +101,22 @@ def skipped(name: str, why: str) -> Result:
 
 
 def decide_skills_gate(repo_root: Path) -> Result | None:
-    """SKIP the skill gate before Block 05, or None to run it for real.
+    """Run the skill gate, or SKIP it if the package is not there at all.
 
-    check_skills.py exits 0 when skills/ does not exist yet, and status here is
-    derived from the exit code alone, so leaving the decision to the script
-    printed PASS for a check that never ran -- the exact conflation this script
-    exists to prevent, in the one place nobody looks. Whether a check ran is the
-    runner's call, the same as it already is for Postgres and node_modules.
+    Before Unit 31 this returned a SKIP unconditionally, because `skills/` did not
+    exist and `check_skills.py` exits 0 in that case -- and status here comes from
+    the exit code alone, so letting the script decide would have printed PASS for
+    a check that never ran. That was the whole reason the decision lived here.
+
+    Block 05 landed, so the honest answer is now to run it. The remaining branch is
+    not the old one: the skills live at `app/agent/skills/` because that is what
+    the Dockerfile copies, and if that package is missing this runner says SKIP
+    while `check_skills.py` itself says FAIL -- the two disagree on purpose, since
+    a developer with a broken checkout wants "did not run" and CI wants "broken".
     """
-    if (repo_root / "skills").is_dir():
+    if (repo_root / "app" / "agent" / "skills").is_dir():
         return None
-    return skipped("skill format", "no skills/ yet (Block 05)")
+    return skipped("skill format", "no app/agent/skills/ in this checkout")
 
 
 def main() -> int:

@@ -223,8 +223,14 @@ async def test_the_tool_is_in_the_default_set_and_the_version_names_that_set():
     old shape describes a result that no longer arrives, which is the same reason
     Unit 18's field addition moved it.
 
+    Unit 31 bumped it to 7 by adding `load_skill`, and that one is a name rather
+    than a shape: Block 05's tier 2, the second tool that wraps no service.
+
     `None` for the connection and the Redis client is safe because nothing here
-    invokes a handler; the tools only close over them.
+    invokes a handler; the tools only close over them. `load_skill` is the one
+    exception in spirit -- it closes over the real catalogue, read off disk when the
+    registry is built -- and that is deliberate: a packaging miss must fail here
+    rather than at the first turn that wanted a skill.
     """
     registry = default_registry(None, None, 1, MemoryTurnStore())  # type: ignore[arg-type]
 
@@ -235,8 +241,9 @@ async def test_the_tool_is_in_the_default_set_and_the_version_names_that_set():
             "get_positions",
             "get_quote",
             "get_risk_metrics",
+            "load_skill",
         ),
-        "6",
+        "7",
     )
     assert "context_retrieve" in registry.names, "registered before compaction fires"
 

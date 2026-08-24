@@ -55,6 +55,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
+from app.agent import skills
 from app.agent.budget import preset_for
 from app.agent.compaction import (
     DEFAULT_COMPACT_THRESHOLD,
@@ -206,6 +207,7 @@ async def _run_chat(
                     content=question,
                 )
 
+                catalogue = skills.catalogue()
                 store = PostgresTurnStore(
                     conn,
                     user_id=DEMO_USER,
@@ -213,6 +215,7 @@ async def _run_chat(
                     trace_id=traceparent,
                     prompt_version=PROMPT_VERSION,
                     toolset_version=TOOLSET_VERSION,
+                    skillset_version=catalogue.version,
                     model=llm.model,
                     model_params=getattr(llm, "model_params", None),
                 )
@@ -253,6 +256,16 @@ async def _run_chat(
                         system_prompt=CHAT_SYSTEM_PROMPT,
                         prompt_version=PROMPT_VERSION,
                         toolset_version=TOOLSET_VERSION,
+                        # Segments [2] and [3], which have been wired blanks since
+                        # Block 04. `prompt_version` deliberately does **not** move
+                        # with them: `CHAT_SYSTEM_PROMPT` is byte-identical, and the
+                        # four version numbers are independent precisely so an
+                        # evaluation result can be attributed to the thing that
+                        # changed. Bumping `chat@` here would claim a prompt edit
+                        # that did not happen.
+                        always_skills=catalogue.always,
+                        skill_index=catalogue.index,
+                        skillset_version=catalogue.version,
                         tool_definitions=registry.definitions(),
                         environment=EnvironmentContext(
                             # One instant for both fields. Reading the clock

@@ -431,8 +431,8 @@ Designed in full, not yet implemented:
   recorded: the per-conversation cap on proposed preferences is correct code with
   nothing to limit, because `api/v1/chat.py` opens a thread per request.
 - **The rest of the agent.** Four tools over data that already exists, plus
-  `context_retrieve`. No skills, no evaluation harness, and `numeric_verify`'s L4
-  async judge waits on Block 08. Of the three compaction layers, 1 and 3 are in;
+  `context_retrieve` and `load_skill`. No evaluation harness, and `numeric_verify`'s
+  L4 async judge waits on Block 08. Of the three compaction layers, 1 and 3 are in;
   the absent one is 2, the reversible summary, whose hard part is that a summary
   must restate no number. **Both providers are
   demo surfaces only**, for unrelated reasons and neither of them the price:
@@ -458,11 +458,14 @@ Designed in full, not yet implemented:
   attribution -- each of which is its own piece of work rather than a report
   problem.
 
-  Block 05, the skills layer, is unbuilt: `skills/` does not exist, and the one
-  gate `scripts/check_all.py` reports as skipped is the one guarding a directory
-  with nothing in it. The `portfolio-review` analysis framework is written inline
-  in the report prompt for exactly that reason, which is why
-  `report_narrative.skillset_version` is NULL on every row.
+  Block 05's skills layer is half built. Tiers 1 and 2 run -- an `always` skill in
+  the prefix, an index the model routes on, `load_skill` for the body -- with two
+  of the four skills. `drawdown-diagnosis` names two tools that do not exist and
+  would be refused by the gate that now checks exactly that;
+  `portfolio-review`'s framework is written inline in the report prompt, so
+  landing it is a `report@3` bump plus a deletion, and until then the report
+  path's deterministic injection has nothing to inject and
+  `report_narrative.skillset_version` stays NULL.
 
 - **One calendar-day stand-in, of the six there were.** Counting landed in Unit
   26b, so `REFERENCE_MAX_AGE_DAYS` became `REFERENCE_MAX_MISSED_SESSIONS` and the

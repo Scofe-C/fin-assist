@@ -7,6 +7,7 @@ status; this is the record behind it. Newest first, in the order the units ran.
 Nothing here is a rule. The rules live in `ARCHITECTURE.md` section 6, and the
 per-change checks in its section 8; this file is why they say what they say.
 
+- [Unit 31: the skills layer, a gate whose best check had never run, and a repair the budget could not afford](#unit-31-the-skills-layer-a-gate-whose-best-check-had-never-run-and-a-repair-the-budget-could-not-afford)
 - [Unit 30d-2: the card, and three sentences only rendering it could find](#unit-30d-2-the-card-and-three-sentences-only-rendering-it-could-find)
 - [Unit 30d-1: the preference a model proposes, and a marker the checks could not see](#unit-30d-1-the-preference-a-model-proposes-and-a-marker-the-checks-could-not-see)
 - [Unit 30c: a preference that shapes a report, and the sentence a report cannot say](#unit-30c-a-preference-that-shapes-a-report-and-the-sentence-a-report-cannot-say)
@@ -42,6 +43,220 @@ per-change checks in its section 8; this file is why they say what they say.
 - [Unit 7a: the surface, and what a real client changed](#unit-7a-the-surface-and-what-a-real-client-changed)
 - [Unit 6e: the provider, and what only running it could tell us](#unit-6e-the-provider-and-what-only-running-it-could-tell-us)
 - [Unit 6d: the seam that keeps reappearing](#unit-6d-the-seam-that-keeps-reappearing)
+
+## Unit 31: the skills layer, a gate whose best check had never run, and a repair the budget could not afford
+
+Block 05, tiers 1 and 2. The design asked for four skills and three-tier loading;
+what landed is the loading, the tool, the gate made real, and **two** of the four
+skills. The other two are refused for reasons in the code rather than in a
+judgement, and both refusals are below.
+
+### Built
+
+- **`app/agent/skills/`** -- `load()`, `parse_frontmatter()`, `compute_version()`,
+  a process-cached `catalogue()`, and `VERSION`. Under `app/` and not at the repo
+  root, which is the first thing this unit got told by something other than an
+  opinion: the Dockerfile copies `app/`, `migrations/`, `schemas/`, `fixtures/`
+  and `alembic.ini`. A repo-root `skills/` passes every gate and every test on a
+  developer machine and is absent from every container. `ARCHITECTURE.md` had
+  said `app/agent/skills/` all along; both gates pointed at the root.
+- **Two skills.** `number-citation` (`always`, 221 tokens) and
+  `concentration-analysis` (`on_demand`, 880).
+- **`load_skill`** -- `TOOLSET_VERSION` 6 to 7. Second tool that wraps no
+  service, second exception to the result envelope, and its `body` is one string
+  for a reason the tests assert in both directions.
+- **The gate, for the first time.** Rewritten around the specification read
+  directly, plus the whole-set `always` budget, plus ASCII, plus an identifier
+  check that finally runs.
+- **Segments [2] and [3]**, wired blanks since Block 04, now filled by the chat
+  driver and by `try_agent_turn.py`; `agent_run.skillset_version` has its first
+  writer.
+
+### The specification, read directly, closed the design's one open question
+
+Section 11 said the field constraints came from second-hand cross-referencing and
+should be checked against the source before implementing. They were, and four
+things changed.
+
+Three `name` rules the gate did not have: **no leading or trailing hyphen**, **no
+consecutive hyphens**, and **the name must equal the parent directory**. The old
+`^[a-z0-9-]{1,64}$` admitted `-pdf`, `pdf--processing`, and a skill whose
+frontmatter and directory disagreed.
+
+Two rules the design presented as spec rules are **platform** rules: the reserved
+words `anthropic` and `claude`, and no XML tags in `name` or `description`. Both
+are kept and both are now labelled, because being loadable by Claude Code is the
+entire reason for adopting somebody else's file format -- but a gate enforcing a
+rule it attributes to the wrong authority cannot be argued with later.
+
+And `x-loading` became **`metadata.loading`**. The spec enumerates the top-level
+fields it defines and gives `metadata` -- "a map from string keys to string
+values" -- for client-specific properties. Unknown top-level keys are ignored by a
+compliant runtime, so nothing would have broken; a strict validator rejects them,
+and portability is why the format was adopted at all. This overturns a settled
+decision in section 2 and section 10, and the entry stays with the reason
+attached rather than being deleted.
+
+### The gate's best check had never run
+
+`scripts/check_skills.py` line 59 was `from app.agent.tools import TOOL_NAMES`
+inside a `try` with a bare `except Exception: return None`.
+`app/agent/tools/__init__.py` has never exported that name. So the gate printed
+"(toolset registry absent, tool-name check skipped)" -- a true sentence before
+Block 03 and a false one after it -- and the rule that keeps a skill from naming
+a renamed tool had never executed once. `ARCHITECTURE.md` section 8 asserted the
+opposite in prose: "CI catches skill references automatically."
+
+The vocabulary is now `TOOL_NAMES` (a written tuple, pinned by a test against
+`default_registry`, because a gate that needs a database is a gate that gets
+skipped where it matters) and `RESULT_FIELDS` (derived recursively from the
+tool-result TypedDicts, plus `PORTFOLIO_METRICS` and `METRIC_UNAVAILABLE_KINDS`,
+whose members travel as values rather than keys -- `hhi` is not a field of
+anything). The bare `except` is gone: an import failure fails the gate, because
+"I could not tell" and "there is nothing to check" are the same distinction this
+project applies to everything else.
+
+The asymmetry that makes it worth having, and the case that proves the
+vocabulary had to be wire-derived: `fallback_from` is a real attribute of
+`risk_model.VolEstimate` and reaches no tool result. A skill naming it would send
+the model looking for a field that does not exist, and only a check built from
+the TypedDicts catches that. A test asserts `converged` is in the vocabulary and
+`fallback_from` is not.
+
+### `number-citation` could not be the skill the design described
+
+Section 5 specified it as the annotation grammar, the `calc` operator list, and
+when annotation may be skipped. Measured with the gate's own estimator, that
+content -- which is the system prompt's `# Numbers` section -- is **402 tokens**
+against an `ALWAYS_TOKEN_LIMIT` of 300. And moving it would have cost something
+the limit does not measure: `prompts.py` builds the operator list from
+`CALC_OPERATORS`, so prompt and evaluator cannot drift by construction, and a
+static SKILL.md replaces that guarantee with a test. Shipping it alongside the
+prompt would also put one rule in the cached prefix twice, which is the
+overconstraining failure section 4 of the design is itself about.
+
+What shipped is the half nothing else says: the digits that are **not**
+quantities -- dates, timestamps, clock times, bare years, horizons like `1-day`
+and `past 3 months`, ranks like `top 5`. Its enforcing counterpart is
+`numeric_verify.mask_non_financial` and `_NON_FINANCIAL`, which is what makes it
+a rule rather than a wish, and the reason it is the right half is in this
+project's own record: every answer ever withheld here was **correct** and was
+refused for a marker written on a non-quantity.
+
+The design's own drift, found while writing it: section 6 says `calc` has seven
+operators. `CALC_OPERATORS` has **eight** -- `add div max min mul pct sub sum`.
+A skill written from the design would have taught the model a list missing one.
+
+### Two of the four skills are refused, and neither refusal is a judgement
+
+**`drawdown-diagnosis` cannot exist yet.** It names `get_instrument_history` (its
+step 3, which the design itself calls the skill's real value: an ex-dividend
+false drop needs both `adjust_kind` series) and `get_news` (step 5). Neither tool
+exists, and the gate's own rule is that every tool a skill names must. Written
+from the design's text it would be refused by the gate the same unit turned on.
+It also sits in a circular wait: `ARCHITECTURE.md` says drawdown has no consumer
+"until the `drawdown-diagnosis` skill".
+
+**`portfolio-review` needs `report@3`.** Its framework is currently written
+**inline** in `REPORT_SYSTEM_PROMPT`, and `prompts.py` says so in a comment
+explaining why `skillset_version` is NULL on every `report_narrative` row.
+Landing the skill is a prompt-version bump plus a deletion plus section 3's
+deterministic injection for the report path -- a unit, not a file. Its step 2 also
+wants excess return over a benchmark, which `risk_model` refuses unconditionally
+as `no_benchmark`.
+
+So the **report path of section 3's hybrid routing is not built**: chat is
+model-driven and works, and there is nothing for the deterministic path to inject
+yet. `report_narrative.skillset_version` stays NULL, which was already a recorded
+absence rather than a missing input.
+
+### `chat@3` was deliberately not bumped
+
+Filling segments [2] and [3] changes the assembled system prompt, and section 8's
+row asks for a `prompt_version` bump beside a `skillset_version` one. It did not
+happen here, on purpose: `CHAT_SYSTEM_PROMPT` is byte-identical, and the four
+version numbers move independently precisely so a result can be attributed to
+what changed. A bump would claim a prompt edit that did not occur, which breaks
+attribution in the other direction. The reason is written into `chat.py` beside
+the fields.
+
+### What only running it could find
+
+Three live turns, real model, no hand-built fixtures.
+
+**A model does not count `load_skill` in the tool ordinals.** Routing was
+immediately right -- the question "am I too concentrated, and is my
+diversification working" produced `load_skill`, then `get_positions`, then
+`get_risk_metrics` -- and then every citation was one low: `t1:` for what was at
+`t2:`, `t2:` for what was at `t3:`. Every **value** was correct; the verifier's
+own message is "the value you wrote is at t3:<the same path>". Adding a sentence
+to the tool description -- "this call counts in the numbering; if it is your first
+call, the next tool returns t2" -- did not change it. Second run, same direction.
+
+**And the repair for it was unaffordable.** Both runs also ended
+`budget_exceeded`: $0.0518 and $0.0567 against chat's `max_cost_usd` of 0.05. The
+same number feeds `can_afford_round_trip`, so the one correction retry the design
+grants was refused at exactly the moment it was the answer -- and the two failures
+arrived together looking like one problem. This is Unit 6c's finding one layer
+out: there, the retry was charged against `max_tool_calls` and reported a tuning
+problem where a verification failure had happened; here, a cost ceiling made the
+recovery path unreachable and made a recoverable failure look structural.
+
+The ceiling is 0.08, measured rather than chosen, and the third turn **completed
+and verified**: correct ordinals, and `[calc:div(1, t3:metrics.1.value)]` for the
+effective position count -- which is the skill's own instruction that a reciprocal
+is a derived figure carrying its own marker. 11 numbers, $0.0688, 8107 cached
+prefix tokens, three tool calls plus the repair.
+
+**A fourth turn, through the product surface, got the ordinals right first time.**
+`POST /v1/chat` with the same question, on a rebuilt image: `load_skill`,
+`get_positions`, `get_risk_metrics`, verification passed, three tool calls and no
+repair, $0.0454 -- under even the old ceiling. So the off-by-one is **variance
+rather than a constant**: two of the four observed turns mis-numbered on the first
+attempt. That matters for how it is described. It is not "every skill turn pays an
+extra round trip"; it is "a skill turn sometimes needs the repair, and before this
+unit it could not have one".
+
+The structural alternative was considered and is not built:
+`result_ref` on every tool result, the way a compaction placeholder already
+carries one, so the model never counts. It changes the envelope of every tool,
+which is a `toolset_version` bump and a full prefix invalidation, and it belongs
+to whichever unit decides that recurring round trip is worth removing.
+
+**The negative case holds too.** "What is BTCUSDT trading at right now?" called
+`get_quote` alone, no `load_skill`, $0.0103, verified -- and wrote the timestamp
+with **no marker**, which is the `always` skill's entire content confirmed from
+the other side. The API turn also refused a dimension the way the skill tells it
+to: "our data does not include sector, industry, or country classifications, so we
+cannot separate your concentration along those dimensions."
+
+**And the packaging worry was checked rather than reasoned about.** Making a
+missing skills directory a hard startup error means a packaging miss takes chat
+down rather than quietly emptying the index, so it had to be verified in the
+image. `.dockerignore` contains `*.md`, which looks like it would strip every
+SKILL.md out of the build context. It does not: Docker matches ignore patterns
+with `filepath.Match` semantics, where `*` does not cross a `/`, so `*.md` only
+excludes the markdown at the context root -- which is what it is there for. Two
+builds settle it: the image with the pattern untouched contains both SKILL.md
+files, and `skills.load()` inside it returns `1+2085a769`, byte-identical to the
+version computed on a CRLF checkout outside. A negation line was added, its
+comment asserted a failure that does not happen, and it was reverted. The
+newline-normalised hash is now measured across that boundary rather than argued
+for.
+
+### Deliberately not built
+
+- **Tier 3, `references/`.** The design refuses it for v1: these skills are small
+  and a reference file would be speculative abstraction.
+- **`portfolio-review` and `drawdown-diagnosis`**, each for the reason above.
+- **Deterministic injection for the report and eval paths.** Nothing to inject
+  until `portfolio-review` exists.
+- **The design's two eval cases per `on_demand` skill** (should-trigger and
+  should-not-trigger) and the discoverability test. There is no eval harness --
+  that is Block 08 -- and a case file with no runner is a claim nothing checks.
+  The two live turns above are that pair run by hand, once.
+- **Description-overlap conflict detection.** Two skills cannot overlap.
+- **`result_ref` on every tool result**, discussed above.
 
 ## Unit 30d-2: the card, and three sentences only rendering it could find
 

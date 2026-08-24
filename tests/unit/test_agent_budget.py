@@ -46,12 +46,18 @@ def test_a_fresh_budget_is_not_violated():
 
 def test_the_three_triggers_have_the_budgets_the_design_specifies():
     """Transcribed from Block 04 section 3. Asserted because a silently edited
-    limit is a cost or latency change nobody reviewed."""
+    limit is a cost or latency change nobody reviewed.
+
+    chat's cost ceiling moved from 0.05 to 0.08 in Unit 31, and it moved because
+    this test made somebody say so: a turn that loads a skill and then makes three
+    data calls measured $0.0518 and $0.0567, so every such turn ended
+    `budget_exceeded` -- and, worse, `can_afford_round_trip` reads the same number,
+    so the correction retry was unaffordable exactly when it was needed."""
     chat, report, evaluation = (preset_for(t) for t in ("chat", "report", "eval"))
 
     assert (chat.max_tool_calls, chat.max_tokens_total) == (10, 60_000)
     assert (chat.max_cost_usd, chat.max_wall_ms, chat.max_compactions) == (
-        Decimal("0.05"),
+        Decimal("0.08"),
         45_000,
         2,
     )
@@ -248,7 +254,7 @@ def test_the_snapshot_maps_onto_the_run_row_columns():
 def test_the_spec_serializes_its_cost_as_a_string():
     """A Decimal written as a JSON number comes back from json.loads as a float,
     and agent_run.budget is jsonb."""
-    assert preset_for("chat").as_json()["max_cost_usd"] == "0.05"
+    assert preset_for("chat").as_json()["max_cost_usd"] == "0.08"
 
 
 # -- the provider chain, which every entry of has to be priced ------------------

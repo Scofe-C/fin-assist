@@ -330,8 +330,15 @@ app/
                        here because every driver must import this module to get
                        a client                                                built
     tools/registry.py  registration, sorted definitions, the 32KB cap          built
+    tools/__init__.py  `TOOL_NAMES` and `RESULT_FIELDS`, exported for one reader
+                       that is not this package: the skill gate. A skill naming a
+                       renamed tool sends the model to call something that is not
+                       there, and the model follows the skill rather than the
+                       registry. `RESULT_FIELDS` is derived from the tool-result
+                       TypedDicts plus the two closed metric sets, so a field
+                       real in `domain/` and absent from the wire still fails    built
     tools/impl.py      the tools themselves, and `default_registry` which
-                       assembles them; five so far                            partial
+                       assembles them; six so far                             partial
     verification.py    numeric_verify adapted to the loop's hook               built
     prompts.py         all three prompts and all three version namespaces.
                        `alert_enrich@` is at 2 before its first release, because
@@ -340,7 +347,21 @@ app/
                        fault, describing its own input back to the reader       built
     compaction.py      layer 1, tool-result clearing. Pure                     built
     results.py         the ResultSource seam context_retrieve reads through    built
-    skills/            four skills, three-tier loading                         planned
+    skills/            the loader, `VERSION`, and two of the four skills:
+                       `number-citation` (`always`) and `concentration-analysis`
+                       (`on_demand`). Under `app/` rather than at the repo root
+                       because the Dockerfile copies `app/` and five other paths
+                       and nothing else -- a repo-root `skills/` is absent from
+                       every container with no symptom but a model that has
+                       forgotten how to work. Parses its own frontmatter, because
+                       `pyyaml` is a dev-group dependency and the image is built
+                       `--no-dev`. `metadata.loading` rather than a top-level
+                       `x-loading`: the design chose the latter from second-hand
+                       summaries, and the specification defines the former for
+                       exactly this purpose                            partial
+                       (tier 3, `references/`, is not implemented and the design
+                        says so; `portfolio-review` needs `report@3` and
+                        `drawdown-diagnosis` names two tools that do not exist)
   domain/
     numeric_verify.py  L1-L3 checks of model output against the transcript, the
                        **four** marker kinds -- `pref` is not provenance and is
@@ -580,8 +601,8 @@ One line of responsibility each.
 | `alert_engine` | The alert state machine, its rule evaluation, and what this build can evaluate at all | partial (the machine is complete and `ACKED` finally has a producer; one of four rule types is evaluated, on two of its four references -- and `capability` now says which of three reasons refuses the rest) |
 | `outbox` | Transactional outbox; exactly-once-observable notification | built (and since Unit 28 the 20-second window has something to wait for. The narrative is merged by a compare-and-set on `state`, so a paragraph that arrives after the mail is **dropped and logged** rather than forced -- the design's one otherwise-silent failure mode. Unit 29d gave it a second channel and a second window: five minutes for a report, sized for **one** attempt because `run_turn` is total and the narrative job never retries, and short enough that `fin_outbox_pending` does not acquire a standing exception. A report mail carries `alert_event_id IS NULL`, so it is invisible to the alerts page by construction -- and to any teardown that scopes itself through `alert_event`) |
 | `report` | Deterministic facts plus regenerable narrative | partial (**facts built**: every section of the 2.1 schema present, five of them carrying a reason token because this build has no producer -- no benchmark series, no drawdown evaluator, no IRR solver, no FX attribution, and a staleness list that has nothing to refer to in a closed period. Frozen at `facts_ready` by a compare-and-set. **Narrative built**: a fixed pipeline with no tools, grounded by `verify_within` against the rendered figures table rather than against a transcript, published under a write-once `delivered_narrative_id` so regeneration is an A/B version and never a replacement. Its failure policy is a third one -- neither chat's withheld prose nor the alert's dropped paragraph, but a report that stops at `facts_ready` with every figure standing. **Surface built**: three read endpoints, the archive and one report at every width in both locales, a printable view sharing one renderer with the page, and a four-column CSV that keeps full precision where the page rounds. **Delivery built**: `agent_report` writes the mail in the freeze's own transaction, carrying the whole figures table and the sentence it needs if no analysis ever arrives, so section 2.6's requirement that `facts_ready` still produces a mail is structural rather than a branch. **Preferences built** (Unit 30c): facts 1.2.0 freezes the snapshot, an attributable `report_focus` decides two weekly fields, and the narrative reads segment [5] out of the frozen document. **Backfill built**: twelve closed months on demand, zero mail, and the three fields section 2.5 says a backfilled report cannot state are already right without a backfill-only code path -- `alerts` asks the job log rather than the caller. Block 07 section 2 is closed) |
-| `agent_tools` | Validate, call, serialize. No calculation | partial (four tools over data that exists, plus `context_retrieve`. `get_period_pnl` is served by `/v1/pnl` rather than by a tool of its own; `get_instrument_history`, `get_news`, `get_user_preferences` and `search_instruments` remain) |
-| `agent_runtime` | Tool loop, budget, context assembly, compaction, replay, and the preference snapshot -- segment [5] had no producer until Unit 30a, so every turn before it ran with no preference block at all | partial (loop, budget, context, replay regime A, verification, run persistence, compaction layers 1 and 3, and two provider clients behind one unchanged seam, chosen per `trigger` rather than per deployment -- `chat` gets the one that answers while somebody waits and `report` the one whose reasoning is worth 180 seconds, measured on a turn rather than on a smoke test. A fourth trigger, `alert_enrich`, is the first turn **nobody asked for**, and it is held to the same audit standard for that reason rather than a lower one: a real `agent_run`, a priced budget, an `llm_trace`. `report` is the second such turn and the first to make the correction retry reachable at all -- which is what found `_append_repair` hard-coding *"the tool results above"* into a pipeline that offers no tools. `TurnContext.repair_instruction` is now a field and chat's sentence is its byte-identical default. Its budget writes "no tool calls" as `max_tool_calls=1`, because 0 is already violated at the loop's first checkpoint -- and that same off-by-one makes the correction retry unaffordable, which is the behaviour Block 07 asks for. Layer 3 **is** `context_retrieve` -- that is Block 04 section 4's own numbering -- so the one absent layer is 2, the reversible summary, whose hard part is that a summary must restate no number) |
+| `agent_tools` | Validate, call, serialize. No calculation | partial (four tools over data that exists, plus `context_retrieve` and -- since Unit 31 -- `load_skill`, the second tool that wraps no service and the second written-down exception to the result envelope: it returns instructions, and an `as_of` on a method would be a timestamp a model could quote as a figure. Its `body` is one string on purpose, because `harvest` reads number-like leaves and a markdown document is not one; split into lines or sections, every example figure inside a SKILL.md would become a value the model may cite as though a tool had returned it. `get_period_pnl` is served by `/v1/pnl` rather than by a tool of its own; `get_instrument_history`, `get_news`, `get_user_preferences` and `search_instruments` remain) |
+| `agent_runtime` | Tool loop, budget, context assembly, compaction, replay, the preference snapshot -- segment [5] had no producer until Unit 30a -- and, since Unit 31, segments [2] and [3], which had been wired blanks since Block 04 | partial (loop, budget, context, replay regime A, verification, run persistence, compaction layers 1 and 3, the three-tier skill loading with tier 3 deliberately absent, and two provider clients behind one unchanged seam, chosen per `trigger` rather than per deployment -- `chat` gets the one that answers while somebody waits and `report` the one whose reasoning is worth 180 seconds, measured on a turn rather than on a smoke test. A fourth trigger, `alert_enrich`, is the first turn **nobody asked for**, and it is held to the same audit standard for that reason rather than a lower one: a real `agent_run`, a priced budget, an `llm_trace`. `report` is the second such turn and the first to make the correction retry reachable at all -- which is what found `_append_repair` hard-coding *"the tool results above"* into a pipeline that offers no tools. `TurnContext.repair_instruction` is now a field and chat's sentence is its byte-identical default. Its budget writes "no tool calls" as `max_tool_calls=1`, because 0 is already violated at the loop's first checkpoint -- and that same off-by-one makes the correction retry unaffordable, which is the behaviour Block 07 asks for. Layer 3 **is** `context_retrieve` -- that is Block 04 section 4's own numbering -- so the one absent layer is 2, the reversible summary, whose hard part is that a summary must restate no number) |
 | `numeric_verify` | Check every number in model output against the tool transcript | partial (L1-L3, the tolerance model, a `channel` on the boundary finding because two channels now run it, and both halves of the failure path -- one correction retry, then the prose is withheld; L4's async judge waits on Block 08. Two entry points now, and the second is not a reuse of the first: `verify` grounds a number in a tool transcript through `renderings`, which admits x100, x0.01, both signs and both roundings, while `verify_within` grounds it in a string a person is about to read, where a scale change is a different number rather than a rendering choice. Also the first code anywhere on the product boundary -- a phrase set refusing direction, recommendation and forecast -- deliberately narrow, and narrowed twice by tests that caught it refusing correct sentences) |
 | `evals` | Frozen, versioned evaluation across three regimes | planned |
 | `web_api` | REST plus chat SSE; runs no scheduled work | partial (chat SSE, the run-fetch endpoint, positions / accounts / pnl / holdings / txn / alerts / reports / preferences, the alert acknowledgement -- **the first write**, so `FIRING -> ACKED` has a trigger at last -- and since Unit 30b the preference write and the seen write. Watchlist and rule creation remain) |
@@ -684,7 +705,17 @@ notify nobody). Do not use one threshold table for both.
 - **Tools contain no calculation logic.** The single recorded exception is
   `context_retrieve`, which reads the `agent_tool_call` table.
 - **Skill directories contain no `scripts/`.** A skill shipping its own script
-  would bypass the tool layer and `numeric_verify` entirely.
+  would bypass the tool layer and `numeric_verify` entirely. That rule was written
+  into `scripts/check_skills.py` before Block 05 existed and was first *watched
+  firing* in Unit 31 -- there had been no skills to fire it on, which is the same
+  shape as a defence with no test.
+- **A skill restates no rule the prompt already carries.** The annotation grammar
+  and the calc operator list live in the system prompt, and the operator list is
+  built from `CALC_OPERATORS` so it cannot drift from the evaluator. A copy in a
+  skill can, and a second copy of an instruction is a conflict the model has to
+  adjudicate before it starts work. What a skill carries is the part nothing else
+  says: `number-citation` is only about the digits that are **not** quantities,
+  whose enforcing counterpart is `numeric_verify.mask_non_financial`.
 - **A check that mutates output is not a check.** `numeric_verify` fails the run
   and surfaces the failure; it never edits a number, a verdict or a sentence into
   agreement, and neither does anything else on this boundary. A patched answer
@@ -698,7 +729,7 @@ notify nobody). Do not use one threshold table for both.
   time.
 - **Summaries never restate specific numbers**, or they become permanent "facts"
   with no `as_of`.
-- **Within one thread the tool list and the preference snapshot are frozen** --
+- **Within one thread the tool list, the skill index and the preference snapshot are frozen** --
   prefix cache reuse, and zero instruction conflict. Freezing them is necessary
   and not sufficient: the provider renders `tools` ahead of `system` and
   `messages`, so tool definitions sit at the very front of the cached prefix and
@@ -854,7 +885,7 @@ Design is split into eight blocks, all of which are fully specified.
 | 02 | All DDL, DOMAIN types, indexes, partitioning, migration list |
 | 03 | `domain/` pure functions, `services/` DTOs, the tool layer, the REST contract |
 | 04 | Tool loop, budget, context assembly, compaction, replay, `numeric_verify` |
-| 05 | Three-tier skill loading, four skills, versioning and tests |
+| 05 | Three-tier skill loading, four skills, versioning and tests (tiers 1 and 2 and two of the skills built in Unit 31; tier 3 refused by the design itself) |
 | 06 | Six pages, chart libraries, the SSE contract, the two display rules |
 | 07 | Facts schema, trend alerts, preference writes |
 | 08 | Three evaluation regimes, dual-mode replay, layered CI, release |
@@ -986,6 +1017,9 @@ Unit 30d-1 the preference a model proposes, and a
           marker the checks could not see           done
 Unit 30d-2 the card, and three sentences only
           rendering it could find                   done
+Unit 31   the skills layer, a gate whose best
+          check had never run, and a repair the
+          budget could not afford                   done
 ```
 
 Each unit's own record -- what it built, the defects it found, and what it
@@ -1194,7 +1228,7 @@ carries no link, because there is nothing further to say.
 | **A preference the page renders** | `frontend/lib/settings-view.ts` mirrors `TIERS`, `ATTRIBUTABLE` and `WRITE_OUTCOMES` by hand -- `openapi.json` types both as bare `string` -- and `frontend/tests/settings-view.test.ts` pins all three against **both** catalogues. Read `attributable` off the wire and never recompute it from `tier`: the classification is `domain/`'s. `seen_at` is written **after** the render, and **every route that renders a card carries `prefetch: false`** -- `/settings` since 30b, and since 30d-2 the archive's row links into `/reports/[id]`. Rendering either writes, so a hover must not become evidence; on a proposal it also starts the clock that expires the card. Measured on both: a prefetch answers 307 and never runs the page, which is Next's behaviour today rather than a property of the design, and the prop is what makes it one. Both length bounds travel on the response beside `choices`, because a literal `maxLength` truncates at the old figure the day one moves. And a transport failure is not an unrecognised outcome | [why](DEPENDENCIES.md#a-preference-the-page-renders) |
 | **A thread's preference snapshot** | Frozen on `conversation.preference_snapshot` and read **back** from it, never carried in a local: the freeze must survive a second turn served by another process. Segment [5] is inside the cached prefix, so getting it wrong is a cache miss with nothing in the diff. `services/preferences` is the one path, and `open_thread` goes through `preferences_of` so multi-turn adds a caller and no path | [why](DEPENDENCIES.md#a-threads-preference-snapshot) |
 | **Anything a process does before `_runloop.run`** | It cannot log. `configure()` is called when the loop takes over, so `main()`'s own lines went to an unconfigured root logger -- including the one reporting a *failure*. `configure()` first; it replaces the root handler, so the second call is free | [why](DEPENDENCIES.md#anything-a-process-does-before-_runloop-run) |
-| System prompt or skill | Evaluations must re-run; bump `prompt_version` / `skillset_version` | -- |
+| **System prompt or skill** | Evaluations must re-run, and bump the one that changed: the four version numbers are independent so a result can be attributed to what moved. Unit 31 filled segments [2] and [3] and deliberately did **not** touch `chat@3`, because `CHAT_SYSTEM_PROMPT` is byte-identical -- a bump there would claim an edit that did not happen | -- |
 | `numeric_verify` rules | Injected-hallucination cases; the provenance badge in the UI; whether the change is **blocking**; and `_known_entities` and `entity_of` must keep reading one field list. There are **two** whitelist sources now and they give different guarantees -- decide which one a change is about, because `verify` tolerates a scale change and `verify_within` does not | [why](DEPENDENCIES.md#numeric_verify-rules) |
 | What counts as a timestamp | Two definitions with different scope: `_NON_FINANCIAL[0]` reads prose and must match a whole ISO string, `_looks_like_timestamp` reads a JSON leaf and only needs the prefix | [why](DEPENDENCIES.md#what-counts-as-a-timestamp) |
 | The window around a number | `entities_near` is clipped to the number's own line and `_reads_as_money` is not -- same span, opposite consequences, so they do not share a rule | [why](DEPENDENCIES.md#the-window-around-a-number) |
@@ -1225,7 +1259,8 @@ carries no link, because there is nothing further to say.
 | A display tier, or a `freshness` state | `frontend/lib/board.rowState` and its three readers `rowIsGreyed`, `pnlCell`, `asOfKind`. **Five** renderings, not the four wire states, and the greying belongs to the whole `<tr>` | [why](DEPENDENCIES.md#a-display-tier-or-a-freshness-state) |
 | `portfolio_metric` metrics | The `metric` value set; `metric_threshold` rules; the `risk` section of facts | -- |
 | Facts schema | Bump `facts_version`; the assertion paths in evaluations; report rendering. Only a major break invalidates A/B comparability | [why](DEPENDENCIES.md#facts-schema) |
-| A new tool, or a renamed tool | CI catches skill references automatically; bump `toolset_version` | -- |
+| **A new tool, or a renamed tool** | `scripts/check_skills.py` catches skill references -- true only since Unit 31, which found that its `from app.agent.tools import TOOL_NAMES` had never resolved, so the check reported itself skipped and its most valuable rule had never run. `app/agent/tools/__init__.py` is the vocabulary; bump `toolset_version` | [why](DEPENDENCIES.md#a-new-tool-or-a-renamed-tool) |
+| **A skill** | `app/agent/skills/` and nowhere else -- the Dockerfile copies `app/`, so a repo-root directory is missing at runtime while every test passes. `metadata.loading`, not a top-level key: the spec defines `metadata` for client properties and enumerates the fields it owns. An `always` skill is capped at 300 tokens **and so is the sum of them**, because they sit in the cached prefix together. The loader parses frontmatter itself, because `pyyaml` is dev-group only. `load_skill`'s `body` stays **one string**, or every example figure in a SKILL.md enters `harvest`'s whitelist. And a skill must restate no rule the prompt already carries: the calc operator list is built from `CALC_OPERATORS` and cannot drift, while a copy in a skill can | [why](DEPENDENCIES.md#a-skill) |
 | Adding any new defence | **An adversarial test case must land with it.** A defence with no test guarding it does not exist | -- |
 | Any new "cannot compute" case | Confirm it uses a distinct representation, not `0` | -- |
 | `txn.kind`, or a folding rule | `domain/ledger.FOLDABLE_KINDS` **and** `FOLD_EFFECTS` -- one decision with two consumers. The reversal test comes **first**, and a new effect needs copy in both catalogues | [why](DEPENDENCIES.md#txnkind-or-a-folding-rule) |
