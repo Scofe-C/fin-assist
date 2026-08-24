@@ -7,14 +7,31 @@
 #   Budget: under 5 minutes. That is not a comfort target, it is the
 #   condition under which the discipline survives.
 #
-# STATUS: NOT THE REAL GATE YET. `origin` exists and main has been pushed to
-# it, so this file is no longer hypothetical -- the earlier note here claimed
-# there was no remote, which was simply false and had become load-bearing: a
-# known hole below was filed as harmless *because* CI supposedly never ran.
-# What is still true is that scripts/check_all.py is what actually guards a
-# commit, because it runs the same set plus the ones needing containers, and
-# it reports SKIP as its own outcome. Block 08 is when this file becomes the
-# gate, and when Regime 3 replay mode A lands in it.
+# STATUS: gated here, and the delta is enumerated rather than summarised.
+#
+# The previous note said "NOT THE REAL GATE YET", and before that it said there
+# was no remote at all -- which was false and had become load-bearing: a known
+# hole below was filed as harmless *because* CI supposedly never ran. So this
+# block does not get to say "this file is now the gate" either. What it says is
+# which rows run here and which do not.
+#
+#   Runs here:  ruff, no-float-money, ascii source, import-linter, openapi
+#               drift, frontend token, the parseFloat grep, skill format,
+#               eslint + next build, unit (Linux + Windows), contract (with
+#               Postgres AND Redis), regime A eval.
+#   Does NOT:   scripts/check_message_catalogues.py, vitest, api-types drift,
+#               tests/e2e. Four rows scripts/check_all.py has and this file
+#               does not, which is why that script is still what guards a
+#               commit locally.
+#
+# Redis arrived with the eval job and not before it, because the two were one
+# hole: 35 contract tests take a `redis_client` fixture that skips when Redis is
+# unreachable, the contract job declared only Postgres, and pytest exits 0 when
+# tests skip. So a third of that suite had never run here and the job was green
+# -- this project's oldest defect (a skipped check is not a passing check) in the
+# one place an exit code carries a single bit. `--require-services` is the fix
+# that makes it stay fixed: an absent service now fails instead of skipping.
+# See tests/conftest.py for why that flag is narrower than "no skips at all".
 
 name: CI
 
@@ -31,6 +48,7 @@ jobs:
   unit:
     name: unit (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
@@ -48,6 +66,7 @@ jobs:
   gates:
     name: gates
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v5
       - uses: astral-sh/setup-uv@v7
@@ -99,6 +118,7 @@ jobs:
   frontend:
     name: frontend
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     defaults:
       run:
         working-directory: frontend
@@ -119,6 +139,14 @@ jobs:
   contract:
     name: contract
     runs-on: ubuntu-latest
+    # A bounded failure rather than an unbounded one. Found while testing the
+    # strict flag: pointed at an unreachable Postgres, `tests/contract` does not
+    # fail fast -- it hangs, because the fixtures that open the real app's pool
+    # take no `connect_timeout` and the pool retries. That predates this job and
+    # is unrelated to Redis (it reproduces with the flag off), but a hang here
+    # would burn the runner to its six-hour default instead of going red in
+    # seconds. The header's "under 5 minutes" budget had nothing enforcing it.
+    timeout-minutes: 10
     services:
       postgres:
         # PG 17: alert_state's UNIQUE NULLS NOT DISTINCT needs 15+.
@@ -133,9 +161,26 @@ jobs:
           --health-interval 5s
           --health-timeout 3s
           --health-retries 12
+      redis:
+        # No `--save ""` here, unlike compose: the services syntax takes no
+        # command override. It does not matter -- the fixtures use database 15
+        # and flush it either side, so nothing this suite writes outlives it.
+        # Compose keeps the flag because there the invariant is about the
+        # deployed service, where a cold start must mean INSUFFICIENT_DATA.
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 12
     env:
       DATABASE_URL: postgresql://fin:fin@localhost:5432/fin
       TEST_DATABASE_URL: postgresql://fin:fin@localhost:5432/fin
+      # TEST_REDIS_URL and not REDIS_URL: the fixtures read the TEST_ names
+      # because inside compose the plain ones point at service names that do
+      # not resolve from the host.
+      TEST_REDIS_URL: redis://localhost:6379/0
     steps:
       - uses: actions/checkout@v5
       - uses: astral-sh/setup-uv@v7
@@ -150,4 +195,64 @@ jobs:
           uv run alembic downgrade base
           uv run alembic upgrade head
 
-      - run: uv run pytest tests/contract -q
+      # Three tests still skip here and that is the right answer: two need a
+      # database that has run `evaluate_alerts` and one needs a backfill, and CI
+      # has neither a worker nor a poller. `--require-services` refuses the other
+      # kind of skip -- the kind that says a declared service was not reachable.
+      - run: uv run pytest tests/contract -q --require-services
+
+  eval:
+    name: regime A eval
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # Its own job rather than a step in `contract`, for the same reason it has
+    # its own row in scripts/check_all.py: hidden inside another suite, an
+    # unreachable service reports one line for the whole tier and the absence of
+    # the golden cases is invisible. A tier that cannot be seen to have not run
+    # is a tier nobody can trust.
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: fin
+          POSTGRES_PASSWORD: fin
+          POSTGRES_DB: fin
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U fin -d fin"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 12
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 12
+    env:
+      DATABASE_URL: postgresql://fin:fin@localhost:5432/fin
+      TEST_DATABASE_URL: postgresql://fin:fin@localhost:5432/fin
+      TEST_REDIS_URL: redis://localhost:6379/0
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v7
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+      - run: uv sync --frozen --all-groups
+
+      # `upgrade head` and nothing else. The world owns its user, its accounts,
+      # its instruments, its bars and its Redis keys -- everything except the
+      # schema -- and it is seeded inside a transaction that rolls back. No
+      # backfill, no seed script, no worker. Verified against a database that had
+      # only ever been migrated, because a pass on a developer's database is a
+      # pass with history in it.
+      - run: uv run alembic upgrade head
+
+      # No model and no network: mode A replays recorded responses through the
+      # real tools. Zero skips expected -- measured at 26 passed before this job
+      # existed -- so `--require-services` costs nothing today and is what stops
+      # a dead service from reading as a green tier tomorrow.
+      - run: uv run pytest tests/eval -q --require-services

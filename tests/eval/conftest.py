@@ -30,19 +30,20 @@ from psycopg.rows import dict_row
 from redis.asyncio import Redis
 
 from evals.harness import World, seed
+from tests.conftest import missing_service
 from tests.contract.conftest import target_redis_url, target_url
 
 WORLD_ID = "demo-2026-08"
 
 
 @pytest_asyncio.fixture
-async def world_conn() -> AsyncIterator[psycopg.AsyncConnection]:
+async def world_conn(pytestconfig: pytest.Config) -> AsyncIterator[psycopg.AsyncConnection]:
     try:
         connection = await psycopg.AsyncConnection.connect(
             target_url(), row_factory=dict_row, autocommit=False
         )
     except psycopg.OperationalError as exc:
-        pytest.skip(f"Postgres unreachable: {exc}")
+        missing_service(pytestconfig, f"Postgres unreachable: {exc}")
     try:
         yield connection
     finally:
@@ -54,7 +55,7 @@ async def world_conn() -> AsyncIterator[psycopg.AsyncConnection]:
 
 
 @pytest_asyncio.fixture
-async def world_redis() -> AsyncIterator[Redis]:
+async def world_redis(pytestconfig: pytest.Config) -> AsyncIterator[Redis]:
     # `store.lastprice` memoises the registered Lua script per process, and the
     # handle it keeps belongs to the client -- and therefore to the event loop --
     # that registered it. Without this reset the second case in a session gets
@@ -75,7 +76,9 @@ async def world_redis() -> AsyncIterator[Redis]:
         await client.ping()
     except (redis.exceptions.ConnectionError, redis.exceptions.TimeoutError) as exc:
         await client.aclose()
-        pytest.skip(f"the eval tier needs Redis at {target_redis_url()}: {exc}")
+        missing_service(
+            pytestconfig, f"the eval tier needs Redis at {target_redis_url()}: {exc}"
+        )
     await client.flushdb()
     reset_script_cache()
     try:

@@ -24,6 +24,8 @@ import redis.exceptions
 from psycopg.rows import dict_row
 from redis.asyncio import Redis
 
+from tests.conftest import missing_service
+
 DEFAULT_URL = "postgresql://fin:fin@localhost:5432/fin"
 DEFAULT_REDIS_URL = "redis://localhost:6379/0"
 
@@ -37,7 +39,7 @@ def target_redis_url() -> str:
 
 
 @pytest_asyncio.fixture(scope="session")
-async def db_available() -> bool:
+async def db_available(pytestconfig: pytest.Config) -> bool:
     """Skip only when the server is unreachable; let every other error surface.
 
     The first version was `except Exception: pytest.skip(...)`, which disguised
@@ -46,11 +48,18 @@ async def db_available() -> bool:
     "The service is absent" and "the code is broken" must not share a
     representation; that is the same convention as everywhere else in this
     codebase, applied to test output.
+
+    Under `--require-services` the absence is a failure instead, because a caller
+    that declared the service is a caller for whom "not running" is a broken
+    promise rather than a machine without compose up. `tests.conftest` owns that
+    decision for both fixtures here.
     """
     try:
         conn = await psycopg.AsyncConnection.connect(target_url(), connect_timeout=3)
     except psycopg.OperationalError as exc:
-        pytest.skip(f"contract tests need Postgres at {target_url()}: {exc}")
+        missing_service(
+            pytestconfig, f"contract tests need Postgres at {target_url()}: {exc}"
+        )
     await conn.close()
     return True
 
@@ -82,7 +91,7 @@ async def conn(db_available: bool) -> AsyncIterator[psycopg.AsyncConnection]:
 
 
 @pytest_asyncio.fixture
-async def redis_client() -> AsyncIterator[Redis]:
+async def redis_client(pytestconfig: pytest.Config) -> AsyncIterator[Redis]:
     """A Redis client on a scratch database, flushed before and after.
 
     Database 15 rather than 0: these tests write lp:* keys, and running them
@@ -107,7 +116,9 @@ async def redis_client() -> AsyncIterator[Redis]:
         await client.ping()
     except (redis.exceptions.ConnectionError, redis.exceptions.TimeoutError) as exc:
         await client.aclose()
-        pytest.skip(f"contract tests need Redis at {target_redis_url()}: {exc}")
+        missing_service(
+            pytestconfig, f"contract tests need Redis at {target_redis_url()}: {exc}"
+        )
 
     await client.flushdb()
     reset_script_cache()

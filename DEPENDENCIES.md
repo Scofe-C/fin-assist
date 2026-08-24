@@ -2843,6 +2843,22 @@ absent-is-not-OK rule pointed at its own runner. The same audit found that
 printed PASS over a suite a third of which had not executed. `redis_reachable`
 joins `postgres_reachable`, and the SKIP names which service is missing.
 
+Unit 33 found the same hole one layer out and it was worse there: `ci.yml`'s
+`contract` job declared **only Postgres**, so those thirty-five tests had never run
+on a remote runner at all and the job was green -- `check_all.py`'s three outcomes
+are a property of the local runner, and GitHub Actions reads an exit code. The tier
+now has its own **CI job** for the reason it has its own row, and both jobs pass
+`--require-services`, which makes an unreachable service **fail** rather than skip.
+Deliberately narrower than refusing every skip: three contract tests skip on a data
+precondition CI structurally cannot provide -- no worker, so no `evaluate_alerts`
+run; no poller, so no `daily_bar` to check the demo ledger against -- and turning
+those red puts the pressure on the guard instead of the gap. One function in
+`tests/conftest.py` decides it and both tiers' fixtures call it, so the two conftests
+cannot answer the same question differently. And a test asserting that flag must
+catch **both** outcomes and check the type: written as
+`pytest.raises(pytest.fail.Exception)`, deleting the defence made `pytest.skip` fire
+inside the test body, which skips the guard rather than failing it.
+
 **The replay client's model comes out of the recording.** `RecordedTurn.from_json`
 dropped the per-turn `model` and `ReplayLLMClient` defaulted to `claude-opus-5`,
 while every replayable trace in this repository was written by `gemini-3.5-flash`

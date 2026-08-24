@@ -482,9 +482,12 @@ evals/                 Regime 3 mode A: the frozen world, the case format and th
                         Regime 2 are all unbuilt)
 tests/
   unit/                zero I/O, the bulk of the suite                         built
-  contract/            contracts + fixture replay, needs Postgres              built
-  eval/                the Regime 3 runner and its own tests. Its own tier and its
-                       own row in `check_all.py`, because a tier hidden inside
+  contract/            contracts + fixture replay, needs Postgres **and Redis** --
+                       35 of these take a `redis_client` fixture, and until Unit 33
+                       CI declared only Postgres                                built
+  eval/                the Regime 3 runner and its own tests. Its own tier, its own
+                       row in `check_all.py` and -- since Unit 33 -- its own CI
+                       **job**, all three for one reason: a tier hidden inside
                        another one cannot be seen to have not run              built
   ordering_cases.py    one table driving both the Python and Lua implementations  built
   e2e/                 the acceptance, against the running stack; opt-in        built
@@ -1045,6 +1048,9 @@ Unit 31   the skills layer, a gate whose best
 Unit 32a  the world a replayed answer needs, and
           a tolerance that would have forgiven
           a hundredfold                             done
+Unit 33   the third of the contract suite CI had
+          never run, and two tests that needed a
+          database with history                     done
 ```
 
 Each unit's own record -- what it built, the defects it found, and what it

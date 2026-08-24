@@ -7,6 +7,7 @@ status; this is the record behind it. Newest first, in the order the units ran.
 Nothing here is a rule. The rules live in `ARCHITECTURE.md` section 6, and the
 per-change checks in its section 8; this file is why they say what they say.
 
+- [Unit 33: the third of the contract suite CI had never run, and two tests that needed a database with history](#unit-33-the-third-of-the-contract-suite-ci-had-never-run-and-two-tests-that-needed-a-database-with-history)
 - [Unit 32a: the world a replayed answer needs, and a tolerance that would have forgiven a hundredfold](#unit-32a-the-world-a-replayed-answer-needs-and-a-tolerance-that-would-have-forgiven-a-hundredfold)
 - [Unit 31: the skills layer, a gate whose best check had never run, and a repair the budget could not afford](#unit-31-the-skills-layer-a-gate-whose-best-check-had-never-run-and-a-repair-the-budget-could-not-afford)
 - [Unit 30d-2: the card, and three sentences only rendering it could find](#unit-30d-2-the-card-and-three-sentences-only-rendering-it-could-find)
@@ -44,6 +45,181 @@ per-change checks in its section 8; this file is why they say what they say.
 - [Unit 7a: the surface, and what a real client changed](#unit-7a-the-surface-and-what-a-real-client-changed)
 - [Unit 6e: the provider, and what only running it could tell us](#unit-6e-the-provider-and-what-only-running-it-could-tell-us)
 - [Unit 6d: the seam that keeps reappearing](#unit-6d-the-seam-that-keeps-reappearing)
+
+## Unit 33: the third of the contract suite CI had never run, and two tests that needed a database with history
+
+Block 08's CI layering, the part of it that is one YAML file. The ask was two lines
+-- a `redis` service on the `contract` job and a job for the eval tier -- and both
+lines are one hole: **35 contract tests take a `redis_client` fixture that skips when
+Redis is unreachable, the job declared only Postgres, and `pytest` exits 0 when tests
+skip.** So a third of that suite had never run on a remote runner and the job was
+green about it, in the one place an exit code carries a single bit.
+
+That is this project's oldest defect -- a skipped check is not a passing check -- in
+its fifth distinct location. The first four are a contract fixture turning every
+exception into `pytest.skip` and reporting fourteen green skips over a driver bug; a
+gate exiting 0 because the directory it inspects did not exist yet; a gate that
+shells out to `pytest` and cannot see a skip inside it; and a gate whose
+`from app.agent.tools import TOOL_NAMES` had never resolved, so it reported *itself*
+skipped and its best rule had never run. `scripts/check_all.py`'s three outcomes are
+the **fix** for that family, not a fifth instance -- and they are a property of the
+local runner, which is exactly why they did not reach here.
+
+### Built
+
+- **A `redis` service on `contract`**, with `TEST_REDIS_URL` and not `REDIS_URL`:
+  the fixtures read the `TEST_` names because inside compose the plain ones point at
+  service names that do not resolve from the host. No `--save ""`, unlike compose --
+  the `services:` syntax takes no command override, and it does not matter here
+  because the fixtures use database 15 and flush it either side. Compose keeps the
+  flag because there the invariant is about the deployed service, where a cold start
+  must mean `INSUFFICIENT_DATA` rather than a price of zero.
+- **A separate `eval` job**, and separate for the same reason the tier has its own
+  row in `check_all.py`: hidden inside another suite, an unreachable service reports
+  one line for the whole tier and the absence of the golden cases is invisible. Its
+  only setup is `alembic upgrade head` -- the world owns its user, its accounts, its
+  instruments, its bars and its Redis keys, everything except the schema.
+- **`--require-services`**, in `tests/conftest.py`, which makes an absent Postgres or
+  Redis a **failure** instead of a skip. One function decides it and both tiers'
+  fixtures call that function, so the contract and eval conftests cannot drift into
+  answering the same question differently.
+- **A rewritten STATUS header** that enumerates the delta rather than summarising it:
+  four rows `check_all.py` has and this file does not (`check_message_catalogues.py`,
+  vitest, api-types drift, `tests/e2e`). That comment has been load-bearing and wrong
+  twice -- it once claimed there was no remote at all, and a known hole below it was
+  filed as harmless *because* CI supposedly never ran -- so it does not get to say
+  "this file is now the gate".
+
+### `--require-services` is deliberately narrower than "no skips at all"
+
+The obvious form is to fail on any skip. It is wrong, and the measurement says why:
+on a freshly migrated database the contract suite is **434 passed, 3 skipped**, and
+all three skips are the honest answer, and for two different structural reasons.
+Two need a database that has run `evaluate_alerts`, so a report's alert section has
+neither branch to assert; CI runs no worker. The third needs a `daily_bar` history to
+check the demo ledger's dated prices against, and the reason that one cannot be fixed
+by adding a step is stronger than "no poller": `scripts/backfill_daily_bars.py`
+imports `binance_rest` and `rest_client`, so producing that data means a **network
+fetch**, and section 6 says CI makes no network access. That test **skips rather than
+passes** by design, which is how the equities get reported as *unchecked* rather than
+as fine.
+
+Turning those three into failures would put the pressure on the guard rather than on
+the gap, and the cheapest fix under time pressure is to delete the assertion -- which
+is the Unit 13 lesson about a proxy that fails in whichever direction is convenient.
+So the flag refuses exactly one conflation: **"the service is absent" reading as "the
+check passed".** A skip that names a data precondition is left alone.
+
+### Two contract tests only passed on a database with history
+
+Verified the way `docs/LESSONS.md` M3 asks for -- against a database that had only
+ever been migrated, on a throwaway `fin_ci_probe` rather than by wiping the dev stack.
+Result: **2 failed**, and neither failure had anything to do with Redis.
+
+`test_the_read_carries_a_pending_proposal` and
+`test_declining_a_card_leaves_the_preference_alone` both read a `report_focus`
+preference **in force**. It is not there on a fresh database, and
+`services/preferences.ensure_all_defaults` had already written down why in prose:
+that startup step is work the **worker** does and `web-api` does not, because a loop
+over every user at boot is scheduled work however short it is -- and the named cost
+is that "an API started with no worker serves a user who has no preference rows".
+`ASGITransport` runs no lifespan either, so nothing in that file writes them. The
+tests passed on a developer's database because a worker put those rows there weeks
+ago.
+
+The fix is in the fixture and it establishes the precondition rather than asserting
+it: `ensure_defaults` runs **after** the `restored` fixture takes its snapshot, so
+the rows it creates are absent from `before` and the existing restore deletes them --
+a fresh database is left as fresh as it was found, and `ensure_defaults` is
+idempotent so a populated one is untouched.
+
+This is the mirror of `docs/LESSONS.md` M6. There, tests depended on an empty table
+and never said so. Here they depended on a *populated* one and never said so, and the
+direction matters: M6's went red the moment another writer appeared, which is the
+lucky direction. These went green for months.
+
+### The adversarial test for the new defence went quiet instead of red
+
+`ARCHITECTURE.md` section 8 says a new defence lands with an adversarial test. It
+did, and the first version of that test **did not guard anything**, which only a
+mutation found.
+
+`test_the_flag_makes_an_absent_service_a_failure` was written as
+`pytest.raises(pytest.fail.Exception)`. Delete the strict branch from
+`missing_service` and `pytest.skip` fires inside the test body -- which **skips that
+test** rather than failing it. So removing the defence made its own guard go silent:
+a skipped check reading as a passing one, reproduced inside the test written to stop
+exactly that, in the same unit. Catching both outcomes and asserting the type
+afterwards is what makes the mutation red, and the docstring says so where the next
+reader of that shape will meet it.
+
+Mutation run under `PYTHONDONTWRITEBYTECODE=1` and with the original copied first,
+which are Unit 25's and Unit 24's lessons respectively: a size-preserving edit
+defeats `.pyc` invalidation, and `git checkout <file>` discards uncommitted work.
+
+### Measured
+
+Against a database that had only ever been migrated, which is the CI condition:
+
+| tier | before this unit | after |
+|---|---|---|
+| `tests/contract` | 2 failed, 432 passed, 3 skipped | 434 passed, 3 skipped |
+| `tests/eval` | 26 passed | 26 passed |
+| `tests/unit` | 1494 passed | 1498 passed |
+
+The last row is a second measurement and not 1494 plus the four tests added, because
+a table headed "Measured" does not get to hold arithmetic -- which is this file's own
+rule about the verb, applied to this file.
+
+And the flag, adversarially, with `TEST_REDIS_URL` pointed at a dead port: without it
+`tests/eval` is 16 passed / 10 skipped / **exit 0** -- which is the
+green-over-a-dead-tier this unit exists to remove. With it, 16 passed / 10 errors /
+**exit 1**.
+
+### Found and left: an unreachable Postgres hangs instead of failing
+
+Testing the strict flag's **Postgres** arm rather than only its Redis arm found
+something older than this unit. `db_available` is session-scoped and behaves exactly
+as intended -- pointed at a dead port with the flag on, `tests/contract/test_job_queue.py`
+gives **20 errors in 7.0s** against a baseline of 20 skipped in 6.3s. But the whole
+suite does not: `tests/contract/test_preferences_api.py` **hangs**, killed at 100
+seconds and again at ten minutes. The fixtures that stand up the real app connect
+without a `connect_timeout` -- `fresh_connection`, and `open_pool`, whose
+`AsyncConnectionPool` retries to reach `min_size` -- so they never reach the point of
+reporting anything.
+
+Reproduced with the flag **off**, so it predates this change and has nothing to do
+with Redis. Left rather than fixed, because a `connect_timeout` on every fixture that
+opens a connection is a change to a dozen call sites and wants its own argument about
+what the timeout should be. What this unit does instead is make the consequence
+bounded: `timeout-minutes: 10` on all five jobs, so a hang goes red in ten minutes
+rather than burning the runner to its six-hour default. The header has claimed a
+"under 5 minutes" budget since Unit 1 and nothing enforced it.
+
+The narrower lesson is about how it was found: I had verified the Redis arm and was
+about to present the flag as tested. The two arms go through the same function and
+**different fixtures**, and only one of them was exercised -- which is the shape of
+this project's own rule that a defence needs the adversarial case, not a
+representative one.
+
+### Deliberately not built
+
+- **The four rows CI still does not run** (`check_message_catalogues.py`, vitest,
+  api-types drift, `tests/e2e`). Three are cheap and one is not; adding them is a
+  different change with a different argument, and the header now names them so their
+  absence is a statement rather than an oversight.
+- **`check_all.py` exiting non-zero on a SKIP.** It stays lenient on purpose: a
+  developer without `node_modules` or without compose up should get SKIP and a
+  readable summary, not a wall of red. The strictness belongs to the caller that
+  declared the services, which is CI.
+- **Pinning the CI service images by digest.** `compose.dev.yml` pins both by digest
+  and this file pins neither; the new `redis` line matches the `postgres` line
+  already there rather than making the file inconsistent with itself. Worth doing --
+  as one change to both, not as a side effect of this one.
+- **A fix for the three structural skips.** Two need a worker; one needs a network
+  fetch that section 6 forbids in CI. Both are much larger questions than this unit.
+- **A `connect_timeout` on the fixtures that open the real app's pool.** See "Found
+  and left" above. `timeout-minutes` bounds the damage; it does not fix the cause.
 
 ## Unit 32a: the world a replayed answer needs, and a tolerance that would have forgiven a hundredfold
 
