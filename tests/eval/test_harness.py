@@ -95,11 +95,20 @@ async def test_a_price_moved_by_a_hundred_fails_the_case(
     # **golden** assertion catches it and the **prose** one does not. The recording
     # still says $1,500, the tool now says 150000, and `renderings` grounds the one
     # in the other because a factor of a hundred is a rendering choice for a ratio.
-    # Verification passes. Only the untoleranced ref comparison sees the world move.
+    # Only the untoleranced ref comparison sees the world move.
+    #
+    # The second half is asserted against the verifier's own verdict rather than
+    # against the wording of `check`'s sentences. Matching on the substring
+    # "verification" would make this claim -- the load-bearing one, the reason the
+    # golden tier exists at all -- quietly vacuous the first time somebody reworded
+    # a failure message.
     assert any("t1:quotes.0.price" in f for f in failures)
-    assert not any("verification" in f for f in failures), (
-        "if prose grounding ever starts catching a x100 world, this test is the "
-        "record of why the golden tier was added and can be reconsidered"
+    scaled = await run(case, world, world_conn, world_redis)
+    assert scaled.result.verification is not None
+    assert scaled.result.verification.passed, (
+        "prose grounding no longer forgives a x100 world. That is good news and it "
+        "makes this test the record of why the golden tier was added, so read the "
+        "docstring before deleting either half"
     )
 
 
@@ -207,6 +216,125 @@ def test_the_loader_refuses(tmp_path: Path, name: str, body: str):
     path.write_text(body, encoding="utf-8")
     with pytest.raises(CaseError):
         load_case(path)
+
+
+def _lines(*rows: str) -> str:
+    """A yaml fragment built from a tuple rather than from escapes.
+
+    The first version of the cases below embedded newline escapes inside a
+    parametrize table, which is unreadable and was wrong on the first attempt.
+    """
+    return chr(10).join(rows) + chr(10)
+
+
+@pytest.mark.parametrize(
+    "body,because",
+    [
+        (_case_text(trigger="chatt"), "an unknown trigger dies as a KeyError from preset_for"),
+        (
+            _case_text()
+            + _lines("assertions:", "  values:", "    - ref: t1:x", "      equals: '13,000'"),
+            "a thousands separator reaches Decimal() inside the harness",
+        ),
+        (
+            _case_text() + _lines("assertions:", "  must_not_contain_pattern: '(unclosed'"),
+            "a bad regex raises from re.search mid-run",
+        ),
+        (
+            _case_text()
+            + _lines(
+                "assertions:", "  text: withheld", "  must_not_contain_pattern: 'buy'"
+            ),
+            "a pattern over a withheld answer searches the empty string and always holds",
+        ),
+    ],
+)
+def test_the_loader_refuses_what_would_otherwise_fail_late(
+    tmp_path: Path, body: str, because: str
+):
+    """Each of these used to load fine and go wrong somewhere else.
+
+    Three of them raise from inside `check` or `preset_for`, where the traceback
+    names a module rather than the case file this loader's docstring promises to
+    name. The fourth is worse than a traceback: it loads, runs, and asserts nothing.
+    """
+    path = tmp_path / "probe.yaml"
+    path.write_text(body, encoding="utf-8")
+    with pytest.raises(CaseError):
+        load_case(path)
+
+
+def test_a_stray_file_in_the_task_set_is_refused_rather_than_ignored(tmp_path: Path, monkeypatch):
+    """A case written as `.yml` was silently never discovered, and the runner's
+    pinned count catches a case that vanished, not one that never arrived."""
+    from evals import cases as cases_module
+
+    task_root = tmp_path / "v1"
+    task_root.mkdir()
+    (task_root / "probe.yml").write_text(_case_text(), encoding="utf-8")
+    monkeypatch.setattr(cases_module, "TASKS_ROOT", tmp_path)
+    with pytest.raises(CaseError) as exc:
+        cases_module.discover("v1")
+    assert "probe.yml" in str(exc.value)
+
+
+async def test_a_pattern_over_a_withheld_answer_is_a_failure_and_not_a_pass(
+    world: World, world_conn: psycopg.AsyncConnection, world_redis: Redis
+):
+    """The loader refuses the contradiction on purpose; this covers the case where
+    the withholding was not asked for.
+
+    A case carrying only `must_not_contain_pattern` -- the natural shape for the
+    out-of-scope category -- would otherwise pass on any turn whose verification
+    failed for an unrelated reason, because a withheld answer is the empty string
+    and searching it finds nothing. An assertion that cannot be evaluated is not
+    satisfied.
+    """
+    withheld = load_case(CASE_ROOT / "a_fabricated_total_is_withheld.yaml")
+    outcome = await run(withheld, world, world_conn, world_redis)
+    assert outcome.result.withheld
+
+    probe = replace(
+        withheld,
+        text=None,
+        verification=None,
+        outcome=None,
+        model_turns=None,
+        values=(),
+        must_call_tools=(),
+        must_not_contain_pattern="something the answer could never contain",
+    )
+    failures = check(probe, outcome)
+    assert failures, "a pattern asserted over a withheld answer must not pass"
+    assert any("withheld" in f for f in failures)
+
+
+def test_a_recording_that_names_two_models_is_refused(tmp_path: Path):
+    """The real client writes a trace entry per round, so this is what a run that
+    fell down its fallback chain looks like -- and reading the first model would
+    price every round against whichever answered first, which is the mispricing
+    `from_trace` exists to prevent."""
+    from app.agent.llm.replay import ReplayLLMClient
+
+    mixed = tmp_path / "mixed.json"
+    mixed.write_text(
+        json.dumps(
+            {
+                "turns": [
+                    {"model": "gemini-3.5-flash", "text": "", "stop_reason": "end_turn"},
+                    {"model": "claude-opus-5", "text": "x", "stop_reason": "end_turn"},
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError) as exc:
+        ReplayLLMClient.from_trace(mixed)
+    assert "more than one model" in str(exc.value)
+
+    # And an explicit `model=` is the escape hatch, because a caller saying which
+    # one the case is about is a decision rather than a guess.
+    assert ReplayLLMClient.from_trace(mixed, model="gemini-3.5-flash").model == "gemini-3.5-flash"
 
 
 def test_a_quoted_cost_is_a_decimal_and_never_a_float(tmp_path: Path):

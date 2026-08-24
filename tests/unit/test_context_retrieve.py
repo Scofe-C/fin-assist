@@ -262,13 +262,26 @@ def test_the_clock_seam_is_invisible_to_the_model():
     on that list after `user_id`: a schema that accepts a timestamp invites a turn
     that values a portfolio as of a date nobody asked for. The schema is the
     refusal, so this reads the schema.
+
+    Reads the property **names**, not the serialized schema. The first version of
+    this test asked whether the string "now" appeared anywhere in
+    `json.dumps(input_schema)`, which is a rule about the letters n-o-w rather than
+    about a clock: the first property description written as "the last known price"
+    -- a phrase two of these tools already use in their descriptions -- would have
+    failed with "exposes a clock to the model". A test that fails on correct work is
+    the blunt-proxy shape this repository refuses elsewhere, and its cheapest fix is
+    deletion.
     """
     registry = default_registry(None, None, 1, MemoryTurnStore())  # type: ignore[arg-type]
 
+    forbidden = {"now", "as_of", "asof", "as_of_date", "user_id"}
     for spec in registry.definitions():
-        schema = json.dumps(spec["input_schema"])
-        assert "now" not in schema, f"{spec['name']} exposes a clock to the model: {schema}"
-        assert "as_of" not in schema, f"{spec['name']} exposes an as_of to the model: {schema}"
+        properties = set(spec["input_schema"].get("properties", {}))
+        offenders = properties & forbidden
+        assert not offenders, (
+            f"{spec['name']} accepts {sorted(offenders)}; a clock or a user the model can "
+            "pass is one the model can get wrong, and the schema is the refusal"
+        )
 
 
 

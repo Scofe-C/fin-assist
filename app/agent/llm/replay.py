@@ -136,13 +136,32 @@ class ReplayLLMClient:
         wrong is worse than none. A recording that names no model at all is
         refused rather than guessed at, for the reason `PRICING` refuses an unknown
         model rather than assuming a price.
+
+        **A recording naming two models is refused as well**, and that is the other
+        half of the same rule rather than a nicety. The real client writes
+        `llm_trace` per round, so a run that fell down its fallback chain has a
+        first round from one model and later rounds from another. Reading the first
+        one and pricing every round against it is the same mispricing this method
+        exists to prevent, arriving by the path the docstring above actively invites
+        -- harvesting a real bad run. `fallbacks` returns nothing on the claim that
+        "a recording has exactly one model in it, by construction"; this is the
+        construction, and until now nothing enforced it.
         """
         raw = json.loads(Path(path).read_text(encoding="utf-8"))
         turns = raw["turns"] if isinstance(raw, dict) else raw
-        recorded = raw.get("model") if isinstance(raw, dict) else None
-        if recorded is None:
-            recorded = next((t["model"] for t in turns if t.get("model")), None)
-        resolved = model or recorded
+        named = {t["model"] for t in turns if t.get("model")}
+        envelope = raw.get("model") if isinstance(raw, dict) else None
+        if envelope is not None:
+            named.add(envelope)
+        if len(named) > 1 and model is None:
+            raise ValueError(
+                f"{path} names more than one model ({sorted(named)}). The real client writes "
+                "a trace entry per round, so this is what a run that fell down its fallback "
+                "chain looks like -- and every round would be priced against whichever model "
+                "answered first. Split it, or pass `model=` to say which one this case is "
+                "about."
+            )
+        resolved = model or envelope or next(iter(named), None)
         if resolved is None:
             raise ValueError(
                 f"{path} names no model, in its envelope or in any turn. The cost of a "
@@ -157,7 +176,8 @@ class ReplayLLMClient:
 
     @property
     def fallbacks(self) -> tuple[str, ...]:
-        """None. A recording has exactly one model in it, by construction."""
+        """None. A recording has exactly one model in it, and `from_trace` refuses
+        one that does not -- so this is enforced rather than merely asserted."""
         return ()
 
     @property

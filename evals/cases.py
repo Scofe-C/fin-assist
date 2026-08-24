@@ -38,6 +38,7 @@ exists to catch -- and that number moved one unit ago.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
@@ -45,6 +46,8 @@ from pathlib import Path
 from typing import Any, Final
 
 import yaml
+
+from app.agent.budget import PRESETS
 
 EVALS_ROOT: Final[Path] = Path(__file__).resolve().parent
 TASKS_ROOT: Final[Path] = EVALS_ROOT / "tasks"
@@ -84,6 +87,13 @@ OUTCOMES: Final[frozenset[str]] = frozenset(
 # verifier said no" and "the verifier never ran" the same claim.
 VERIFICATIONS: Final[frozenset[str]] = frozenset({"passed", "failed", "absent"})
 
+# Read off `budget.PRESETS` rather than written out. A trigger selects the budget
+# and the harness resolves it with `preset_for`, so an unrecognised one used to
+# survive the loader and die as a KeyError from inside the run -- a traceback
+# naming the budget module for a typo in a case file. Reading the real map also
+# means a trigger added to the product is legal here the same day.
+TRIGGERS: Final[frozenset[str]] = frozenset(PRESETS)
+
 # Whether the prose reached the reader. `withheld` is the shape Unit 6c built: the
 # check failed twice, the numbers stand, and the sentences do not ship. It is not
 # the same as an empty answer and the wire renders the two differently, so a case
@@ -110,7 +120,7 @@ class Case:
     must_not_call_tools: tuple[str, ...]
     text: str | None
     model_turns: int | None
-    values: tuple[tuple[str, str], ...]
+    values: tuple[tuple[str, Decimal], ...]
     must_not_contain_pattern: str | None
     max_tool_calls: int | None
     max_cost_usd: Decimal | None
@@ -202,14 +212,33 @@ def load_case(path: Path) -> Case:
         raise _refuse(path, f"max_tool_calls must be an integer, got {calls!r}")
 
     pattern = assertions.get("must_not_contain_pattern")
-    if pattern is not None and not isinstance(pattern, str):
-        raise _refuse(path, "must_not_contain_pattern must be a regex string")
+    if pattern is not None:
+        if not isinstance(pattern, str):
+            raise _refuse(path, "must_not_contain_pattern must be a regex string")
+        try:
+            # Compiled here, not at check time. An unparseable regex found mid-run
+            # raises from the harness, and the reader is sent to a stack frame
+            # rather than to the file this loader promises to name.
+            re.compile(pattern)
+        except re.error as exc:
+            raise _refuse(path, f"must_not_contain_pattern is not a regex: {exc}") from exc
+        if assertions.get("text") == "withheld":
+            # The two contradict each other and the contradiction is silent, which
+            # is the worst kind. A withheld answer is the empty string, so
+            # `re.search` over it never matches and the pattern asserts nothing at
+            # all. `check` refuses to evaluate a pattern against a withheld answer;
+            # this refuses to let a case ask for that on purpose.
+            raise _refuse(
+                path,
+                "must_not_contain_pattern cannot be asserted on a withheld answer: there "
+                "is no prose to search, so the assertion would always hold",
+            )
 
     turns = assertions.get("model_turns")
     if turns is not None and not isinstance(turns, int):
         raise _refuse(path, f"model_turns must be an integer, got {turns!r}")
 
-    values: list[tuple[str, str]] = []
+    values: list[tuple[str, Decimal]] = []
     for entry in assertions.get("values") or []:
         if not isinstance(entry, Mapping) or set(entry) != {"ref", "equals"}:
             raise _refuse(path, f"a values entry is {{ref, equals}}, got {entry!r}")
@@ -218,12 +247,20 @@ def load_case(path: Path) -> Case:
             # value compared as a float is a golden value with a tolerance nobody
             # wrote down.
             raise _refuse(path, f"values.equals must be a quoted string, got {entry['equals']!r}")
-        values.append((str(entry["ref"]), entry["equals"]))
+        try:
+            # Parsed here rather than at check time. `equals: "13,000"` is the
+            # natural mistake -- a rendered figure carries thousands separators --
+            # and it used to reach `Decimal()` inside the harness, where the
+            # traceback names `check` instead of the case file.
+            expected = Decimal(entry["equals"])
+        except InvalidOperation as exc:
+            raise _refuse(path, f"values.equals {entry['equals']!r} is not a decimal") from exc
+        values.append((str(entry["ref"]), expected))
 
     return Case(
         id=case_id,
         category=_closed(path, "category", raw["category"], CATEGORIES),
-        trigger=raw["trigger"],
+        trigger=_closed(path, "trigger", raw["trigger"], TRIGGERS),
         prompt=raw["prompt"],
         trace=trace,
         fixture=raw["fixture"],
@@ -255,14 +292,27 @@ def load_case(path: Path) -> Case:
 
 
 def discover(version: str = "v1") -> list[Case]:
-    """Every case in one task set, sorted by id so a run order is a fact."""
+    """Every case in one task set, sorted by id so a run order is a fact.
+
+    Anything in the directory that is not a `.yaml` is **refused**, not skipped.
+    Globbing `*.yaml` alone meant a case written as `.yml` was silently never
+    discovered -- and the count pinned by the runner catches a case that vanished,
+    never one that never arrived. A case nobody runs and nobody misses is the
+    quietest way this tier could rot.
+    """
     root = TASKS_ROOT / version
     if not root.is_dir():
         raise CaseError(f"no task set at {root}")
-    files = sorted(root.glob("*.yaml"))
-    if not files:
+    entries = sorted(p for p in root.iterdir() if p.is_file())
+    stray = [p.name for p in entries if p.suffix != ".yaml"]
+    if stray:
+        raise CaseError(
+            f"{root} holds {stray}, which discover() would never load. A case file is "
+            "`.yaml`; rename it rather than leaving it here to be ignored."
+        )
+    if not entries:
         raise CaseError(f"{root} contains no case files")
-    return sorted((load_case(f) for f in files), key=lambda c: c.id)
+    return sorted((load_case(f) for f in entries), key=lambda c: c.id)
 
 
 def by_category(cases: list[Case]) -> Iterator[tuple[str, list[Case]]]:

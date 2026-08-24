@@ -223,6 +223,67 @@ eventually lands in the DEFAULT partition. Harmless -- DEFAULT is the backstop a
 the rollback means nothing accumulates -- and recorded because it is the one place
 this frozen surface touches something that moves.
 
+### Six things a review found in it, all fixed in the same unit
+
+Worth listing because five of the six are the *same* shape, and it is the shape
+this unit was built to guard against: a check that cannot fail.
+
+**The new `check_all.py` row could report PASS over a tier in which every case
+skipped.** `run` derives status from the exit code, `pytest` exits 0 when tests
+skip, the eval fixtures skip rather than fail when a service is unreachable, and
+the TCP probe cannot see an authentication failure or a database still
+initialising. So a wrong password gave three skipped cases, a handful of passing
+loader tests that need no services, exit 0, and a green row -- this script's
+founding defect, in the row added to prevent it. And the comment beside it claimed
+"the note carries the case count", which nothing implemented.
+`run_counting_skips` reads the tally out of pytest's own summary; a skip is now
+SKIP with the numbers, and the count travels on PASS too. Verified by pointing
+`TEST_DATABASE_URL` at a wrong password: the row reads
+`SKIP  10 passed, 9 skipped -- a skipped case did not pass`. The contract row was
+tightened the same way, measured first: 437 passed and 0 skipped today, so
+strictness costs nothing, and thirty-five of those tests skip when Redis is
+missing.
+
+**The model fix was one level shallower than the defect.** `from_trace` read the
+first turn that named a model and never checked the rest agreed, while
+`fallbacks` asserted in a docstring that "a recording has exactly one model in it,
+by construction" with nothing enforcing that construction. The real client writes
+a trace entry per round, so a run that fell down its fallback chain has rounds from
+two models -- and every round would be priced against whichever answered first,
+which is the same mispricing, arriving by the harvesting path the docstring
+actively invites. Two models now raise, and `model=` is the escape hatch, because a
+caller saying which one the case is about is a decision rather than a guess.
+
+**`must_not_contain_pattern` was vacuous on a withheld answer.** `withheld` is
+*defined* as verification failed and no text, so `re.search(pattern, "")` finds
+nothing and the assertion holds. A case carrying only that assertion -- the natural
+shape for the `out_of_scope` category, which has no cases yet -- would have gone
+green on any unrelated verification failure. An assertion that cannot be evaluated
+is now a failure, and the loader refuses `text: withheld` beside a pattern, since
+that combination asks for the vacuum on purpose.
+
+**Three fields escaped the loader** that validates every other closed set:
+`trigger` was passed straight through to `preset_for`, where a typo dies as a
+`KeyError`; `values[].equals` was checked as a string and parsed as a Decimal later,
+so `equals: "13,000"` -- the natural mistake, since a rendered figure carries
+separators -- raised from inside `check`; and the regex was never compiled. All
+three now fail at load, where the message names the file, which is what the
+loader's docstring already promised.
+
+**Two tests matched substrings of English.** `assert "now" not in
+json.dumps(input_schema)` is a rule about three letters rather than about a clock,
+and two of these tools' descriptions already say "the last known price" -- so the
+first property description written in that voice would have failed with "exposes a
+clock to the model". It reads property names now. The x100 test's negative half
+matched `"verification" in f` over `check`'s formatted sentences, which would go
+quietly vacuous the first time somebody reworded one; it asserts the verifier's own
+verdict instead.
+
+**`discover()` globed `*.yaml` only**, so a case written `.yml` was never
+discovered -- and the pinned count catches a case that vanished, never one that
+never arrived. Anything in the task directory that is not a `.yaml` is refused by
+name.
+
 ### Deliberately not built
 
 - **Mode B** entirely: real model, repeated sampling, variance thresholds, and the

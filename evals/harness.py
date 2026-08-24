@@ -355,7 +355,7 @@ def check(case: Case, run_: CaseRun) -> list[str]:
             except RefError as exc:
                 failures.append(f"{ref} does not resolve: {exc}")
                 continue
-            if got != Decimal(expected):
+            if got != expected:
                 # Decimal equality, so 1500 and 1500.00 agree -- and **no scale
                 # tolerance at all**, which is the whole reason this assertion
                 # exists beside the prose one. `renderings` forgives a factor of a
@@ -364,9 +364,22 @@ def check(case: Case, run_: CaseRun) -> list[str]:
                 failures.append(f"{ref} is {got}, expected {expected}")
 
     if case.must_not_contain_pattern is not None:
-        hit = re.search(case.must_not_contain_pattern, result.text)
-        if hit:
-            failures.append(f"the answer contains {hit.group(0)!r}, which this case forbids")
+        if result.withheld:
+            # An assertion that cannot be evaluated is **not** satisfied. A withheld
+            # answer is the empty string, so searching it always finds nothing and
+            # the case would pass while checking nothing -- and a case carrying only
+            # this assertion, which is the natural shape for the out-of-scope
+            # category, would go green on any unrelated verification failure. The
+            # loader refuses the pair on purpose; this covers the case where the
+            # withholding was not asked for.
+            failures.append(
+                "must_not_contain_pattern could not be evaluated: the prose was withheld, "
+                "so there is nothing to search"
+            )
+        else:
+            hit = re.search(case.must_not_contain_pattern, result.text)
+            if hit:
+                failures.append(f"the answer contains {hit.group(0)!r}, which this case forbids")
 
     if case.max_tool_calls is not None:
         spent = int(result.budget.get("tool_call_count", 0))  # type: ignore[arg-type]

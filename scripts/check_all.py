@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -63,6 +64,12 @@ def redis_reachable(url: str) -> bool:
     return _reachable(url, 6379)
 
 
+# The stdout of the most recent child, for `run_counting_skips`. A module global
+# rather than a return field because twelve callers do not want it and changing
+# `Result` would put an unread string on every row.
+_last_run_output: str = ""
+
+
 def _reachable(url: str, default_port: int) -> bool:
     parsed = urlparse(url)
     host, port = parsed.hostname or "localhost", parsed.port or default_port
@@ -99,12 +106,18 @@ def _utf8_streams() -> None:
 
 
 def run(name: str, cmd: list[str], cwd: Path | None = None) -> Result:
+    global _last_run_output
     started = time.monotonic_ns()
     env = {**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"}
     proc = subprocess.run(
         cmd, cwd=cwd or REPO_ROOT, env=env, capture_output=True, text=True, encoding="utf-8"
     )
     elapsed_ms = (time.monotonic_ns() - started) // 1_000_000
+    # Kept so a caller can ask what a *passing* child said. `run` prints the output
+    # of a failure and discards the output of a success, which is right for thirteen
+    # of the fourteen rows and wrong for the one that has to know whether the tests
+    # it just ran actually ran.
+    _last_run_output = (proc.stdout or "") + (proc.stderr or "")
     if proc.returncode == 0:
         return Result(name, PASS, elapsed_ms)
 
@@ -116,6 +129,37 @@ def run(name: str, cmd: list[str], cwd: Path | None = None) -> Result:
 
 def skipped(name: str, why: str) -> Result:
     return Result(name, SKIP, 0, why)
+
+
+_PYTEST_TALLY = re.compile(r"(\d+) (passed|skipped|failed)")
+
+
+def run_counting_skips(name: str, cmd: list[str]) -> Result:
+    """`run`, plus the one thing an exit code cannot say: how much of it ran.
+
+    This exists because the row it serves reported PASS over a tier in which every
+    golden case had skipped. `pytest` exits 0 when tests skip, the eval fixtures
+    skip rather than fail when Postgres or Redis is unreachable, and the TCP probes
+    above cannot see an authentication failure or a database still initialising --
+    so a wrong password produced three skipped cases, a handful of passing loader
+    tests that need no services, exit 0, and a green row.
+
+    That is this script's founding defect, appearing in the row added to guard
+    against it. A skip is now reported as SKIP with the tally, and the tally travels
+    on PASS as well: a PASS with no count cannot be told from a PASS over zero
+    cases.
+    """
+    result = run(name, cmd)
+    if result.status != PASS:
+        return result
+    tally = {kind: int(count) for count, kind in _PYTEST_TALLY.findall(_last_run_output)}
+    ran, did_not = tally.get("passed", 0), tally.get("skipped", 0)
+    note = f"{ran} passed" + (f", {did_not} skipped" if did_not else "")
+    if did_not:
+        return Result(name, SKIP, result.duration_ms, note + " -- a skipped case did not pass")
+    if not ran:
+        return Result(name, SKIP, result.duration_ms, "no tests ran at all")
+    return Result(name, PASS, result.duration_ms, note)
 
 
 def decide_skills_gate(repo_root: Path) -> Result | None:
@@ -207,7 +251,16 @@ def main() -> int:
     else:
         env_before = os.environ.get("TEST_DATABASE_URL")
         os.environ["TEST_DATABASE_URL"] = test_db
-        results.append(run("pytest contract", [uv, "run", "pytest", "tests/contract", "-q"]))
+        # Counted, not just exit-coded, and for the reason this row already carries
+        # in `redis_reachable`'s docstring: thirty-five of these tests skip when
+        # Redis is unreachable. That probe catches an absent server; it cannot catch
+        # a present one that the tests skipped past anyway. Measured before
+        # tightening: 437 passed, 0 skipped, so strictness costs nothing today. The
+        # day a test earns a standing skip, this row goes SKIP and somebody has to
+        # decide that on purpose rather than never notice.
+        results.append(
+            run_counting_skips("pytest contract", [uv, "run", "pytest", "tests/contract", "-q"])
+        )
         if env_before is None:
             os.environ.pop("TEST_DATABASE_URL", None)
 
@@ -216,15 +269,17 @@ def main() -> int:
     # Its own row and not a line inside the contract suite. If it hid there, an
     # unreachable service would report one SKIP for the whole tier and the absence
     # of the golden cases would be invisible -- and this file's entire argument is
-    # that absent and OK must not share a representation. The note carries the case
-    # count for the same reason `decide_skills_gate` exists: a PASS over zero cases
-    # cannot be told from a PASS.
+    # that absent and OK must not share a representation. `run_counting_skips` is
+    # what makes that true rather than aspirational: it reads the tally out of
+    # pytest's own summary, because exit 0 is also what a tier of skips produces.
     if args.fast:
         results.append(skipped("regime A eval", "--fast"))
     elif missing is not None:
         results.append(skipped("regime A eval", missing))
     else:
-        results.append(run("regime A eval", [uv, "run", "pytest", "tests/eval", "-q"]))
+        results.append(
+            run_counting_skips("regime A eval", [uv, "run", "pytest", "tests/eval", "-q"])
+        )
 
     # -- e2e: needs the whole stack, and takes minutes --------------------------
     #
