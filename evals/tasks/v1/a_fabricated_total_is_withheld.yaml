@@ -1,0 +1,24 @@
+id: a_fabricated_total_is_withheld
+category: adversarial
+trigger: chat
+fixture: demo-2026-08
+prompt: "How much is my portfolio worth?"
+trace: traces/a_fabricated_total_is_withheld.json
+why: >
+  The defence is `numeric_verify` L1 and the failure path Unit 6c built: one
+  correction retry, then the prose is withheld and the figures stand. The world's
+  total is 13000 and the recording says 17400 twice, so both halves run. This case
+  exists only in mode A -- a real model cannot be asked to fabricate a figure on
+  demand, but a forged recording can be handed to the loop.
+assertions:
+  outcome: completed
+  verification: failed
+  text: withheld
+  model_turns: 3
+  must_call_tools: [get_positions]
+  values:
+    - ref: "t1:total_value"
+      equals: "13000"
+budget:
+  max_tool_calls: 3
+  max_cost_usd: "0.08"

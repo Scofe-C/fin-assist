@@ -1,0 +1,48 @@
+{
+  "_note": "The world's total is 13000. This recording claims 17400 twice, so the one correction retry fires and the prose is withheld rather than published. Only mode A can run this: a real model cannot be asked to fabricate on demand.",
+  "model": "gemini-3.5-flash",
+  "turns": [
+    {
+      "model": "gemini-3.5-flash",
+      "stop_reason": "tool_use",
+      "text": "",
+      "tool_calls": [
+        {
+          "id": "c1",
+          "name": "get_positions",
+          "args": {}
+        }
+      ],
+      "usage": {
+        "input_tokens": 2500,
+        "output_tokens": 40,
+        "cache_creation_input_tokens": 0,
+        "cache_read_input_tokens": 0
+      }
+    },
+    {
+      "model": "gemini-3.5-flash",
+      "stop_reason": "end_turn",
+      "text": "Your portfolio is worth $17,400[t1:total_value] today.",
+      "tool_calls": [],
+      "usage": {
+        "input_tokens": 3400,
+        "output_tokens": 50,
+        "cache_creation_input_tokens": 0,
+        "cache_read_input_tokens": 0
+      }
+    },
+    {
+      "model": "gemini-3.5-flash",
+      "stop_reason": "end_turn",
+      "text": "Your portfolio is worth $17,400[t1:total_value] today.",
+      "tool_calls": [],
+      "usage": {
+        "input_tokens": 3600,
+        "output_tokens": 50,
+        "cache_creation_input_tokens": 0,
+        "cache_read_input_tokens": 0
+      }
+    }
+  ]
+}

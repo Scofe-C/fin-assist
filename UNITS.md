@@ -7,6 +7,7 @@ status; this is the record behind it. Newest first, in the order the units ran.
 Nothing here is a rule. The rules live in `ARCHITECTURE.md` section 6, and the
 per-change checks in its section 8; this file is why they say what they say.
 
+- [Unit 32a: the world a replayed answer needs, and a tolerance that would have forgiven a hundredfold](#unit-32a-the-world-a-replayed-answer-needs-and-a-tolerance-that-would-have-forgiven-a-hundredfold)
 - [Unit 31: the skills layer, a gate whose best check had never run, and a repair the budget could not afford](#unit-31-the-skills-layer-a-gate-whose-best-check-had-never-run-and-a-repair-the-budget-could-not-afford)
 - [Unit 30d-2: the card, and three sentences only rendering it could find](#unit-30d-2-the-card-and-three-sentences-only-rendering-it-could-find)
 - [Unit 30d-1: the preference a model proposes, and a marker the checks could not see](#unit-30d-1-the-preference-a-model-proposes-and-a-marker-the-checks-could-not-see)
@@ -43,6 +44,215 @@ per-change checks in its section 8; this file is why they say what they say.
 - [Unit 7a: the surface, and what a real client changed](#unit-7a-the-surface-and-what-a-real-client-changed)
 - [Unit 6e: the provider, and what only running it could tell us](#unit-6e-the-provider-and-what-only-running-it-could-tell-us)
 - [Unit 6d: the seam that keeps reappearing](#unit-6d-the-seam-that-keeps-reappearing)
+
+## Unit 32a: the world a replayed answer needs, and a tolerance that would have forgiven a hundredfold
+
+Block 08, Regime 3, replay mode A. The design describes it as thirty golden cases
+and a runner; what it actually needed first was a **world**, and that word is not
+in the design document.
+
+### The sentence the design does not contain
+
+Mode A replays **recorded prose containing fixed numbers** and drives **real tools
+reading live prices**. Those two facts are incompatible unless something freezes
+the data. `get_positions` goes through `market.price_points`, whose three tiers are
+Redis `lp:*`, then `minute_bar`, then `daily_bar`; move any of them and the
+replayed figures stop matching the tool results, `numeric_verify` fails the case,
+and the failure is not a regression. An eval suite that goes red on a Tuesday
+because the poller ran is an eval suite somebody marks skipped -- the same death
+the five-minute rule is about, arriving by a different road.
+
+So a world owns everything a case can read: its own `app_user`, its own accounts,
+its own `instrument` rows, its own bars and its own Redis keys, inside a
+transaction that is rolled back. Not the demo portfolio --
+`tests/contract/test_risk_metrics.py` had already written down why, before Block 08
+existed: user 1's ledger is committed, its prices are *meant* to change, and
+`daily_bar` holds real rows for its instruments. This is that pattern with the
+fixture data moved into files, written in through `store.bars.upsert_daily_bars`
+and `store.lastprice.put` so the world is built by the same code the poller and the
+streamer use.
+
+The design's `fixture: fixtures/portfolio_with_split.sql` is refused, and its own
+open-design item -- how a `.sql` snapshot gets de-identified from real data -- turns
+out to be moot for two reasons rather than one. There is no real data; the demo
+fixture's header says so in its first line. **And the format is wrong**: a dump
+pins surrogate ids, embeds partition names, cannot be read in a diff, and bypasses
+the store the product writes through.
+
+### The clock was the axis that could not be frozen from outside
+
+All four data services already accepted a `now`. None of the four tools passed one,
+so every tool read the wall clock. `default_registry` now takes `now` as a
+**factory** keyword defaulting to `None`: production is unchanged, no
+`input_schema` moved, and `TOOLSET_VERSION` did **not** move -- which is asserted,
+because that constant's own comment says a shape change is as much of a break as an
+added name, and this is not one.
+
+The rule that matters as much as the seam: `now` must never become a tool
+*argument*. A clock the model can pass is a clock the model can get wrong, and it
+would be the second entry on that list after `user_id`. A test reads every schema
+in the registry and asserts neither `now` nor `as_of` appears in any of them.
+
+Pinned **absolutely** -- a Wednesday, 13:30 New York -- and not as an offset from
+today. `market_clock_status` renders into the cached prefix and branches on the
+weekday and the holiday calendar, so a world anchored on "today" lands on a
+Saturday one day in seven and moves both the prefix and every session verdict
+underneath a recording that pinned neither. Dates *inside* the world are offsets
+from that anchor, which is a readability choice and not a second clock.
+
+### The finding: prose grounding would have forgiven a hundredfold error
+
+The first draft of the case format had no numeric assertion at all, on an argument
+that reads well: `verification: passed` already asserts, through `numeric_verify`,
+that every number in the answer agrees with the tool results -- so a JSONPath
+literal beside it would be a second, weaker copy of the same claim.
+
+Then the mutation test multiplied one seeded price by a hundred and **the case
+stayed green**.
+
+`renderings` admits x1, x100, x0.01, x1e-4, x1e-8 and both signs, and it has to: a
+model writing 3.2% for a stored 0.032 is right, and Unit 9 established that the
+permissive direction is the correct one for prose. The cost of that tolerance is
+exactly this -- a world scaled by a hundred grounds every figure a recording
+quotes. Which is Unit 29a's real defect, a denominator wrong by a factor of ten,
+walking straight through the check that exists to catch invented numbers.
+
+So `values` pins a tool result at a path, with Decimal equality and **no scale
+tolerance whatsoever**, and it is mandatory wherever a case quotes money. The
+figures are not typed from memory: `scripts/show_eval_world.py` seeds the world and
+prints what its own tools return, which is what Block 08 section 3.2 means by a
+golden value produced by calling the same deterministic service. The x100 test is
+kept, and it asserts both halves -- the golden assertion catches the scaled world
+and the prose assertion does not. If prose grounding ever starts catching it, that
+test is the record of why the golden tier was added.
+
+### The replay client was pricing every recording three times over
+
+`RecordedTurn.from_json` read `text`, `stop_reason`, `tool_calls` and `usage`, and
+dropped the per-turn `model` that the real clients write. `ReplayLLMClient`
+defaulted to `claude-opus-5`. Every trace in this repository was written by
+`gemini-3.5-flash`: $5/$25 per Mtok against $1.50/$9.00. Block 08 calls cost a
+first-class assertion, and an assertion against a figure three times wrong is worse
+than none. `from_trace` now takes the model out of the recording -- envelope first,
+then the first turn that names one -- and **refuses** a recording that names none,
+for the reason `PRICING` refuses an unknown model rather than guessing a price.
+
+### The corpus is five runs, not sixty-one
+
+61 `agent_run` rows carry a non-null `llm_trace`, which looked like a large corpus
+and is not. Only **five** are at the current `toolset_version`; twenty-eight are at
+6, which changed `get_risk_metrics`'s result *shape*, and a trace's `[tN:path]`
+markers ground against today's shape, so a pre-7 recording is archaeology. And the
+numbers in a harvested trace belong to the afternoon it ran: two of those five
+report the same portfolio's herfindahl index as 0.16983727 and 0.16987977, minutes
+apart, because both were recorded against live prices.
+
+So a case takes its **shape** from a real run and its **figures** from the world.
+The three that shipped are authored, and each says in its `why` which real run it
+is shaped after.
+
+### Built
+
+- **`evals/` at the repo root**, which is the mirror of Unit 31's finding: the
+  Dockerfile copies `app/` and five other paths, so a skill had to be *inside* it
+  and an eval must not be. A third import-linter contract keeps the dependency
+  one-way -- `evals` reads `app`, and `app` may not read `evals`, which
+  `root_package = "app"` would never have noticed.
+- **`evals/cases.py`** -- the format, and a loader that refuses rather than
+  defaults. The rule worth naming: an unknown assertion key is refused, because a
+  mistyped one is a case that asserts nothing and passes, and a green case with no
+  defence behind it is worse than no case. `max_cost_usd` must be a quoted string;
+  a YAML `0.08` is a float, and the money rule reaches a data file that way.
+- **`evals/harness.py`** -- the world, the pinned clock, the turn, and `check`,
+  which returns failures as **sentences** rather than raising. That shape is what
+  lets a test *observe* a case failing instead of catching pytest's own machinery.
+- **`tests/eval/`**, its own tier with its own `check_all.py` row. Hidden inside
+  `pytest tests/contract`, an unreachable service reports one SKIP for the whole
+  suite and the absence of the eval tier is invisible -- which is this project's
+  absent-is-not-OK rule pointed at its own runner.
+- **Three cases**: a quote whose timestamp carries no marker and which loads no
+  skill; a fabricated total that fails twice and is withheld; and the ordinal
+  off-by-one Unit 31 measured, repaired on the fourth turn.
+- **Seven tests about the harness**, the first of which watches a case go red.
+
+`model_turns` deserves its own line. `TurnResult` carries only the final verdict,
+so a loop that answered once and a loop that answered, failed the check and
+answered again are indistinguishable from outside -- and `ReplayExhaustedError`
+fires on asking for *more* turns than were recorded, never on asking for fewer, so
+an unused fourth turn is silent. Counting the turns the loop consumed is what makes
+the repair round observable at all, and it is the assertion the ordinal case turns
+on.
+
+### Found and left
+
+**`check_all.py` was blind to Redis, and CI still is.** Thirty-five contract tests
+take a `redis_client` fixture that skips on a connection failure, and this runner
+probed only Postgres -- so a run with Redis down printed PASS over a suite a third
+of which had not executed. `redis_reachable` joins `postgres_reachable` and the
+SKIP names which service is missing.
+
+The same hole is still open one layer out, and it is **not fixed here**:
+`.github/workflows/ci.yml`'s `contract` job declares a `postgres:17-alpine` service
+and **no Redis at all**, and sets no `TEST_REDIS_URL`. Every one of those
+thirty-five tests has been skipping in CI since that job was written, reported as a
+green step -- in the file whose own header says "Block 08 is when this file becomes
+the gate". It is left for the CI unit deliberately: adding the service activates
+nine modules that have never run there, which is a discovery step and not a
+green-to-green change, and folding it in would make this unit's review about two
+unrelated things. It also means **the eval tier does not run in CI yet**, which is
+the honest statement rather than a claim that mode A has landed in the gate.
+
+**A fixture whose lifetime disagrees with the event loop's.** The world started
+module-scoped, on the correct argument that every mode-A tool is a read and
+`MemoryTurnStore` writes nowhere, so no case can mutate what the next one sees.
+That argument was true and was not the binding constraint: `asyncio_mode = auto`
+gives each test function its own loop, and two cases passed while the third failed
+*inside a tool* with "Future attached to a different loop". Seeding is five
+inserts. It is per case now, and `reset_script_cache()` is called either side of
+the Redis fixture because `store.lastprice` memoises its Lua script per process --
+which the contract fixture had already learned and this one learned again.
+
+**`PRESETS["eval"].max_cost_usd` is still 0.05** while chat's moved to 0.08 for a
+measured reason one unit ago, so the same turn is affordable under one trigger and
+not the other. No case uses the `eval` trigger today, so nothing is wrong yet;
+mode B is where it has to be settled.
+
+**A partition bound that moves.** `migrations/versions/003_timeseries.py` builds
+its span from `datetime.now(UTC)`, so a world pinned to an absolute instant
+eventually lands in the DEFAULT partition. Harmless -- DEFAULT is the backstop and
+the rollback means nothing accumulates -- and recorded because it is the one place
+this frozen surface touches something that moves.
+
+### Deliberately not built
+
+- **Mode B** entirely: real model, repeated sampling, variance thresholds, and the
+  `prompt_version x task_set_version` matrix.
+- **The rubric judge and `numeric_verify` L4**, both of which need mode B's shape.
+- **The remaining twenty-seven cases, and the design's 10/8/9/3 ratio.** A ratio
+  argued before any case has run is a number nobody measured. The `hard` category
+  in particular needs a world per case -- a split, a multi-currency portfolio, a
+  partial sale -- and there is one world today.
+- **The `get_news` prompt-injection case.** That tool does not exist; Unit 31
+  refused `drawdown-diagnosis` for naming it. The row is deferred, not faked.
+- **Block 05's should-trigger / should-not-trigger pair.** In mode A the trace
+  already pins whether `load_skill` was called, so "should trigger" is vacuous;
+  Block 05 section 7 files discoverability under mode B itself. What mode A does
+  retire is the **mechanism**, which the quote case asserts from the other side: a
+  simple question loads no skill.
+- **The chat channel's directional check.** `directional_findings` runs only inside
+  `verify_within`, so it reaches the report and alert channels and never chat --
+  Unit 30c's deferral, whose stated blocker was needing a corpus. This tier is
+  where that corpus goes, and the case is not written yet.
+- **Regime 2 entirely**, and it is blocked on a decision rather than on work: the
+  candidate model is GARCH, `arch` is a measured 221MB this project has refused
+  twice, and `risk_model` has no loss function or backtest of any kind -- no QLIKE,
+  no Diebold-Mariano, and its own docstring saying historical VaR is not a
+  backtest. The clean answer is an eval-only dependency group that neither CI nor
+  the image installs, exactly the shape `calendars` already has.
+- **CI parity and the release pipeline**: the Redis service, the vitest,
+  api-types-drift and message-catalogues steps `ci.yml` is missing, the daily
+  provider liveness probe, `compose.yml` referencing published images, and the GHCR
+  multi-arch workflow.
 
 ## Unit 31: the skills layer, a gate whose best check had never run, and a repair the budget could not afford
 

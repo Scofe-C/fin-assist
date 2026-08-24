@@ -248,6 +248,30 @@ async def test_the_tool_is_in_the_default_set_and_the_version_names_that_set():
     assert "context_retrieve" in registry.names, "registered before compaction fires"
 
 
+def test_the_clock_seam_is_invisible_to_the_model():
+    """Unit 32a gave `default_registry` a `now`, and this is the other half of that.
+
+    The evaluation tier has to pin the clock the way it already pins the prices, and
+    the four data services all accepted a `now` that the tools were not passing. So
+    it is a **factory** keyword defaulting to None: production is unchanged, the
+    bytes at the front of the cached prefix are identical, and `TOOLSET_VERSION`
+    does not move -- which the test above asserts.
+
+    What must never happen is `now` becoming a tool *argument*. A clock the model
+    can pass is a clock the model can get wrong, and it would be the second thing
+    on that list after `user_id`: a schema that accepts a timestamp invites a turn
+    that values a portfolio as of a date nobody asked for. The schema is the
+    refusal, so this reads the schema.
+    """
+    registry = default_registry(None, None, 1, MemoryTurnStore())  # type: ignore[arg-type]
+
+    for spec in registry.definitions():
+        schema = json.dumps(spec["input_schema"])
+        assert "now" not in schema, f"{spec['name']} exposes a clock to the model: {schema}"
+        assert "as_of" not in schema, f"{spec['name']} exposes an as_of to the model: {schema}"
+
+
+
 # -- the adversarial pair ----------------------------------------------------
 
 

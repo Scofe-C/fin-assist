@@ -81,7 +81,11 @@ package = false
 # Not "tests": that would collect tests/e2e, and a bare `pytest` would sit for
 # four minutes waiting on the worker container's scheduler. An explicit path
 # still overrides this, so `pytest tests/e2e` works when it is what you meant.
-testpaths = ["tests/unit", "tests/contract"]
+# `tests/eval` joins in Unit 32a. It skips when Postgres or Redis is unreachable,
+# exactly as `tests/contract` does, so a bare `pytest` on a machine with nothing
+# running behaves the same as before -- and on a machine with the stack up, the
+# golden cases run without anybody having to remember a third path.
+testpaths = ["tests/unit", "tests/contract", "tests/eval"]
 asyncio_mode = "auto"
 markers = [
     "slow: slow tests, not run by default in CI",
@@ -135,3 +139,15 @@ source_modules = ["app.domain"]
 # where it is hardest to notice, in the module that is supposed to be checkable
 # without any of the machinery around it.
 forbidden_modules = ["app.api", "app.services", "app.health", "app.agent"]
+
+# The dependency between the product and its evaluation points one way. `evals`
+# reads `app` -- that is the whole idea, it drives the real loop over the real
+# tools -- and nothing under `app` may read `evals`, because the moment it does,
+# the product needs its test harness to be importable in a container that does
+# not ship it. `root_package = "app"` above does not cover a second top-level
+# package, so this contract is the only thing that would notice.
+[[tool.importlinter.contracts]]
+name = "the product does not import its own evaluation"
+type = "forbidden"
+source_modules = ["app"]
+forbidden_modules = ["evals"]

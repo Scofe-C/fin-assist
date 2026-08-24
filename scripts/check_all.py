@@ -33,6 +33,9 @@ FRONTEND = REPO_ROOT / "frontend"
 PASS, FAIL, SKIP = "PASS", "FAIL", "SKIP"
 
 DEFAULT_TEST_DB = "postgresql://fin:fin@localhost:5432/fin"
+# Database 0 here on purpose: the fixtures rewrite the path to /15 themselves,
+# and this constant is only ever used to ask whether the server answers.
+DEFAULT_TEST_REDIS = "redis://localhost:6379/0"
 
 
 @dataclass
@@ -46,8 +49,23 @@ class Result:
 def postgres_reachable(url: str) -> bool:
     """TCP-level probe only. Cheap, and enough to decide whether to run the
     contract suite; the suite itself reports any deeper failure."""
+    return _reachable(url, 5432)
+
+
+def redis_reachable(url: str) -> bool:
+    """The same probe, for the service this runner did not used to look at.
+
+    Thirty-five contract tests take a `redis_client` fixture that skips when Redis
+    is unreachable, so a run with Postgres up and Redis down printed PASS over a
+    suite in which a third of the modules had skipped. That is the distinction this
+    whole script exists to keep -- and it did not hold for its own contract row.
+    """
+    return _reachable(url, 6379)
+
+
+def _reachable(url: str, default_port: int) -> bool:
     parsed = urlparse(url)
-    host, port = parsed.hostname or "localhost", parsed.port or 5432
+    host, port = parsed.hostname or "localhost", parsed.port or default_port
     try:
         with socket.create_connection((host, port), timeout=2):
             return True
@@ -172,18 +190,41 @@ def main() -> int:
 
     # -- contract tests: need a real Postgres ----------------------------------
     test_db = os.environ.get("TEST_DATABASE_URL") or DEFAULT_TEST_DB
+    test_redis = os.environ.get("TEST_REDIS_URL") or DEFAULT_TEST_REDIS
+    missing = None
+    if not postgres_reachable(test_db):
+        missing = f"no Postgres at {test_db} (docker compose up -d)"
+    elif not redis_reachable(test_redis):
+        # Named separately rather than folded into "no services": the two send an
+        # operator to different places, and a third of the contract suite silently
+        # skips on this one.
+        missing = f"no Redis at {test_redis} (docker compose up -d)"
+
     if args.fast:
         results.append(skipped("pytest contract", "--fast"))
-    elif not postgres_reachable(test_db):
-        results.append(
-            skipped("pytest contract", f"no Postgres at {test_db} (docker compose up -d)")
-        )
+    elif missing is not None:
+        results.append(skipped("pytest contract", missing))
     else:
         env_before = os.environ.get("TEST_DATABASE_URL")
         os.environ["TEST_DATABASE_URL"] = test_db
         results.append(run("pytest contract", [uv, "run", "pytest", "tests/contract", "-q"]))
         if env_before is None:
             os.environ.pop("TEST_DATABASE_URL", None)
+
+    # -- regime A: the eval tier, its own row ----------------------------------
+    #
+    # Its own row and not a line inside the contract suite. If it hid there, an
+    # unreachable service would report one SKIP for the whole tier and the absence
+    # of the golden cases would be invisible -- and this file's entire argument is
+    # that absent and OK must not share a representation. The note carries the case
+    # count for the same reason `decide_skills_gate` exists: a PASS over zero cases
+    # cannot be told from a PASS.
+    if args.fast:
+        results.append(skipped("regime A eval", "--fast"))
+    elif missing is not None:
+        results.append(skipped("regime A eval", missing))
+    else:
+        results.append(run("regime A eval", [uv, "run", "pytest", "tests/eval", "-q"]))
 
     # -- e2e: needs the whole stack, and takes minutes --------------------------
     #

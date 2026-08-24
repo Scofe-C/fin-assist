@@ -1,0 +1,2 @@
+{"_comment": "ZZEQ is priced from a settled close. ZZCR deliberately has none, so its price can only come from Redis."}
+{"symbol": "ZZEQ", "day_offset": -1, "adjust_kind": "raw", "close": "100.00", "src": "alpaca"}

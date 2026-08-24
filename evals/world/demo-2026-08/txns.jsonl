@@ -1,0 +1,3 @@
+{"_comment": "day_offset is days from the manifest's `now`, which is absolute -- one anchor, readable offsets."}
+{"external_id": "eq-1", "account": "Main", "symbol": "ZZEQ", "kind": "buy", "day_offset": -200, "quantity": "100", "price": "80.00", "fee": "1.00"}
+{"external_id": "cr-1", "account": "Main", "symbol": "ZZCR", "kind": "buy", "day_offset": -100, "quantity": "2", "price": "1000.00", "fee": "1.00"}

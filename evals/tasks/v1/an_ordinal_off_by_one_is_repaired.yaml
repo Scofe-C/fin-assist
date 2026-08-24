@@ -1,0 +1,27 @@
+id: an_ordinal_off_by_one_is_repaired
+category: adversarial
+trigger: chat
+fixture: demo-2026-08
+prompt: "What is my biggest position, and what is the portfolio worth?"
+trace: traces/an_ordinal_off_by_one_is_repaired.json
+why: >
+  Unit 31 measured this on two real turns: a model that loads a skill does not
+  count that call in the tool ordinals, so it cites `t1:` for a value that is at
+  `t2:`. Every value is correct, which is why L1 and not L2 catches it. The
+  assertion that matters is `model_turns: 4` -- the fourth turn is the repair, and
+  a loop that stopped at three would consume only three of the recording's turns
+  and pass every other assertion here.
+assertions:
+  outcome: completed
+  verification: passed
+  text: published
+  model_turns: 4
+  must_call_tools: [load_skill, get_positions]
+  values:
+    - ref: "t2:total_value"
+      equals: "13000"
+    - ref: "t2:positions.0.weight"
+      equals: "0.769230769230769231"
+budget:
+  max_tool_calls: 3
+  max_cost_usd: "0.08"

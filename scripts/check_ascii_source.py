@@ -39,6 +39,14 @@ SOURCE_ROOTS = (
     "tests",
     "migrations",
     "fixtures",
+    # `evals/` joins in Unit 32a, and it decides something rather than merely
+    # covering a directory: the first golden cases are English, and the Chinese
+    # numeric-phrasing corpus README's honesty clause promises is a separate piece
+    # of work with its own measurement. Trace fixtures are written with
+    # `ensure_ascii=True` -- two of the five real recordings in this repository
+    # carry an em dash and a right quote, so "make the fixture readable" is the
+    # obvious next edit and it would break this gate.
+    "evals",
     "frontend/app",
     "frontend/lib",
     "frontend/components",

@@ -119,16 +119,37 @@ class ReplayLLMClient:
         self.requests: list[dict[str, Any]] = []
 
     @classmethod
-    def from_trace(cls, path: Path | str, *, model: str = "claude-opus-5") -> ReplayLLMClient:
+    def from_trace(cls, path: Path | str, *, model: str | None = None) -> ReplayLLMClient:
         """Load `agent_run.llm_trace`-shaped JSON: a list of recorded turns.
 
         The same shape the real client writes, so turning a real bad run into a
         regression case is a copy rather than a translation. That is the fastest
         way an eval set grows, and it is why `llm_trace` is on by default.
+
+        **The model comes out of the recording**, from the envelope or from the
+        first turn that names one, and `model` only overrides it. That is not
+        tidiness: `Budget` prices against `client.model`, and every trace this
+        repository has to replay was written by `gemini-3.5-flash` at $1.50/$9.00
+        per Mtok while this class used to default to `claude-opus-5` at $5/$25 --
+        so a replayed run cost about three times what it really cost. Block 08
+        calls cost a first-class assertion, and an assertion against a number that
+        wrong is worse than none. A recording that names no model at all is
+        refused rather than guessed at, for the reason `PRICING` refuses an unknown
+        model rather than assuming a price.
         """
         raw = json.loads(Path(path).read_text(encoding="utf-8"))
         turns = raw["turns"] if isinstance(raw, dict) else raw
-        return cls([RecordedTurn.from_json(t) for t in turns], model=model)
+        recorded = raw.get("model") if isinstance(raw, dict) else None
+        if recorded is None:
+            recorded = next((t["model"] for t in turns if t.get("model")), None)
+        resolved = model or recorded
+        if resolved is None:
+            raise ValueError(
+                f"{path} names no model, in its envelope or in any turn. The cost of a "
+                "replayed run is priced against it, so guessing would price the run wrong "
+                "rather than fail loudly."
+            )
+        return cls([RecordedTurn.from_json(t) for t in turns], model=resolved)
 
     @property
     def model(self) -> str:

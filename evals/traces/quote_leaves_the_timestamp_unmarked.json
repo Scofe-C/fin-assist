@@ -1,0 +1,40 @@
+{
+  "_note": "Authored against world demo-2026-08 with scripts/show_eval_world.py. The shape is agent_run 6197's: one get_quote round, then an answer. The timestamp carries no marker, which is what the always-loaded skill is for.",
+  "model": "gemini-3.5-flash",
+  "turns": [
+    {
+      "model": "gemini-3.5-flash",
+      "stop_reason": "tool_use",
+      "text": "",
+      "tool_calls": [
+        {
+          "id": "c1",
+          "name": "get_quote",
+          "args": {
+            "symbols": [
+              "ZZCR"
+            ]
+          }
+        }
+      ],
+      "usage": {
+        "input_tokens": 2400,
+        "output_tokens": 40,
+        "cache_creation_input_tokens": 0,
+        "cache_read_input_tokens": 0
+      }
+    },
+    {
+      "model": "gemini-3.5-flash",
+      "stop_reason": "end_turn",
+      "text": "ZZCR is trading at $1,500[t1:quotes.0.price], a live price as of 2026-08-19T17:29:30+00:00.",
+      "tool_calls": [],
+      "usage": {
+        "input_tokens": 2900,
+        "output_tokens": 60,
+        "cache_creation_input_tokens": 0,
+        "cache_read_input_tokens": 0
+      }
+    }
+  ]
+}

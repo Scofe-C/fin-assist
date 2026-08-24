@@ -431,8 +431,8 @@ Designed in full, not yet implemented:
   recorded: the per-conversation cap on proposed preferences is correct code with
   nothing to limit, because `api/v1/chat.py` opens a thread per request.
 - **The rest of the agent.** Four tools over data that already exists, plus
-  `context_retrieve` and `load_skill`. No evaluation harness, and `numeric_verify`'s
-  L4 async judge waits on Block 08. Of the three compaction layers, 1 and 3 are in;
+  `context_retrieve` and `load_skill`. `numeric_verify`'s L4 async judge waits on
+  Block 08's mode B, and so does the rubric judge. Of the three compaction layers, 1 and 3 are in;
   the absent one is 2, the reversible summary, whose hard part is that a summary
   must restate no number. **Both providers are
   demo surfaces only**, for unrelated reasons and neither of them the price:
@@ -457,6 +457,26 @@ Designed in full, not yet implemented:
   no drawdown evaluator, no root finder for a money-weighted return and no FX
   attribution -- each of which is its own piece of work rather than a report
   problem.
+
+  Block 08 has its first tier. Regime 3 replay mode A runs the real loop over the
+  real tools with a recorded model, against a **world** that owns its own ledger,
+  instruments, prices and clock inside a rolled-back transaction -- because a
+  recording carries fixed numbers and the tools read live prices, and an eval that
+  goes red because the poller ran is one somebody switches off. Three golden cases
+  so far against the design's thirty, and seven tests about the harness, the first
+  of which watches a case go red. What it found is worth stating: prose grounding
+  alone would have **forgiven a world whose prices moved by a factor of a hundred**,
+  because the verifier's tolerance admits exactly that scale for a ratio -- so a
+  golden assertion with no tolerance sits beside it, and the mutation test that
+  found this is kept.
+
+  Still unbuilt in that block: mode B and everything needing a real model, Regime
+  2's volatility evaluation (blocked on a decision -- the candidate model is GARCH,
+  `arch` is a measured 221MB this project refused twice, and `risk_model` has no
+  loss function at all), the layered CI, and the release pipeline. And `ci.yml`
+  cannot run the eval tier yet: its `contract` job declares Postgres and no Redis,
+  which is also why thirty-five contract tests have been skipping there, reported
+  as a green step.
 
   Block 05's skills layer is half built. Tiers 1 and 2 run -- an `always` skill in
   the prefix, an index the model routes on, `load_skill` for the body -- with two

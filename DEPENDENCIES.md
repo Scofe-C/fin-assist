@@ -2764,3 +2764,103 @@ exactly the moment the repair was the answer. The ceiling is 0.08 and the third
 turn completed and verified. The same off-by-one shape as Unit 6c's finding, one
 layer out: a limit that made the recovery path unreachable, so a recoverable
 failure read as two unrelated ones.
+
+## A golden case, or anything that changes what one asserts
+
+Regime 3 mode A holds the model still and tests the scaffolding. Everything in
+this row follows from one sentence the design doc does not contain: **a replayed
+recording carries fixed numbers, and the tools it drives read live prices.** If
+the data moves between recording and replay, the figures stop matching, the
+verifier fails the case, and the failure is not a regression. An eval suite that
+goes red because the poller ran is an eval suite somebody marks skipped -- the
+same death the five-minute rule is about, arriving by a different road.
+
+**The world is the case's, all of it.** Its own `app_user`, its own accounts, its
+own `instrument` rows, its own bars, its own Redis keys, inside a transaction that
+is rolled back. Not the demo portfolio: user 1's ledger is committed, its prices
+are *meant* to change, and `daily_bar` already holds real rows for its
+instruments. `tests/contract/test_risk_metrics.py` reached this conclusion for the
+same reason before Block 08 existed; this is that pattern with the data moved into
+files, written in through `store.bars.upsert_daily_bars` and `store.lastprice.put`
+so the world is built by the code the poller and the streamer use.
+
+`.sql` was refused, and the design's own open-design item -- how to de-identify a `.sql`
+snapshot from real data -- is moot for two reasons rather than one. There is no
+real data (the demo fixture's header says so in its first line), **and** the format
+is wrong: a dump pins surrogate ids, embeds partition names, cannot be read in a
+diff, and bypasses the store.
+
+**The clock was the axis that could not be frozen from outside.** All four data
+services already took a `now`; none of the tools passed one. So `default_registry`
+takes `now` as a **factory** keyword defaulting to `None` -- production unchanged,
+no `input_schema` touched, `TOOLSET_VERSION` unmoved, and a test reads every schema
+to assert the model cannot pass a clock. That last rule matters as much as the
+seam: a clock the model can pass is a clock the model can get wrong, and it would
+be the second entry on that list after `user_id`.
+
+Pinned **absolutely**, not as an offset from today. `market_clock_status` renders
+into the cached prefix and branches on the weekday and the holiday calendar, so a
+world anchored on "today" lands on a Saturday one day in seven. Dates inside the
+world are offsets *from that anchor*, which is a readability choice and not a
+second clock.
+
+**Prose grounding is not the golden-value tier, and this was measured rather than
+argued.** The first draft of the format had no numeric assertion, on the reasoning
+that `verification: passed` already asserts the recording agrees with the service
+for every number at once. Then a test moved one seeded price by a factor of a
+hundred and the case stayed green: `numeric_verify.renderings` admits x1, x100,
+x0.01, x1e-4, x1e-8 and both signs, because a model writing 3.2% for a stored
+0.032 is right. So a world scaled by a hundred grounds every figure a recording
+quotes. `values` pins a tool result at a path with Decimal equality and no scale
+tolerance at all, it is mandatory wherever a case quotes money, and the x100 test
+is kept as the thing that would notice if either half ever changed.
+
+**`model_turns` is how a repair round becomes observable.** `TurnResult` carries
+only the final verdict, so a loop that answered once and a loop that answered,
+failed the check and answered again look identical from outside -- and
+`ReplayExhaustedError` fires on asking for *more* turns than were recorded, never
+on asking for fewer, so an unused fourth turn is silent. The count is the
+assertion.
+
+**The budget in a case is a ceiling, never the limit.** The turn runs on
+`preset_for(trigger)`. A case carrying its own limit stops noticing when the
+product's moves, which happened one unit earlier when chat's went from 0.05 to
+0.08 for a measured reason -- and `PRESETS["eval"]` is still at 0.05, which is a
+disagreement mode B will have to settle.
+
+**Cost is an assertion and there is no right-answer exemption.** Over budget fails.
+
+**No field can express tool-call order.** Not writing an order assertion is weaker
+than having nowhere to write one; the design's reason is that order changes with
+the model and produces a batch of false failures that get skipped away.
+
+**The tier keeps its own `check_all.py` row, and its own directory.** Hidden inside
+`pytest tests/contract`, an unreachable service reports one SKIP for the whole
+suite and the absence of the eval tier is invisible -- which is this project's own
+absent-is-not-OK rule pointed at its own runner. The same audit found that
+`check_all.py` probed only Postgres while **thirty-five** contract tests take a
+`redis_client` fixture that skips on a connection failure, so a run with Redis down
+printed PASS over a suite a third of which had not executed. `redis_reachable`
+joins `postgres_reachable`, and the SKIP names which service is missing.
+
+**The replay client's model comes out of the recording.** `RecordedTurn.from_json`
+dropped the per-turn `model` and `ReplayLLMClient` defaulted to `claude-opus-5`,
+while every replayable trace in this repository was written by `gemini-3.5-flash`
+-- $5/$25 against $1.50/$9.00 per Mtok. Cost being a first-class assertion, an
+assertion against a figure three times wrong is worse than none. A recording that
+names no model is refused rather than priced by guess.
+
+**A trace is authored, not harvested, and the toolset is why.** Only five
+`agent_run` rows are at the current `toolset_version`; twenty-eight are at 6, which
+changed `get_risk_metrics`'s result *shape*, and a trace's `[tN:path]` markers
+ground against today's shape. Worse, the numbers in a harvested trace belong to the
+afternoon it ran -- two of those five report the same portfolio's herfindahl index
+as 0.16983727 and 0.16987977, minutes apart. So a case takes its **shape** from a
+real run and its **figures** from `scripts/show_eval_world.py`, which prints what
+the world's own tools return.
+
+**Traces are ASCII-escaped.** `evals/` is scanned by `check_ascii_source.py` and
+`.json` is in its suffix list; two of the five real recordings carry an em dash and
+a right single quote. "Make the fixture readable" is the obvious next edit and it
+breaks the gate.
+

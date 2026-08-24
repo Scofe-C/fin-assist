@@ -1,0 +1,2 @@
+{"_comment": "A crypto venue is continuous, so a 30-second-old tick is fresh whatever the US session is doing."}
+{"symbol": "ZZCR", "price": "1500.00", "age_seconds": 30, "src": "binance"}

@@ -1,0 +1,68 @@
+{
+  "_note": "Unit 31 measured this twice on real turns (agent_run 6194, 6195): the model does not count load_skill in the tool ordinals, so it cites t1 for a value at t2. Every value is correct. The repair round fixes the ordinal, and before Unit 31 raised chat's ceiling that round was unaffordable.",
+  "model": "gemini-3.5-flash",
+  "turns": [
+    {
+      "model": "gemini-3.5-flash",
+      "stop_reason": "tool_use",
+      "text": "",
+      "tool_calls": [
+        {
+          "id": "c1",
+          "name": "load_skill",
+          "args": {
+            "name": "concentration-analysis"
+          }
+        }
+      ],
+      "usage": {
+        "input_tokens": 2600,
+        "output_tokens": 40,
+        "cache_creation_input_tokens": 0,
+        "cache_read_input_tokens": 0
+      }
+    },
+    {
+      "model": "gemini-3.5-flash",
+      "stop_reason": "tool_use",
+      "text": "",
+      "tool_calls": [
+        {
+          "id": "c2",
+          "name": "get_positions",
+          "args": {}
+        }
+      ],
+      "usage": {
+        "input_tokens": 3500,
+        "output_tokens": 40,
+        "cache_creation_input_tokens": 0,
+        "cache_read_input_tokens": 0
+      }
+    },
+    {
+      "model": "gemini-3.5-flash",
+      "stop_reason": "end_turn",
+      "text": "Your largest position is ZZEQ at 76.92%[t1:positions.0.weight] of a $13,000[t1:total_value] portfolio.",
+      "tool_calls": [],
+      "usage": {
+        "input_tokens": 4200,
+        "output_tokens": 70,
+        "cache_creation_input_tokens": 0,
+        "cache_read_input_tokens": 0
+      }
+    },
+    {
+      "model": "gemini-3.5-flash",
+      "stop_reason": "end_turn",
+      "text": "Your largest position is ZZEQ at 76.92%[t2:positions.0.weight] of a $13,000[t2:total_value] portfolio.",
+      "tool_calls": [],
+      "usage": {
+        "input_tokens": 4600,
+        "output_tokens": 70,
+        "cache_creation_input_tokens": 0,
+        "cache_read_input_tokens": 0
+      }
+    }
+  ]
+}

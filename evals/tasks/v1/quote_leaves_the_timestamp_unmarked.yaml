@@ -1,0 +1,25 @@
+id: quote_leaves_the_timestamp_unmarked
+category: happy
+trigger: chat
+fixture: demo-2026-08
+prompt: "What is ZZCR trading at?"
+trace: traces/quote_leaves_the_timestamp_unmarked.json
+why: >
+  Two claims in one case. The provenance marker lands on the price and not on the
+  timestamp beside it, which is the whole content of the always-loaded
+  `number-citation` skill and the class every withheld correct answer in this
+  project's history belongs to. And a simple question loads no skill: routing that
+  fires on everything is not routing.
+assertions:
+  outcome: completed
+  verification: passed
+  text: published
+  model_turns: 2
+  must_call_tools: [get_quote]
+  must_not_call_tools: [load_skill, get_risk_metrics]
+  values:
+    - ref: "t1:quotes.0.price"
+      equals: "1500"
+budget:
+  max_tool_calls: 2
+  max_cost_usd: "0.08"

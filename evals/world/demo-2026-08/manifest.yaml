@@ -1,0 +1,24 @@
+# The world every mode-A case runs against. Seeded into a transaction and rolled
+# back; nothing here is ever committed.
+id: demo-2026-08
+
+# Pinned absolutely, and a Wednesday at 13:30 New York -- mid-session on the US
+# venues. An offset from today would land on a Saturday one day in seven, which
+# moves `market_clock_status` inside the cached prefix and changes every session
+# verdict underneath a recording that pinned neither.
+now: "2026-08-19T17:30:00+00:00"
+
+# Not user 1. That id carries the committed demo portfolio, whose prices are
+# meant to change, and whose instruments already have real `daily_bar` rows.
+user_id: 950
+email: eval-world@localhost
+base_currency: USD
+timezone: America/New_York
+
+why: >
+  Two instruments and two round figures, on purpose. A world exists so a
+  recording's numbers can be authored rather than harvested: the five real runs
+  this repository has at toolset 7 disagree with each other in the fourth decimal
+  minutes apart, because they were recorded against live prices. ZZEQ is priced
+  from a settled close and ZZCR from a Redis last price, so the two branches of
+  `price_points` are both exercised by any case that asks for the portfolio.

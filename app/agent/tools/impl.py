@@ -21,6 +21,7 @@ works, and never gets reached for, so the model answers from context instead.
 from __future__ import annotations
 
 from collections.abc import Mapping
+from datetime import datetime
 from typing import Any
 
 from psycopg import AsyncConnection
@@ -54,6 +55,15 @@ MAX_SYMBOLS = 25
 # "7" adds `load_skill`, which is Block 05's tier 2 and the first tool that returns
 # instructions rather than observations.
 #
+# Unit 32a threaded a `now` through `default_registry` and four of the six tools and
+# deliberately did **not** move this. `now` is a keyword argument on the *factory*,
+# defaulting to None, so no `input_schema` gains a property, no description changes,
+# and the bytes at the front of the cached prefix are identical. It exists so an
+# evaluation can pin the clock the way it already pins the prices; it must never
+# become a model-visible argument, for the same reason `user_id` is not one -- a
+# clock the model can pass is a clock the model can get wrong. A test asserts both
+# halves of that: this constant, and the absence of `now` from every schema.
+#
 # It has to move for a mechanical reason as well as a bookkeeping one: tool
 # definitions render at the very front of the cached prefix, so a new tool
 # invalidates every prefix, and an evaluation run against toolset 2 is not
@@ -83,9 +93,9 @@ def _symbols_arg(args: Mapping[str, Any]) -> list[str]:
     return symbols
 
 
-def quote_tool(conn: AsyncConnection, client: Redis) -> ToolSpec:
+def quote_tool(conn: AsyncConnection, client: Redis, *, now: datetime | None = None) -> ToolSpec:
     async def handler(args: Mapping[str, Any]) -> Mapping[str, Any]:
-        result = await market.get_quotes(conn, client, _symbols_arg(args))
+        result = await market.get_quotes(conn, client, _symbols_arg(args), now=now)
         return result.as_json()
 
     return ToolSpec(
@@ -120,7 +130,9 @@ def quote_tool(conn: AsyncConnection, client: Redis) -> ToolSpec:
     )
 
 
-def positions_tool(conn: AsyncConnection, client: Redis, user_id: int) -> ToolSpec:
+def positions_tool(
+    conn: AsyncConnection, client: Redis, user_id: int, *, now: datetime | None = None
+) -> ToolSpec:
     async def handler(args: Mapping[str, Any]) -> Mapping[str, Any]:
         if "as_of" in args:
             # Refused rather than ignored. `get_portfolio` does accept an `as_of`
@@ -136,7 +148,7 @@ def positions_tool(conn: AsyncConnection, client: Redis, user_id: int) -> ToolSp
                 "current portfolio"
             )
         try:
-            result = await portfolio.get_portfolio(conn, client, user_id=user_id)
+            result = await portfolio.get_portfolio(conn, client, user_id=user_id, now=now)
         except UnfoldableTxnError as exc:
             # A ToolError, so the model can say what is wrong instead of the turn
             # dying as a fault. The message names the kind and the date, which is
@@ -172,9 +184,11 @@ def positions_tool(conn: AsyncConnection, client: Redis, user_id: int) -> ToolSp
     )
 
 
-def alert_status_tool(conn: AsyncConnection, user_id: int) -> ToolSpec:
+def alert_status_tool(
+    conn: AsyncConnection, user_id: int, *, now: datetime | None = None
+) -> ToolSpec:
     async def handler(_args: Mapping[str, Any]) -> Mapping[str, Any]:
-        result = await alert_service.get_alert_status(conn, user_id)
+        result = await alert_service.get_alert_status(conn, user_id, now=now)
         return result.as_json()
 
     return ToolSpec(
@@ -314,7 +328,9 @@ def _retrieved(call: RetrievedCall) -> Mapping[str, Any]:
     return body
 
 
-def risk_metrics_tool(conn: AsyncConnection, client: Redis, user_id: int) -> ToolSpec:
+def risk_metrics_tool(
+    conn: AsyncConnection, client: Redis, user_id: int, *, now: datetime | None = None
+) -> ToolSpec:
     """Volatility, the latest move per holding, and the portfolio-level block.
 
     The description is long because every one of this result's absences is a distinct
@@ -336,7 +352,7 @@ def risk_metrics_tool(conn: AsyncConnection, client: Redis, user_id: int) -> Too
                 "session and the weights are today's. Call with no arguments"
             )
         try:
-            result = await portfolio.get_risk_metrics(conn, client, user_id=user_id)
+            result = await portfolio.get_risk_metrics(conn, client, user_id=user_id, now=now)
         except UnfoldableTxnError as exc:
             raise ToolError(f"this portfolio cannot be computed: {exc}") from exc
         return result.as_json()
@@ -454,7 +470,12 @@ def load_skill_tool(cat: skills.Catalogue) -> ToolSpec:
 
 
 def default_registry(
-    conn: AsyncConnection, client: Redis, user_id: int, source: ResultSource
+    conn: AsyncConnection,
+    client: Redis,
+    user_id: int,
+    source: ResultSource,
+    *,
+    now: datetime | None = None,
 ) -> Registry:
     """The toolset for one thread. Frozen from here on.
 
@@ -470,10 +491,10 @@ def default_registry(
     """
     return Registry(
         [
-            quote_tool(conn, client),
-            positions_tool(conn, client, user_id),
-            risk_metrics_tool(conn, client, user_id),
-            alert_status_tool(conn, user_id),
+            quote_tool(conn, client, now=now),
+            positions_tool(conn, client, user_id, now=now),
+            risk_metrics_tool(conn, client, user_id, now=now),
+            alert_status_tool(conn, user_id, now=now),
             context_retrieve_tool(source),
             load_skill_tool(skills.catalogue()),
         ]

@@ -1,0 +1,3 @@
+{"_comment": "Symbols nothing else uses. Created inside the transaction, so no committed bar can reach them."}
+{"symbol": "ZZEQ", "asset_class": "equity", "exchange": "XNAS", "currency": "USD"}
+{"symbol": "ZZCR", "asset_class": "crypto", "exchange": "CRYPTO", "currency": "USD"}
