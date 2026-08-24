@@ -107,6 +107,10 @@ def test_the_scheduled_cadences_match_the_job_list():
     # inside each handler does not, and it is the thing that actually orders them.
     assert cadences["compute_portfolio_metric"] == "daily_bucket"
     assert cadences["evaluate_trend_alerts"] == "daily_bucket"
+    # Daily and on nobody's chain. Its clock is the calendar one a preference
+    # proposal was created on, so it is the first daily kind here with no market in
+    # it at all -- which is why the assertion below finds no trading day on it.
+    assert cadences["expire_stale_proposals"] == "daily_bucket"
 
 
 def test_schedule_validation_catches_a_missing_handler(monkeypatch: pytest.MonkeyPatch):
@@ -137,6 +141,11 @@ def test_only_the_kinds_something_can_depend_on_carry_a_trading_day():
     calendar question answered by `domain/report_period` from the date alone, and
     keeping the two apart is what stops a poller bookkeeping value from deciding
     when a month ended.
+
+    Unit 30d-1 added `expire_stale_proposals`, which is daily and is deliberately
+    **not** in the set below. Nothing waits on it, and its own question -- has a
+    reader left this card alone for thirty days -- is answered by the calendar
+    whether or not any exchange was open.
     """
     carried = {p.kind for p in scheduler.SCHEDULE if p.trading_day is not None}
     assert carried == {

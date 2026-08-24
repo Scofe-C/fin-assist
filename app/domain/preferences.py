@@ -301,6 +301,45 @@ WRITE_OUTCOMES: Final[tuple[str, ...]] = (
     "unknown_key",
 )
 
+# The proposal path's three vocabularies, kept apart on purpose. They describe
+# three different events and a caller that merged any two of them would be unable
+# to tell "the model wrote nonsense" from "we already know this".
+#
+# `PROPOSAL_REFUSALS` in `domain/pref_annotation` is the fourth, and it is the one
+# that never reaches a reader: a marker that could not be read is a log line.
+
+# What `store.preferences.propose` can answer. Only the first writes a row.
+#
+# `no_change` is `unchanged` one channel over, and it exists for the same reason:
+# a proposal that would store the value already stored asks the reader to confirm
+# something that is already true, and accepting it would append a change of mind
+# nobody had. It is also what stops a model re-proposing forever -- an accepted
+# proposal sets no `rejected_at`, so the cooldown below never arms for it.
+PROPOSAL_OUTCOMES: Final[tuple[str, ...]] = (
+    "proposed",
+    "no_change",
+    "cooldown",
+    "conversation_capped",
+    "locked",
+)
+
+# What a card's decision can answer. `stale` is not an error: a report read three
+# weeks after it was written may carry a proposal whose key has been set from the
+# form since, and confirming it then would undo a change the reader made later.
+DECISION_OUTCOMES: Final[tuple[str, ...]] = (
+    "accepted",
+    "declined",
+    "not_found",
+    "stale",
+    "already_decided",
+)
+
+# What recording a card's rendering can answer. `already_seen` is separate from
+# `marked` because `seen_at` is monotonic -- the second render of the same card
+# is the ordinary case, not a failure, and the expiry clock still runs from the
+# first.
+SEEN_OUTCOMES: Final[tuple[str, ...]] = ("marked", "already_seen", "not_found")
+
 
 class InvalidPreferenceValue(ValueError):
     """A submitted value this key cannot hold.

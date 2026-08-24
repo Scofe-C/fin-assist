@@ -33,15 +33,20 @@ what the forbidden tier is for.
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from typing import TypedDict
+from typing import Any, TypedDict
 
 from psycopg import AsyncConnection
 
 from app.agent.context import Preferences
+from app.domain import pref_annotation
 from app.domain import preferences as prefs
+from app.domain.numeric_verify import split_annotations
+from app.logging_setup import get_logger
 from app.store import conversations
 from app.store import preferences as pref_store
 from app.store import users as user_store
+
+log = get_logger(__name__)
 
 
 async def open_thread(conn: AsyncConnection, *, user_id: int) -> tuple[int, Preferences]:
@@ -145,11 +150,17 @@ class PreferencesOut(TypedDict):
     row is not a key whose value is a fallback: it is a user the startup step never
     reached, which is a fact about the system rather than about the preference. It
     reads as one banner rather than as five cards each inventing a sixth tier.
+
+    `proposals` is a third list rather than a state on a card, for the same reason
+    again: a proposed preference is not a version of the one in force. The active
+    row stands until somebody answers, and a shape that merged them would have to
+    invent a rendering for a preference the assistant has never been allowed to see.
     """
 
     as_of: str
     preferences: list[PreferenceOut]
     missing: list[str]
+    proposals: list[ProposalOut]
 
 
 class PreferenceWriteOut(TypedDict):
@@ -202,6 +213,7 @@ async def get_preferences(conn: AsyncConnection, *, user_id: int) -> Preferences
         "as_of": datetime.now(UTC).isoformat(),
         "preferences": [_out(active[key]) for key in prefs.PREF_KEYS if key in active],
         "missing": [key for key in prefs.PREF_KEYS if key not in active],
+        "proposals": await _proposals_out(conn, user_id=user_id),
     }
 
 
@@ -256,3 +268,255 @@ async def record_seen(
     """
     known = tuple(key for key in keys if key in prefs.PREF_KEYS)
     return {"marked": await pref_store.mark_seen(conn, user_id=user_id, keys=known)}
+
+
+# -- the proposal path --------------------------------------------------------------
+#
+# Block 07 sections 3.2 to 3.4. A model annotates its own answer, this layer reads
+# the annotation, checks the quote against the conversation, and writes a row the
+# reader has to confirm before it means anything.
+
+
+class ProposalOut(TypedDict):
+    """One unresolved proposal, as a card renders it.
+
+    `current_value` travels beside `value` because a card that shows only what is
+    proposed cannot say what would change. "Add defence to your exclusions" reads
+    the same whether the list is empty or already holds four entries, and the
+    reader is being asked to approve the difference.
+
+    `id` is here and absent from `PreferenceOut`, which is the whole distinction
+    `api/v1/preferences.py` already argues: an active preference is addressed by
+    its key, and a proposal by its id, because a report read three weeks later may
+    carry a card whose key has since been answered by a different row.
+
+    No `tier`. `domain.preferences.tier_of` raises on a proposed entry and that
+    raise is a guard rather than an inconvenience -- a proposal has no rendering
+    among the five, because it is not in force and the assistant has never seen it.
+
+    `kind` and `choices` travel for the reason `PreferenceOut` gives about its own
+    bounds: the vocabulary is one decision and a second copy is a second place to
+    change it. Found by rendering the card -- without them it printed the stored token
+    `short_term` at a reader, because a closed-vocabulary value has a label and the
+    card had no way to know it was looking at one.
+    """
+
+    id: int
+    key: str
+    value: str | list[str] | None
+    current_value: str | list[str] | None
+    kind: str
+    choices: list[str]
+    strength: str
+    quote: str | None
+    created_at: str
+    seen_at: str | None
+
+
+class ProposalSeenOut(TypedDict):
+    """`marked`, `already_seen` or `not_found`, from `SEEN_OUTCOMES`."""
+
+    outcome: str
+    id: int
+
+
+class ProposalDecisionOut(TypedDict):
+    """The answer to a card's button.
+
+    `preference` is the resulting active row on an accept and `None` on every
+    refusal, the shape `PreferenceWriteOut` already uses -- so a page that decides
+    and re-renders does not have to work out which half to trust.
+
+    `key` is which preference the card was about, and it is here for the page rather
+    than for the caller: every answer removes its own card, so the sentence saying what
+    happened has to be rendered against something else, and the only honest something
+    else is the preference it changed. It is `None` exactly when there was no row --
+    `not_found` -- which is the one outcome that names nothing because nothing was
+    there.
+    """
+
+    outcome: str
+    id: int
+    key: str | None
+    preference: PreferenceOut | None
+
+
+def _proposal_out(row: pref_store.ProposalRow, current: Any) -> ProposalOut:
+    return {
+        "id": row.id,
+        "key": row.key,
+        "value": row.value,
+        "current_value": current,
+        "kind": prefs.VALUE_KINDS[row.key],
+        "choices": list(prefs.VALUE_CHOICES.get(row.key, ())),
+        "strength": row.strength,
+        "quote": row.quote,
+        "created_at": row.created_at.isoformat(),
+        "seen_at": row.seen_at.isoformat() if row.seen_at else None,
+    }
+
+
+async def _proposals_out(conn: AsyncConnection, *, user_id: int) -> list[ProposalOut]:
+    rows = await pref_store.pending_proposals(conn, user_id=user_id)
+    if not rows:
+        return []
+    active = await pref_store.active_for(conn, user_id=user_id)
+    return [
+        _proposal_out(row, active[row.key].value if row.key in active else None) for row in rows
+    ]
+
+
+async def propose_from_answer(
+    conn: AsyncConnection, *, user_id: int, conversation_id: int, answer_text: str
+) -> str | None:
+    """Read a `[pref:...]` marker out of an answer and record it. Returns the outcome.
+
+    `None` when the answer carried no marker at all, which is the ordinary case and
+    is deliberately not an outcome token: nothing happened, and a vocabulary that
+    said so would invite a caller to treat silence as a refusal.
+
+    ## Everything here is best effort, and the caller must keep it that way
+
+    This runs after a turn has been answered. A refusal costs the reader nothing --
+    no failed turn, no repair round trip, not a word in the prose -- because what
+    was lost is a thing we did not learn, and the system was already in that state.
+    It is the failure policy `enrich_alert_narrative` set, applied one layer down.
+
+    ## The quote is checked before anything is written
+
+    Section 3.2's mechanism is that the model quotes what it heard, and a quote is
+    only evidence if the user wrote it. `user_message_quoting` is that check and it
+    is also where `evidence_message_id` comes from, which the `evidence_required`
+    CHECK makes mandatory for a chat-sourced row -- so the grounding is not an extra
+    step bolted beside the insert, it is the thing that makes the insert possible.
+
+    ## Two reads of the active row, and the second one is the authority
+
+    This function reads it to compute the merged value, and `store.propose` reads
+    it again inside the statement sequence that inserts. They cannot usefully be
+    collapsed: the merge needs the value before the write is attempted, and the
+    comparison that answers `no_change` has to run where the insert runs. If they
+    ever disagree, the store's is the one that decides -- this one is arithmetic,
+    that one is a decision about a row.
+
+    ## One marker per answer
+
+    The first readable one is taken and the rest are logged. Section 3.2 caps a
+    conversation at one proposal in any case, so the alternative is not "two
+    preferences learned" but "which of the two", and the first is the one the model
+    committed to before it had written the rest of the paragraph.
+    """
+    _, annotations = split_annotations(answer_text)
+    markers = [a.payload for a in annotations if a.kind == "pref"]
+    if not markers:
+        return None
+    if len(markers) > 1:
+        log.info(
+            "extra preference markers dropped",
+            extra={"conversation_id": conversation_id, "markers": len(markers)},
+        )
+
+    parsed = pref_annotation.parse(markers[0])
+    if isinstance(parsed, pref_annotation.PrefRefusal):
+        log.info(
+            "preference marker refused",
+            extra={"conversation_id": conversation_id, "reason": parsed.reason},
+        )
+        return None
+
+    message_id = await conversations.user_message_quoting(
+        conn, conversation_id=conversation_id, quote=parsed.quote
+    )
+    if message_id is None:
+        # The one refusal worth its own log line at this level: the marker was
+        # well formed and the evidence was not real, which is a model failure
+        # rather than a grammar slip.
+        log.warning(
+            "preference quote is not in any user message",
+            extra={"conversation_id": conversation_id, "key": parsed.key},
+        )
+        return None
+
+    active = await pref_store.active_for(conn, user_id=user_id)
+    current = active[parsed.key].value if parsed.key in active else None
+    try:
+        merged = pref_annotation.merge(parsed, current=current)
+    except prefs.InvalidPreferenceValue:
+        # Reachable even though `parse` merged once already: that merge was against
+        # nothing, and this one is against what is stored -- a twenty-first
+        # exclusion is invalid only in the presence of the twenty already there.
+        log.info(
+            "preference marker refused",
+            extra={"conversation_id": conversation_id, "reason": "invalid_value"},
+        )
+        return None
+
+    outcome, proposal_id = await pref_store.propose(
+        conn,
+        user_id=user_id,
+        conversation_id=conversation_id,
+        key=parsed.key,
+        value=merged,
+        strength=parsed.strength,
+        quote=parsed.quote,
+        evidence_message_id=message_id,
+    )
+    log.info(
+        "preference proposal",
+        extra={
+            "conversation_id": conversation_id,
+            "key": parsed.key,
+            "outcome": outcome,
+            "proposal_id": proposal_id,
+        },
+    )
+    return outcome
+
+
+async def record_proposal_seen(
+    conn: AsyncConnection, *, user_id: int, proposal_id: int
+) -> ProposalSeenOut:
+    """Record that a proposal card was rendered.
+
+    Section 3.3c: for a proposal, being seen *is* being rendered, and it starts the
+    clock that eventually releases the key. Addressed by id rather than by key,
+    which is the distinction `POST /v1/preferences/seen` states in its own
+    docstring: a card carried by a report read weeks later may name a proposal that
+    has since been resolved, and a key-addressed write would then mark whatever
+    took its place.
+    """
+    outcome = await pref_store.mark_proposal_seen(conn, user_id=user_id, proposal_id=proposal_id)
+    return {"outcome": outcome, "id": proposal_id}
+
+
+async def decide_proposal(
+    conn: AsyncConnection, *, user_id: int, proposal_id: int, accept: bool
+) -> ProposalDecisionOut:
+    """Confirm or decline one proposal.
+
+    Two buttons, not three. Section 3.3's card offers a third -- later -- and it
+    writes nothing on purpose: the card reshows on the next render and the expiry
+    job is the release valve. A "later" that wrote a row would be a fourth status
+    with no place in the closed set, and one that hid the card would silently
+    convert a deferral into a decline.
+
+    The re-read is `set_preference`'s argument: what a page renders is a *tier*,
+    computed from the stored row, so the answer describes the table rather than
+    what this function meant to put in it. Which key to read it back on comes from
+    the proposal itself, read **before** the decision -- afterwards it is no longer
+    a proposal and the store's proposal read cannot find it.
+    """
+    row = await pref_store.proposal(conn, user_id=user_id, proposal_id=proposal_id)
+    outcome, _ = await pref_store.decide_proposal(
+        conn, user_id=user_id, proposal_id=proposal_id, accept=accept
+    )
+    stored: prefs.PreferenceEntry | None = None
+    if outcome == "accepted" and row is not None:
+        active = await pref_store.active_for(conn, user_id=user_id)
+        stored = active.get(row.key)
+    return {
+        "outcome": outcome,
+        "id": proposal_id,
+        "key": row.key if row is not None else None,
+        "preference": _out(stored) if stored is not None else None,
+    }

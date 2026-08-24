@@ -23,6 +23,14 @@ three times with three answers, each forced by the data rather than by taste.
 enforced rather than claimed: submitting the stored value answers `unchanged` and
 writes nothing.
 
+And then a fourth answer, on the same resource, which is what makes the argument
+worth restating: a **proposal** takes a surrogate id. The reason is not that it is
+a different table -- it is not -- but that its natural key does not identify it.
+Section 3.3 puts the same card at the end of a report, a report may be read weeks
+after it was written, and by then `exclusions` may carry a proposal that is not the
+one the card names. So the two routes below are id-addressed and the two above are
+key-addressed, on one table, and neither is a style choice.
+
 ## Refusals are a 200 with a token
 
 `unknown_key` and `invalid_value`, from `domain.preferences.WRITE_OUTCOMES`. The two
@@ -54,8 +62,12 @@ from app.domain.preferences import MAX_GOALS_LENGTH, PREF_KEYS
 from app.services.preferences import (
     PreferencesOut,
     PreferenceWriteOut,
+    ProposalDecisionOut,
+    ProposalSeenOut,
     SeenOut,
+    decide_proposal,
     get_preferences,
+    record_proposal_seen,
     record_seen,
     set_preference,
 )
@@ -73,6 +85,12 @@ _PREF_KEY = Path(
     min_length=1,
     max_length=64,
 )
+
+# A proposal is the **second** resource this API addresses by a surrogate id, after
+# the report archive, and it is the same argument: the natural key does not identify
+# the row a caller is holding. A report's is three path segments; a proposal's would
+# name a key that a later proposal may have taken over.
+_PROPOSAL_ID = Path(description="The proposal's id, as the card was rendered with.", ge=1)
 
 
 class PreferenceBody(BaseModel):
@@ -95,6 +113,19 @@ class PreferenceBody(BaseModel):
         max_length=MAX_GOALS_LENGTH * 4,
         description="The new value: a choice, a list of exclusions, or free text.",
     )
+
+
+class DecisionBody(BaseModel):
+    """A card's answer: confirm, or decline.
+
+    A boolean rather than a token, because there are exactly two writing buttons and
+    a vocabulary of two is a boolean with extra steps. The third control on section
+    3.3's card -- later -- posts nothing, so it has no spelling here to get wrong.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    accept: bool = Field(description="True to record the preference, false to decline it.")
 
 
 class SeenBody(BaseModel):
@@ -164,3 +195,51 @@ async def seen(body: SeenBody) -> SeenOut:
     pool = get_pool()
     async with pool.connection() as conn:
         return await record_seen(conn, user_id=DEMO_USER, keys=tuple(body.keys))
+
+
+@router.post("/preferences/{proposal_id}/seen", summary="Record that a proposal card was shown")
+async def proposal_seen(proposal_id: Annotated[int, _PROPOSAL_ID]) -> ProposalSeenOut:
+    """The producer of a proposal's `seen_at`, and of the clock that expires it.
+
+    An **id**, where the settings write two routes up takes a key, and the
+    difference is the one this module's docstring already draws. An active
+    preference is addressed by its key because the partial unique index makes
+    (user, key) exactly one row. A proposal cannot borrow that: Block 07 section
+    3.3 puts the same card at the end of a report, a report may be opened weeks
+    after it was written, and by then the key may carry a proposal that is not the
+    one the card names. A key-addressed write would mark whichever row is there now.
+
+    Three outcomes rather than a count. `already_seen` is the ordinary second
+    render and not a failure -- `seen_at` is monotonic, so the clock still runs
+    from the first -- and `not_found` is a card whose proposal has been resolved
+    since it was rendered, which is exactly what section 3.3b says a renderer must
+    expect.
+    """
+    pool = get_pool()
+    async with pool.connection() as conn:
+        return await record_proposal_seen(conn, user_id=DEMO_USER, proposal_id=proposal_id)
+
+
+@router.post("/preferences/{proposal_id}/decision", summary="Confirm or decline a proposal")
+async def proposal_decision(
+    proposal_id: Annotated[int, _PROPOSAL_ID], body: DecisionBody
+) -> ProposalDecisionOut:
+    """The one write that turns something a model heard into a stored preference.
+
+    Two buttons and three of section 3.3's controls. "Later" posts nothing at all:
+    the card reshows on the next render and `expire_stale_proposals` is what
+    eventually releases the key, so a deferral needs neither a status nor a route.
+    Giving it one would either invent a fifth status or quietly convert a deferral
+    into a decline.
+
+    Every refusal is a 200 with a token from `DECISION_OUTCOMES`, the shape the ack
+    and the settings write already use, and `stale` is the interesting one: it says
+    the key has been answered from the form since this card was written, so
+    confirming it would undo a later decision. That is not an error and a 409 would
+    read as one.
+    """
+    pool = get_pool()
+    async with pool.connection() as conn:
+        return await decide_proposal(
+            conn, user_id=DEMO_USER, proposal_id=proposal_id, accept=body.accept
+        )

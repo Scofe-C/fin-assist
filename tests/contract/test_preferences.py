@@ -569,3 +569,456 @@ async def test_the_page_and_the_prompt_read_the_same_provenance(
     assert "set by the user in settings" in rendered
     # And the four it did not set are still refused, in the same prompt.
     assert "system fallback" in rendered
+
+
+# -- the proposal path -------------------------------------------------------------
+#
+# Block 07 sections 3.2 to 3.4, and everything here needs Postgres for one of three
+# reasons: the cap is a partial unique index, the quote check is a `strpos` against
+# a real `message` row, and both expiry branches are a predicate over `now()`.
+
+MARKER = (
+    '[pref:exclusions+="defense" | strength=stated '
+    '| quote="I do not want to touch defence stocks"]'
+)
+
+
+async def _thread(
+    conn: psycopg.AsyncConnection, said: str = "I do not want to touch defence stocks"
+) -> tuple[int, int]:
+    """A conversation with one user message in it. Returns both ids."""
+    conversation_id = await conversations.open_conversation(conn, user_id=FIXTURE_USER)
+    message_id = await conversations.append_message(
+        conn, conversation_id=conversation_id, seq=1, role="user", content=said
+    )
+    return conversation_id, message_id
+
+
+async def _propose(
+    conn: psycopg.AsyncConnection, answer: str = f"Noted. {MARKER}", said: str | None = None
+) -> tuple[str | None, int]:
+    """Run the whole path a chat turn runs. Returns the outcome and the thread id."""
+    conversation_id, _ = await _thread(
+        conn, said if said is not None else "I do not want to touch defence stocks"
+    )
+    outcome = await pref_service.propose_from_answer(
+        conn, user_id=FIXTURE_USER, conversation_id=conversation_id, answer_text=answer
+    )
+    return outcome, conversation_id
+
+
+async def _row(conn: psycopg.AsyncConnection, proposal_id: int) -> dict:
+    cur = await conn.execute(
+        "SELECT * FROM user_preference WHERE id = %s", (proposal_id,)
+    )
+    return await cur.fetchone()
+
+
+async def test_a_marker_in_an_answer_becomes_a_proposal(conn: psycopg.AsyncConnection):
+    """The whole mechanism in one test: the model annotated its own answer, and a row
+    exists that the reader has to confirm. Zero extra model calls, which is section
+    3.2's entire argument for reusing the annotation channel."""
+    await pref_store.ensure_defaults(conn, user_id=FIXTURE_USER)
+    outcome, conversation_id = await _propose(conn)
+
+    assert outcome == "proposed"
+    pending = await pref_store.pending_proposals(conn, user_id=FIXTURE_USER)
+    assert len(pending) == 1
+    assert pending[0].key == "exclusions"
+    assert pending[0].value == ["defense"]
+    assert pending[0].strength == "stated"
+    assert pending[0].quote == "I do not want to touch defence stocks"
+    # Never rendered, so the expiry clock has not started.
+    assert pending[0].seen_at is None
+
+    row = await _row(conn, pending[0].id)
+    assert row["source"] == "chat"
+    assert row["status"] == "proposed"
+    # The evidence points at the user's own message in that thread, which is what
+    # makes the quote checkable months later by somebody who was not there.
+    cur = await conn.execute(
+        "SELECT conversation_id, role FROM message WHERE id = %s",
+        (row["evidence_message_id"],),
+    )
+    evidence = await cur.fetchone()
+    assert evidence["conversation_id"] == conversation_id
+    assert evidence["role"] == "user"
+
+
+async def test_a_quote_the_user_never_wrote_writes_nothing(conn: psycopg.AsyncConnection):
+    """The enforcing counterpart of the prompt rule, and the reason this is not just
+    a parser. A well-formed marker whose quote is a paraphrase is a fabricated piece
+    of evidence, and a card built on one would ask somebody to confirm words that
+    were put in their mouth."""
+    outcome, _ = await _propose(conn, said="I am not sure what I want yet")
+
+    assert outcome is None
+    assert await pref_store.pending_proposals(conn, user_id=FIXTURE_USER) == []
+
+
+async def test_a_proposal_still_does_not_reach_a_prompt(conn: psycopg.AsyncConnection):
+    """Written by a real path now rather than by a test's own INSERT, which is what
+    Unit 30a could not do. The `WHERE` clause is unchanged and so is the claim."""
+    await pref_store.ensure_defaults(conn, user_id=FIXTURE_USER)
+    await _propose(conn)
+
+    active = await pref_store.active_for(conn, user_id=FIXTURE_USER)
+
+    assert active["exclusions"].value == []
+    assert prefs.tier_of(active["exclusions"]) == prefs.DEFAULT_UNSEEN
+
+
+async def test_one_unresolved_proposal_per_key(conn: psycopg.AsyncConnection):
+    """The partial unique index, and the incumbent wins. `DO NOTHING` rather than
+    `DO UPDATE` because the first proposal may already have been rendered and seen,
+    and replacing its value under a card somebody is looking at is the one outcome
+    with no honest rendering."""
+    await pref_store.ensure_defaults(conn, user_id=FIXTURE_USER)
+    first, _ = await _propose(conn)
+    second, _ = await _propose(conn)
+
+    assert (first, second) == ("proposed", "locked")
+    assert len(await pref_store.pending_proposals(conn, user_id=FIXTURE_USER)) == 1
+
+
+async def test_proposing_a_value_already_attributed_writes_nothing(
+    conn: psycopg.AsyncConnection,
+):
+    """`no_change`, and it is `unchanged` one channel over. Confirming a preference
+    the user already set from the form would append a row recording a change of mind
+    nobody had -- and would move the tier from `form_active` down to `chat_stated`,
+    which is a *weaker* claim about the same value.
+
+    It is also the loop-breaker. An accepted proposal writes no `rejected_at`, so the
+    cooldown never arms for one; without this branch a model that keeps hearing the
+    same sentence would propose it again on the next turn, for ever."""
+    await pref_store.ensure_defaults(conn, user_id=FIXTURE_USER)
+    await pref_store.set_from_form(
+        conn, user_id=FIXTURE_USER, key="exclusions", value=["defense"]
+    )
+
+    outcome, _ = await _propose(conn)
+
+    assert outcome == "no_change"
+    assert await pref_store.pending_proposals(conn, user_id=FIXTURE_USER) == []
+
+
+async def test_re_proposing_what_chat_already_carried_writes_nothing(
+    conn: psycopg.AsyncConnection,
+):
+    """The loop the cooldown cannot catch, on the channel that creates it.
+
+    An accepted proposal leaves `source='chat'` and writes no `rejected_at`, so the
+    thirty-day cooldown never arms for it. If the user says the same thing again next
+    week -- which they will, because it is what they think -- the only thing standing
+    between that and a card asking them to confirm what they already confirmed is this
+    branch. The test above covers the `form` case; this one covers the case the
+    proposal path produces itself."""
+    await pref_store.ensure_defaults(conn, user_id=FIXTURE_USER)
+    conversation_id, _ = await _thread(conn, "I would call myself a conservative investor")
+    answer = (
+        'Understood. [pref:risk_tolerance="conservative" | strength=stated '
+        '| quote="I would call myself a conservative investor"]'
+    )
+    assert (
+        await pref_service.propose_from_answer(
+            conn, user_id=FIXTURE_USER, conversation_id=conversation_id, answer_text=answer
+        )
+        == "proposed"
+    )
+    pending = await pref_store.pending_proposals(conn, user_id=FIXTURE_USER)
+    await pref_store.decide_proposal(
+        conn, user_id=FIXTURE_USER, proposal_id=pending[0].id, accept=True
+    )
+    active = await pref_store.active_for(conn, user_id=FIXTURE_USER)
+    assert prefs.tier_of(active["risk_tolerance"]) == prefs.CHAT_STATED
+
+    said_again, _ = await _thread(conn, "I would call myself a conservative investor")
+    outcome = await pref_service.propose_from_answer(
+        conn, user_id=FIXTURE_USER, conversation_id=said_again, answer_text=answer
+    )
+
+    assert outcome == "no_change"
+    assert await pref_store.pending_proposals(conn, user_id=FIXTURE_USER) == []
+
+
+async def test_proposing_a_default_value_is_a_change(conn: psycopg.AsyncConnection):
+    """Unit 30c's finding, applied to the other channel. A `default` row holding the
+    same value is not the same claim: adopting it moves the preference from a system
+    fallback the assistant may not cite to one it may. Comparing values alone would
+    make this the one preference nobody could express -- twice over."""
+    await pref_store.ensure_defaults(conn, user_id=FIXTURE_USER)
+    conversation_id, _ = await _thread(conn, "keep the report focused on risk")
+    answer = (
+        'Understood. [pref:report_focus="risk" | strength=stated '
+        '| quote="keep the report focused on risk"]'
+    )
+
+    outcome = await pref_service.propose_from_answer(
+        conn, user_id=FIXTURE_USER, conversation_id=conversation_id, answer_text=answer
+    )
+
+    assert outcome == "proposed"
+    assert prefs.DEFAULTS["report_focus"] == "risk"
+
+
+async def test_a_declined_key_is_not_asked_again_for_thirty_days(
+    conn: psycopg.AsyncConnection,
+):
+    """Section 3.2's cooldown. Somebody who said no should not meet the same card
+    next week, and `rejected_at` is what carries that."""
+    await pref_store.ensure_defaults(conn, user_id=FIXTURE_USER)
+    await _propose(conn)
+    pending = await pref_store.pending_proposals(conn, user_id=FIXTURE_USER)
+    await pref_store.decide_proposal(
+        conn, user_id=FIXTURE_USER, proposal_id=pending[0].id, accept=False
+    )
+
+    outcome, _ = await _propose(conn)
+
+    assert outcome == "cooldown"
+
+
+async def test_one_proposal_per_conversation(conn: psycopg.AsyncConnection):
+    """Section 3.2's second cap, and it proves the **statement** rather than today's
+    behaviour: `api/v1/chat.py` opens a thread per request, so one conversation is
+    one turn and the unique index already covers it. This test has to hand-build two
+    messages in one conversation, which production never produces -- and it is worth
+    having, because the day multi-turn lands the cap has to already be right."""
+    await pref_store.ensure_defaults(conn, user_id=FIXTURE_USER)
+    conversation_id, _ = await _thread(conn)
+    await conversations.append_message(
+        conn,
+        conversation_id=conversation_id,
+        seq=2,
+        role="user",
+        content="and I want to retire at 60",
+    )
+
+    first = await pref_service.propose_from_answer(
+        conn,
+        user_id=FIXTURE_USER,
+        conversation_id=conversation_id,
+        answer_text=f"Noted. {MARKER}",
+    )
+    second = await pref_service.propose_from_answer(
+        conn,
+        user_id=FIXTURE_USER,
+        conversation_id=conversation_id,
+        answer_text=(
+            'Noted. [pref:goals="retire at 60" | strength=stated '
+            '| quote="and I want to retire at 60"]'
+        ),
+    )
+
+    assert (first, second) == ("proposed", "conversation_capped")
+
+
+async def test_accepting_a_proposal_makes_it_attributable(conn: psycopg.AsyncConnection):
+    """The point of the whole path. `source` stays `chat`, so the page says "you said
+    this, and confirmed it" rather than crediting the button -- and the tier is one
+    the assistant may cite, which the default it supersedes was not."""
+    await pref_store.ensure_defaults(conn, user_id=FIXTURE_USER)
+    await _propose(conn)
+    pending = await pref_store.pending_proposals(conn, user_id=FIXTURE_USER)
+
+    answer = await pref_service.decide_proposal(
+        conn, user_id=FIXTURE_USER, proposal_id=pending[0].id, accept=True
+    )
+
+    assert answer["outcome"] == "accepted"
+    assert answer["preference"] is not None
+    assert answer["preference"]["tier"] == prefs.CHAT_STATED
+    assert answer["preference"]["attributable"] is True
+    assert answer["preference"]["value"] == ["defense"]
+
+    active = await pref_store.active_for(conn, user_id=FIXTURE_USER)
+    assert active["exclusions"].source == "chat"
+    assert active["exclusions"].evidence_quote == "I do not want to touch defence stocks"
+    # The default it replaced is superseded and points at what replaced it, which is
+    # the append-only history this table exists to keep.
+    cur = await conn.execute(
+        "SELECT status, superseded_by_id FROM user_preference "
+        "WHERE user_id = %s AND pref_key = 'exclusions' AND source = 'default'",
+        (FIXTURE_USER,),
+    )
+    superseded = await cur.fetchone()
+    assert superseded["status"] == "superseded"
+    assert superseded["superseded_by_id"] == pending[0].id
+
+
+async def test_accepting_never_undoes_a_later_form_write(conn: psycopg.AsyncConnection):
+    """`stale`, and the reason a card is addressed by an id. A report written three
+    weeks ago carries the card it carried then; if the reader has since set the key
+    from `/settings`, confirming it would silently roll that back. Not an error, so
+    not a 409 -- a 200 with a token the page turns into a sentence."""
+    await pref_store.ensure_defaults(conn, user_id=FIXTURE_USER)
+    await _propose(conn)
+    pending = await pref_store.pending_proposals(conn, user_id=FIXTURE_USER)
+    await pref_store.set_from_form(
+        conn, user_id=FIXTURE_USER, key="exclusions", value=["tobacco"]
+    )
+
+    outcome, _ = await pref_store.decide_proposal(
+        conn, user_id=FIXTURE_USER, proposal_id=pending[0].id, accept=True
+    )
+
+    assert outcome == "stale"
+    active = await pref_store.active_for(conn, user_id=FIXTURE_USER)
+    assert active["exclusions"].value == ["tobacco"]
+    # And it is still unresolved: refusing is not deciding, so the card stays until
+    # somebody answers it or the expiry job does.
+    assert len(await pref_store.pending_proposals(conn, user_id=FIXTURE_USER)) == 1
+
+
+async def test_a_decision_can_only_be_made_once(conn: psycopg.AsyncConnection):
+    """Two clicks on the same card, or a report and `/settings` open in two tabs --
+    section 3.3b says outright that a renderer must expect the row to have moved."""
+    await pref_store.ensure_defaults(conn, user_id=FIXTURE_USER)
+    await _propose(conn)
+    pending = await pref_store.pending_proposals(conn, user_id=FIXTURE_USER)
+
+    first, _ = await pref_store.decide_proposal(
+        conn, user_id=FIXTURE_USER, proposal_id=pending[0].id, accept=False
+    )
+    second, _ = await pref_store.decide_proposal(
+        conn, user_id=FIXTURE_USER, proposal_id=pending[0].id, accept=True
+    )
+
+    assert (first, second) == ("declined", "already_decided")
+    row = await _row(conn, pending[0].id)
+    assert row["status"] == "rejected"
+    assert row["rejected_at"] is not None
+
+
+async def test_a_decision_is_scoped_to_its_own_user(conn: psycopg.AsyncConnection):
+    """`not_found` rather than a refusal, because the id of somebody else's proposal
+    is a row this user has no way to know exists."""
+    await pref_store.ensure_defaults(conn, user_id=FIXTURE_USER)
+    await _propose(conn)
+    pending = await pref_store.pending_proposals(conn, user_id=FIXTURE_USER)
+
+    outcome, _ = await pref_store.decide_proposal(
+        conn, user_id=FIXTURE_USER + 1, proposal_id=pending[0].id, accept=True
+    )
+
+    assert outcome == "not_found"
+
+
+async def test_rendering_a_card_is_what_starts_its_clock(conn: psycopg.AsyncConnection):
+    """Section 3.3c: for a proposal, being seen *is* being rendered. Monotonic, so a
+    reload is `already_seen` rather than a second first-viewing -- and the thirty
+    days still run from the first."""
+    await pref_store.ensure_defaults(conn, user_id=FIXTURE_USER)
+    await _propose(conn)
+    pending = await pref_store.pending_proposals(conn, user_id=FIXTURE_USER)
+
+    first = await pref_service.record_proposal_seen(
+        conn, user_id=FIXTURE_USER, proposal_id=pending[0].id
+    )
+    marked_at = (await _row(conn, pending[0].id))["seen_at"]
+    second = await pref_service.record_proposal_seen(
+        conn, user_id=FIXTURE_USER, proposal_id=pending[0].id
+    )
+
+    assert first["outcome"] == "marked"
+    assert second["outcome"] == "already_seen"
+    assert (await _row(conn, pending[0].id))["seen_at"] == marked_at
+
+
+async def test_marking_a_resolved_proposal_says_so(conn: psycopg.AsyncConnection):
+    """The case section 3.3b names: a report opened weeks later renders a card whose
+    proposal has since been answered on `/settings`. `not_found` is the honest
+    answer, and it is what tells the page to render nothing there."""
+    await pref_store.ensure_defaults(conn, user_id=FIXTURE_USER)
+    await _propose(conn)
+    pending = await pref_store.pending_proposals(conn, user_id=FIXTURE_USER)
+    await pref_store.decide_proposal(
+        conn, user_id=FIXTURE_USER, proposal_id=pending[0].id, accept=False
+    )
+
+    answer = await pref_service.record_proposal_seen(
+        conn, user_id=FIXTURE_USER, proposal_id=pending[0].id
+    )
+
+    assert answer["outcome"] == "not_found"
+
+
+async def test_a_card_seen_and_left_alone_expires(conn: psycopg.AsyncConnection):
+    """Section 3.3's own branch. Thirty days after it was rendered, silence is an
+    answer -- and expiring it is what releases the `pref_key` the unique index has
+    been holding, so the question can be asked again rather than never."""
+    await pref_store.ensure_defaults(conn, user_id=FIXTURE_USER)
+    await _propose(conn)
+    pending = await pref_store.pending_proposals(conn, user_id=FIXTURE_USER)
+    await conn.execute(
+        "UPDATE user_preference SET seen_at = now() - interval '31 days' WHERE id = %s",
+        (pending[0].id,),
+    )
+
+    moved = await pref_store.expire_proposals(conn)
+
+    assert moved == 1
+    row = await _row(conn, pending[0].id)
+    assert row["status"] == "rejected"
+    # Into the cooldown, not into nothing: the key is free, and the next proposal on
+    # it is a month away rather than the next turn.
+    assert row["rejected_at"] is not None
+
+
+async def test_a_card_nobody_ever_rendered_expires_too(conn: psycopg.AsyncConnection):
+    """The branch section 3.3 does not have, added by Unit 30d-1 and recorded in
+    Block 07 section 4. A proposal with `seen_at IS NULL` has no clock at all, so
+    conditioning expiry on `seen_at` alone leaves it holding its key for good --
+    under the same index section 3.3 was written to release. Ninety days rather than
+    thirty, because unseen is weaker evidence than ignored."""
+    await pref_store.ensure_defaults(conn, user_id=FIXTURE_USER)
+    await _propose(conn)
+    pending = await pref_store.pending_proposals(conn, user_id=FIXTURE_USER)
+    await conn.execute(
+        "UPDATE user_preference SET created_at = now() - interval '91 days' WHERE id = %s",
+        (pending[0].id,),
+    )
+
+    assert await pref_store.expire_proposals(conn) == 1
+
+    await _propose(conn)
+    assert (await _row(conn, pending[0].id))["status"] == "rejected"
+
+
+async def test_expiry_leaves_a_young_proposal_alone(conn: psycopg.AsyncConnection):
+    """The daily job runs whether or not it has anything to do, so the ordinary
+    outcome has to be nothing at all."""
+    await pref_store.ensure_defaults(conn, user_id=FIXTURE_USER)
+    await _propose(conn)
+    pending = await pref_store.pending_proposals(conn, user_id=FIXTURE_USER)
+    await pref_service.record_proposal_seen(
+        conn, user_id=FIXTURE_USER, proposal_id=pending[0].id
+    )
+
+    await pref_store.expire_proposals(conn)
+
+    assert len(await pref_store.pending_proposals(conn, user_id=FIXTURE_USER)) == 1
+
+
+async def test_the_read_carries_a_proposal_beside_the_value_it_would_replace(
+    conn: psycopg.AsyncConnection,
+):
+    """What a card is rendered from. Both values travel, because "add defence to your
+    exclusions" reads the same whether the list is empty or already holds four
+    entries, and the reader is being asked to approve the difference."""
+    await pref_store.ensure_defaults(conn, user_id=FIXTURE_USER)
+    await pref_store.set_from_form(
+        conn, user_id=FIXTURE_USER, key="exclusions", value=["tobacco"]
+    )
+    await _propose(conn)
+
+    answer = await pref_service.get_preferences(conn, user_id=FIXTURE_USER)
+
+    assert len(answer["proposals"]) == 1
+    assert answer["proposals"][0]["current_value"] == ["tobacco"]
+    assert answer["proposals"][0]["value"] == ["tobacco", "defense"]
+    # And the preference in force is untouched and still says where it came from.
+    in_force = next(p for p in answer["preferences"] if p["key"] == "exclusions")
+    assert in_force["value"] == ["tobacco"]
+    assert in_force["tier"] == prefs.FORM_ACTIVE

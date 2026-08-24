@@ -5,7 +5,7 @@ import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 
 import { postAck } from "../lib/server/alerts";
-import { putPreference } from "../lib/server/preferences";
+import { decideProposal, putPreference } from "../lib/server/preferences";
 
 import { LOCALE_COOKIE } from "../lib/locale";
 import { currentLocale } from "../lib/locale";
@@ -16,6 +16,7 @@ import {
   toggled,
 } from "../lib/panels";
 import { nextLocale, themeChoice } from "../lib/prefs";
+import { UNREACHABLE as PROPOSAL_UNREACHABLE } from "../lib/proposals-view";
 import { UNREACHABLE } from "../lib/settings-view";
 import { THEME_COOKIE, THEME_FIELD } from "../lib/theme";
 
@@ -257,4 +258,73 @@ export async function savePreference(formData: FormData): Promise<void> {
 
   refresh();
   redirect(`/settings?${query.toString()}`);
+}
+
+
+/**
+ * Answer one proposal card, then land back on the page it was on.
+ *
+ * ## The return path is rebuilt here, never posted
+ *
+ * The card renders on two surfaces -- the top of `/settings` and the end of a report
+ * -- so the action has to know where to send the reader back. It takes a `surface`
+ * token and a report id and **constructs** the path, rather than taking the path
+ * itself: a redirect target read out of a form field is an open redirect, and the
+ * fact that our own component only ever posts two values is not a property of what
+ * arrives here.
+ *
+ * An unrecognised surface lands on `/settings`, which is the page that lists every
+ * pending proposal. There is no case where the reader ends up somewhere with no card.
+ *
+ * ## Two buttons, and the third answer writes nothing
+ *
+ * Block 07 section 3.3 draws three controls. "Later" is not one of them here: it
+ * writes nothing by design, the card reshows on the next render, and
+ * `expire_stale_proposals` is the release valve -- so rendering it as a button would
+ * put a control on the page whose activation does nothing, which `ARCHITECTURE.md`
+ * section 8 says cannot be told from a broken one. The card says so in a sentence
+ * instead, and the override is recorded in Block 07 section 4.
+ *
+ * ## The id is checked as digits and never parsed
+ *
+ * `board.scopeFromParam`'s argument: an opaque identifier that happens to be written
+ * in digits, nothing arithmetic ever happens to it, and `parseInt` is banned outside
+ * `lib/money.ts` for reasons that all apply to amounts. A non-numeric id is dropped
+ * rather than sent, because the only thing that could produce one is a hand-built
+ * request.
+ */
+export async function decideProposalAction(formData: FormData): Promise<void> {
+  const one = (name: string): string | null => {
+    const value = formData.get(name);
+    return typeof value === "string" && value.length > 0 ? value : null;
+  };
+  const id = one("id");
+  const answer = one("answer");
+  if (id === null || !/^[0-9]+$/.test(id)) return;
+  if (answer !== "accept" && answer !== "decline") return;
+
+  const result = await decideProposal(id, answer === "accept");
+
+  const account = one("account");
+  const query = new URLSearchParams();
+  if (account !== null) query.set("account", account);
+  query.set("decided", id);
+  // Which preference the answer was about. The page renders the sentence only if this
+  // names one it is showing, which is what stops a hand-built URL confirming a write
+  // that never happened -- `?decided=999999&outcome=accepted` said "Saved." before it
+  // travelled.
+  if (result.ok && result.data.key !== null) query.set("key", result.data.key);
+  // A transport failure is not an outcome the API reported, and the two must not read
+  // alike -- `savePreference`'s rule, and the defect Unit 30b fixed on this page and
+  // left standing one page over.
+  query.set("outcome", result.ok ? result.data.outcome : PROPOSAL_UNREACHABLE);
+
+  const report = one("report");
+  const path =
+    one("surface") === "report" && report !== null && /^[0-9]+$/.test(report)
+      ? `/reports/${report}`
+      : "/settings";
+
+  refresh();
+  redirect(`${path}?${query.toString()}`);
 }

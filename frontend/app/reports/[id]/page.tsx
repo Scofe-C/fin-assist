@@ -4,14 +4,17 @@ import { CoverageHeader, FocusNote, ReportBody } from "../../../components/repor
 import { buttonClass } from "../../../components/primitives/Button";
 import { AppShell } from "../../../components/shell/AppShell";
 import { ChatRail } from "../../../components/shell/ChatRail";
+import { ProposalCard } from "../../../components/settings/ProposalCard";
 import { Panel } from "../../../components/ui/Panel";
 import { scopeFromParam, scopeHref, dateOnlyUtc } from "../../../lib/board";
 import type { Account } from "../../../lib/board";
 import { translator } from "../../../lib/i18n";
 import { currentLocale } from "../../../lib/locale";
 import { collapsedPanels } from "../../../lib/panels-server";
+import { decidedFrom, decisionOutcomeKey, orphanOutcome } from "../../../lib/proposals-view";
 import { csvHref, printHref, proseState, reportReasonKey } from "../../../lib/reports-view";
 import { fetchJson } from "../../../lib/server/api";
+import { markProposalSeen, readPreferences } from "../../../lib/server/preferences";
 import { readReport } from "../../../lib/server/reports";
 
 /**
@@ -31,6 +34,23 @@ import { readReport } from "../../../lib/server/reports";
  * report's core value rather than a degradation, so the page says the text is
  * absent and then renders the entire report underneath. Rendering an error would
  * tell a reader their finished report is broken.
+ *
+ * ## And, at the end, a question rather than a statement
+ *
+ * Block 07 section 3.3's second position for a proposal card, chosen because this is
+ * the moment somebody is reading carefully. It is **after** the figures: a card asking
+ * about the reader's own preferences is not part of what the report states, and above
+ * the numbers it would make the report look like it was written to ask.
+ *
+ * The read is live rather than taken from `facts`. A report may be opened weeks after
+ * it was frozen, and what is pending *now* is the only set worth showing -- a card for
+ * a proposal that has since been answered on `/settings` would be a control that
+ * cannot do anything. Its failure is swallowed with the rest of the page's optional
+ * furniture: a report that renders without the card is a report.
+ *
+ * The printable view deliberately does not carry it. A confirm button on paper cannot
+ * be pressed, and rendering *is* the write -- a print preview would spend the reader's
+ * one first viewing on a page nobody read.
  *
  * `force-dynamic` because `next build` runs with no API reachable.
  */
@@ -54,6 +74,11 @@ export default async function Report({
   const scope = scopeFromParam(query.account, accounts);
 
   const result = await readReport(id);
+  // Beside the report rather than after it: two reads that answer independently,
+  // the shape `lib/server/holding.ts` established. A pending proposal is not a
+  // reason to wait for the document, and a missing document is not a reason to
+  // forget the question.
+  const decided = decidedFrom(query);
 
   const back = (
     <Link href={scopeHref("/reports", scope)} className="label">
@@ -98,6 +123,19 @@ export default async function Report({
 
   const summary = report.report;
   const facts = report.facts;
+  // Read here rather than above the refusal branches: a report this build cannot show
+  // is not a place to ask a question, and the write below would then be marking a card
+  // nobody was shown.
+  const preferences = await readPreferences();
+  const proposals = preferences.ok ? preferences.data.proposals : [];
+  // After the render decision and before the return, which is `/settings`' ordering
+  // and section 3.3c's rule: for a proposal, being seen is being rendered.
+  for (const proposal of proposals) await markProposalSeen(proposal.id);
+  const orphaned = orphanOutcome(
+    decided,
+    proposals,
+    preferences.ok ? preferences.data.preferences.map((pref) => pref.key) : [],
+  );
   const prose = proseState(summary);
   const title = `${t(`reports.kind.${summary.period_kind}`)} ${dateOnlyUtc(summary.period_start)}`;
 
@@ -152,6 +190,23 @@ export default async function Report({
       </Panel>
 
       <ReportBody facts={facts} t={t} />
+
+      {orphaned === null ? null : (
+        <p className="text-fg max-w-prose text-sm" role="status">
+          {t(decisionOutcomeKey(orphaned))}
+        </p>
+      )}
+
+      {proposals.map((proposal) => (
+        <ProposalCard
+          key={proposal.id}
+          proposal={proposal}
+          decided={decided}
+          accountId={scope}
+          reportId={summary.id.toString()}
+          t={t}
+        />
+      ))}
     </div>
   );
 }

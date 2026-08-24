@@ -17,12 +17,15 @@ from app.agent.prompts import (
     REPORT_PROMPT_VERSION,
     REPORT_SYSTEM_PROMPT,
 )
+from app.domain import pref_annotation
 from app.domain.numeric_verify import (
     CALC_OPERATORS,
     ToolReceipt,
+    split_annotations,
     verify,
     verify_within,
 )
+from app.domain.preferences import PREF_KEYS
 
 NAMESPACES = ("chat@", "report@", "alert_enrich@")
 
@@ -93,6 +96,52 @@ def test_the_prompt_says_hedging_does_not_lower_the_bar():
     """Otherwise "about" is a word the model can write to opt out of being
     checked, which is exactly what numeric_verify refuses to allow."""
     assert "about 8%" in flowed(CHAT_SYSTEM_PROMPT)
+
+
+def test_the_preference_marker_in_the_prompt_is_the_one_that_parses():
+    """The same claim as the annotation example above, for the second grammar this
+    prompt teaches. The example is lifted out of the prompt and run through the
+    parser, so a model copying what it was shown cannot be the thing that fails."""
+    example = (
+        '[pref:exclusions+="defense" | strength=stated '
+        '| quote="I don\'t want defense stocks"]'
+    )
+    assert example in CHAT_SYSTEM_PROMPT
+
+    _, annotations = split_annotations(f"Noted. {example}")
+    markers = [a for a in annotations if a.kind == "pref"]
+    assert len(markers) == 1
+    assert isinstance(pref_annotation.parse(markers[0].payload), pref_annotation.PrefProposal)
+
+
+def test_the_prompt_offers_no_preference_key_the_code_does_not_hold():
+    """The keys are listed in the prompt and closed in `domain/preferences`. A key
+    offered here and absent there is a marker refused as `unknown_key` every time,
+    which is a repair loop the reader pays for and the model cannot see."""
+    line = next(one for one in CHAT_SYSTEM_PROMPT.splitlines() if one.startswith("  key"))
+    named = {word.strip(" ,") for word in line.split("one of:")[1].split()}
+    assert named == set(PREF_KEYS)
+
+
+def test_the_prompt_says_a_proposal_takes_effect_only_when_confirmed():
+    """Section 3.1: everything from chat is `proposed`, however certain the model
+    is. The enforcing counterpart is `active_for`'s WHERE clause, so this sentence
+    is describing a structure rather than asking for restraint -- but a model told
+    otherwise would tell the user their preference was saved, which is the one
+    visible way this can be wrong."""
+    lowered = flowed(CHAT_SYSTEM_PROMPT)
+    assert "it takes effect only once they confirm it on a card" in lowered
+    assert "do not tell them it is saved" in lowered
+    assert "do not say you have noted or remembered it" in lowered
+
+
+def test_the_prompt_asks_for_a_verbatim_quote_because_that_is_what_is_checked():
+    """`user_message_quoting` matches the quote against the user's own messages, so
+    a paraphrase is discarded. A prompt that did not say so would produce markers
+    that are silently dropped, which looks to a developer like a parser bug."""
+    lowered = flowed(CHAT_SYSTEM_PROMPT)
+    assert "copied exactly from their own message" in lowered
+    assert "checked against what the user actually wrote" in lowered
 
 
 def test_the_product_boundary_is_stated():

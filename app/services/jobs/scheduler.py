@@ -177,6 +177,15 @@ SCHEDULE: tuple[Periodic, ...] = (
         "portfolio-scoped alert rules, against the day's metrics",
         trading_day=bars_data_day,
     ),
+    # Daily and **not** stamped with a trading day, unlike the four above it. Its
+    # clock is the calendar one a proposal was created on; no market has to be open
+    # for a reader to have left a card alone for thirty days, and nothing waits on
+    # this kind, so the column stays NULL rather than carrying a plausible value.
+    Periodic(
+        "expire_stale_proposals",
+        daily_bucket,
+        "release a pref_key an unjudged proposal has been holding",
+    ),
 )
 
 

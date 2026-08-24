@@ -15,6 +15,7 @@ from app.services.jobs.handlers import (  # noqa: F401
     ensure_partitions,
     evaluate_alerts,
     evaluate_trend_alerts,
+    expire_stale_proposals,
     report_narrative,
     send_outbox,
 )
@@ -28,6 +29,7 @@ __all__ = [
     "ensure_partitions",
     "evaluate_alerts",
     "evaluate_trend_alerts",
+    "expire_stale_proposals",
     "report_narrative",
     "send_outbox",
 ]

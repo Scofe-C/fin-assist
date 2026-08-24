@@ -2,6 +2,7 @@ import { AppShell } from "../../components/shell/AppShell";
 import { ChatRail } from "../../components/shell/ChatRail";
 import { ScopeSwitcher } from "../../components/shell/ScopeSwitcher";
 import { PreferenceCard } from "../../components/settings/PreferenceCard";
+import { ProposalCard } from "../../components/settings/ProposalCard";
 import { Panel } from "../../components/ui/Panel";
 import { scopeFromParam } from "../../lib/board";
 import type { Account } from "../../lib/board";
@@ -9,7 +10,8 @@ import { translator } from "../../lib/i18n";
 import { currentLocale } from "../../lib/locale";
 import { collapsedPanels } from "../../lib/panels-server";
 import { fetchJson } from "../../lib/server/api";
-import { markSeen, readPreferences } from "../../lib/server/preferences";
+import { decidedFrom, decisionOutcomeKey, orphanOutcome } from "../../lib/proposals-view";
+import { markProposalSeen, markSeen, readPreferences } from "../../lib/server/preferences";
 import { savedFrom } from "../../lib/settings-view";
 
 /**
@@ -33,6 +35,19 @@ import { savedFrom } from "../../lib/settings-view";
  * recorded as displayed stays in the forbidden tier, so the assistant keeps declining
  * to cite it. That is the cautious direction; refusing to render the page because a
  * timestamp could not be written is the opposite trade.
+ *
+ * ## The proposal cards sit above the five, and rendering one marks it
+ *
+ * Block 07 section 3.3 puts them at the top of this page and at the end of a report --
+ * two positions for one record, so `ProposalCard` is shared rather than reimplemented.
+ * A card is a question about something the assistant believes it heard, and it goes
+ * above the settings it would change because it is the only thing on this page that is
+ * waiting on the reader.
+ *
+ * `markProposalSeen` follows the render for the same reason `markSeen` does, and it
+ * matters more here: for a proposal, being seen *is* being rendered, and it starts the
+ * thirty-day clock that is the only thing that ever releases the `pref_key` an
+ * unanswered proposal is holding.
  *
  * ## Zero client JavaScript
  *
@@ -63,6 +78,7 @@ export default async function Settings({
   const accounts = accountsResult.ok ? accountsResult.data : [];
   const scope = scopeFromParam(params.account, accounts);
   const saved = savedFrom(params);
+  const decided = decidedFrom(params);
 
   const result = await readPreferences();
 
@@ -96,10 +112,19 @@ export default async function Settings({
     );
   }
 
-  const { preferences, missing } = result.data;
+  const { preferences, missing, proposals } = result.data;
   // After the render decision above and before the return, which is the ordering the
   // docstring argues for -- `preferences` is already fixed, so nothing below moves.
   await markSeen(preferences.map((pref) => pref.key));
+  // One request per card rather than a batch, because the route is id-addressed and
+  // the id is what a card is: a batch endpoint would have to take a list of ids, and
+  // the only caller that could build one is this loop.
+  for (const proposal of proposals) await markProposalSeen(proposal.id);
+  const orphaned = orphanOutcome(
+    decided,
+    proposals,
+    preferences.map((pref) => pref.key),
+  );
 
   return shell(
     <Panel title={t("settings.title")} meta={switcher}>
@@ -115,6 +140,31 @@ export default async function Settings({
         <p className="text-fg mb-4 max-w-prose text-sm" role="status">
           {t("settings.missing", { keys: missing.join(", "), n: missing.length })}
         </p>
+      )}
+
+      {/*
+        The answer to a decision whose card has gone, which is every successful one:
+        both answers resolve the proposal, so the card the sentence belongs to is not
+        in the next render. Declining otherwise changes nothing a reader can see.
+      */}
+      {orphaned === null ? null : (
+        <p className="text-fg mb-4 max-w-prose text-sm" role="status">
+          {t(decisionOutcomeKey(orphaned))}
+        </p>
+      )}
+
+      {proposals.length === 0 ? null : (
+        <div className="mb-4 flex max-w-prose flex-col gap-3">
+          {proposals.map((proposal) => (
+            <ProposalCard
+              key={proposal.id}
+              proposal={proposal}
+              decided={decided}
+              accountId={scope}
+              t={t}
+            />
+          ))}
+        </div>
       )}
 
       <div className="flex max-w-prose flex-col gap-3">

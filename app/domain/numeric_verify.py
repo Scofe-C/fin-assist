@@ -111,9 +111,14 @@ class ToolReceipt:
 
 @dataclass(frozen=True, slots=True)
 class Annotation:
-    """A provenance marker the model attached to a number."""
+    """A marker the model wrote into its prose.
 
-    kind: Literal["ref", "calc", "est"]
+    Three of the four kinds are provenance, attached to a number. `pref` is not:
+    it is a proposed preference, it belongs to no number, and it is carried here
+    only so that one function knows the whole marker vocabulary.
+    """
+
+    kind: Literal["ref", "calc", "est", "pref"]
     payload: str
     # Offset into the cleaned text where the marker sat, i.e. just past the
     # number it belongs to.
@@ -306,7 +311,12 @@ def _looks_like_timestamp(text: str) -> bool:
 
 # -- reading the prose ----------------------------------------------------------
 
-_ANNOTATION_RE = re.compile(r"\[(?:t(\d+):([^\]]+)|calc:([^\]]+)|(est))\]")
+_ANNOTATION_RE = re.compile(
+    r"\[(?:t(?P<seq>\d+):(?P<path>[^\]]+)"
+    r"|calc:(?P<calc>[^\]]+)"
+    r"|pref:(?P<pref>[^\]]+)"
+    r"|(?P<est>est))\]"
+)
 
 
 def split_annotations(text: str) -> tuple[str, list[Annotation]]:
@@ -316,6 +326,13 @@ def split_annotations(text: str) -> tuple[str, list[Annotation]]:
     `[t1:rows.0.change_pct]` has a 1 and a 0 in it -- and extracting numbers
     before removing it would put the tool-call index into the text's own claims
     and then check it against the transcript.
+
+    `pref` is here for that reason and no other. Block 07 section 3.2's
+    `[pref:...]` marker is not provenance and this module makes no use of it, but
+    it is a marker in the same prose, so a function that did not know it would
+    leave it for a reader to see and would read the digits inside its quote as the
+    model's own claims. `domain/pref_annotation` owns what is inside one; the
+    vocabulary of markers is owned here, once.
     """
     out: list[str] = []
     annotations: list[Annotation] = []
@@ -324,10 +341,14 @@ def split_annotations(text: str) -> tuple[str, list[Annotation]]:
     for match in _ANNOTATION_RE.finditer(text):
         out.append(text[cursor : match.start()])
         offset = sum(len(part) for part in out)
-        if match.group(1):
-            annotations.append(Annotation("ref", f"t{match.group(1)}:{match.group(2)}", offset))
-        elif match.group(3):
-            annotations.append(Annotation("calc", match.group(3), offset))
+        if match.group("seq"):
+            annotations.append(
+                Annotation("ref", f"t{match.group('seq')}:{match.group('path')}", offset)
+            )
+        elif match.group("calc"):
+            annotations.append(Annotation("calc", match.group("calc"), offset))
+        elif match.group("pref"):
+            annotations.append(Annotation("pref", match.group("pref"), offset))
         else:
             annotations.append(Annotation("est", "", offset))
         cursor = match.end()
@@ -881,9 +902,16 @@ def _attach(
     A marker sits immediately after its number, so the owner is the last number
     ending at or before the marker's offset. An annotation that follows no
     number at all is dropped rather than guessed at.
+
+    `pref` markers are excluded before that runs. One is not a claim about the
+    number it happens to follow, and binding it would count that number as
+    annotated -- which is `numbers_annotated`, the input to L2 and L3. A
+    preference proposal would then be scoring an unsourced figure as sourced.
     """
     attached: dict[int, list[Annotation]] = {}
     for annotation in annotations:
+        if annotation.kind == "pref":
+            continue
         owner = None
         for number in numbers:
             if number.end <= annotation.offset:

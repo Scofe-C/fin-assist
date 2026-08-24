@@ -860,6 +860,22 @@
         "title": "DataQualityOut",
         "type": "object"
       },
+      "DecisionBody": {
+        "additionalProperties": false,
+        "description": "A card's answer: confirm, or decline.\n\nA boolean rather than a token, because there are exactly two writing buttons and\na vocabulary of two is a boolean with extra steps. The third control on section\n3.3's card -- later -- posts nothing, so it has no spelling here to get wrong.",
+        "properties": {
+          "accept": {
+            "description": "True to record the preference, false to decline it.",
+            "title": "Accept",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "accept"
+        ],
+        "title": "DecisionBody",
+        "type": "object"
+      },
       "FactsV1": {
         "properties": {
           "alerts": {
@@ -1955,7 +1971,7 @@
         "type": "object"
       },
       "PreferencesOut": {
-        "description": "The five, and the ones that are not there.\n\n`missing` is separate from `preferences` and is not a per-card state, which is\nthis project's missing-is-not-zero rule applied to a list. A key with no stored\nrow is not a key whose value is a fallback: it is a user the startup step never\nreached, which is a fact about the system rather than about the preference. It\nreads as one banner rather than as five cards each inventing a sixth tier.",
+        "description": "The five, and the ones that are not there.\n\n`missing` is separate from `preferences` and is not a per-card state, which is\nthis project's missing-is-not-zero rule applied to a list. A key with no stored\nrow is not a key whose value is a fallback: it is a user the startup step never\nreached, which is a fact about the system rather than about the preference. It\nreads as one banner rather than as five cards each inventing a sixth tier.\n\n`proposals` is a third list rather than a state on a card, for the same reason\nagain: a proposed preference is not a version of the one in force. The active\nrow stands until somebody answers, and a shape that merged them would have to\ninvent a rendering for a preference the assistant has never been allowed to see.",
         "properties": {
           "as_of": {
             "title": "As Of",
@@ -1974,12 +1990,20 @@
             },
             "title": "Preferences",
             "type": "array"
+          },
+          "proposals": {
+            "items": {
+              "$ref": "#/components/schemas/ProposalOut"
+            },
+            "title": "Proposals",
+            "type": "array"
           }
         },
         "required": [
           "as_of",
           "preferences",
-          "missing"
+          "missing",
+          "proposals"
         ],
         "title": "PreferencesOut",
         "type": "object"
@@ -2038,6 +2062,169 @@
           "portfolio_sigma_ann"
         ],
         "title": "PrevPeriodFacts",
+        "type": "object"
+      },
+      "ProposalDecisionOut": {
+        "description": "The answer to a card's button.\n\n`preference` is the resulting active row on an accept and `None` on every\nrefusal, the shape `PreferenceWriteOut` already uses -- so a page that decides\nand re-renders does not have to work out which half to trust.\n\n`key` is which preference the card was about, and it is here for the page rather\nthan for the caller: every answer removes its own card, so the sentence saying what\nhappened has to be rendered against something else, and the only honest something\nelse is the preference it changed. It is `None` exactly when there was no row --\n`not_found` -- which is the one outcome that names nothing because nothing was\nthere.",
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Key"
+          },
+          "outcome": {
+            "title": "Outcome",
+            "type": "string"
+          },
+          "preference": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PreferenceOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "outcome",
+          "id",
+          "key",
+          "preference"
+        ],
+        "title": "ProposalDecisionOut",
+        "type": "object"
+      },
+      "ProposalOut": {
+        "description": "One unresolved proposal, as a card renders it.\n\n`current_value` travels beside `value` because a card that shows only what is\nproposed cannot say what would change. \"Add defence to your exclusions\" reads\nthe same whether the list is empty or already holds four entries, and the\nreader is being asked to approve the difference.\n\n`id` is here and absent from `PreferenceOut`, which is the whole distinction\n`api/v1/preferences.py` already argues: an active preference is addressed by\nits key, and a proposal by its id, because a report read three weeks later may\ncarry a card whose key has since been answered by a different row.\n\nNo `tier`. `domain.preferences.tier_of` raises on a proposed entry and that\nraise is a guard rather than an inconvenience -- a proposal has no rendering\namong the five, because it is not in force and the assistant has never seen it.\n\n`kind` and `choices` travel for the reason `PreferenceOut` gives about its own\nbounds: the vocabulary is one decision and a second copy is a second place to\nchange it. Found by rendering the card -- without them it printed the stored token\n`short_term` at a reader, because a closed-vocabulary value has a label and the\ncard had no way to know it was looking at one.",
+        "properties": {
+          "choices": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Choices",
+            "type": "array"
+          },
+          "created_at": {
+            "title": "Created At",
+            "type": "string"
+          },
+          "current_value": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Current Value"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "quote": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Quote"
+          },
+          "seen_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Seen At"
+          },
+          "strength": {
+            "title": "Strength",
+            "type": "string"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Value"
+          }
+        },
+        "required": [
+          "id",
+          "key",
+          "value",
+          "current_value",
+          "kind",
+          "choices",
+          "strength",
+          "quote",
+          "created_at",
+          "seen_at"
+        ],
+        "title": "ProposalOut",
+        "type": "object"
+      },
+      "ProposalSeenOut": {
+        "description": "`marked`, `already_seen` or `not_found`, from `SEEN_OUTCOMES`.",
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "outcome": {
+            "title": "Outcome",
+            "type": "string"
+          }
+        },
+        "required": [
+          "outcome",
+          "id"
+        ],
+        "title": "ProposalSeenOut",
         "type": "object"
       },
       "ReportListOut": {
@@ -3624,6 +3811,140 @@
           }
         },
         "summary": "Set one preference from the settings form",
+        "tags": [
+          "preferences"
+        ]
+      }
+    },
+    "/v1/preferences/{proposal_id}/decision": {
+      "post": {
+        "description": "The one write that turns something a model heard into a stored preference.\n\nTwo buttons and three of section 3.3's controls. \"Later\" posts nothing at all:\nthe card reshows on the next render and `expire_stale_proposals` is what\neventually releases the key, so a deferral needs neither a status nor a route.\nGiving it one would either invent a fifth status or quietly convert a deferral\ninto a decline.\n\nEvery refusal is a 200 with a token from `DECISION_OUTCOMES`, the shape the ack\nand the settings write already use, and `stale` is the interesting one: it says\nthe key has been answered from the form since this card was written, so\nconfirming it would undo a later decision. That is not an error and a 409 would\nread as one.",
+        "operationId": "proposal_decision_v1_preferences__proposal_id__decision_post",
+        "parameters": [
+          {
+            "description": "The proposal's id, as the card was rendered with.",
+            "in": "path",
+            "name": "proposal_id",
+            "required": true,
+            "schema": {
+              "description": "The proposal's id, as the card was rendered with.",
+              "minimum": 1,
+              "title": "Proposal Id",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Internal-Token",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Internal-Token"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DecisionBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProposalDecisionOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Confirm or decline a proposal",
+        "tags": [
+          "preferences"
+        ]
+      }
+    },
+    "/v1/preferences/{proposal_id}/seen": {
+      "post": {
+        "description": "The producer of a proposal's `seen_at`, and of the clock that expires it.\n\nAn **id**, where the settings write two routes up takes a key, and the\ndifference is the one this module's docstring already draws. An active\npreference is addressed by its key because the partial unique index makes\n(user, key) exactly one row. A proposal cannot borrow that: Block 07 section\n3.3 puts the same card at the end of a report, a report may be opened weeks\nafter it was written, and by then the key may carry a proposal that is not the\none the card names. A key-addressed write would mark whichever row is there now.\n\nThree outcomes rather than a count. `already_seen` is the ordinary second\nrender and not a failure -- `seen_at` is monotonic, so the clock still runs\nfrom the first -- and `not_found` is a card whose proposal has been resolved\nsince it was rendered, which is exactly what section 3.3b says a renderer must\nexpect.",
+        "operationId": "proposal_seen_v1_preferences__proposal_id__seen_post",
+        "parameters": [
+          {
+            "description": "The proposal's id, as the card was rendered with.",
+            "in": "path",
+            "name": "proposal_id",
+            "required": true,
+            "schema": {
+              "description": "The proposal's id, as the card was rendered with.",
+              "minimum": 1,
+              "title": "Proposal Id",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Internal-Token",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Internal-Token"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProposalSeenOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Record that a proposal card was shown",
         "tags": [
           "preferences"
         ]

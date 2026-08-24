@@ -28,9 +28,14 @@ from app.services.preferences import (
     PreferenceOut,
     PreferencesOut,
     PreferenceWriteOut,
+    ProposalDecisionOut,
+    ProposalOut,
+    ProposalSeenOut,
     SeenOut,
     _out,
+    _proposal_out,
 )
+from app.store.preferences import ProposalRow
 
 SEEN = datetime(2026, 8, 1, tzinfo=UTC)
 
@@ -93,7 +98,67 @@ def test_a_chat_sourced_preference_still_emits_every_key():
 
 def test_the_two_envelopes_declare_what_they_carry():
     """Both nest `PreferenceOut`, and both have exactly one other job: the read says
-    which keys are **missing**, and the write says which of four things happened."""
-    assert set(get_type_hints(PreferencesOut)) == {"as_of", "preferences", "missing"}
+    which keys are **missing**, and the write says which of four things happened.
+
+    The read carries a third list since Unit 30d-1. `proposals` is beside
+    `preferences` rather than inside a card, and this assertion is where that shows:
+    a proposal is not a state of the preference in force, it is a different row
+    that has not taken effect."""
+    assert set(get_type_hints(PreferencesOut)) == {
+        "as_of",
+        "preferences",
+        "missing",
+        "proposals",
+    }
     assert set(get_type_hints(PreferenceWriteOut)) == {"outcome", "key", "preference"}
     assert set(get_type_hints(SeenOut)) == {"marked"}
+
+
+def test_one_proposal_emits_exactly_its_declared_keys():
+    """`_proposal_out` is the second dict literal on this resource, and it is the one
+    with no dataclass behind it at all -- `ProposalRow` has seven fields and the wire
+    shape has ten: `current_value` is read from a different row, and `kind` and
+    `choices` come from the closed sets, so that a card can render a stored token as a
+    label rather than printing `short_term` at somebody."""
+    row = ProposalRow(
+        id=7,
+        key="exclusions",
+        value=["Defense", "tobacco"],
+        strength="stated",
+        quote="I do not want defense stocks",
+        created_at=SEEN,
+        seen_at=None,
+    )
+    emitted = _proposal_out(row, ["tobacco"])
+
+    assert set(emitted) == set(get_type_hints(ProposalOut))
+    # The two together are the claim a card makes: this is what you have, and this
+    # is what it would become. Either one alone is unreadable -- "add defense" says
+    # nothing about whether the list is empty or already holds four entries.
+    assert emitted["current_value"] == ["tobacco"]
+    assert emitted["value"] == ["Defense", "tobacco"]
+    # Never rendered, so never seen. `None` rather than the creation time, because
+    # the expiry clock reads exactly this field and a default would start it.
+    assert emitted["seen_at"] is None
+    # The vocabulary travels, as it does on `PreferenceOut`: one decision, one place.
+    assert emitted["kind"] == "list"
+    assert emitted["choices"] == []
+
+
+def test_a_proposal_has_no_tier_and_that_is_deliberate():
+    """`tier_of` raises on a proposed row, and the wire shape is what keeps that from
+    being an inconvenience somebody works around: there is no field for it to go in."""
+    assert "tier" not in get_type_hints(ProposalOut)
+    assert "attributable" not in get_type_hints(ProposalOut)
+
+
+def test_the_two_proposal_envelopes_declare_what_they_carry():
+    """A decision answers with the *active* preference, not with the proposal: what
+    the page re-renders after accepting is a card that is now in force."""
+    assert set(get_type_hints(ProposalSeenOut)) == {"outcome", "id"}
+    assert set(get_type_hints(ProposalDecisionOut)) == {"outcome", "id", "key", "preference"}
+    # `key` is for the page rather than for the caller: every answer removes its own
+    # card, so the sentence has to be rendered against the preference it changed, and a
+    # page that could not name one confirmed writes that never happened.
+    assert get_type_hints(ProposalDecisionOut)["key"] == (str | None)
+    assert get_type_hints(ProposalDecisionOut)["preference"] == (PreferenceOut | None)

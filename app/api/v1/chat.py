@@ -301,6 +301,33 @@ async def _run_chat(
                         content=result.text,
                         agent_run_id=result.run_id,
                     )
+                    # Block 07 section 3.2, and it runs here for two reasons.
+                    # Only a published answer: prose verification withheld was
+                    # never read, so a preference proposed inside it would be
+                    # built on a sentence nobody saw. And inside this
+                    # transaction, so a proposal and the message it cites as
+                    # evidence commit together or not at all -- the same
+                    # argument the alert write and its outbox row are one
+                    # transaction for.
+                    #
+                    # `result.text` rather than `answer.text`: the marker is
+                    # stripped on the way out, and this reads the raw prose the
+                    # `message` row keeps.
+                    try:
+                        await preference_service.propose_from_answer(
+                            conn,
+                            user_id=DEMO_USER,
+                            conversation_id=conversation_id,
+                            answer_text=result.text,
+                        )
+                    except Exception as exc:  # noqa: BLE001  never fails a turn
+                        # What is lost is a thing we did not learn, and the
+                        # answer is already correct without it. Failing the turn
+                        # here would spend a real answer on a bookkeeping error.
+                        log.warning(
+                            "preference proposal failed",
+                            extra={"conversation_id": conversation_id, "error": str(exc)},
+                        )
                 await conn.commit()
 
                 # Sent after the commit, not before: a client told "answered"

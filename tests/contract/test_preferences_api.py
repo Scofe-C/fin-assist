@@ -31,7 +31,10 @@ from app.api import main as api_main
 from app.api.deps import TOKEN_HEADER
 from app.api.v1.preferences import DEMO_USER
 from app.domain import preferences as prefs
+from app.services import preferences as pref_service
 from app.settings import get_settings
+from app.store import conversations
+from app.store import preferences as pref_store
 from app.store.db import close_pool, open_pool
 from tests.contract.conftest import target_url
 
@@ -210,6 +213,21 @@ async def test_rendering_a_card_is_what_records_it_as_seen(api: httpx.AsyncClien
         "UPDATE user_preference SET seen_at = NULL WHERE user_id = %s AND source = %s",
         (DEMO_USER, "default"),
     )
+    # And make sure there **is** a default row to look at. This test used to assume the
+    # demo user had one, and went red the day live verification moved every key off
+    # `default` -- five real writes, no defect, and a test asserting that nobody had
+    # ever used the system. It builds its own subject now, which is what the three
+    # proposal tests above learned one commit earlier.
+    await conn.execute(
+        "UPDATE user_preference SET status = 'superseded' "
+        "WHERE user_id = %s AND pref_key = 'horizon' AND status = 'active'",
+        (DEMO_USER,),
+    )
+    await conn.execute(
+        "INSERT INTO user_preference (user_id, pref_key, pref_value, source, status) "
+        "VALUES (%s, 'horizon', '\"long_term\"', 'default', 'active')",
+        (DEMO_USER,),
+    )
     await conn.close()
 
     before = await api.get("/v1/preferences", headers=HEADERS)
@@ -259,5 +277,182 @@ async def test_every_route_here_needs_the_internal_token(api: httpx.AsyncClient)
         await api.get("/v1/preferences"),
         await api.put("/v1/preferences/goals", json={"value": "x"}),
         await api.post("/v1/preferences/seen", json={"keys": []}),
+        await api.post("/v1/preferences/1/seen"),
+        await api.post("/v1/preferences/1/decision", json={"accept": True}),
     ):
         assert response.status_code == 401
+
+
+# -- the proposal card's two routes ------------------------------------------------
+#
+# Block 07 section 3.3. Both are addressed by id where the two above are addressed by
+# key, which is the one thing about this resource that cannot be read off either
+# route in isolation.
+
+
+@pytest_asyncio.fixture
+async def proposal() -> AsyncIterator[int]:
+    """One `status='proposed'` row on the demo user, and its evidence, cleaned up here.
+
+    Not left to `restored`. That fixture puts `user_preference` back and knows nothing
+    about `message`, and a proposal points at one -- so the teardown has to run in this
+    order, preference first, or the foreign key refuses. It is the same edge Unit 30a
+    and Unit 30c each met one file over.
+    """
+    conn = await fresh_connection()
+    conversation_id = await conversations.open_conversation(conn, user_id=DEMO_USER)
+    await conversations.append_message(
+        conn,
+        conversation_id=conversation_id,
+        seq=1,
+        role="user",
+        content="please keep my reports focused on performance",
+    )
+    outcome = await pref_service.propose_from_answer(
+        conn,
+        user_id=DEMO_USER,
+        conversation_id=conversation_id,
+        answer_text=(
+            'Noted. [pref:report_focus="performance" | strength=stated '
+            '| quote="please keep my reports focused on performance"]'
+        ),
+    )
+    assert outcome == "proposed", outcome
+    pending = await pref_store.pending_proposals(conn, user_id=DEMO_USER)
+    proposal_id = next(row.id for row in pending if row.key == "report_focus")
+    try:
+        yield proposal_id
+    finally:
+        # The pointer before the row. Accepting a proposal supersedes whatever was
+        # active on that key and points the old row at the new one, so deleting the
+        # proposal without clearing that first is the foreign key refusing -- which
+        # is `restored`'s own lesson, met again one fixture down.
+        await conn.execute(
+            "UPDATE user_preference SET superseded_by_id = NULL WHERE user_id = %s",
+            (DEMO_USER,),
+        )
+        await conn.execute(
+            "DELETE FROM user_preference WHERE user_id = %s AND evidence_message_id IN "
+            "(SELECT id FROM message WHERE conversation_id = %s)",
+            (DEMO_USER, conversation_id),
+        )
+        await conn.execute("DELETE FROM message WHERE conversation_id = %s", (conversation_id,))
+        await conn.execute("DELETE FROM conversation WHERE id = %s", (conversation_id,))
+        await conn.close()
+
+
+async def test_the_read_carries_a_pending_proposal(api: httpx.AsyncClient, proposal: int):
+    """A third list beside the cards, not a state on one of them: the preference in
+    force is unchanged and still says where it came from, and the proposal sits next
+    to it saying what it would become."""
+    payload = (await api.get("/v1/preferences", headers=HEADERS)).json()
+
+    # Found by running the gate after a live verification: the demo user is shared and
+    # a real turn had left a proposal of its own standing. Asserting the whole list is
+    # asserting that nobody has used this system, which is the one thing a contract
+    # test on the demo user cannot claim -- this file's own docstring says the
+    # isolation here is temporal rather than by user.
+    mine = next(p for p in payload["proposals"] if p["id"] == proposal)
+    assert mine["key"] == "report_focus"
+    assert mine["value"] == "performance"
+    assert mine["quote"] == "please keep my reports focused on performance"
+    # The vocabulary travels with the value, as it does on a preference card: a
+    # renderer that had to know `report_focus` is a choice key would be a second copy
+    # of `VALUE_CHOICES`.
+    assert mine["kind"] == "choice"
+    assert "performance" in mine["choices"]
+
+    in_force = next(p for p in payload["preferences"] if p["key"] == "report_focus")
+    assert in_force["value"] == mine["current_value"]
+
+
+async def test_rendering_a_proposal_card_records_it_and_then_stops(
+    api: httpx.AsyncClient, proposal: int
+):
+    """Section 3.3c, and the clock it starts is what eventually releases the key. The
+    second render is `already_seen` rather than a second first-viewing, which is what
+    lets a page issue this on every paint without keeping state."""
+    first = await api.post(f"/v1/preferences/{proposal}/seen", headers=HEADERS)
+    second = await api.post(f"/v1/preferences/{proposal}/seen", headers=HEADERS)
+
+    assert (first.status_code, second.status_code) == (200, 200)
+    assert first.json() == {"outcome": "marked", "id": proposal}
+    assert second.json()["outcome"] == "already_seen"
+
+
+async def test_confirming_a_card_puts_the_preference_in_force(
+    api: httpx.AsyncClient, proposal: int
+):
+    """The whole path's payoff, over HTTP: a sentence somebody typed into chat becomes
+    a preference the assistant may attribute to them -- and only because they pressed
+    a button, which is section 3.1's rule that everything from chat is `proposed`."""
+    answer = await api.post(
+        f"/v1/preferences/{proposal}/decision", headers=HEADERS, json={"accept": True}
+    )
+
+    assert answer.status_code == 200
+    body = answer.json()
+    assert body["outcome"] == "accepted"
+    # The key travels on every answered decision, because the page has to render the
+    # sentence against something and the card it was about is gone by then.
+    assert body["key"] == "report_focus"
+    assert body["preference"]["key"] == "report_focus"
+    assert body["preference"]["tier"] == prefs.CHAT_STATED
+    assert body["preference"]["attributable"] is True
+
+    payload = (await api.get("/v1/preferences", headers=HEADERS)).json()
+    assert proposal not in [p["id"] for p in payload["proposals"]]
+    shown = next(p for p in payload["preferences"] if p["key"] == "report_focus")
+    assert shown["value"] == "performance"
+    assert shown["source"] == "chat"
+
+
+async def test_declining_a_card_leaves_the_preference_alone(
+    api: httpx.AsyncClient, proposal: int
+):
+    """The other button. Nothing in force moves, and the card is gone -- which is the
+    difference from "later", which posts nothing at all and leaves it standing."""
+    before = (await api.get("/v1/preferences", headers=HEADERS)).json()
+    in_force = next(p for p in before["preferences"] if p["key"] == "report_focus")
+
+    answer = await api.post(
+        f"/v1/preferences/{proposal}/decision", headers=HEADERS, json={"accept": False}
+    )
+
+    assert answer.json()["outcome"] == "declined"
+    assert answer.json()["preference"] is None
+    after = (await api.get("/v1/preferences", headers=HEADERS)).json()
+    assert proposal not in [p["id"] for p in after["proposals"]]
+    assert next(p for p in after["preferences"] if p["key"] == "report_focus") == in_force
+
+
+async def test_a_card_whose_proposal_is_gone_is_a_token_and_not_a_404(
+    api: httpx.AsyncClient,
+):
+    """Section 3.3b says a renderer must expect this: a report read three weeks later
+    carries a card that has since been answered. It is the ordinary case, so it is a
+    200 with a token -- a 404 would send a reader to look for a broken link."""
+    seen = await api.post("/v1/preferences/999999999/seen", headers=HEADERS)
+    decided = await api.post(
+        "/v1/preferences/999999999/decision", headers=HEADERS, json={"accept": True}
+    )
+
+    assert (seen.status_code, decided.status_code) == (200, 200)
+    assert seen.json()["outcome"] == "not_found"
+    assert decided.json()["outcome"] == "not_found"
+    # And it names nothing, because there was nothing. The page treats that absence as
+    # the one outcome allowed to render without a key: its sentence is true either way.
+    assert decided.json()["key"] is None
+
+
+async def test_a_decision_body_that_says_nothing_is_refused(api: httpx.AsyncClient):
+    """`accept` has no default. A missing field defaulting to false would turn a
+    malformed request into a decline, which is a decision nobody made -- and the
+    thirty-day cooldown would then run on it."""
+    empty = await api.post("/v1/preferences/1/decision", headers=HEADERS, json={})
+    extra = await api.post(
+        "/v1/preferences/1/decision", headers=HEADERS, json={"accept": True, "why": "x"}
+    )
+
+    assert empty.status_code == 422
+    assert extra.status_code == 422

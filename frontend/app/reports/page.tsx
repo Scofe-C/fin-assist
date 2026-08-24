@@ -190,8 +190,22 @@ export default async function Reports({
                     {/* One anchor per row, and the whole row is the target through
                         `.row-link::after` in globals.css. The destination exists --
                         a link into an unbuilt route cannot be told from a broken
-                        one, which is why this page and its detail landed together. */}
-                    <Link className="row-link" href={reportHref(row.id, scope)}>
+                        one, which is why this page and its detail landed together.
+
+                        `prefetch: false` since Unit 30d-2, for `NavRail`'s reason on
+                        `/settings` rather than for bandwidth: rendering a report
+                        **writes** -- `seen_at` on any proposal card it draws, which
+                        starts the thirty-day clock that expires it. A prefetch on
+                        hover would spend the reader's one first viewing on a report
+                        they never opened, and the card would then expire on schedule
+                        for a page nobody read. Next's prefetch does not run this page
+                        on today's build; that is a measurement rather than a property
+                        of the design, and this prop is what makes it a guarantee. */}
+                    <Link
+                      className="row-link"
+                      href={reportHref(row.id, scope)}
+                      prefetch={false}
+                    >
                       {t(`reports.kind.${row.period_kind}`)} {dateOnlyUtc(row.period_start)}
                     </Link>
                   </th>

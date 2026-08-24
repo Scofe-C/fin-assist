@@ -27,10 +27,10 @@ One command brings the whole thing up, identically on Windows and Linux.
 | `postgres` | System of record, job queue, transactional outbox | built |
 | `redis` | Last price and rate-limit token bucket only; `--save ""`, no persistence | built |
 | `migrate` | One-shot `alembic upgrade head`, runs before anything else | built |
-| `web-api` | FastAPI. Read-only REST plus chat SSE. Runs no scheduled work | partial (health, metrics, chat SSE, eleven read-only resources -- positions, accounts, pnl, holdings, txn, the two alert reads, the three report reads and the preference read -- and **three** writes. The report archive is the first resource addressed by a caller-supplied surrogate id, so its user scope is in `store/report`'s statements rather than in its routes; `/v1/preferences/{key}` is the third answer this API has given to what a resource's identity is, and it takes the natural key for a reason neither of the first two had -- the table is append-only, so the id of the row a page rendered is what the write invalidates) |
-| `web-ui` | Next.js App Router. Thin BFF, no business logic | built (all six surfaces of section 7's list: the board, `/holdings`, the holding detail page, the chat page, `/alerts` and -- since Unit 29c -- `/reports`, one report, a printable view and a CSV download. Plus `/settings` since Unit 30b, which is **not** one of that six: the brief never covered it, and the six pages `docs/blocks/06-frontend.md` names are a different six that includes it. `docs/blocks-frontend/page-settings.md` was written in 30b against that gap) |
+| `web-api` | FastAPI. Read-only REST plus chat SSE. Runs no scheduled work | partial (health, metrics, chat SSE, eleven read-only resources -- positions, accounts, pnl, holdings, txn, the two alert reads, the three report reads and the preference read -- and **five** writes. The report archive is the first resource addressed by a caller-supplied surrogate id, so its user scope is in `store/report`'s statements rather than in its routes; `/v1/preferences/{key}` is the third answer this API has given to what a resource's identity is, and it takes the natural key for a reason neither of the first two had -- the table is append-only, so the id of the row a page rendered is what the write invalidates. The two writes Unit 30d-1 added are on that same table and are addressed by **id**, which is the first time one table has answered to both kinds of identity: a proposal card outlives the row its key points at, so it is also this API's second surrogate-id resource) |
+| `web-ui` | Next.js App Router. Thin BFF, no business logic | built (all six surfaces of section 7's list: the board, `/holdings`, the holding detail page, the chat page, `/alerts` and -- since Unit 29c -- `/reports`, one report, a printable view and a CSV download. Plus `/settings` since Unit 30b, which is **not** one of that six: the brief never covered it, and the six pages `docs/blocks/06-frontend.md` names are a different six that includes it. `docs/blocks-frontend/page-settings.md` was written in 30b against that gap. Unit 30d-2 adds no route and one component to two of them: a proposal card at the top of `/settings` and at the end of a report, which section 3.3 calls two positions for one record -- so it is rendered from one component and carried by neither the printable view nor the mail) |
 | `streamer` | WebSocket ingestion, last price, minute bars | partial (Binance and Finnhub trades; no reconnect proven against a real drop) |
-| `worker` | Poller, alert engine, outbox sender, agent runs | partial (job runtime, alert evaluation on both rhythms, the first prerequisite chain, outbox sender, and -- since Unit 28 -- **agent runs**: the alert narrative is the first model call made outside an HTTP request. Unit 29a added `agent_report`, which shares that job runtime and makes no model call at all: it computes a period's figures and freezes them. Unit 29b added the prose as that separate kind, `report_narrative` -- so this process now holds two of the three model drivers, and both of them run for somebody who did not ask. Unit 29d added no kind at all: `agent_report` also writes the **mail**, in the freeze's own transaction, and `report_narrative` merges its outcome into a row that already exists) |
+| `worker` | Poller, alert engine, outbox sender, agent runs | partial (job runtime, alert evaluation on both rhythms, the first prerequisite chain, outbox sender, and -- since Unit 28 -- **agent runs**: the alert narrative is the first model call made outside an HTTP request. Unit 29a added `agent_report`, which shares that job runtime and makes no model call at all: it computes a period's figures and freezes them. Unit 29b added the prose as that separate kind, `report_narrative` -- so this process now holds two of the three model drivers, and both of them run for somebody who did not ask. Unit 29d added no kind at all: `agent_report` also writes the **mail**, in the freeze's own transaction, and `report_narrative` merges its outcome into a row that already exists. Unit 30d-1 added `expire_stale_proposals`, the first daily kind with no market in it: nothing waits on it and it stamps no `trading_day`, because whether a reader has left a card alone for thirty days is a calendar question) |
 | `mailhog` | Development mail sink, never sends real mail | built |
 | `pgweb` | Development table browser. Bound to `127.0.0.1` only, unlike everything else here: an unauthenticated database console reachable from the LAN is a different class of exposure from a health endpoint | built |
 
@@ -132,12 +132,21 @@ app/
                        in the route; and the one place a refusal is a 404
                        rather than a 200 with a token, because a spreadsheet
                        renders no token                                        built
-    v1/preferences.py  the five preferences, one write per key, and the write
-                       that records a rendering. Addressed by `pref_key`: this
-                       table is append-only, so a form posting the id it rendered
-                       would be posting the identity of the version it replaces  built
+    v1/preferences.py  the five preferences, one write per key, the write that
+                       records a rendering, and -- since Unit 30d-1 -- a proposal
+                       card's two. Addressed by `pref_key`: this table is
+                       append-only, so a form posting the id it rendered would be
+                       posting the identity of the version it replaces. The two
+                       card routes take an **id** on the same table, because a
+                       card rendered in a report three weeks ago names a row, not
+                       a key that may since have been answered by another one  built
     v1/                the rest of the read-only REST resources                planned
   domain/              pure, zero I/O, import-linter enforced
+    pref_annotation.py the `[pref:...]` marker's body grammar and its seven
+                       refusal tokens, plus the merge a proposal would store.
+                       Separate from `numeric_verify`, which owns only the
+                       marker's outer shape -- and separate from `preferences.py`
+                       for the reason a decision is separate from a row            built
     preferences.py     the five tiers a stored preference renders as, and the
                        two of them an agent may not call the user's. `proposed`
                        is not a sixth: it is an exclusion, so `tier_of` refuses
@@ -226,6 +235,10 @@ app/
                        figure intact, and merges that outcome into the mail
                        waiting on it -- `outbox_id` is absent exactly when no
                        mail is waiting, which is the backfill's case,
+                       expire_stale_proposals -- the daily job that releases a
+                       `pref_key` an unjudged proposal has been holding, on two
+                       branches: section 3.3's thirty days after a card was seen,
+                       and ninety after one nobody ever rendered,
                        daily_bars, daily_fx, and the first two kinds with a
                        prerequisite -- compute_portfolio_metric and
                        evaluate_trend_alerts                                   partial
@@ -241,7 +254,12 @@ app/
     market.py          quote + alert-status DTOs with the as_of envelope, and
                        the shared four-tier price read both it and portfolio
                        use -- the tiers are not a strict order               built
-    preferences.py     opening a thread under a frozen snapshot. Writes
+    preferences.py     the proposal path, and opening a thread under a frozen
+                       snapshot. `propose_from_answer` reads the marker out of an
+                       answer, checks the quote against the conversation and
+                       writes a `proposed` row -- best effort, because a turn that
+                       has already answered must not fail over a thing we did not
+                       learn. Writes
                        `conversation.preference_snapshot` and then **reads it
                        back**, so the freeze is a property of the row rather than
                        of how long a local lives. Plus the three `/settings`
@@ -324,7 +342,11 @@ app/
     results.py         the ResultSource seam context_retrieve reads through    built
     skills/            four skills, three-tier loading                         planned
   domain/
-    numeric_verify.py  L1-L3 checks of model output against the transcript,
+    numeric_verify.py  L1-L3 checks of model output against the transcript, the
+                       **four** marker kinds -- `pref` is not provenance and is
+                       excluded from binding, but a function that did not know it
+                       left it in the prose and read the user's own quoted digits
+                       as the model's claims,
                        plus `verify_within` -- the same L1 claim against a
                        rendered string rather than a transcript, and stricter
                        for it -- and the product boundary's first enforcing
@@ -370,7 +392,10 @@ app/
                        `WHERE` clause on an upsert, and `delivered_narrative_id`
                        is a compare-and-set on `IS NULL` whose return has to be
                        acted on                                                built
-    conversations.py   conversation + message, and reading one run back        built
+    conversations.py   conversation + message, reading one run back, and
+                       `user_message_quoting` -- the check that makes a proposed
+                       preference's quote evidence rather than prose, and where
+                       `evidence_message_id` comes from                        built
     users.py           the first reader base_currency, timezone and email
                        have had                                                built
     preferences.py     the first reader or writer `user_preference` has ever
@@ -380,7 +405,11 @@ app/
                        old row must leave `status='active'` before the new one
                        enters it. `status = 'active'` is in the read's statement,
                        which is where the proposed-never-reaches-a-prompt rule is
-                       enforced                                                  built
+                       enforced. Since Unit 30d-1 the other status has statements
+                       too -- propose, read, mark seen, decide, expire -- and
+                       `stale` is decided on the **id** rather than on
+                       `created_at`, because `now()` is the transaction's clock
+                       and cannot order two rows written inside one              built
   health/              heartbeat, readiness, exec probe, stream status         built
   logging_setup.py     JSON logs; renames keys that collide with LogRecord     built
   tracing.py           W3C traceparent, propagated into job payloads           built
@@ -493,19 +522,35 @@ frontend/
   components/reports/  the figures as description lists, the one table that is
                        genuinely tabular, and "what this report does not say"
                        grouped by cause rather than repeated per field          built
-  app/settings/        the five preference cards, one form each. The read comes
+  app/settings/        the five preference cards, one form each, and since Unit
+                       30d-2 any pending proposal above them. The read comes
                        first and the seen-write follows the render, so a first
-                       visit displays the forbidden tier and a reload does not      built
+                       visit displays the forbidden tier and a reload does not --
+                       and for a proposal that ordering is the clock that
+                       eventually releases its `pref_key`                           built
   components/settings/ the card, the provenance line, and the three controls --
                        a choice, a tag list and free text, none of them a client
-                       island                                                       built
+                       island. Plus `ProposalCard` since Unit 30d-2, the one
+                       component rendered on two unrelated pages -- section 3.3
+                       calls `/settings` and a report's end two positions for one
+                       record, so a second rendering would be two places for it
+                       to disagree                                                  built
+  lib/proposals-view.ts  every decision a proposal card makes, shared because the
+                       card is on two pages: `DECISION_OUTCOMES` and `STRENGTHS`
+                       mirrored, `addedItems` (an addition names what it adds and
+                       not the merged list it would produce) and `orphanOutcome`
+                       -- every answer removes its own card, so the sentence saying
+                       what happened has nowhere to render unless something puts
+                       it where the card was                                       built
   lib/settings-view.ts every decision `/settings` makes: the two closed sets
                        mirrored from Python, which control a key gets, and
                        `unreachable` as its own sentence rather than as an
                        unrecognised answer                                          built
-  lib/server/preferences.ts  one read and two writes; `markSeen`'s failure is the
-                       one this frontend deliberately swallows, because the
-                       degradation points at the cautious answer                    built
+  lib/server/preferences.ts  one read and four writes; `markSeen` and
+                       `markProposalSeen` fail silently, because the degradation
+                       points at the cautious answer -- a card not recorded as
+                       shown is simply shown again -- and `decideProposal` does
+                       not, because somebody pressed a button                       built
   lib/reports-view.ts  every decision `/reports` makes: the two reason sets
                        mirrored from Python, whether a figure is a ratio or an
                        amount, whether prose is absent or merely unwritten, and
@@ -539,7 +584,7 @@ One line of responsibility each.
 | `numeric_verify` | Check every number in model output against the tool transcript | partial (L1-L3, the tolerance model, a `channel` on the boundary finding because two channels now run it, and both halves of the failure path -- one correction retry, then the prose is withheld; L4's async judge waits on Block 08. Two entry points now, and the second is not a reuse of the first: `verify` grounds a number in a tool transcript through `renderings`, which admits x100, x0.01, both signs and both roundings, while `verify_within` grounds it in a string a person is about to read, where a scale change is a different number rather than a rendering choice. Also the first code anywhere on the product boundary -- a phrase set refusing direction, recommendation and forecast -- deliberately narrow, and narrowed twice by tests that caught it refusing correct sentences) |
 | `evals` | Frozen, versioned evaluation across three regimes | planned |
 | `web_api` | REST plus chat SSE; runs no scheduled work | partial (chat SSE, the run-fetch endpoint, positions / accounts / pnl / holdings / txn / alerts / reports / preferences, the alert acknowledgement -- **the first write**, so `FIRING -> ACKED` has a trigger at last -- and since Unit 30b the preference write and the seen write. Watchlist and rule creation remain) |
-| `ui` | Six pages, two display rules, bilingual copy | partial (**seven** routes now, which is every page either of the project's two six-page lists names -- the brief's section 7 shell and `docs/blocks/06-frontend.md` section 4's are different sets, and `/settings` is only in the second. All of them inside section 7's three-column shell: a nav rail with the scope switcher at its top, and an Ask rail reusing `ChatClient` **unchanged** at 320px, which is the claim `page-ask.md` makes about one component at two widths -- docked from **1280**, moved up from 1024 in Unit 24 because that band overlapped text rather than scrolling as the brief had accepted, so the claim is now exercised over a narrower range. Both display rules exercised in all five renderings; design tokens, both modes, self-hosted faces, primitives. The palette is three icon buttons rather than a cycle, so follow-the-system is directly selectable, and the write path is measured by submitting the form -- including the transition that **deletes** the cookie. `/reports` closes the list in Unit 29c: the archive, one report, a printable view and a CSV, with the closed set of reason tokens rendered as a **grouped** block rather than repeated per field -- eleven withheld figures on a real report turn out to be six causes. Still absent: the rail's status block, because streamer liveness and tick age have no HTTP surface; and alert rule creation and deletion, blocked on a design decision about whether a rule belongs to a user or an account. `/settings` closes the second list in Unit 30b: five cards, one form each, no client JavaScript, and the provenance line that is the only place in the product where a reader can see what the assistant has been told about them -- structural rather than coloured, because hue is the direction of money. Watchlist tier management is on that page in the design and has no endpoint) |
+| `ui` | Six pages, two display rules, bilingual copy | partial (**seven** routes now, which is every page either of the project's two six-page lists names -- the brief's section 7 shell and `docs/blocks/06-frontend.md` section 4's are different sets, and `/settings` is only in the second. All of them inside section 7's three-column shell: a nav rail with the scope switcher at its top, and an Ask rail reusing `ChatClient` **unchanged** at 320px, which is the claim `page-ask.md` makes about one component at two widths -- docked from **1280**, moved up from 1024 in Unit 24 because that band overlapped text rather than scrolling as the brief had accepted, so the claim is now exercised over a narrower range. Both display rules exercised in all five renderings; design tokens, both modes, self-hosted faces, primitives. The palette is three icon buttons rather than a cycle, so follow-the-system is directly selectable, and the write path is measured by submitting the form -- including the transition that **deletes** the cookie. `/reports` closes the list in Unit 29c: the archive, one report, a printable view and a CSV, with the closed set of reason tokens rendered as a **grouped** block rather than repeated per field -- eleven withheld figures on a real report turn out to be six causes. Still absent: the rail's status block, because streamer liveness and tick age have no HTTP surface; and alert rule creation and deletion, blocked on a design decision about whether a rule belongs to a user or an account. `/settings` closes the second list in Unit 30b: five cards, one form each, no client JavaScript, and the provenance line that is the only place in the product where a reader can see what the assistant has been told about them -- structural rather than coloured, because hue is the direction of money. Watchlist tier management is on that page in the design and has no endpoint. Unit 30d-2 puts the proposal card on two of the seven and leaves the printable view without it -- a confirm button on paper cannot be pressed, and rendering the card **is** the write that starts its expiry clock, so a print preview would spend the reader's one first viewing) |
 
 ## 6. Invariants
 
@@ -670,7 +715,13 @@ notify nobody). Do not use one threshold table for both.
   `WHERE` clause, and `tier_of` raises if one ever reaches it. Unit 30b gave the two
   default tiers their producer -- `seen_at` is written by a card being rendered --
   and `/settings` displays the same verdict the prompt is built from, because both
-  read `tier_of` over `active_for` rather than each deciding for itself.
+  read `tier_of` over `active_for` rather than each deciding for itself. Unit 30d-1
+  gave `proposed` its producer, and the rule that makes a model-written row safe is not
+  the status: it is that the **quote must be verbatim in a `user` message of that
+  conversation** or nothing is written at all. A preference the model believes it heard,
+  evidenced by a sentence the user never wrote, is the same class of failure as a
+  fabricated number -- and it is checked the same way, against the material the model
+  was given rather than against its confidence.
 - Every tool result carries top-level `as_of` and `data_quality` (coverage plus
   the stale list), and a hard 32KB size cap with `truncated: true` and
   `omitted_count`. Without the cap, a three-year history request returns hundreds
@@ -930,6 +981,10 @@ Unit 30b  the surface two prompt tiers had no
           not exist                                 done
 Unit 30c  a preference that shapes a report, and
           the sentence a report cannot say          done
+Unit 30d-1 the preference a model proposes, and a
+          marker the checks could not see           done
+Unit 30d-2 the card, and three sentences only
+          rendering it could find                   done
 ```
 
 Each unit's own record -- what it built, the defects it found, and what it
@@ -1132,8 +1187,10 @@ carries no link, because there is nothing further to say.
 | Adding an LLM provider | `KNOWN_MODELS` and `DEFAULT_MODELS`, checked against `budget.PRICING` by `tests/unit/test_llm_factory.py`; a `PROVIDERS` entry naming its credential field; its data terms in writing in `.env.example`; and the per-round question answered by a **captured pair** | [why](DEPENDENCIES.md#adding-an-llm-provider) |
 | A provider's request or response shape | Capture before decoding, and capture the shape you are about to rely on rather than the one that is easy to get; `fixtures/providers/` | [why](DEPENDENCIES.md#a-providers-request-or-response-shape) |
 | **A preference reaching a prompt** | Two channels since Unit 30c: `context.CHANNELS` and `_CHANNEL_COPY`, whose key sets must match, and chat's two sentences are the **byte-identical default** because segment [5] is inside the cached prefix. A report has no `conversation` row, so its snapshot is frozen in `facts` and read back from there -- never live, or two narratives on one report differ for a reason nothing recorded. `domain/preferences.ATTRIBUTABLE` and the five `TIERS`, whose key set must equal `context._TIER_PHRASE`'s -- a tier with no phrase renders as nothing, and on the forbidden tier that drops the warning which is the point of it. `proposed` is **not** a tier: it is excluded in `store/preferences.active_for`'s `WHERE`, and `tier_of` raises. The classification is `domain/` and the wording is `agent/`, so rewording is a `prompt_version` bump and not a changed rule | [why](DEPENDENCIES.md#a-preference-reaching-a-prompt) |
-| **A preference a person can write** | `domain/preferences.VALUE_KINDS` and `VALUE_CHOICES`, whose key sets must cover `PREF_KEYS` and the choice-kind keys **exactly**; `normalise` is `domain/` because `unchanged` compares a submission against a stored value and that is only meaningful if both went through it. `store.set_from_form` is four statements in one transaction -- the partial unique index means the old row leaves `status='active'` before the new one enters it. `WRITE_OUTCOMES` is a closed four and `unchanged` writes **nothing** -- but it compares the value **and the channel**, because adopting a default moves `source` to `form` and that is the change: comparing values alone made agreement with the default the one preference nobody could express. A label per vocabulary member in **both** catalogues | [why](DEPENDENCIES.md#a-preference-a-person-can-write) |
-| **A preference the page renders** | `frontend/lib/settings-view.ts` mirrors `TIERS`, `ATTRIBUTABLE` and `WRITE_OUTCOMES` by hand -- `openapi.json` types both as bare `string` -- and `frontend/tests/settings-view.test.ts` pins all three against **both** catalogues. Read `attributable` off the wire and never recompute it from `tier`: the classification is `domain/`'s. `seen_at` is written **after** the render, and the route carries `prefetch: false` -- rendering this page writes, so a hover must not become evidence. Both length bounds travel on the response beside `choices`, because a literal `maxLength` truncates at the old figure the day one moves. And a transport failure is not an unrecognised outcome | [why](DEPENDENCIES.md#a-preference-the-page-renders) |
+| **A preference a model proposes** | `domain/pref_annotation` owns the marker's body and its seven grammar refusals; `numeric_verify` owns its **outer** shape and must -- a marker it does not know is printed to the reader and has the user's own quoted digits read as the model's claims. `pref` is excluded from `_attach` and **not** from `verify_within`. The enforcing counterpart of the prompt rule is `store/conversations.user_message_quoting`: verbatim, in a `user` message, or nothing is written -- which is also where `evidence_message_id` comes from. Three closed sets, three owners: grammar refusals, `PROPOSAL_OUTCOMES`, `DECISION_OUTCOMES`, and none of them is `WRITE_OUTCOMES`. `no_change` compares the merged value **and** whether the active row is already attributable, because accepting a proposal arms no cooldown and that branch is the only thing stopping a model re-proposing for ever | [why](DEPENDENCIES.md#a-preference-a-model-proposes) |
+| **A preference a person can write** | `domain/preferences.VALUE_KINDS` and `VALUE_CHOICES`, whose key sets must cover `PREF_KEYS` and the choice-kind keys **exactly**; `normalise` is `domain/` because `unchanged` compares a submission against a stored value and that is only meaningful if both went through it. `store.set_from_form` is four statements in one transaction -- the partial unique index means the old row leaves `status='active'` before the new one enters it. `WRITE_OUTCOMES` is a closed four, it is **not** extended by the proposal path's three vocabularies, and `unchanged` writes **nothing** -- but it compares the value **and the channel**, because adopting a default moves `source` to `form` and that is the change: comparing values alone made agreement with the default the one preference nobody could express. A label per vocabulary member in **both** catalogues | [why](DEPENDENCIES.md#a-preference-a-person-can-write) |
+| **A proposal card** | `frontend/lib/proposals-view.ts` mirrors `DECISION_OUTCOMES` and `STRENGTHS` by hand and `frontend/tests/proposals-view.test.ts` pins both against **both** catalogues. One component on two pages, because section 3.3 calls them two positions for one record. `addedItems`, because `value` is the **merged** list and printing it after "add" says *add Defense, tobacco, coal* when two are already stored; `kind` and `choices` travel on the wire, or a card prints `short_term` at a reader. `orphanOutcome`, because every answer removes its own card and the sentence saying what happened lived on it -- declining otherwise changes nothing visible at all. The redirect target is **rebuilt** from a surface token, never posted: a path read out of a form field is an open redirect. And "later" is a sentence rather than a third button, because a control whose activation does nothing cannot be told from a broken one | [why](DEPENDENCIES.md#a-proposal-card) |
+| **A preference the page renders** | `frontend/lib/settings-view.ts` mirrors `TIERS`, `ATTRIBUTABLE` and `WRITE_OUTCOMES` by hand -- `openapi.json` types both as bare `string` -- and `frontend/tests/settings-view.test.ts` pins all three against **both** catalogues. Read `attributable` off the wire and never recompute it from `tier`: the classification is `domain/`'s. `seen_at` is written **after** the render, and **every route that renders a card carries `prefetch: false`** -- `/settings` since 30b, and since 30d-2 the archive's row links into `/reports/[id]`. Rendering either writes, so a hover must not become evidence; on a proposal it also starts the clock that expires the card. Measured on both: a prefetch answers 307 and never runs the page, which is Next's behaviour today rather than a property of the design, and the prop is what makes it one. Both length bounds travel on the response beside `choices`, because a literal `maxLength` truncates at the old figure the day one moves. And a transport failure is not an unrecognised outcome | [why](DEPENDENCIES.md#a-preference-the-page-renders) |
 | **A thread's preference snapshot** | Frozen on `conversation.preference_snapshot` and read **back** from it, never carried in a local: the freeze must survive a second turn served by another process. Segment [5] is inside the cached prefix, so getting it wrong is a cache miss with nothing in the diff. `services/preferences` is the one path, and `open_thread` goes through `preferences_of` so multi-turn adds a caller and no path | [why](DEPENDENCIES.md#a-threads-preference-snapshot) |
 | **Anything a process does before `_runloop.run`** | It cannot log. `configure()` is called when the loop takes over, so `main()`'s own lines went to an unconfigured root logger -- including the one reporting a *failure*. `configure()` first; it replaces the root handler, so the second call is free | [why](DEPENDENCIES.md#anything-a-process-does-before-_runloop-run) |
 | System prompt or skill | Evaluations must re-run; bump `prompt_version` / `skillset_version` | -- |

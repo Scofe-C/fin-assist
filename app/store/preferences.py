@@ -17,6 +17,13 @@ The partial unique index `WHERE status = 'active'` is what makes "one active val
 per key" true rather than hoped for, and it is also what `ensure_defaults` conflicts
 against.
 
+## The four writers, and what each may say
+
+`ensure_defaults` seeds, `set_from_form` writes what a person typed, `propose`
+records what a model believes it heard, and `decide_proposal` resolves one. Only
+the last two touch `status = 'proposed'`, and neither of them can put a proposal
+in front of a prompt: `active_for` cannot return one.
+
 ## Append-only, like `txn`
 
 Block 02 lists this table among the append-only ones. A preference that changes is
@@ -29,7 +36,9 @@ records that a rendering happened, and it is monotonic.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Any
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Any, Final
 
 from psycopg import AsyncConnection
 from psycopg.types.json import Jsonb
@@ -225,3 +234,330 @@ async def set_from_form(
             (new_id, current["id"]),
         )
     return "updated", new_id
+
+
+# -- the proposal path ------------------------------------------------------------
+#
+# Block 07 section 3.2 and 3.3. Everything below writes or resolves a row with
+# `status = 'proposed'`, which is the one status `active_for` cannot return.
+
+# Section 3.2's frequency caps and section 3.3's expiry, as three numbers rather
+# than as intervals inside the statements: the tests set them, and a literal in a
+# statement is a policy nothing can vary.
+PROPOSAL_COOLDOWN_DAYS: Final = 30
+PROPOSAL_SEEN_EXPIRY_DAYS: Final = 30
+# Not in section 3.3, and added by Unit 30d-1 with the reason recorded in Block 07
+# section 4: expiry conditioned only on `seen_at` leaves a proposal nobody ever
+# rendered holding its `pref_key` for good, under the same partial unique index
+# section 3.3 was written to release. That is the failure it names, reached
+# through the other door.
+PROPOSAL_UNSEEN_EXPIRY_DAYS: Final = 90
+
+
+@dataclass(frozen=True, slots=True)
+class ProposalRow:
+    """One `status = 'proposed'` row, as a caller outside this module sees it.
+
+    Not a `PreferenceEntry`. That dataclass deliberately has no `id`, because an
+    active preference is addressed by its key -- and a proposal is addressed by its
+    id, because a report read three weeks later may render one that has since been
+    resolved and replaced on the same key. Two identities, two shapes.
+    """
+
+    id: int
+    key: str
+    value: Any
+    strength: str
+    quote: str | None
+    created_at: datetime
+    seen_at: datetime | None
+
+
+_PROPOSAL_COLUMNS = """
+    id, pref_key, pref_value, inference_strength, evidence_quote, created_at, seen_at
+"""
+
+
+def _proposal(row: Mapping[str, Any]) -> ProposalRow:
+    return ProposalRow(
+        id=row["id"],
+        key=row["pref_key"],
+        value=row["pref_value"],
+        strength=row["inference_strength"],
+        quote=row["evidence_quote"],
+        created_at=row["created_at"],
+        seen_at=row["seen_at"],
+    )
+
+
+async def propose(
+    conn: AsyncConnection,
+    *,
+    user_id: int,
+    conversation_id: int,
+    key: str,
+    value: Any,
+    strength: str,
+    quote: str,
+    evidence_message_id: int,
+) -> tuple[str, int | None]:
+    """Record what a model believes it heard. Returns an outcome and the new id.
+
+    One of `domain.preferences.PROPOSAL_OUTCOMES`, and only `proposed` writes.
+    The value must already have been through `normalise` and `pref_annotation.merge`
+    against the value stored now -- for the reason `set_from_form` gives, doubled:
+    the comparison below decides whether there is anything to confirm at all.
+
+    ## Four refusals, in this order, and each is a different sentence
+
+    **`no_change`.** The merged value is what is already active *and* that row is
+    already attributable. Confirming it would append a row recording a change of
+    mind that did not happen -- Unit 30b's argument for `unchanged`, one channel
+    over. The attributability half is Unit 30c's: a `default` row holding the same
+    value is not the same claim, because adopting it moves the tier from a system
+    fallback to something the assistant may cite, which is exactly the preference
+    30b found nobody could express.
+
+    A second thing follows from it and is easy to miss: an accepted proposal writes
+    no `rejected_at`, so the cooldown never arms for one. This branch is what stops
+    a model that keeps hearing the same sentence from proposing it every turn.
+
+    **`cooldown`.** Section 3.2: thirty days per `pref_key` after a rejection. A
+    reader who said no should not be asked again next week.
+
+    **`conversation_capped`.** Section 3.2: at most one proposal per conversation.
+    Inert in this build -- `api/v1/chat.py` opens a thread per request, so one
+    conversation is one turn and the unique index below already covers it -- and
+    written because it is correct the day multi-turn lands rather than because it
+    does anything today.
+
+    **`locked`.** The partial unique index `WHERE status = 'proposed'` permits one
+    unresolved proposal per key. The conflict is on the predicate, as
+    `ensure_defaults` conflicts on the other one, and `DO NOTHING` means the
+    incumbent stands: the first thing heard is kept rather than the last, because
+    the first is the one that may already have been rendered and seen.
+    """
+    cur = await conn.execute(
+        "SELECT pref_value, source FROM user_preference "
+        "WHERE user_id = %s AND pref_key = %s AND status = 'active'",
+        (user_id, key),
+    )
+    current = await cur.fetchone()
+    if current is not None and current["pref_value"] == value and current["source"] != "default":
+        return "no_change", None
+
+    cur = await conn.execute(
+        """
+        SELECT 1 FROM user_preference
+        WHERE user_id = %s AND pref_key = %s
+          AND rejected_at > now() - make_interval(days => %s)
+        LIMIT 1
+        """,
+        (user_id, key, PROPOSAL_COOLDOWN_DAYS),
+    )
+    if await cur.fetchone():
+        return "cooldown", None
+
+    cur = await conn.execute(
+        """
+        SELECT 1 FROM user_preference p
+        JOIN message m ON m.id = p.evidence_message_id
+        WHERE p.user_id = %s AND p.source = 'chat' AND m.conversation_id = %s
+        LIMIT 1
+        """,
+        (user_id, conversation_id),
+    )
+    if await cur.fetchone():
+        return "conversation_capped", None
+
+    cur = await conn.execute(
+        """
+        INSERT INTO user_preference
+            (user_id, pref_key, pref_value, source, inference_strength, status,
+             evidence_message_id, evidence_quote)
+        VALUES (%s, %s, %s, 'chat', %s, 'proposed', %s, %s)
+        ON CONFLICT (user_id, pref_key) WHERE status = 'proposed' DO NOTHING
+        RETURNING id
+        """,
+        (user_id, key, Jsonb(value), strength, evidence_message_id, quote),
+    )
+    row = await cur.fetchone()
+    if row is None:
+        return "locked", None
+    return "proposed", int(row["id"])
+
+
+async def pending_proposals(conn: AsyncConnection, *, user_id: int) -> list[ProposalRow]:
+    """Every unresolved proposal, oldest first.
+
+    A list rather than a dict keyed by `pref_key`, unlike `active_for`: the unique
+    index permits one per key, but what a card is addressed by is its id, and a
+    mapping would invite a renderer to key on something it must not post back.
+    """
+    cur = await conn.execute(
+        f"SELECT {_PROPOSAL_COLUMNS} FROM user_preference "  # noqa: S608  fixed column list
+        "WHERE user_id = %s AND status = 'proposed' ORDER BY created_at, id",
+        (user_id,),
+    )
+    return [_proposal(row) for row in await cur.fetchall()]
+
+
+async def proposal(
+    conn: AsyncConnection, *, user_id: int, proposal_id: int
+) -> ProposalRow | None:
+    """One unresolved proposal, or `None`. Scoped by user in the statement."""
+    cur = await conn.execute(
+        f"SELECT {_PROPOSAL_COLUMNS} FROM user_preference "  # noqa: S608  fixed column list
+        "WHERE id = %s AND user_id = %s AND status = 'proposed'",
+        (proposal_id, user_id),
+    )
+    row = await cur.fetchone()
+    return _proposal(row) if row is not None else None
+
+
+async def mark_proposal_seen(conn: AsyncConnection, *, user_id: int, proposal_id: int) -> str:
+    """Record that a proposal card was rendered. One of `SEEN_OUTCOMES`.
+
+    Section 3.3c: for a proposal, "seen" is the card being rendered, and this is
+    what starts the thirty-day clock that eventually releases the key.
+
+    Monotonic like `mark_seen`, and for the same reason -- `seen_at` is evidence
+    about when somebody first had the chance to answer. The second statement runs
+    only when the first moved nothing, and it is there so the caller can tell a
+    card rendered twice from a card that no longer exists. Those are one row count
+    and two different sentences.
+    """
+    cur = await conn.execute(
+        """
+        UPDATE user_preference SET seen_at = now()
+        WHERE id = %s AND user_id = %s AND status = 'proposed' AND seen_at IS NULL
+        RETURNING id
+        """,
+        (proposal_id, user_id),
+    )
+    if await cur.fetchone():
+        return "marked"
+    cur = await conn.execute(
+        "SELECT 1 FROM user_preference "
+        "WHERE id = %s AND user_id = %s AND status = 'proposed' LIMIT 1",
+        (proposal_id, user_id),
+    )
+    return "already_seen" if await cur.fetchone() else "not_found"
+
+
+async def decide_proposal(
+    conn: AsyncConnection, *, user_id: int, proposal_id: int, accept: bool
+) -> tuple[str, int | None]:
+    """Confirm or decline one proposal. Returns an outcome and the resolved row's id.
+
+    One of `domain.preferences.DECISION_OUTCOMES`.
+
+    ## Accepting keeps `source = 'chat'`
+
+    The row is promoted, not rewritten: `status` becomes `active` and the channel
+    stays what it was, so the tier stays `chat_stated` or `chat_inferred` and the
+    page can say "you said this, and confirmed it". Rewriting it to `form` would
+    make the confirmation itself the evidence and lose the quote's standing -- and
+    `evidence_required` would still be satisfied, so nothing would complain.
+
+    ## `stale` is the reason a card carries an id
+
+    Accepting supersedes whatever is active on that key, and a proposal may be
+    weeks old by the time a report carrying it is opened. If the active row was
+    written **after** the proposal, confirming it would silently undo a later
+    decision made from the settings form, so it is refused instead.
+
+    "After" is read off the **id**, not off `created_at`, and that is not a
+    micro-optimisation. `now()` in Postgres is the transaction's start time, so
+    two rows written in one transaction carry the same `created_at` and the
+    comparison cannot tell them apart -- which is a contract test's ordinary
+    shape and was a real failure before this line said `id`. `bigserial` orders
+    the two writes whatever clock they share.
+
+    The order is `set_from_form`'s, for the same index: the incumbent leaves
+    `status = 'active'` before the proposal enters it, and `superseded_by_id` is
+    pointed afterwards because it needs an id that already exists.
+    """
+    cur = await conn.execute(
+        "SELECT id, pref_key, status FROM user_preference "
+        "WHERE id = %s AND user_id = %s FOR UPDATE",
+        (proposal_id, user_id),
+    )
+    row = await cur.fetchone()
+    if row is None:
+        return "not_found", None
+    if row["status"] != "proposed":
+        return "already_decided", None
+
+    if not accept:
+        await conn.execute(
+            "UPDATE user_preference SET status = 'rejected', rejected_at = now() WHERE id = %s",
+            (proposal_id,),
+        )
+        return "declined", proposal_id
+
+    cur = await conn.execute(
+        "SELECT id FROM user_preference "
+        "WHERE user_id = %s AND pref_key = %s AND status = 'active' FOR UPDATE",
+        (user_id, row["pref_key"]),
+    )
+    current = await cur.fetchone()
+    if current is not None and current["id"] > proposal_id:
+        return "stale", None
+
+    if current is not None:
+        await conn.execute(
+            "UPDATE user_preference SET status = 'superseded' WHERE id = %s",
+            (current["id"],),
+        )
+    await conn.execute(
+        """
+        UPDATE user_preference
+        SET status = 'active', activated_at = now(), seen_at = coalesce(seen_at, now())
+        WHERE id = %s
+        """,
+        (proposal_id,),
+    )
+    if current is not None:
+        await conn.execute(
+            "UPDATE user_preference SET superseded_by_id = %s WHERE id = %s",
+            (proposal_id, current["id"]),
+        )
+    return "accepted", proposal_id
+
+
+async def expire_proposals(
+    conn: AsyncConnection,
+    *,
+    seen_days: int = PROPOSAL_SEEN_EXPIRY_DAYS,
+    unseen_days: int = PROPOSAL_UNSEEN_EXPIRY_DAYS,
+) -> int:
+    """Turn stale proposals into rejections. Returns how many moved.
+
+    Two branches, and they answer two different silences.
+
+    Section 3.3's: a proposal that was **seen** and left unjudged for thirty days
+    is a reader who looked and did not care. Rejecting it releases the key and
+    starts the cooldown, so the question can be asked again in a month rather than
+    never -- the unique index means an unresolved proposal holds its `pref_key`
+    against every future one.
+
+    And the one this build adds: a proposal **nobody ever rendered** holds the same
+    key on the same index with no clock running at all, because `seen_at` stays
+    NULL. Ninety days rather than thirty, because unseen is not the same evidence
+    as ignored, and the backstop exists to keep the index from filling up rather
+    than to interpret anything.
+
+    Setting `rejected_at` arms the cooldown either way, which is the point: the
+    next proposal on that key is a month away, not the next turn.
+    """
+    cur = await conn.execute(
+        """
+        UPDATE user_preference SET status = 'rejected', rejected_at = now()
+        WHERE status = 'proposed'
+          AND ((seen_at IS NOT NULL AND seen_at < now() - make_interval(days => %s))
+               OR (seen_at IS NULL AND created_at < now() - make_interval(days => %s)))
+        """,
+        (seen_days, unseen_days),
+    )
+    return cur.rowcount

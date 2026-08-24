@@ -111,6 +111,45 @@ async def append_message(
     return row["id"]
 
 
+async def user_message_quoting(
+    conn: AsyncConnection, *, conversation_id: int, quote: str
+) -> int | None:
+    """The user message this quote is verbatim inside, or `None`.
+
+    Block 07 section 3.2 lets the model propose a preference by quoting what it
+    heard, and this is the check that makes the quote evidence rather than prose.
+    A sentence the user never wrote is a fabricated quote, and a card built on one
+    would ask somebody to confirm words that were put in their mouth. It is the
+    same shape as L1's whitelist: the claim is admitted only if it is in the
+    material the model was given.
+
+    Containment rather than equality, because section 3.4 asks for one complete
+    sentence out of a message that may hold several. Case-sensitive and
+    unnormalised: "verbatim" is the whole of the guarantee, and a match that
+    tolerated edits would be a match that tolerated a rewrite.
+
+    `role = 'user'` is the other half. Quoting the assistant's own summary back at
+    itself would let a turn manufacture its own evidence, which is exactly the
+    failure `evidence_message_id` exists to make checkable after the fact.
+
+    The most recent match wins, because the marker was written about the message
+    the model just read.
+    """
+    if not quote:
+        return None
+    cur = await conn.execute(
+        """
+        SELECT id FROM message
+        WHERE conversation_id = %s AND role = 'user' AND strpos(content, %s) > 0
+        ORDER BY seq DESC
+        LIMIT 1
+        """,
+        (conversation_id, quote),
+    )
+    row = await cur.fetchone()
+    return int(row["id"]) if row is not None else None
+
+
 async def fetch_run(
     conn: AsyncConnection, *, run_id: int, user_id: int
 ) -> dict[str, Any] | None:

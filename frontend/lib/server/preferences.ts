@@ -1,11 +1,13 @@
 import "server-only";
 
 import type { components } from "../api-types";
+import type { DecisionResult } from "../proposals-view";
 import type { Preferences, WriteResult } from "../settings-view";
 import { type ApiResult, apiUrl, fetchJson, internalHeaders } from "./api";
 
 /**
- * The one read and two writes `/settings` needs.
+ * One read and four writes: three that `/settings` needs and two that a proposal card
+ * needs, on either of the two pages it appears on.
  *
  * ## The read comes first and the seen-write follows it
  *
@@ -21,9 +23,18 @@ import { type ApiResult, apiUrl, fetchJson, internalHeaders } from "./api";
  * not recorded as displayed stays in the forbidden tier, so the assistant keeps
  * declining to cite it -- the cautious answer. A page that refused to render because
  * it could not write a timestamp would be the opposite trade.
+ *
+ * ## Since Unit 30d-2 the same two rules apply to a proposal card
+ *
+ * `markProposalSeen` is the id-addressed sibling of `markSeen` and is swallowed for
+ * the same reason -- an unrecorded viewing leaves the card standing, which is the
+ * cautious direction. `decideProposal` is not: it is the one write on this page whose
+ * failure the reader has to be told about, because they pressed a button and the
+ * answer to "did that work" cannot be silence.
  */
 
 export type SeenResult = components["schemas"]["SeenOut"];
+export type SeenProposal = components["schemas"]["ProposalSeenOut"];
 
 export async function readPreferences(): Promise<ApiResult<Preferences>> {
   return fetchJson<Preferences>("/v1/preferences");
@@ -53,6 +64,33 @@ export async function putPreference(
 /** Record that these cards were rendered. Failure is a value, and the caller ignores it. */
 export async function markSeen(keys: string[]): Promise<ApiResult<SeenResult>> {
   return post<SeenResult>("/v1/preferences/seen", "POST", { keys });
+}
+
+/**
+ * Record that one proposal card was rendered. Failure is a value, and the caller
+ * ignores it -- `page-reports.md` and `page-settings.md` both say rendering is what
+ * marks it, and a card that was drawn and not recorded as drawn simply gets asked
+ * again.
+ */
+export async function markProposalSeen(id: number): Promise<ApiResult<SeenProposal>> {
+  return post<SeenProposal>(`/v1/preferences/${id}/seen`, "POST", {});
+}
+
+/**
+ * Confirm or decline one proposal.
+ *
+ * The id goes into the path as a number the wire gave us, not as text from a form:
+ * the action reads the form field, checks it is digits, and passes it here. That check
+ * is in `app/actions.ts` because it is about what was posted, and this function is
+ * about what is sent.
+ */
+export async function decideProposal(
+  id: string,
+  accept: boolean,
+): Promise<ApiResult<DecisionResult>> {
+  return post<DecisionResult>(`/v1/preferences/${encodeURIComponent(id)}/decision`, "POST", {
+    accept,
+  });
 }
 
 async function post<T>(

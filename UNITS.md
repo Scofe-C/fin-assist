@@ -7,6 +7,8 @@ status; this is the record behind it. Newest first, in the order the units ran.
 Nothing here is a rule. The rules live in `ARCHITECTURE.md` section 6, and the
 per-change checks in its section 8; this file is why they say what they say.
 
+- [Unit 30d-2: the card, and three sentences only rendering it could find](#unit-30d-2-the-card-and-three-sentences-only-rendering-it-could-find)
+- [Unit 30d-1: the preference a model proposes, and a marker the checks could not see](#unit-30d-1-the-preference-a-model-proposes-and-a-marker-the-checks-could-not-see)
 - [Unit 30c: a preference that shapes a report, and the sentence a report cannot say](#unit-30c-a-preference-that-shapes-a-report-and-the-sentence-a-report-cannot-say)
 - [Unit 30b: the surface two prompt tiers had no producer for, and a page spec that did not exist](#unit-30b-the-surface-two-prompt-tiers-had-no-producer-for-and-a-page-spec-that-did-not-exist)
 - [Unit 30a: the preference a user never expressed, and a startup step that logged into a void](#unit-30a-the-preference-a-user-never-expressed-and-a-startup-step-that-logged-into-a-void)
@@ -40,6 +42,346 @@ per-change checks in its section 8; this file is why they say what they say.
 - [Unit 7a: the surface, and what a real client changed](#unit-7a-the-surface-and-what-a-real-client-changed)
 - [Unit 6e: the provider, and what only running it could tell us](#unit-6e-the-provider-and-what-only-running-it-could-tell-us)
 - [Unit 6d: the seam that keeps reappearing](#unit-6d-the-seam-that-keeps-reappearing)
+
+## Unit 30d-2: the card, and three sentences only rendering it could find
+
+Block 07 section 3.3's surface half. 30d-1 built the write path and left two slots
+reserved and empty; this fills them. `docs/blocks-frontend/page-reports.md` had no
+description of the card at all, so the spec was written first, which is the rule
+`CLAUDE.md` states and the second time this block has needed it.
+
+**Built.** `frontend/lib/proposals-view.ts` -- every decision the card makes, shared
+because there are two consumers from the first commit. `ProposalCard`, rendered at the
+top of `/settings` and at the end of a report, from one component. A server action,
+`decideProposalAction`. Seventeen message keys in both catalogues. The printable view
+deliberately does not carry it.
+
+### Two controls where the design draws three
+
+Section 3.3's card has `[remember it] [no] [later]`, and 30d-1 settled that "later"
+writes nothing: the card reshows and `expire_stale_proposals` is the release valve. A
+third button would therefore be a control whose activation does nothing, which
+`ARCHITECTURE.md` section 8 says outright cannot be told from a broken one. So the
+third answer is a sentence under the other two -- *nothing is stored until you answer;
+leave it and you will be asked again* -- which says the same thing and does not lie
+about being pressable. Recorded in Block 07 section 4 with the original line kept.
+
+Neither button is `primary`. The brief allows one per view and `/settings` can hold a
+card per `pref_key`; and on a card asking somebody to confirm what a model believes it
+heard, the emphatic variant is arguing for one of the answers.
+
+### The return path is rebuilt, never posted
+
+The card is on two pages, so the action has to know where to send the reader back. It
+takes a surface token and a report id and **constructs** the path. A redirect target
+read out of a form field is an open redirect, and "our own component only posts two
+values" is not a property of what arrives at a server action.
+
+### Found by rendering it, three times
+
+- **"Add Defense, tobacco, coal to your exclusions."** `value` on the wire is the
+  **merged** list -- correct, and the wrong thing to print after the word "add" when
+  two of the three are already stored. `addedItems` diffs it against `current_value`,
+  case-insensitively because `normalise` deduplicates that way and keeps the first
+  spelling. Every value on the wire was right; the sentence was not.
+- **"Set your horizon to short_term."** A closed vocabulary is stored as a token and
+  read as a label, and the card had no way to know it was looking at one. `kind` and
+  `choices` now travel on `ProposalOut` exactly as they do on `PreferenceOut`, under
+  that field's own argument: the vocabulary is one decision and a second copy in the
+  frontend is a second place to change it.
+- **The answer to a decision had nowhere to render.** Both buttons resolve the
+  proposal, so the next render has one fewer card -- and the sentence saying what
+  happened lived *on* that card. Accepting at least moved a provenance line one card
+  down; declining changed nothing a reader could see at all. `orphanOutcome` puts it
+  where the card was. "Did that work" is not a question somebody should answer by
+  inspecting a tier line.
+
+  And then the fix had a hole of its own, found by typing a URL:
+  `?decided=999999&outcome=accepted` rendered *"Saved. The assistant may now describe it
+  as yours."* -- a confirmation of something that never happened, reachable by a link,
+  because the outcome travels in the query string and nothing had to exist for it to
+  render. The decision carries the `key` it was about now, and the sentence renders only
+  when that key is one the page has just read. That is the bound `savedFrom` already had
+  and leaves the same residue: a hand-edited URL naming a real key still produces a
+  sentence. `not_found` is exempt and carries no key, because there was no row -- and
+  its sentence is true of a made-up id as well as a real one.
+
+### Found by running it: a model wrote the grammar its own way
+
+`risk_tolerance=conservative` -- one bare word, no quotes -- and 30d-1's parser
+refused it, logged `unparseable` and lost the preference silently. The prompt's example
+is quoted and the model dropped the quotes for a single token, which is what a person
+would do too.
+
+The operand's quotes are optional now. The line the fix draws is worth keeping: quoting
+a single token carries no meaning this parser acts on, so refusing over it spends a
+preference on punctuation -- while the **quote** stays strictly delimited, because it
+holds spaces and its delimiters are the only thing that says where it ends. Strictness
+belongs on the things that carry meaning: the key, the operator, the strength, and
+whether the quote is really the user's.
+
+### Found by the gate, twice: contract tests that assumed nobody had used the system
+
+`test_the_read_carries_a_pending_proposal` asserted the demo user's whole proposal list
+equalled the one it had just created, and went red the moment live verification left a
+real one standing. These tests share `DEMO_USER` because the endpoints hard-code it --
+the file says so -- and the isolation is temporal. They scope to their own id now.
+
+Then the same shape one test over, and this one was three units old.
+`test_rendering_a_card_is_what_records_it_as_seen` assumed the demo user *had* a
+`source='default'` row to look at, and by the end of this unit five real writes had
+moved every key off it: the assertion compared `set()` against `{default_unseen}`. It
+builds its own default now -- supersede the active row, insert one, let `restored` put
+it back. A test on a shared user has to construct the state it asserts, and the fixture
+that made that affordable was written in 30b for a different reason.
+
+### Verified live, on both surfaces
+
+A real turn wrote each proposal; nothing here was inserted by hand.
+
+- `/settings` renders the card above the five, and rendering it wrote `seen_at`;
+- the report page renders it **after** the withheld-figures block (byte offsets, not
+  belief) and `/reports/[id]/print` does not carry it at all;
+- posting the accept form landed `303 -> /settings?decided=3551&outcome=accepted`, and
+  `exclusions` became `["Defense", "tobacco", "coal"]` at `chat_stated` with the form
+  row superseded;
+- accepting a card that a form write had overtaken answered `stale`, left the card
+  standing, and rendered its sentence exactly **once** -- on the card, not also as an
+  orphan line, which is the branch `orphanOutcome` returns null for;
+- posting the decline form from the **report** surface landed
+  `303 -> /reports/920?decided=3552&outcome=declined`, and the sentence rendered inside
+  `<main>` at the end of that report;
+- `measure_layout.py` at 375 / 768 / 1024 / 1440 in both locales: no overlapping text
+  and no unreachable overflow on either page.
+
+**Left in the demo data:** one pending `risk_tolerance` proposal, written by a real
+turn and deliberately not answered, so the card is on `/settings` for whoever reviews
+this. `horizon` is `rejected` and in its thirty-day cooldown, which is what a declined
+card is supposed to leave behind.
+
+### Found and left
+
+**The report page now needs a second upstream read, and its failure is silent.**
+`readPreferences` failing lands as `proposals = []`, so a reader whose preference API is
+down sees a report with no card and no statement that a question is waiting. That is the
+right direction -- a report renders without the card and is still a report -- and it is
+also this project's own missing-rendered-as-absent shape, one surface further out. The
+honest fix is a line saying the question could not be read, and it is not built because
+the same argument would owe one to `markSeen`, whose failure this frontend has swallowed
+deliberately since 30b.
+
+**And a hover could have spent a first viewing.** Rendering a report now writes
+`seen_at` on any card it draws, which is 30b's `/settings` finding one route over -- and
+worse there, because on a proposal that timestamp starts the clock that expires it. The
+archive's row links carry `prefetch: false`. Measured before and after, exactly as 30b
+did: a prefetch request answers 307 and never runs the page, so nothing was wrong, and
+the prop is what makes that a property of this build rather than of Next's current
+behaviour. Excluding the card from the printable view protects the print link from the
+same thing, which is a third reason for that decision.
+
+**A transport failure whose write landed says nothing.** The card is gone, the redirect
+carries no `key`, and `orphanOutcome` drops `unreachable` -- so a reader whose decision
+succeeded on a request that never came back sees no sentence at all. Its copy would be
+wrong in that case anyway ("nothing was changed"), which is why it is recorded rather
+than patched.
+
+### Deliberately not built
+
+- **An unread badge.** `page-settings.md` reserves one beside the nav entry. It needs a
+  count in the shell, which means every page reading `/v1/preferences` -- a request on
+  five pages to render a digit that is almost always zero.
+- **A card in the report mail.** Section 3.3a rules out buttons in email and allows one
+  line saying something is waiting. `mail_payload` would have to read a table it has no
+  reason to know about, and the line is worth less than the coupling.
+- **A history view.** `superseded_by_id` has had a writer since 30b and now has three,
+  and still no reader.
+
+## Unit 30d-1: the preference a model proposes, and a marker the checks could not see
+
+Block 07 sections 3.2 to 3.4, write half. 30a built the five tiers, 30b the form and
+the page, 30c let a preference shape a report -- and nothing could produce a row with
+`status='proposed'`, because nothing parsed the `[pref:...]` annotation the design has
+the model emit. Both surfaces reserve a slot for the card and render nothing in it.
+
+Split from 30d-2 (the two card surfaces) on one argument: 30b deferred the cards
+because "creating them before the resolver exists is creating garbage", and the
+resolver is the decision endpoint plus the expiry job, both of which are here.
+
+**No migration.** Migration 007 already has `status`, `inference_strength`,
+`evidence_message_id`, `evidence_quote`, `activated_at`, `rejected_at`,
+`superseded_by_id` and both partial unique indexes. The table was designed for this
+and waited three units for it.
+
+**Built.** `domain/pref_annotation` owns the marker's body grammar and seven refusal
+tokens; `numeric_verify` gains `pref` as a fourth marker kind; `chat@3` teaches it;
+`store/preferences` gains five statements and three closed outcome sets;
+`POST /v1/preferences/{id}/seen` and `/{id}/decision` are the first id-addressed
+routes on this resource; `GET /v1/preferences` carries `proposals`; and
+`expire_stale_proposals` runs daily.
+
+### The marker had to go into the verifier's own grammar
+
+`_ANNOTATION_RE` matched `t1:`, `calc:` and `est`. A `[pref:...]` marker therefore
+survived `split_annotations` entirely, and three things followed from that, none of
+them visible without looking:
+
+- `services/chat.display_text` strips through the same function, so the marker would
+  have been **printed to the reader**;
+- `extract_numbers` ran on text that still contained it, so digits inside the user's
+  own quoted sentence became the model's claims -- *"I never want more than 20 percent
+  in tech"* produces a `20` checked against the tool transcript and reported as
+  fabricated. A correct answer, withheld, for a number the model was quoting;
+- and `verify_within`'s "any annotation" refusal never fired on it, because that
+  branch reads parsed annotations rather than unknown bracketed tokens.
+
+So the vocabulary of markers is owned in one place, and `pref` is in it. It is
+excluded from `_attach` -- a preference is not a number's provenance, and binding it
+would count that number as annotated, which is the input to L2 and L3. It is
+deliberately **not** excluded from `verify_within`: on the report and alert channels
+every marker is forbidden, and a `[pref:]` arriving there is a real failure.
+
+### The quote is the enforcing counterpart, and it is L1's shape
+
+`prompts.py` requires every prompt rule to have code behind it. For this one the code
+is `store/conversations.user_message_quoting`: the quote must appear **verbatim inside
+a `user` message of that conversation**, or the whole marker is dropped. A sentence
+the user never wrote is a fabricated quote, and a card built on one asks somebody to
+confirm words that were put in their mouth.
+
+It is also where `evidence_message_id` comes from, which `evidence_required` makes
+mandatory for a chat-sourced row -- so the grounding is not a check bolted beside the
+insert, it is what makes the insert possible at all. `role = 'user'` is the other
+half: quoting its own summary back would let a turn manufacture its own evidence.
+
+### `no_change` is `unchanged` one channel over, and it is the loop-breaker
+
+A proposal whose merged value is what is already active writes nothing. Without it the
+card asks a reader to confirm something already true, and accepting would append a
+change of mind that did not happen -- 30b's argument for `unchanged`, unchanged.
+
+Two things make it more than tidiness. Accepting a proposal sets no `rejected_at`, so
+the cooldown never arms for one: this branch is the only thing stopping a model that
+keeps hearing the same sentence from proposing it on every turn, for ever. And the
+comparison has 30c's exception built in -- a `default` row holding the same value is
+**not** the same claim, because adopting it moves the preference from a fallback the
+assistant may not cite to one it may. Comparing values alone would have made agreement
+with a default inexpressible on this channel too.
+
+### Three buttons, two writes
+
+`[later]` posts nothing. The card reshows on the next render and the expiry job is the
+release valve, which is the only reading consistent with section 3.3 conditioning
+expiry on `seen_at`. A "later" that wrote a row would need a fifth status; one that
+hid the card would silently turn a deferral into a decline.
+
+### The expiry job has a branch section 3.3 does not
+
+Section 3.3 expires a proposal **seen** and left unjudged for thirty days. But
+`UNIQUE ... WHERE status='proposed'` holds the key whether or not anybody ever
+rendered the card, and a proposal with `seen_at IS NULL` has no clock at all -- so a
+reader who never opens `/settings` and never reads a report is never asked about that
+key again. That is the exact failure section 3.3 was written to prevent, reached
+through the other door. Ninety days on `created_at` closes it, and the override is
+recorded in Block 07 section 4 with the original line kept.
+
+### An id here, a key two routes up, on one table
+
+`api/v1/preferences.py` had already decided this resource's identity and given a
+reason: a preference is addressed by its `pref_key` because the table is append-only,
+so the id a page rendered is what the write invalidates. A **proposal** is the
+opposite: section 3.3 puts the same card at the end of a report, a report may be read
+weeks later, and by then the key may carry a different proposal. It is the second
+resource in this API addressed by a caller-supplied surrogate id, after the report
+archive, and the scope lives in the statement rather than in the route.
+
+### Found by running it
+
+- **`created_at` cannot order two rows in one transaction.** `stale` -- refusing to
+  accept a proposal that a later form write has overtaken -- was written as a
+  `created_at` comparison, and a contract test failed with `accepted`. `now()` in
+  Postgres is the *transaction* clock, so both rows carried the same timestamp. It
+  reads off `id` now; `bigserial` orders the two writes whatever clock they share.
+  The test that caught it is the ordinary shape of a contract test, which is why the
+  defect could not have survived to production -- and equally why it would have
+  survived a code review.
+- **A teardown met the `superseded_by_id` edge.** Accepting points the old row at the
+  new one, so deleting the new one is a foreign key violation. `restored` already knew
+  that and the new fixture had to learn it: pointer first, row second.
+- **The first prompt wording did not work on a real model.** `chat@3`'s first draft
+  described the marker accurately and Gemini answered *"I have noted your goal to
+  retire when you reach sixty"* -- in prose, with no marker, which is the one wrong
+  answer available. The rewrite leads with the mechanism instead of the syntax: **you
+  remember nothing between conversations, and writing the marker is the only thing
+  that keeps it**; a sentence saying you noted it keeps nothing. The worked example
+  also grew a line of answer above the marker, so the shape being copied is an answer
+  *with* a marker rather than a marker alone. That is what live verification is for
+  here: replay proves the parser and says nothing about whether the annotation is ever
+  emitted.
+
+### Verified live, end to end
+
+A real Gemini turn under `chat@3` emitted
+`[pref:goals="Retire at 60 and live off portfolio" | strength=stated | quote="..."]`,
+the quote verbatim from the user's own message. Then, in order:
+
+- the reader saw the answer with the marker removed, and `message.content` kept it;
+- a fresh thread asked *"what do you know about my goals"* and answered **"your
+  profile currently has no specific investment goals set"** -- the proposal reached no
+  prompt, which is `active_for`'s `WHERE` clause doing its job on a row a model wrote
+  rather than on one a test inserted;
+- `POST /{id}/seen` answered `marked` and then `already_seen`, with `seen_at` not
+  moving;
+- `POST /{id}/decision` with `accept: true` returned tier `chat_stated`,
+  `attributable: true`, and the default row superseded and pointing at it; a second
+  decision answered `already_decided`;
+- and a fourth thread answered **"I know that your goal is to retire at age sixty...
+  You told me this yourself in a past conversation."**
+
+`expire_stale_proposals` ran on the real worker at its daily bucket, `expired: 0`, 5ms.
+
+**Left in the demo data:** `goals` is now the only `source='chat'` row in the system,
+active at `chat_stated`. Deliberately, the way 30b left `exclusions`: 30d-2 renders a
+provenance line, and until now no row in this database had ever been in that tier.
+
+### Deliberately not built
+
+- **The two card surfaces.** `/settings`'s top slot and the report footer, plus the
+  `page-reports.md` amendment the second one needs -- that spec does not describe a
+  card today. Unit 30d-2.
+- **A `proposed` row left standing for it.** 30d-2 will want one to render and can
+  make its own; leaving an unresolved proposal here would have left a key locked for
+  ninety days in exchange for nothing.
+- **The chat channel's directional check.** Still 30c's deferral, still blocked on
+  needing a narrower phrase set and its own corpus. This unit adds preference writes,
+  not directional prose.
+- **The Regime 3 case for a fabricated quote.** It is a unit test and a contract test
+  until Block 08 exists, like every other adversarial case in this project.
+
+### Found and left
+
+- **The per-conversation cap is inert.** `api/v1/chat.py` opens a thread per request
+  and hard-codes `seq=2`, so one conversation is one turn and the proposed-unique index
+  already covers what section 3.2's second cap describes. It is implemented because it
+  is correct the day multi-turn lands, and its contract test has to hand-build two
+  messages in one conversation -- a shape production never produces. Today's real
+  limiters are the cooldown and the index.
+- **A verification failure can cost a preference, on two paths and not one.** The
+  documented one is intended: a withheld answer proposes nothing, and a turn during
+  live verification hit exactly that -- an L3 misattribution withheld the prose, and
+  whatever marker it carried went with it. Prose nobody saw is not evidence anybody
+  agreed to anything.
+
+  The second was found by reading the loop rather than by running it, and it is the
+  one worth remembering. `propose_from_answer` reads `result.text`, which is the
+  **final** attempt, and the correction retry's message is *"Correct it using only
+  values present in the tool results above"* -- it says nothing about the marker. So a
+  model that emits one on attempt 1, is corrected over an unrelated figure, and
+  re-answers without it loses the preference on an answer that **was** published. No
+  code change here: carrying markers forward from a rejected attempt means writing a
+  preference out of prose the checks refused, which is the worse of the two. Either
+  way the user is told nothing, and that is the real gap -- a proposal that was
+  attempted and dropped has no representation at all, which is this project's own
+  missing-is-not-zero rule pointed at itself.
 
 ## Unit 30c: a preference that shapes a report, and the sentence a report cannot say
 

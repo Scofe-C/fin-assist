@@ -481,6 +481,72 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/preferences/{proposal_id}/decision": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Confirm or decline a proposal
+         * @description The one write that turns something a model heard into a stored preference.
+         *
+         *     Two buttons and three of section 3.3's controls. "Later" posts nothing at all:
+         *     the card reshows on the next render and `expire_stale_proposals` is what
+         *     eventually releases the key, so a deferral needs neither a status nor a route.
+         *     Giving it one would either invent a fifth status or quietly convert a deferral
+         *     into a decline.
+         *
+         *     Every refusal is a 200 with a token from `DECISION_OUTCOMES`, the shape the ack
+         *     and the settings write already use, and `stale` is the interesting one: it says
+         *     the key has been answered from the form since this card was written, so
+         *     confirming it would undo a later decision. That is not an error and a 409 would
+         *     read as one.
+         */
+        post: operations["proposal_decision_v1_preferences__proposal_id__decision_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/preferences/{proposal_id}/seen": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Record that a proposal card was shown
+         * @description The producer of a proposal's `seen_at`, and of the clock that expires it.
+         *
+         *     An **id**, where the settings write two routes up takes a key, and the
+         *     difference is the one this module's docstring already draws. An active
+         *     preference is addressed by its key because the partial unique index makes
+         *     (user, key) exactly one row. A proposal cannot borrow that: Block 07 section
+         *     3.3 puts the same card at the end of a report, a report may be opened weeks
+         *     after it was written, and by then the key may carry a proposal that is not the
+         *     one the card names. A key-addressed write would mark whichever row is there now.
+         *
+         *     Three outcomes rather than a count. `already_seen` is the ordinary second
+         *     render and not a failure -- `seen_at` is monotonic, so the clock still runs
+         *     from the first -- and `not_found` is a card whose proposal has been resolved
+         *     since it was rendered, which is exactly what section 3.3b says a renderer must
+         *     expect.
+         */
+        post: operations["proposal_seen_v1_preferences__proposal_id__seen_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/reports": {
         parameters: {
             query?: never;
@@ -868,6 +934,21 @@ export interface components {
             stale: string[];
             /** Unresolved */
             unresolved: string[];
+        };
+        /**
+         * DecisionBody
+         * @description A card's answer: confirm, or decline.
+         *
+         *     A boolean rather than a token, because there are exactly two writing buttons and
+         *     a vocabulary of two is a boolean with extra steps. The third control on section
+         *     3.3's card -- later -- posts nothing, so it has no spelling here to get wrong.
+         */
+        DecisionBody: {
+            /**
+             * Accept
+             * @description True to record the preference, false to decline it.
+             */
+            accept: boolean;
         };
         /** FactsV1 */
         FactsV1: {
@@ -1297,6 +1378,11 @@ export interface components {
          *     row is not a key whose value is a fallback: it is a user the startup step never
          *     reached, which is a fact about the system rather than about the preference. It
          *     reads as one banner rather than as five cards each inventing a sixth tier.
+         *
+         *     `proposals` is a third list rather than a state on a card, for the same reason
+         *     again: a proposed preference is not a version of the one in force. The active
+         *     row stands until somebody answers, and a shape that merged them would have to
+         *     invent a rendering for a preference the assistant has never been allowed to see.
          */
         PreferencesOut: {
             /** As Of */
@@ -1305,6 +1391,8 @@ export interface components {
             missing: string[];
             /** Preferences */
             preferences: components["schemas"]["PreferenceOut"][];
+            /** Proposals */
+            proposals: components["schemas"]["ProposalOut"][];
         };
         /** PrevPeriodFacts */
         PrevPeriodFacts: {
@@ -1316,6 +1404,86 @@ export interface components {
             portfolio_sigma_ann: string | components["schemas"]["Unavailable"];
             /** Twr */
             twr: string | components["schemas"]["Unavailable"];
+        };
+        /**
+         * ProposalDecisionOut
+         * @description The answer to a card's button.
+         *
+         *     `preference` is the resulting active row on an accept and `None` on every
+         *     refusal, the shape `PreferenceWriteOut` already uses -- so a page that decides
+         *     and re-renders does not have to work out which half to trust.
+         *
+         *     `key` is which preference the card was about, and it is here for the page rather
+         *     than for the caller: every answer removes its own card, so the sentence saying what
+         *     happened has to be rendered against something else, and the only honest something
+         *     else is the preference it changed. It is `None` exactly when there was no row --
+         *     `not_found` -- which is the one outcome that names nothing because nothing was
+         *     there.
+         */
+        ProposalDecisionOut: {
+            /** Id */
+            id: number;
+            /** Key */
+            key: string | null;
+            /** Outcome */
+            outcome: string;
+            preference: components["schemas"]["PreferenceOut"] | null;
+        };
+        /**
+         * ProposalOut
+         * @description One unresolved proposal, as a card renders it.
+         *
+         *     `current_value` travels beside `value` because a card that shows only what is
+         *     proposed cannot say what would change. "Add defence to your exclusions" reads
+         *     the same whether the list is empty or already holds four entries, and the
+         *     reader is being asked to approve the difference.
+         *
+         *     `id` is here and absent from `PreferenceOut`, which is the whole distinction
+         *     `api/v1/preferences.py` already argues: an active preference is addressed by
+         *     its key, and a proposal by its id, because a report read three weeks later may
+         *     carry a card whose key has since been answered by a different row.
+         *
+         *     No `tier`. `domain.preferences.tier_of` raises on a proposed entry and that
+         *     raise is a guard rather than an inconvenience -- a proposal has no rendering
+         *     among the five, because it is not in force and the assistant has never seen it.
+         *
+         *     `kind` and `choices` travel for the reason `PreferenceOut` gives about its own
+         *     bounds: the vocabulary is one decision and a second copy is a second place to
+         *     change it. Found by rendering the card -- without them it printed the stored token
+         *     `short_term` at a reader, because a closed-vocabulary value has a label and the
+         *     card had no way to know it was looking at one.
+         */
+        ProposalOut: {
+            /** Choices */
+            choices: string[];
+            /** Created At */
+            created_at: string;
+            /** Current Value */
+            current_value: string | string[] | null;
+            /** Id */
+            id: number;
+            /** Key */
+            key: string;
+            /** Kind */
+            kind: string;
+            /** Quote */
+            quote: string | null;
+            /** Seen At */
+            seen_at: string | null;
+            /** Strength */
+            strength: string;
+            /** Value */
+            value: string | string[] | null;
+        };
+        /**
+         * ProposalSeenOut
+         * @description `marked`, `already_seen` or `not_found`, from `SEEN_OUTCOMES`.
+         */
+        ProposalSeenOut: {
+            /** Id */
+            id: number;
+            /** Outcome */
+            outcome: string;
         };
         /** ReportListOut */
         ReportListOut: {
@@ -2065,6 +2233,78 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PreferenceWriteOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    proposal_decision_v1_preferences__proposal_id__decision_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Internal-Token"?: string | null;
+            };
+            path: {
+                /** @description The proposal's id, as the card was rendered with. */
+                proposal_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DecisionBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProposalDecisionOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    proposal_seen_v1_preferences__proposal_id__seen_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Internal-Token"?: string | null;
+            };
+            path: {
+                /** @description The proposal's id, as the card was rendered with. */
+                proposal_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProposalSeenOut"];
                 };
             };
             /** @description Validation Error */
