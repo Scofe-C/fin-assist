@@ -7,6 +7,7 @@ status; this is the record behind it. Newest first, in the order the units ran.
 Nothing here is a rule. The rules live in `ARCHITECTURE.md` section 6, and the
 per-change checks in its section 8; this file is why they say what they say.
 
+- [Unit 37: a legend swatch that identified nothing, and a palette that is measured rather than chosen](#unit-37-a-legend-swatch-that-identified-nothing-and-a-palette-that-is-measured-rather-than-chosen)
 - [Unit 36: an envelope that was right and read as broken, and a page that dated one holding by another one's quote](#unit-36-an-envelope-that-was-right-and-read-as-broken-and-a-page-that-dated-one-holding-by-another-ones-quote)
 - [Unit 35: two streamer processes, an identity nothing can contradict, and an instance that reached the status but not the heartbeat](#unit-35-two-streamer-processes-an-identity-nothing-can-contradict-and-an-instance-that-reached-the-status-but-not-the-heartbeat)
 - [Unit 34: a trading day the poller asked for and was refused, a job that called that a success, and five instruments](#unit-34-a-trading-day-the-poller-asked-for-and-was-refused-a-job-that-called-that-a-success-and-five-instruments)
@@ -48,6 +49,69 @@ per-change checks in its section 8; this file is why they say what they say.
 - [Unit 7a: the surface, and what a real client changed](#unit-7a-the-surface-and-what-a-real-client-changed)
 - [Unit 6e: the provider, and what only running it could tell us](#unit-6e-the-provider-and-what-only-running-it-could-tell-us)
 - [Unit 6d: the seam that keeps reappearing](#unit-6d-the-seam-that-keeps-reappearing)
+
+## Unit 37: a legend swatch that identified nothing, and a palette that is measured rather than chosen
+
+Reported as "the allocation colours are too similar". The measurement made it a
+different, worse defect: `AllocationBar` cycled **three** neutral inks over
+**thirteen** holdings, so the same ink sat beside four different symbols in the
+legend. A legend swatch is a claim that colour identifies the row it sits on. That
+claim was false, and false is a stronger fault than illegible.
+
+### The rule was protecting a pair, not a channel
+
+`FRONTEND_BRIEF.md` section 2 read "hue is reserved for the direction of money", and
+the three-ink cycle was obedience to it. What it is actually protecting is the
+`--fg-up` / `--fg-down` **pair**: green must never appear on something that is not a
+gain, because on this page green is a claim about money. Identity hues take nothing
+away from that as long as they exclude those two. So the rule now says what it meant,
+in the brief, in `page-portfolio.md`, and -- because those two are untracked -- in
+`CLAUDE.md`, which a clone does read.
+
+### The palette is computed, and the cap is a finding
+
+Eight hues, validated with the data-viz validator rather than eyeballed: lightness
+band, chroma floor, colour-vision separation, normal-vision separation and contrast,
+in **both** modes against each mode's own surface. Light passes every hard gate with
+one contrast warning, relieved by the legend's text labels; dark passes all five.
+
+The cap came out of the measurement rather than being assumed. With red and green
+excluded, no set of eight clears the floors on *all* twenty-eight pairs -- and neither
+does one that keeps red and green; the validator's own reference palette caps out at
+three there. A stacked composition bar is read on **adjacent** pairs, which these eight
+clear. So there is no ninth hue: `board.allocation` folds everything past the eighth by
+share into one `other` slice in `--fg-subtle`, and the legend says how many holdings it
+stands for.
+
+Three properties of that fold are each a defect if dropped, and each has a mutation:
+the tail keeps its **summed** share, or the bar stops summing to the whole with nothing
+saying so; the sum goes through `money.sumAmounts`, because arithmetic on decimal
+strings lives in that one file and a hand-rolled `+` is the float this discipline exists
+to keep out; and the fold happens **after** the sort, or which holdings get a colour
+depends on the order the wire happened to use.
+
+### One thing knowingly given up
+
+Colour is assigned by position in the sorted list, so it follows **rank**, not entity --
+switching account scope can repaint a holding. The alternative is hashing a symbol into
+eight slots, where a collision means the legend claims two segments are different when
+they are not. Between a colour that moves and a legend that lies, this unit has already
+picked a side once.
+
+### Measured
+
+`tokens.test.ts` grew three guards, and one of them found a gap that predated this unit:
+the Tailwind-bridge assertion matched `--color-[a-z-]+`, so numbered aliases matched
+**nothing** -- an alias list that skipped all eight new slots would still have passed a
+count check written against thirteen. The other two pin that there are exactly
+`ALLOCATION_SLOTS` categorical tokens and that no slot reuses either money-direction hue
+in either mode, which is the rule as a test rather than as a sentence.
+
+Six mutations, each red before green: drop the tail instead of folding it, fold before
+sorting, give the tail a zero share, raise the palette size past the validated set, paint
+a slot with the loss red, and leave a slot unbridged to Tailwind.
+
+vitest 365 -> 372. `check_all.py` 14 passed / 0 failed / 1 skipped.
 
 ## Unit 36: an envelope that was right and read as broken, and a page that dated one holding by another one's quote
 

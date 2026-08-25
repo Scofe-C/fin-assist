@@ -17,6 +17,8 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
+import { ALLOCATION_SLOTS } from "../lib/board";
+
 const SOURCE = readFileSync(new URL("../styles/tokens.css", import.meta.url), "utf8");
 
 /**
@@ -42,6 +44,11 @@ function block(selector: string): Record<string, string> {
     if (m) out[m[1]] = m[2].trim();
   }
   return out;
+}
+
+/** Whether the Tailwind bridge aliases a token at all. */
+function bridgeHas(alias: string): boolean {
+  return CSS.slice(CSS.indexOf("@theme inline")).includes(`${alias}: var(`);
 }
 
 const light = block(":root {");
@@ -87,9 +94,41 @@ describe("tokens.css", () => {
     // would be baked in at build time and no override could reach it. This is
     // the one mistake in this file that dark mode could not survive.
     const bridge = CSS.slice(CSS.indexOf("@theme inline"));
-    const aliases = [...bridge.matchAll(/--color-[a-z-]+:\s*([^;]+);/g)].map((m) => m[1].trim());
+    // `[a-z0-9-]+` and not `[a-z-]+`: the categorical slots are numbered, and the
+    // narrower pattern silently matched none of them -- an alias list that skips the
+    // eight newest entries still passes a count check written against thirteen.
+    const aliases = [...bridge.matchAll(/--color-[a-z0-9-]+:\s*([^;]+);/g)].map((m) =>
+      m[1].trim(),
+    );
     expect(aliases.length).toBeGreaterThanOrEqual(13);
-    for (const value of aliases) expect(value).toMatch(/^var\(--[a-z-]+\)$/);
+    for (const value of aliases) expect(value).toMatch(/^var\(--[a-z0-9-]+\)$/);
+  });
+
+  it("gives the categorical palette exactly the slots the code assigns", () => {
+    // `AllocationBar` maps slice index to `bg-cat-N`, so a missing token is a segment
+    // painted with no colour at all -- invisible, and indistinguishable from a segment
+    // that failed to draw, which is the case `board.allocation` drops zero shares to avoid.
+    const slots = Object.keys(light).filter((name) => /^--cat-\d+$/.test(name));
+    expect(slots.sort()).toEqual(
+      Array.from({ length: ALLOCATION_SLOTS }, (_, i) => `--cat-${i + 1}`).sort(),
+    );
+    for (const name of slots) expect(bridgeHas(`--color${name.slice(1)}`)).toBe(true);
+  });
+
+  it("keeps red and green out of the categorical palette, in both modes", () => {
+    // The rule the palette exists under: hue may carry identity, but the up/down pair
+    // means gain and loss and may mean nothing else. Reusing either as "series 4" would
+    // put a colour that means *lost money* on a holding that merely sits third by weight.
+    const reserved = (mode: Record<string, string>) =>
+      [mode["--fg-up"], mode["--fg-down"]].map((hex) => hex.toUpperCase());
+    for (const mode of [light, darkAttribute]) {
+      for (const [name, hex] of Object.entries(mode)) {
+        if (!/^--cat-\d+$/.test(name)) continue;
+        expect(reserved(mode), `${name} reuses a money-direction hue`).not.toContain(
+          hex.toUpperCase(),
+        );
+      }
+    }
   });
 });
 

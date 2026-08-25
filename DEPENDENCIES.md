@@ -1978,6 +1978,38 @@ in the row derives from that one price, and it is a **separate question** from
 whether the figures exist: a `no_fx_rate` row whose price arrived a second ago
 must not be greyed for an age it does not have
 
+## A colour that identifies rather than valuing
+
+`--fg-up` and `--fg-down` mean gain and loss and may mean nothing else. Every
+other hue is available for **identity**, and only from `frontend/styles/tokens.css`'s
+`--cat-1..8` -- eight slots, both modes, bridged to Tailwind as `--color-cat-N` so
+`bg-cat-N` resolves. `frontend/tests/tokens.test.ts` pins three things about them:
+there are exactly `board.ALLOCATION_SLOTS` of them, every one is aliased in the
+`@theme inline` block, and none of them equals either money-direction hue in
+either mode. That last one is the rule itself, as a test.
+
+The palette is validated rather than picked -- lightness band, chroma floor,
+colour-vision separation, normal-vision separation, contrast against each mode's
+own surface. Two light-mode slots fall under 3:1, which obliges visible labels;
+the legend beside the bar is that relief and it is not optional.
+
+**Eight is a measurement.** Excluding red and green, no eight hues clear those
+floors across all pairs -- and no eight-hue palette does, including one that keeps
+red and green. A stacked composition bar is read on *adjacent* pairs, which these
+eight clear in both modes. So the ninth category is never a generated hue:
+`board.allocation` folds everything past the eighth **by share** into one `other`
+slice in `--fg-subtle`, carrying the tail's summed share and how many holdings it
+stands for. Three things that fold has to keep: the sum goes through
+`money.sumAmounts`, because arithmetic on decimal strings lives in that one file;
+the tail keeps its share, or the bar silently stops summing to the whole; and the
+fold happens after the sort, or which holdings get a colour depends on the order
+the wire happened to use.
+
+What this replaced is worth recording, because it was not merely ugly. Three
+neutral inks cycled over thirteen holdings put one ink on four legend entries, so
+the swatch asserted a mapping that was not injective. A legend that cannot
+identify is a stronger defect than a legend that is hard to read
+
 ## An envelope over rows that disagree
 
 `PortfolioOut.as_of` is the **oldest** contributing price and must stay that:

@@ -535,7 +535,10 @@ fixtures/portfolio/    the simulated demo ledger, loaded by a script           b
 fixtures/providers/    frames captured from the live endpoints                 partial
 frontend/
   styles/tokens.css    every colour in both modes, the radii, and the two font
-                       families. The one file a hex may appear in                built
+                       families. The one file a hex may appear in, and since
+                       Unit 37 the eight-slot categorical palette `--cat-1..8`
+                       -- validated in both modes and excluding the up/down
+                       pair, because those two mean gain and loss           built
   app/globals.css      the `dark:` variant and the six shared utilities         built
   app/fonts.ts         IBM Plex Sans and Mono through next/font/local, so the
                        faces land in .next/static and not in public/            built
@@ -1118,6 +1121,9 @@ Unit 34   a trading day the poller asked for and
 Unit 36   an envelope that was right and read as
           broken, and a page that dated one
           holding by another one's quote          done
+Unit 37   a legend swatch that identified
+          nothing, and a palette that is
+          measured rather than chosen             done
 ```
 
 Each unit's own record -- what it built, the defects it found, and what it
@@ -1356,6 +1362,7 @@ carries no link, because there is nothing further to say.
 | **A second volatility estimator** | `risk_model.ESTIMATORS`, `GARCH_UNAVAILABLE_KINDS` and `SIGMA_UNAVAILABLE_KINDS` -- three separate absences on one row, and `vol_estimate.fallback_from` is none of them | [why](DEPENDENCIES.md#a-second-volatility-estimator) |
 | **A portfolio-level metric** | `risk_model.PORTFOLIO_METRICS` and `METRIC_UNAVAILABLE_KINDS`; `portfolio_metric` carries no CHECK, so this is the constraint -- and neither does `unavailable_reason`, so a row must carry a value **or** a reason and the writer is what keeps that true. `EVALUATED_METRICS` and `_METRIC_RENDERING` decide whether a rule may be *about* it | [why](DEPENDENCIES.md#a-portfolio-level-metric) |
 | A price source | `domain/types.PRICE_SOURCES` and how `domain/staleness.freshness` judges it -- a settled close takes the **day** rule `close_within_window`. `price_points` orders the tiers by which answer is better, and `staleLabelKey` needs a label | [why](DEPENDENCIES.md#a-price-source) |
+| **A colour that identifies rather than valuing** | The `--fg-up` / `--fg-down` pair means gain and loss and nothing else; identity hues come from `tokens.css`'s `--cat-1..8` and from nowhere else. Eight is measured, not chosen, so a ninth category folds into `other` -- `board.ALLOCATION_SLOTS`, and the sum goes through `money.sumAmounts` | [why](DEPENDENCIES.md#a-colour-that-identifies-rather-than-valuing) |
 | **An `as_of` that stands for many prices** | It is the **oldest** and stays the oldest; `frontend/lib/board.asOfMix` decides only whether it stands alone, over the contributing set `valuation.py` reduced, by **kind** and never by distance; `components/board/AsOfEnvelope` is the one renderer. Its count and `CoverageBanner`'s are different questions. Not `/alerts`, whose rows carry no `price_as_of` | [why](DEPENDENCIES.md#an-envelope-over-rows-that-disagree) |
 | A display tier, or a `freshness` state | `frontend/lib/board.rowState` and its three readers `rowIsGreyed`, `pnlCell`, `asOfKind`. **Five** renderings, not the four wire states, and the greying belongs to the whole `<tr>` | [why](DEPENDENCIES.md#a-display-tier-or-a-freshness-state) |
 | `portfolio_metric` metrics | The `metric` value set; `metric_threshold` rules; the `risk` section of facts | -- |

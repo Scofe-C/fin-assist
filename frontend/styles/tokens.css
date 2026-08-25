@@ -78,6 +78,14 @@
   --fill-down: #FBE2DF;
   --fg-stale: #8A6A2E;
   --fg-interactive: #2B5F87;
+  --cat-1: #2A78D6;
+  --cat-2: #EB6834;
+  --cat-3: #0D9AA0;
+  --cat-4: #EDA100;
+  --cat-5: #C4459B;
+  --cat-6: #4A3AA7;
+  --cat-7: #A8571F;
+  --cat-8: #B07FE8;
 }
 
 /* --- dark: an explicit choice ---------------------------------------------- */
@@ -96,6 +104,14 @@
   --fill-down: #2E1A18;
   --fg-stale: #C79A55;
   --fg-interactive: #7FB0DA;
+  --cat-1: #4A90EA;
+  --cat-2: #D96A30;
+  --cat-3: #17A8AE;
+  --cat-4: #B3880C;
+  --cat-5: #D55FA8;
+  --cat-6: #8A7CE8;
+  --cat-7: #B06430;
+  --cat-8: #A678DC;
 }
 
 /* --- dark: the system default, when no choice has been made ---------------- */
@@ -115,6 +131,14 @@
     --fill-down: #2E1A18;
     --fg-stale: #C79A55;
     --fg-interactive: #7FB0DA;
+    --cat-1: #4A90EA;
+    --cat-2: #D96A30;
+    --cat-3: #17A8AE;
+    --cat-4: #B3880C;
+    --cat-5: #D55FA8;
+    --cat-6: #8A7CE8;
+    --cat-7: #B06430;
+    --cat-8: #A678DC;
   }
 }
 
@@ -134,6 +158,14 @@
   --color-fill-down: var(--fill-down);
   --color-fg-stale: var(--fg-stale);
   --color-fg-interactive: var(--fg-interactive);
+  --color-cat-1: var(--cat-1);
+  --color-cat-2: var(--cat-2);
+  --color-cat-3: var(--cat-3);
+  --color-cat-4: var(--cat-4);
+  --color-cat-5: var(--cat-5);
+  --color-cat-6: var(--cat-6);
+  --color-cat-7: var(--cat-7);
+  --color-cat-8: var(--cat-8);
 }
 
 /* Radii keep the brief's own names, which already sit in Tailwind's `--radius-*`

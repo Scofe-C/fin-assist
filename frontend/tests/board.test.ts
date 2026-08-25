@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   absentValueToken,
+  ALLOCATION_SLOTS,
   allocation,
   type Portfolio,
   type PositionRow,
@@ -743,6 +744,63 @@ describe("allocation", () => {
     // Not an empty bar: there is no composition, which is a different statement from a
     // composition of nothing.
     expect(allocation(portfolioOf([slice("CLOSED", "0")]))).toBeNull();
+  });
+
+  it("gives every holding its own slice while they fit the palette", () => {
+    const rows = Array.from({ length: ALLOCATION_SLOTS }, (_, i) =>
+      slice(`S${i}`, "0.1"),
+    );
+    const slices = allocation(portfolioOf(rows));
+    expect(slices).toHaveLength(ALLOCATION_SLOTS);
+    expect(slices?.every((s) => s.kind === "holding")).toBe(true);
+  });
+
+  it("folds the tail into one `other` slice once the palette runs out", () => {
+    // A ninth holding is never a ninth hue: the validated palette stops at eight, so the
+    // rest become one neutral segment that says how many it stands for.
+    const rows = [
+      slice("A", "0.2"),
+      ...Array.from({ length: ALLOCATION_SLOTS + 2 }, (_, i) => slice(`S${i}`, "0.05")),
+    ];
+    const slices = allocation(portfolioOf(rows));
+    expect(slices).toHaveLength(ALLOCATION_SLOTS + 1);
+    const other = slices?.[ALLOCATION_SLOTS];
+    expect(other?.kind).toBe("other");
+    expect(other?.count).toBe(3);
+    expect(other?.symbol).toBe("");
+  });
+
+  it("keeps the tail's share, so the bar still sums to the whole", () => {
+    // The fold is a rename, not a truncation. Dropping the tail would shorten the bar and
+    // nothing on screen would say a fifth of the portfolio had gone missing.
+    const rows = [
+      ...Array.from({ length: ALLOCATION_SLOTS }, (_, i) => slice(`S${i}`, "0.1")),
+      slice("T1", "0.05"),
+      slice("T2", "0.03"),
+    ];
+    const slices = allocation(portfolioOf(rows));
+    expect(slices?.[ALLOCATION_SLOTS].share).toBe("0.08");
+  });
+
+  it("folds by share and not by the order the wire happened to use", () => {
+    const rows = [
+      slice("TINY", "0.01"),
+      ...Array.from({ length: ALLOCATION_SLOTS }, (_, i) => slice(`S${i}`, "0.1")),
+    ];
+    const slices = allocation(portfolioOf(rows));
+    expect(slices?.slice(0, ALLOCATION_SLOTS).map((s) => s.symbol)).not.toContain("TINY");
+    expect(slices?.[ALLOCATION_SLOTS].count).toBe(1);
+  });
+
+  it("has the folded slice's label in both catalogues", () => {
+    // The `other` slice is the only legend entry whose text is a sentence rather than a
+    // symbol, so it is the only one a missing key would render as `board.allocation.other`.
+    for (const locale of ["en", "zh"]) {
+      const catalogue = JSON.parse(
+        readFileSync(new URL(`../messages/${locale}.json`, import.meta.url), "utf8"),
+      ) as Record<string, string>;
+      expect(catalogue["board.allocation.other"], locale).toContain("{n}");
+    }
   });
 
   it("compares shares as decimals and not as text", () => {

@@ -42,7 +42,7 @@
 
 import type { TokenKind } from "../components/primitives/StatusToken";
 import type { components } from "./api-types";
-import { compareAmounts, fmtRate, fmtSignedMoney } from "./money";
+import { compareAmounts, fmtRate, fmtSignedMoney, sumAmounts } from "./money";
 
 export type Portfolio = components["schemas"]["PortfolioOut"];
 export type PositionRow = components["schemas"]["PositionRowOut"];
@@ -634,7 +634,25 @@ export type AllocationSlice = {
   symbol: string;
   exchange: string;
   share: string;
+  /** `other` is the folded tail and carries how many holdings it stands for. */
+  kind: "holding" | "other";
+  count: number;
 };
+
+/**
+ * How many holdings get a hue of their own.
+ *
+ * Eight because that is where a categorical palette stops being readable, not
+ * because eight is a round number. Measured with the data-viz validator: with red
+ * and green excluded -- they mean gain and loss here and may mean nothing else --
+ * the eight hues clear every hard gate on the pairlist a **stacked** bar is read
+ * on, which is adjacent segments. They do not clear it on all 28 pairs, and no
+ * eight-hue set does; the reference palette that includes red and green caps out
+ * at three. So the ninth holding is never a generated colour: it folds into one
+ * neutral `other` slice, which is also the only honest thing a legend can say
+ * about a tail of five.
+ */
+export const ALLOCATION_SLOTS = 8;
 
 /**
  * The allocation block's slices, or `null` when there is no allocation to show.
@@ -660,10 +678,33 @@ export function allocation(portfolio: Portfolio): AllocationSlice[] | null {
   for (const row of portfolio.positions) {
     if (row.cost_share === null) return null;
     if (compareAmounts(row.cost_share, "0") === 0) continue;
-    slices.push({ symbol: row.symbol, exchange: row.exchange, share: row.cost_share });
+    slices.push({
+      symbol: row.symbol,
+      exchange: row.exchange,
+      share: row.cost_share,
+      kind: "holding",
+      count: 1,
+    });
   }
   if (slices.length === 0) return null;
-  return slices.sort((a, b) => compareAmounts(b.share, a.share));
+  slices.sort((a, b) => compareAmounts(b.share, a.share));
+  if (slices.length <= ALLOCATION_SLOTS) return slices;
+
+  // The tail keeps its total and loses its names -- it is one segment and one
+  // legend entry. Folding at the exact palette size rather than one short of it:
+  // a ninth holding is what makes the tail exist, so nine rows produce eight
+  // hues and an `other` of one, which is a truthful if slightly silly answer and
+  // is still better than a ninth colour nobody can name.
+  const head = slices.slice(0, ALLOCATION_SLOTS);
+  const tail = slices.slice(ALLOCATION_SLOTS);
+  head.push({
+    symbol: "",
+    exchange: "",
+    share: sumAmounts(tail.map((slice) => slice.share)),
+    kind: "other",
+    count: tail.length,
+  });
+  return head;
 }
 
 /**

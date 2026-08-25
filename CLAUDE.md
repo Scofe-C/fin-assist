@@ -30,8 +30,11 @@ are untracked working notes, so the rules a clone must not break are restated in
   too, so those literals cannot appear in a docstring either.
 - No hex literals in components. All colour comes from `frontend/styles/tokens.css`
   by semantic name, and every component works in light and dark.
-- Colour encodes one thing: the direction of money. Freshness, verification and
-  alert state separate by structure, ink weight or a text label, never by hue.
+- The **red/green pair means gain and loss and may mean nothing else**. Freshness,
+  verification and alert state separate by structure, ink weight or a text label,
+  never by hue. Other hues may carry categorical identity -- and only from the
+  validated eight-slot palette in `tokens.css` (`--cat-1..8`), which excludes the
+  up/down pair. A ninth category is never a ninth colour; it folds into `other`.
 - Status tokens are a closed set (`StatusToken.TokenKind`). Adding a data state
   means adding a member and a message key first. Never write a sentence inside a
   table cell, and never span columns.

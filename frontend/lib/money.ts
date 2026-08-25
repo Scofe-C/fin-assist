@@ -348,6 +348,23 @@ export function compareAmounts(a: string, b: string): number {
 }
 
 /**
+ * The sum of decimal strings, as a decimal string.
+ *
+ * Here and not in `lib/board.ts` for the same reason `compareAmounts` is: `Decimal`
+ * arithmetic is arithmetic, and this file is the only one allowed to do it. The
+ * caller that needed it folds the tail of an allocation into one slice, and a
+ * hand-rolled `+` over those strings would be the float this whole discipline
+ * exists to keep out.
+ *
+ * An empty list sums to `"0"`, which is a real answer -- nothing has no share --
+ * and not `null`. The caller decides whether a zero is worth rendering; that is a
+ * display question and it lives in `board.ts`.
+ */
+export function sumAmounts(amounts: readonly string[]): string {
+  return amounts.reduce((acc, a) => acc.plus(new Decimal(a)), new Decimal(0)).toFixed();
+}
+
+/**
  * An exchange rate, as a bare figure with no currency suffix.
  *
  * Not `fmtMoney`: a rate is not an amount of anything, so appending a code would

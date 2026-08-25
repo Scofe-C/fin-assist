@@ -95,6 +95,7 @@
   "app.title": "fin-assist",
   "board.allocation": "Allocation",
   "board.allocation.basis": "by cost basis",
+  "board.allocation.other": "Other {n}",
   "board.allocation.withheld": "Allocation is withheld: one holding's cost basis cannot be stated in the base currency, so the shares would be shares of a partial total.",
   "board.as_of": "as of {at}",
   "board.as_of.mixed": "oldest of {total} priced holdings, newest {at}",

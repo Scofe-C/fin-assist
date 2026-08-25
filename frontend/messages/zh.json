@@ -95,6 +95,7 @@
   "app.title": "fin-assist",
   "board.allocation": "持仓构成",
   "board.allocation.basis": "按成本计",
+  "board.allocation.other": "其他 {n} 项",
   "board.allocation.withheld": "构成已扣住：有持仓的成本无法换算为基准币种，占比将是部分合计的占比。",
   "board.as_of": "数据时间 {at}",
   "board.as_of.mixed": "{total} 项已定价持仓中最旧的一个，最新 {at}",
