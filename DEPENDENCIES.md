@@ -1978,6 +1978,50 @@ in the row derives from that one price, and it is a **separate question** from
 whether the figures exist: a `no_fx_rate` row whose price arrived a second ago
 must not be greyed for an age it does not have
 
+## An envelope over rows that disagree
+
+`PortfolioOut.as_of` is the **oldest** contributing price and must stay that:
+`domain/valuation.py` refuses the maximum by name, because an answer is exactly
+as current as its weakest input and one live quote must not vouch for four
+settled closes. Nothing on the page may show a newer instant *as* the envelope.
+
+What changes is what sits beside it. A settled close is never `fresh`, so from
+the US close until the next open a portfolio holding crypto and equities is
+marked from a live tick and yesterday's close at once, and a bare timestamp
+reads as broken while being exactly right. `frontend/lib/board.asOfMix` decides
+whether the envelope stands alone, and `components/board/AsOfEnvelope` is the
+one renderer -- one component on two pages, because `/` and `/holdings` read the
+same endpoint and therefore make the same statement.
+
+Five rules, and each is a way of getting it wrong:
+
+- **The contributing set mirrors `valuation.py`'s**: a `price_as_of` counts only
+  where `market_value` is not null. Filtering on anything else describes a
+  different set from the one that produced the number in the header.
+- **Mixed is decided by `asOfKind`, not by distance.** Two live ticks ten
+  seconds apart are one kind of answer. Asking whether the timestamps differ
+  puts the second line on the screen permanently, which is the same as not
+  having it.
+- **The oldest is never recomputed.** The header renders `portfolio.as_of`, one
+  producer. But the two reductions can disagree, and the symptom is a header
+  naming an instant absent from the set the second line counts -- so they are
+  compared and a mismatch falls back to saying nothing. A fixture test cannot
+  fire in production; that branch can.
+- **A timestamp that is not plainly UTC buys silence**, the same trade
+  `timeOfDayUtc` makes: the guess would be published as the newest price held.
+- **This count and `CoverageBanner`'s are different questions.** One counts
+  priced holdings, the other unpriced ones; both appear on one screen and they
+  must not be reconciled. See `coverage` anywhere, which is the same collision
+  one level down.
+
+Not `/alerts`, which renders the same envelope from `get_quotes`: `AlertRowOut`
+carries no `price_as_of`, `freshness` or `price_source`, so the mix is not
+derivable there without a backend field. And not the holding detail page, where
+one row's price is not an envelope at all -- it renders that row's own moment
+through `priceAsOfLabel`, under its own key, because `board.as_of` means the
+portfolio's envelope everywhere else and a **date** is what a settled close
+deserves
+
 ## Facts schema
 
 Bump `facts_version`; assertion paths in evaluations; report rendering. Adding

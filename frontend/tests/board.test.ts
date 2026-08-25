@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -9,6 +10,7 @@ import {
   dateOnlyUtc,
   hasLastKnownPrice,
   asOfKind,
+  asOfMix,
   compareRows,
   pnlCell,
   pnlTone,
@@ -783,6 +785,124 @@ describe("absentValueToken", () => {
     // reader expects an amount.
     for (const freshness of ["fresh", "stale", "unavailable", "missing"]) {
       expect(absentValueToken(row({ freshness, market_value: null }))).not.toBe("age");
+    }
+  });
+});
+
+/**
+ * The header's second line, and every way it could be wrong.
+ *
+ * The envelope itself is not tested here -- it is `portfolio.as_of`, a string the backend
+ * produced. What is decided in this repository is whether that one instant is allowed to
+ * stand alone, and the failure this exists for is the quiet one: a second line that is on
+ * the screen every minute of every day says nothing, and one that names a newest price
+ * from a set the header does not belong to is worse than none.
+ */
+describe("asOfMix", () => {
+  const LIVE = "2026-08-25T02:32:11+00:00";
+  const CLOSE = "2026-08-24T20:00:00+00:00";
+
+  function closeRow(overrides: Partial<PositionRow> = {}): PositionRow {
+    return row({
+      symbol: "AAPL",
+      price_source: "daily_close",
+      price_as_of: CLOSE,
+      price_age_seconds: 23_400,
+      freshness: "stale",
+      ...overrides,
+    });
+  }
+
+  function liveRow(overrides: Partial<PositionRow> = {}): PositionRow {
+    return row({ symbol: "BTCUSDT", price_as_of: LIVE, ...overrides });
+  }
+
+  it("is uniform when every contributing price is the same kind of answer", () => {
+    // Two live ticks are two different instants and one kind of answer. Deciding on the
+    // instants instead would put the second line on the screen for ever.
+    const portfolio = portfolioOf(
+      [liveRow(), liveRow({ symbol: "ETHUSDT", price_as_of: "2026-08-25T02:31:00+00:00" })],
+      { as_of: "2026-08-25T02:31:00+00:00" },
+    );
+    expect(asOfMix(portfolio).kind).toBe("uniform");
+  });
+
+  it("is uniform for a portfolio priced entirely from settled closes", () => {
+    const portfolio = portfolioOf([closeRow(), closeRow({ symbol: "MSFT" })], { as_of: CLOSE });
+    expect(asOfMix(portfolio).kind).toBe("uniform");
+  });
+
+  it("is mixed when a live tick and a settled close are both marking positions", () => {
+    const portfolio = portfolioOf([closeRow(), liveRow()], { as_of: CLOSE });
+    expect(asOfMix(portfolio)).toEqual({ kind: "mixed", total: 2, newest: LIVE });
+  });
+
+  it("counts only the rows the backend's own reduction counted", () => {
+    // A price with no market value never reached `min()`, so it is not in the set the
+    // header names -- and a row that is older than the envelope proves it, because the
+    // envelope would have been that row's if it had contributed.
+    const portfolio = portfolioOf(
+      [
+        closeRow(),
+        liveRow(),
+        row({
+          symbol: "6098.HK",
+          price_as_of: "2026-08-20T08:00:00+00:00",
+          market_value: null,
+          unrealized: null,
+        }),
+      ],
+      { as_of: CLOSE },
+    );
+    expect(asOfMix(portfolio)).toEqual({ kind: "mixed", total: 2, newest: LIVE });
+  });
+
+  it("is none when nothing was priced at all", () => {
+    const portfolio = portfolioOf([
+      row({ price: null, price_as_of: null, market_value: null, freshness: "missing" }),
+    ]);
+    expect(asOfMix(portfolio).kind).toBe("none");
+  });
+
+  it("says nothing rather than guess when a timestamp is not plainly UTC", () => {
+    // `timeOfDayUtc` hands such a string back whole, so its lexical order against the
+    // others is a guess -- and the guess would be published as the newest price we hold.
+    const portfolio = portfolioOf([closeRow(), liveRow({ price_as_of: "2026-08-25T10:32:11+08:00" })], {
+      as_of: CLOSE,
+    });
+    expect(asOfMix(portfolio).kind).toBe("uniform");
+  });
+
+  it("says nothing when the envelope is not the oldest row it can see", () => {
+    // The two reductions can disagree -- a `market_value` going null between them is
+    // enough -- and the disagreement renders as a header naming an instant that is not in
+    // the set the second line counts. A fixture cannot fire in production; the branch can.
+    const portfolio = portfolioOf([closeRow(), liveRow()], {
+      as_of: "2026-08-19T20:00:00+00:00",
+    });
+    expect(asOfMix(portfolio).kind).toBe("uniform");
+  });
+
+  it("says nothing when the backend withheld the envelope", () => {
+    const portfolio = portfolioOf([closeRow(), liveRow()], { as_of: null });
+    expect(asOfMix(portfolio).kind).toBe("uniform");
+  });
+
+  it("keeps both of this unit's keys in both catalogues, with the same placeholders", () => {
+    // A missing key renders as the key itself, and a placeholder only one catalogue has is
+    // left verbatim on the page -- neither of which any type can catch.
+    for (const locale of ["en", "zh"]) {
+      const catalogue = JSON.parse(
+        readFileSync(new URL(`../messages/${locale}.json`, import.meta.url), "utf8"),
+      ) as Record<string, string>;
+      for (const key of ["board.as_of.mixed", "holding.as_of"]) {
+        expect(catalogue[key], `${locale} ${key}`).toBeTruthy();
+      }
+      expect([...catalogue["board.as_of.mixed"].matchAll(/\{(\w+)\}/g)].map((m) => m[1]).sort()).toEqual([
+        "at",
+        "total",
+      ]);
+      expect([...catalogue["holding.as_of"].matchAll(/\{(\w+)\}/g)].map((m) => m[1])).toEqual(["at"]);
     }
   });
 });

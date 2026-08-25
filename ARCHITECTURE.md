@@ -561,6 +561,11 @@ frontend/
                        Kpis, HoldingsTable, WeightBar, FoldFailure, and
                        HoldingCards -- the same five renderings below 768,
                        one shape per state, plus PositionFacts and TxnTable   built
+  components/board/AsOfEnvelope.tsx  the one renderer of a page-level `as_of`,
+                       on `/` and `/holdings`. One line, and a second naming the
+                       span when the prices behind it are of more than one kind
+                       -- the envelope is a minimum and overnight it looks
+                       broken without saying so                                built
   components/alerts/   the eight chip treatments, the rule list, the detail
                        panel with its event timeline, the copyable trace id, the
                        ack form, and the page's one client island                built
@@ -572,8 +577,11 @@ frontend/
                        and BrandToggle -- the wordmark is the rail's own
                        control, in the corner above the rail            built
   lib/board.ts         which of the five renderings a row gets, what each cell
-                       holds, the row comparator, and the one timestamp
-                       reading in the frontend                                 built
+                       holds, the row comparator, the one timestamp reading in
+                       the frontend, and -- since Unit 36 -- `asOfMix`, whether
+                       the page-level envelope stands for every price behind it.
+                       Decided by **kind** rather than by distance, over the same
+                       contributing set `domain/valuation` reduced              built
   lib/theme.ts         the palette cookie, tri-state: null means follow the
                        system, and the attribute must then be absent           built
   lib/prefs.ts         the two preference cycles, pure so they are testable    built
@@ -670,7 +678,7 @@ One line of responsibility each.
 | `numeric_verify` | Check every number in model output against the tool transcript | partial (L1-L3, the tolerance model, a `channel` on the boundary finding because two channels now run it, and both halves of the failure path -- one correction retry, then the prose is withheld; L4's async judge waits on Block 08. Two entry points now, and the second is not a reuse of the first: `verify` grounds a number in a tool transcript through `renderings`, which admits x100, x0.01, both signs and both roundings, while `verify_within` grounds it in a string a person is about to read, where a scale change is a different number rather than a rendering choice. Also the first code anywhere on the product boundary -- a phrase set refusing direction, recommendation and forecast -- deliberately narrow, and narrowed twice by tests that caught it refusing correct sentences) |
 | `evals` | Frozen, versioned evaluation across three regimes | partial (**Regime 3 mode A built**: a frozen world, a case format whose loader refuses an unknown key, three golden cases and seven tests about the harness itself -- including one that watches a case go red, because an eval suite that cannot fail is this project's oldest defect in a new hat. The world is the load-bearing part and it is not in the design doc: mode A replays fixed prose against live prices, so the ledger, the instruments, the bars, the Redis keys **and the clock** all have to belong to the case. The clock was the only one that could not be pinned from outside, which is why `default_registry` now takes a `now`. Regime 1 is mostly built under other names -- property tests, the FSM enumeration, the gates -- and its named gaps are an AkShare fixture for a provider with no code, a 429 and an empty-response fixture, and L4. **Regime 2 is unbuilt** and blocked on a decision rather than on work: it wants GARCH as the candidate model, `arch` is a measured 221MB this project refused twice, and `risk_model` has no loss function or backtest of any kind. Mode B, the rubric judge, the matrix and the release pipeline are all unbuilt) |
 | `web_api` | REST plus chat SSE; runs no scheduled work | partial (chat SSE, the run-fetch endpoint, positions / accounts / pnl / holdings / txn / alerts / reports / preferences, the alert acknowledgement -- **the first write**, so `FIRING -> ACKED` has a trigger at last -- and since Unit 30b the preference write and the seen write. Watchlist and rule creation remain) |
-| `ui` | Six pages, two display rules, bilingual copy | partial (**seven** routes now, which is every page either of the project's two six-page lists names -- the brief's section 7 shell and `docs/blocks/06-frontend.md` section 4's are different sets, and `/settings` is only in the second. All of them inside section 7's three-column shell: a nav rail with the scope switcher at its top, and an Ask rail reusing `ChatClient` **unchanged** at 320px, which is the claim `page-ask.md` makes about one component at two widths -- docked from **1280**, moved up from 1024 in Unit 24 because that band overlapped text rather than scrolling as the brief had accepted, so the claim is now exercised over a narrower range. Both display rules exercised in all five renderings; design tokens, both modes, self-hosted faces, primitives. The palette is three icon buttons rather than a cycle, so follow-the-system is directly selectable, and the write path is measured by submitting the form -- including the transition that **deletes** the cookie. `/reports` closes the list in Unit 29c: the archive, one report, a printable view and a CSV, with the closed set of reason tokens rendered as a **grouped** block rather than repeated per field -- eleven withheld figures on a real report turn out to be six causes. Still absent: the rail's status block, because streamer liveness and tick age have no HTTP surface; and alert rule creation and deletion, blocked on a design decision about whether a rule belongs to a user or an account. `/settings` closes the second list in Unit 30b: five cards, one form each, no client JavaScript, and the provenance line that is the only place in the product where a reader can see what the assistant has been told about them -- structural rather than coloured, because hue is the direction of money. Watchlist tier management is on that page in the design and has no endpoint. Unit 30d-2 puts the proposal card on two of the seven and leaves the printable view without it -- a confirm button on paper cannot be pressed, and rendering the card **is** the write that starts its expiry clock, so a print preview would spend the reader's one first viewing) |
+| `ui` | Six pages, two display rules, bilingual copy | partial (**seven** routes now, which is every page either of the project's two six-page lists names -- the brief's section 7 shell and `docs/blocks/06-frontend.md` section 4's are different sets, and `/settings` is only in the second. All of them inside section 7's three-column shell: a nav rail with the scope switcher at its top, and an Ask rail reusing `ChatClient` **unchanged** at 320px, which is the claim `page-ask.md` makes about one component at two widths -- docked from **1280**, moved up from 1024 in Unit 24 because that band overlapped text rather than scrolling as the brief had accepted, so the claim is now exercised over a narrower range. Both display rules exercised in all five renderings; design tokens, both modes, self-hosted faces, primitives. The palette is three icon buttons rather than a cycle, so follow-the-system is directly selectable, and the write path is measured by submitting the form -- including the transition that **deletes** the cookie. `/reports` closes the list in Unit 29c: the archive, one report, a printable view and a CSV, with the closed set of reason tokens rendered as a **grouped** block rather than repeated per field -- eleven withheld figures on a real report turn out to be six causes. Still absent: the rail's status block, because streamer liveness and tick age have no HTTP surface; and alert rule creation and deletion, blocked on a design decision about whether a rule belongs to a user or an account. `/settings` closes the second list in Unit 30b: five cards, one form each, no client JavaScript, and the provenance line that is the only place in the product where a reader can see what the assistant has been told about them -- structural rather than coloured, because hue is the direction of money. Watchlist tier management is on that page in the design and has no endpoint. Unit 30d-2 puts the proposal card on two of the seven and leaves the printable view without it -- a confirm button on paper cannot be pressed, and rendering the card **is** the write that starts its expiry clock, so a print preview would spend the reader's one first viewing. Unit 36 gives the page-level `as_of` its own component and a second line: the envelope is the oldest contributing price, which is correct and which every night after the US close reads as a broken timestamp beside a live crypto row -- so it now says it is a minimum, over how many priced holdings, and where the newest of them is. Structural, because hue is the direction of money. The holding detail page stopped dating one instrument by the whole portfolio's envelope in the same change) |
 
 ## 6. Invariants
 
@@ -712,6 +720,17 @@ land twice, once in Python and once in the Lua that Redis runs.
 Related but distinct: **stale** is a display concept (grey it out, still show
 it), while `INSUFFICIENT_DATA` is an alerting state (freeze the state machine,
 notify nobody). Do not use one threshold table for both.
+
+And the aggregate of many freshnesses is **the weakest of them, always**. A
+figure computed from several prices carries the oldest of those prices as its
+`as_of`, never the newest and never `now()`, or one live quote vouches for four
+settled closes. That rule is what makes an envelope trustworthy and it is also
+what makes it look broken: with crypto live and US equities at yesterday's
+close, the correct envelope sits on yesterday every night. So a page showing one
+says **which** claim it is making -- the oldest of a named set, and where the
+other end of that set is -- rather than quietly presenting a minimum as a fact
+about everything. The distinction is carried by structure, never by hue, because
+hue is the direction of money.
 
 ### Time and adjustment
 
@@ -1096,6 +1115,9 @@ Unit 35   two streamer processes, an identity nothing
 Unit 34   a trading day the poller asked for and
           was refused, a job that called that a
           success, and five instruments            done
+Unit 36   an envelope that was right and read as
+          broken, and a page that dated one
+          holding by another one's quote          done
 ```
 
 Each unit's own record -- what it built, the defects it found, and what it
@@ -1334,6 +1356,7 @@ carries no link, because there is nothing further to say.
 | **A second volatility estimator** | `risk_model.ESTIMATORS`, `GARCH_UNAVAILABLE_KINDS` and `SIGMA_UNAVAILABLE_KINDS` -- three separate absences on one row, and `vol_estimate.fallback_from` is none of them | [why](DEPENDENCIES.md#a-second-volatility-estimator) |
 | **A portfolio-level metric** | `risk_model.PORTFOLIO_METRICS` and `METRIC_UNAVAILABLE_KINDS`; `portfolio_metric` carries no CHECK, so this is the constraint -- and neither does `unavailable_reason`, so a row must carry a value **or** a reason and the writer is what keeps that true. `EVALUATED_METRICS` and `_METRIC_RENDERING` decide whether a rule may be *about* it | [why](DEPENDENCIES.md#a-portfolio-level-metric) |
 | A price source | `domain/types.PRICE_SOURCES` and how `domain/staleness.freshness` judges it -- a settled close takes the **day** rule `close_within_window`. `price_points` orders the tiers by which answer is better, and `staleLabelKey` needs a label | [why](DEPENDENCIES.md#a-price-source) |
+| **An `as_of` that stands for many prices** | It is the **oldest** and stays the oldest; `frontend/lib/board.asOfMix` decides only whether it stands alone, over the contributing set `valuation.py` reduced, by **kind** and never by distance; `components/board/AsOfEnvelope` is the one renderer. Its count and `CoverageBanner`'s are different questions. Not `/alerts`, whose rows carry no `price_as_of` | [why](DEPENDENCIES.md#an-envelope-over-rows-that-disagree) |
 | A display tier, or a `freshness` state | `frontend/lib/board.rowState` and its three readers `rowIsGreyed`, `pnlCell`, `asOfKind`. **Five** renderings, not the four wire states, and the greying belongs to the whole `<tr>` | [why](DEPENDENCIES.md#a-display-tier-or-a-freshness-state) |
 | `portfolio_metric` metrics | The `metric` value set; `metric_threshold` rules; the `risk` section of facts | -- |
 | Facts schema | Bump `facts_version`; the assertion paths in evaluations; report rendering. Only a major break invalidates A/B comparability | [why](DEPENDENCIES.md#facts-schema) |

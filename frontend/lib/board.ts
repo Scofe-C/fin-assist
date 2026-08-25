@@ -349,6 +349,85 @@ export function asOfKind(row: PositionRow): AsOfKind {
 }
 
 /**
+ * Whether the portfolio-level `as_of` stands for every price behind it.
+ *
+ * `PortfolioOut.as_of` is the **oldest** contributing price, and `domain/valuation`
+ * refuses the maximum by name: an answer is exactly as current as its weakest input, and
+ * taking the newest would let one live quote vouch for four settled closes. That rule is
+ * correct and this function does not touch it.
+ *
+ * What it costs is a reading. A settled close is never `fresh`, so from the US close
+ * until the next open a portfolio holding crypto and equities is priced from a live tick
+ * and yesterday's close at once -- and the header sits on yesterday while a row two lines
+ * below is twelve seconds old. Nothing is wrong and the timestamp looks broken.
+ *
+ * So the header gets a second line naming the span, and only when there is one:
+ *
+ *   none     nothing was priced, so there is no envelope to qualify
+ *   uniform  one kind of answer, or we cannot be sure -- the header stands alone
+ *   mixed    more than one kind, so the span is worth printing
+ *
+ * Five things decided here rather than in the component, because `vitest.config.ts` is
+ * node-only and a branch inside a `.tsx` render has no test:
+ *
+ * **The contributing set mirrors the backend's.** `domain/valuation` collects a
+ * `price_as_of` only from rows that were actually marked, so a row with a price and no
+ * `market_value` is absent from the reduction. Filtering on anything else would describe
+ * a different set from the one that produced the number in the header.
+ *
+ * **Mixed is decided by kind, not by distance.** `asOfKind` is already the answer to "how
+ * is this price dated", so two live ticks ten seconds apart are one kind and a live tick
+ * beside a settled close is two. Asking `newest !== oldest` instead would put the second
+ * line on the screen permanently, which is the same as not having it.
+ *
+ * **A timestamp that is not plainly UTC buys silence.** Same reason `timeOfDayUtc` returns
+ * such a string whole: a wrong time that looks right is worse than a long one that is
+ * correct, and here the wrong time would be presented as the newest price we hold.
+ *
+ * **The oldest is never recomputed.** The header keeps rendering `portfolio.as_of`, which
+ * has one producer. But the two can disagree -- a row's `market_value` going null between
+ * the backend's reduction and this one is enough -- and the disagreement renders as a
+ * header naming an instant that is not in the set the second line counts. So they are
+ * compared, and a mismatch falls back to `uniform`. A fixture test cannot fire in
+ * production; this is the branch that can.
+ *
+ * **No clock.** Nothing here asks what time it is, for the reason `timestampUtc` gives.
+ */
+export type AsOfMix =
+  | { kind: "none" }
+  | { kind: "uniform" }
+  | { kind: "mixed"; total: number; newest: string };
+
+const UNIFORM: AsOfMix = { kind: "uniform" };
+
+export function asOfMix(portfolio: Portfolio): AsOfMix {
+  const contributing = portfolio.positions.filter(
+    (row) => row.price_as_of !== null && row.market_value !== null,
+  );
+  if (contributing.length === 0) return { kind: "none" };
+
+  const stamps = contributing.map((row) => row.price_as_of as string);
+  // Sortable only because the shape is fixed: `YYYY-MM-DD HH:MM:SSZ` orders
+  // lexically the way it orders in time. A stamp `timeOfDayUtc` did not recognise
+  // comes back unchanged, and that is the one case where the ordering is a guess.
+  if (stamps.some((iso) => timeOfDayUtc(iso) === iso)) return UNIFORM;
+
+  const kinds = new Set(contributing.map(asOfKind));
+  if (kinds.size < 2) return UNIFORM;
+
+  let oldest = stamps[0];
+  let newest = stamps[0];
+  for (const iso of stamps) {
+    if (timestampUtc(iso) < timestampUtc(oldest)) oldest = iso;
+    if (timestampUtc(iso) > timestampUtc(newest)) newest = iso;
+  }
+  if (portfolio.as_of === null) return UNIFORM;
+  if (timestampUtc(portfolio.as_of) !== timestampUtc(oldest)) return UNIFORM;
+
+  return { kind: "mixed", total: contributing.length, newest };
+}
+
+/**
  * What the unrealized-P&L cell holds.
  *
  * Four answers, and the fourth is the one this function exists for. When the component

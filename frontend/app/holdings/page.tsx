@@ -1,5 +1,6 @@
 import Link from "next/link";
 
+import { AsOfEnvelope } from "../../components/board/AsOfEnvelope";
 import { CoverageBanner } from "../../components/board/CoverageBanner";
 import { FoldFailure } from "../../components/board/FoldFailure";
 import { HoldingCards } from "../../components/board/HoldingCards";
@@ -11,7 +12,7 @@ import { AppShell } from "../../components/shell/AppShell";
 import { ChatRail } from "../../components/shell/ChatRail";
 import { ScopeSwitcher } from "../../components/shell/ScopeSwitcher";
 import { Panel } from "../../components/ui/Panel";
-import { scopeName, timestampUtc } from "../../lib/board";
+import { scopeName } from "../../lib/board";
 import {
   DEFAULT_VIEW,
   FILTERS,
@@ -138,11 +139,7 @@ export default async function Holdings({
             has, since the rail is hidden below 1024. Not a duplicate control -- the same
             links, rendered where they are reachable. */}
         <div className="lg:hidden">{switcher}</div>
-        <span className="label">
-          {portfolio.as_of === null
-            ? null
-            : t("board.as_of", { at: timestampUtc(portfolio.as_of) })}
-        </span>
+        <AsOfEnvelope portfolio={portfolio} t={t} />
       </div>
 
       <CoverageBanner portfolio={portfolio} t={t} />

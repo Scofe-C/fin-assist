@@ -1,4 +1,5 @@
 import { AllocationBar } from "../components/board/AllocationBar";
+import { AsOfEnvelope } from "../components/board/AsOfEnvelope";
 import { ContributionBars } from "../components/board/ContributionBars";
 import { PnlChart, type Pnl } from "../components/board/PnlChart";
 import { PnlScope } from "../components/board/PnlScope";
@@ -10,7 +11,7 @@ import { AppShell } from "../components/shell/AppShell";
 import { ChatRail } from "../components/shell/ChatRail";
 import { ScopeSwitcher } from "../components/shell/ScopeSwitcher";
 import { Panel } from "../components/ui/Panel";
-import { scopeName, timestampUtc } from "../lib/board";
+import { scopeName } from "../lib/board";
 import { translator } from "../lib/i18n";
 import { currentLocale } from "../lib/locale";
 import { collapsedPanels } from "../lib/panels-server";
@@ -157,11 +158,7 @@ export default async function Board({
             viewport has, since the rail is hidden below 1024. Not a duplicate control --
             the same links, rendered where they are reachable. */}
         <div className="lg:hidden">{switcher}</div>
-        <span className="label">
-          {portfolio.as_of === null
-            ? null
-            : t("board.as_of", { at: timestampUtc(portfolio.as_of) })}
-        </span>
+        <AsOfEnvelope portfolio={portfolio} t={t} />
       </div>
 
       <Panel title={heading}>

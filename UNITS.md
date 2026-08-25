@@ -7,6 +7,7 @@ status; this is the record behind it. Newest first, in the order the units ran.
 Nothing here is a rule. The rules live in `ARCHITECTURE.md` section 6, and the
 per-change checks in its section 8; this file is why they say what they say.
 
+- [Unit 36: an envelope that was right and read as broken, and a page that dated one holding by another one's quote](#unit-36-an-envelope-that-was-right-and-read-as-broken-and-a-page-that-dated-one-holding-by-another-ones-quote)
 - [Unit 35: two streamer processes, an identity nothing can contradict, and an instance that reached the status but not the heartbeat](#unit-35-two-streamer-processes-an-identity-nothing-can-contradict-and-an-instance-that-reached-the-status-but-not-the-heartbeat)
 - [Unit 34: a trading day the poller asked for and was refused, a job that called that a success, and five instruments](#unit-34-a-trading-day-the-poller-asked-for-and-was-refused-a-job-that-called-that-a-success-and-five-instruments)
 - [Unit 33: the third of the contract suite CI had never run, and two tests that needed a database with history](#unit-33-the-third-of-the-contract-suite-ci-had-never-run-and-two-tests-that-needed-a-database-with-history)
@@ -47,6 +48,109 @@ per-change checks in its section 8; this file is why they say what they say.
 - [Unit 7a: the surface, and what a real client changed](#unit-7a-the-surface-and-what-a-real-client-changed)
 - [Unit 6e: the provider, and what only running it could tell us](#unit-6e-the-provider-and-what-only-running-it-could-tell-us)
 - [Unit 6d: the seam that keeps reappearing](#unit-6d-the-seam-that-keeps-reappearing)
+
+## Unit 36: an envelope that was right and read as broken, and a page that dated one holding by another one's quote
+
+Unit 34 added five equities and the board's header went from `2026-08-25 02:32Z` to
+`2026-08-24 04:00:00Z`. That was correct: `domain/valuation` takes the **oldest**
+contributing price and refuses the maximum by name, because an answer is exactly as
+current as its weakest input and one live quote must not vouch for four settled closes.
+Unit 35 made both feeds real, and a settled close is never `fresh`, so this became the
+nightly norm -- every night from the US close, a portfolio with crypto in it heads itself
+with yesterday while a row two lines below is twelve seconds old.
+
+`/holdings` has a per-row `As of` column that disambiguates. The board has nothing, so the
+reader is left with a timestamp that looks like a bug and is not one.
+
+### The fix is a second claim, never a different first one
+
+The envelope does not move. What was missing is that it never said **what** it was: a
+minimum over a set. So when the contributing prices are of more than one kind the header
+gains a line naming the span -- how many priced holdings it is over, and the newest of
+them. The tempting fix is the maximum, or the word "live" when anything is live, and both
+re-break the rule the envelope exists for.
+
+`board.asOfMix` decides it, in `lib/` and not in JSX, for the reason that module already
+gives five times: `vitest.config.ts` is node-only, so a branch inside a `.tsx` render has
+no test at all. Four decisions inside it, each of which is a way of being wrong:
+
+- **The contributing set mirrors `valuation.py:399-400`** -- a `price_as_of` counts only
+  where `market_value` is not null. Any other filter describes a different set from the one
+  that produced the number in the header.
+- **Mixed is decided by `asOfKind`, not by distance.** Two live ticks ten seconds apart are
+  one kind of answer; a live tick beside a settled close is two. Deciding on "are the
+  instants equal" puts the second line on screen permanently, which is the same as not
+  having it.
+- **The oldest is never recomputed.** The header keeps rendering `portfolio.as_of`, which
+  has one producer -- but the two reductions can disagree, and the symptom is a header
+  naming an instant absent from the set the second line counts. So they are compared, and a
+  mismatch says nothing. A fixture test cannot fire in production; that branch can.
+- **A timestamp that is not plainly UTC buys silence**, the same trade `timeOfDayUtc`
+  makes: here the guess would be published as the newest price we hold.
+
+### What rendering it found
+
+`/` and `/holdings` carried the envelope as **byte-identical JSX**, which is the shape this
+codebase has paid for four times, so it became `components/board/AsOfEnvelope`. And the
+holding detail page turned out to have a worse version of the same defect: it appended
+`data.as_of` -- the **whole portfolio's** envelope -- to a single instrument's identity
+line, so AAPL was dated by whichever holding happened to be oldest. It renders that row's
+own moment now, through `priceAsOfLabel` rather than `timestampUtc`, because a settled
+close carries `23:59:59` of its own session and rendering that as a time is
+indistinguishable from a price thirty seconds old. Its own key, too: `board.as_of` means
+the portfolio's envelope at every other call site, and one key must not carry two claims.
+
+### A departure from the plan
+
+The plan said add a row to the brief's closed status-token table. That is wrong by the
+brief's own rule -- tokens go **inside their own column** and never write a sentence in a
+cell, and this is a page-level line like the coverage banner, which is also absent from
+that table for the same reason. It became a new `Freshness of an aggregate` subsection
+under section 6 instead. The rule itself is restated in tracked text -- `ARCHITECTURE`
+section 6 and `CLAUDE.md` -- because `docs/blocks-frontend/` is untracked and a clone sees
+none of it.
+
+### Measured, and the middle state is the interesting one
+
+Both states were observed against the running stack rather than reasoned about. In a US
+session all fifteen holdings are `live` and `fresh`, fifteen distinct timestamps spanning
+more than a minute -- and the header stays one line, which is the discriminator doing its
+job.
+
+For the mixed state `streamer-equities` was stopped at 15:17:03Z and the eleven equity
+prices left to age. Four minutes later they had fallen from `live` to `last_bar` and were
+**still `fresh`**, so `asOfKind` still said `time` and the second line still did not
+appear. It appeared only once they crossed the XNAS display threshold at ten minutes and
+became `stale`:
+
+    as of 2026-08-25 15:16:00Z
+    oldest of 15 priced holdings, newest 2026-08-25 15:28:11Z
+
+One degradation, two representations, and only the second one is a mix. No unit test makes
+that argument as well as watching it happen. The nightly case pairs `daily_close` against
+`live` instead -- the same discriminator over a different pair of values.
+
+`measure_layout` reports no overlapping text and no unreachable overflow at 1440, 1280,
+1024 and 768 in **both** locales, on `/`, `/holdings` and a holding page; the Chinese
+second line is the longer one and still fits. On the detail page the identity line now
+reads its own price time, 15:17:00Z, beside a portfolio envelope of 15:16:00Z -- two
+numbers that used to be forced to be one.
+
+Gate: `check_all.py` 14 passed / 0 failed / 1 skipped. Five mutations on `asOfMix`, each
+red before green: the kind discriminator removed, `market_value` dropped from the
+contributing filter, a non-UTC stamp trusted, the agreement check skipped, and `newest`
+reduced to the minimum.
+
+### Deliberately not done
+
+- **`/alerts` renders the same envelope and is not fixed.** Evidence rather than
+  preference: `AlertRowOut` carries no `price_as_of`, `freshness` or `price_source`, so the
+  mix is not derivable in the frontend at all. Fixing it means a backend field first.
+- **No `newest_as_of` on `PortfolioOut`.** Everything needed was already on the wire, and
+  the field would cost the openapi and api-types drift gates plus a key-set equality test
+  for nothing this unit could use.
+- **`page-portfolio.md`'s `baseValue: 0`**, which flattens the `1D` chart into a band at
+  the top. Adjacent readability defect on the same page, named and left.
 
 ## Unit 35: two streamer processes, an identity nothing can contradict, and an instance that reached the status but not the heartbeat
 

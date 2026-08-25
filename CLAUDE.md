@@ -37,6 +37,9 @@ are untracked working notes, so the rules a clone must not break are restated in
   table cell, and never span columns.
 - Missing, zero, unavailable and uncomputable are four different renderings. If you
   find yourself collapsing two of them, stop.
+- An `as_of` over many prices is the oldest of them. A page may add what the span is,
+  never a newer instant in its place, and only when the prices are of more than one
+  kind -- `board.asOfMix`.
 - An incomplete total is withheld, not partial -- and the weight column goes with it.
 - Prose from `/v1/chat` is never streamed token by token and never typed out
   character by character.

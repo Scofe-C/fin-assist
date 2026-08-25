@@ -13,10 +13,10 @@ import { Panel } from "../../../components/ui/Panel";
 import type { Pnl } from "../../../components/board/PnlChart";
 import {
   absentValueToken,
+  priceAsOfLabel,
   rowState,
   scopeHref,
   staleLabelKey,
-  timestampUtc,
   type PositionRow,
 } from "../../../lib/board";
 import {
@@ -172,6 +172,7 @@ export default async function HoldingDetail({
   }
 
   const row = data.position;
+  const priceAt = priceAsOfLabel(row);
   const pnl = await fetchJson<Pnl>(
     `/v1/pnl?range=${range}&symbol=${encodeURIComponent(row.symbol)}` +
       (scope === null ? "" : `&account=${scope}`)
@@ -199,7 +200,13 @@ export default async function HoldingDetail({
               currency: row.currency,
               asset_class: data.asset_class ?? "",
             })}
-            {data.as_of === null ? null : ` - ${t("board.as_of", { at: timestampUtc(data.as_of) })}`}
+            {/* This row's own price time, not `data.as_of`. That field is the whole
+                portfolio's envelope -- the oldest price behind any holding -- so printing
+                it here dated a single instrument by some other instrument's quote. And it
+                goes through `priceAsOfLabel` rather than `timestampUtc`, because a settled
+                close carries `23:59:59` of its own session and rendering that as a time is
+                indistinguishable from a price thirty seconds old. */}
+            {priceAt === null ? null : ` - ${t("holding.as_of", { at: priceAt })}`}
           </p>
         </div>
       </Panel>
