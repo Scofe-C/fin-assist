@@ -14,7 +14,7 @@ from __future__ import annotations
 import json
 import pathlib
 import re
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -230,6 +230,53 @@ def test_the_end_parameter_covers_the_last_day_asked_for():
     assert params["end"].startswith("2026-08-14T23:59:59")
     assert params["feed"] == alpaca.FEED
     assert "page_token" not in params
+
+
+def test_a_settled_day_asked_for_later_is_not_clamped():
+    """The clamp must not reach the backfill, which is every window but the newest.
+
+    `--years 3` asks for a window whose last instant is hours or years old, and moving
+    that `end` would change what history a backfill writes. The guard is only about the
+    newest edge, so a settled `end` has to come out byte-identical.
+    """
+    params = alpaca.bar_params(
+        date(2023, 8, 17),
+        date(2026, 8, 21),
+        "raw",
+        None,
+        now=datetime(2026, 8, 25, 3, 43, tzinfo=UTC),
+    )
+    assert params["end"] == "2026-08-21T23:59:59.999999Z"
+
+
+def test_the_nightly_windows_end_is_pulled_back_out_of_the_refused_zone():
+    """The exact request that lost a trading day, and what the clamp does to it.
+
+    2026-08-25T00:12:06Z, asking for a window ending 2026-08-24 -- an `end` twelve
+    minutes old, inside the subscription's rolling refusal. Measured against the live
+    endpoint that day: `end` two minutes old answered 403, twenty minutes old answered
+    200 and carried the missing session.
+    """
+    now = datetime(2026, 8, 25, 0, 12, 6, tzinfo=UTC)
+    params = alpaca.bar_params(date(2026, 8, 22), date(2026, 8, 24), "raw", None, now=now)
+
+    sent = datetime.fromisoformat(params["end"].replace("Z", "+00:00"))
+    assert sent < now, "an end inside the refused window is what produced the 403"
+    assert now - sent == alpaca.SIP_RECENCY_MARGIN
+    assert sent.date() == date(2026, 8, 24), (
+        "the clamp must not fall out of the day being asked for, or it stops asking "
+        "for the session it exists to fetch"
+    )
+
+
+def test_the_margin_clears_the_window_that_was_measured_refused():
+    """A defence sized below the thing it defends against is not a defence.
+
+    2 minutes was refused and 20 was served, so the tier's window sits between them.
+    A margin at or under the refused end of that range restores the defect in full,
+    and nothing else in the file would catch it.
+    """
+    assert alpaca.SIP_RECENCY_MARGIN > timedelta(minutes=15)
 
 
 class StubClient:

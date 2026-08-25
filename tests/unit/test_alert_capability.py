@@ -106,13 +106,14 @@ def test_a_portfolio_scoped_rule_is_asked_about_its_metric_not_its_reference():
 
 
 @pytest.mark.parametrize("metric", ["beta_vs_benchmark", "benchmark_sigma_percentile"])
-def test_a_benchmark_metric_has_no_evaluator_and_never_will_without_a_source(metric: str):
+def test_a_benchmark_metric_has_no_evaluator_because_nothing_computes_one(metric: str):
     """Two of `PORTFOLIO_METRICS`' eight, refused for a reason data cannot fix.
 
-    `SPY` is an instrument row with no `instrument_alias`, so there is no source to
-    backfill a benchmark series from. That makes this a *code* verdict rather than a
-    data one, which is why it belongs here at all: `capability` must not move when
-    the data moves.
+    Nothing in `risk_model` computes either figure -- both refusals are unconditional
+    literals. That makes this a *code* verdict rather than a data one, which is why it
+    belongs here at all: `capability` must not move when the data moves. Unit 34 is the
+    proof of that rather than a counterexample to it. It gave `SPY` an `alpaca` alias
+    and three years of both adjustment series, and this test did not change.
     """
     assert capability("metric_threshold", None, metric) == NO_METRIC_EVALUATOR
 

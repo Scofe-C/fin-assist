@@ -179,9 +179,10 @@ METRIC_UNAVAILABLE_KINDS = (
     # Fewer than two holdings, so a pairwise statistic has no pair. Distinct from
     # insufficient history: there is nothing to wait for, the question does not apply.
     "not_enough_holdings",
-    # No benchmark series is configured for this deployment. Distinct again, and the
-    # distinction is what a reader should do about it: no amount of waiting and no
-    # backfill produces one, because there is no source configured to backfill from.
+    # Nothing here computes a benchmark comparison. Distinct again, and the distinction
+    # is what a reader should do about it: no amount of waiting and no backfill produces
+    # one, because the gap is code rather than data. The series itself exists as of Unit
+    # 34 -- `SPY`, an `alpaca` alias, three years of both adjustments.
     "no_benchmark",
 )
 
@@ -598,11 +599,13 @@ def portfolio_risk(
     reporting nothing.
 
     `beta_vs_benchmark` and `benchmark_sigma_percentile` are always `no_benchmark`. There
-    is deliberately **no benchmark parameter**: no instrument in this deployment has a
-    benchmark alias, so a parameter for one would be an abstraction with no implementation
-    behind it, and the branch reading it would be untestable. The unit that configures a
-    benchmark series adds the parameter, which is a smaller change than a dead branch is a
-    liability.
+    is deliberately **no benchmark parameter**: nothing computes either figure, so a
+    parameter for one would be an abstraction with no implementation behind it, and the
+    branch reading it would be untestable. The unit that writes the comparison adds the
+    parameter, which is a smaller change than a dead branch is a liability. Note the
+    *data* stopped being the blocker in Unit 34, when `SPY` gained an `alpaca` alias and
+    three years of both adjustments -- so what remains is a day's work rather than a
+    day's wait, and saying which is the difference this comment exists to keep true.
     """
     days = common_window(series)
     common = len(days)

@@ -116,6 +116,14 @@ async def capture_alpaca(client: Any) -> list[Path]:
     today = datetime.now(UTC).date()
     start, end = alpaca.probe_window(today)
     url = alpaca.BARS_URL.format(symbol="AAPL")
+    # `bar_params` clamps `end` to `now - SIP_RECENCY_MARGIN`, which is the whole point of
+    # the clamp: that window is the one `sip` answers. This script is the one caller that
+    # wants the **refused** window, so the `bars_sip_forbidden` capture below hands the
+    # clamp a `now` that puts its ceiling exactly on the unclamped instant -- otherwise the
+    # request that used to record a 403 records a 200, and the fixture stops being
+    # reproducible by the script that produced it. Not a flag on `bar_params`: a knob on a
+    # hot path for one developer tool is worse than one line here.
+    unclamped = datetime.combine(end, datetime.max.time(), tzinfo=UTC) + alpaca.SIP_RECENCY_MARGIN
     written = [
         await record(
             client,
@@ -159,14 +167,16 @@ async def capture_alpaca(client: Any) -> list[Path]:
             "alpaca",
             "bars_sip_forbidden",
             url,
-            alpaca.bar_params(start, end, "raw", None, feed=alpaca.FEED),
+            alpaca.bar_params(start, end, "raw", None, feed=alpaca.FEED, now=unclamped),
             note=(
                 "The consolidated tape asked for a window ending TODAY, and refused: "
                 "HTTP 403, and the body says 'recent'. That one word is why the daily "
                 "history uses this feed anyway -- the same request for a settled window "
                 "answers 200, and bars_aapl_split_raw.json is that request. `get_json` "
                 "turns this status into ProviderAuthError, which is deliberately not "
-                "caught: falling back to IEX would write two tapes under one `src`."
+                "caught: falling back to IEX would write two tapes under one `src`. "
+                "Captured with the recency clamp bypassed, because the clamp exists to "
+                "avoid exactly this refusal -- see the comment at the call site."
             ),
         )
     )

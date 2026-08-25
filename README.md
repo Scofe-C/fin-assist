@@ -409,8 +409,10 @@ Designed in full, not yet implemented:
   an A-share spot feed. `drawdown_from_ref` is refused on two of its four
   references, `cost_basis` and `trailing_high_n`. `metric_threshold` is refused on
   two of its eight metrics, `beta_vs_benchmark` and `benchmark_sigma_percentile`,
-  because a benchmark series needs a source and `SPY` has no bar alias to backfill
-  from. Everything unimplemented is recognised and skipped with a log line rather
+  because a benchmark comparison has no evaluator. The series itself arrived in Unit
+  34 -- `SPY` carries an `alpaca` alias and three years of both adjustment series --
+  so what blocks these two is now only the code that would read it. Everything
+  unimplemented is recognised and skipped with a log line rather
   than silently ignored, and the skip names **which** of five reasons it is,
   because they are five different fixes.
 - **Watchlist, and alert rule creation.** `/v1/positions`, `/v1/accounts`,

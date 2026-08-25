@@ -22,9 +22,17 @@ measured at 14:58 UTC on 2026-08-18, where today's EUR/USD was already published
 is the separate rule, and `rate_observed_at` exists because end-of-day is an honest
 `as_of` for a settled date and a future timestamp for the current one.
 
-**A provider failing is a partial success.** One symbol 500ing must not discard
-the bars that arrived, and the job must not retry the half that worked. Failures
-come back named in the result and the caller logs them.
+**A provider failing is a partial success -- while there is a part that succeeded.**
+One symbol 500ing must not discard the bars that arrived, and the job must not retry
+the half that worked. Failures come back named in the result, and the caller both logs
+them and records them on its job row.
+
+The qualification was missing and it cost a trading day. Applied unconditionally, "a
+failure is a partial success" also covers the run where *every* source failed -- so a
+poll that wrote nothing returned normally and its job recorded `state='done'` with an
+empty `last_error`. `PollResult.raise_if_nothing_landed` is where the three outcomes
+are now separated, on the result rather than in each handler, because both handlers had
+the same shape and the second one is always the one that gets missed.
 """
 
 from __future__ import annotations
@@ -90,6 +98,21 @@ class PartitionGapError(RuntimeError):
     """
 
 
+class PollWroteNothing(RuntimeError):
+    """Every source that ran failed, so this poll landed no rows at all.
+
+    Transient by construction, which is why it is a plain `RuntimeError` and not a
+    `PrerequisiteNotReady`: nothing upstream is being waited on, a provider answered
+    badly, and the right response is the runner's backoff.
+
+    It exists because the alternative is worse than a noisy retry. A poll that fetched
+    nothing used to return normally, so the `job` row read `state='done'` with an empty
+    `last_error` -- and one trading day of every US equity went missing for a day with
+    nothing anywhere saying so. `written == 0` beside a non-empty `failures` is not a
+    successful run; treating it as one is "missing is not zero" losing at the job layer.
+    """
+
+
 @dataclass(slots=True)
 class PollResult:
     written: int = 0
@@ -99,6 +122,23 @@ class PollResult:
     @property
     def ok(self) -> bool:
         return not self.failures
+
+    def raise_if_nothing_landed(self, what: str) -> None:
+        """Refuse to report success for a poll that wrote no rows and had failures.
+
+        Three outcomes, not two, and the third is why this is not `if not self.ok`:
+
+        - **wrote nothing, and something failed** -> raise. There is no partial result to
+          protect and the docstring's "one provider being down must not discard the bars
+          that did arrive" does not apply when none did.
+        - **wrote something, and something failed** -> return. Retrying would re-fetch the
+          half that worked, so the caller records the failures on the job row instead.
+        - **wrote nothing, and nothing failed** -> return. An empty window is the ordinary
+          answer on a day the venue was shut, and a `skipped` source with no credential is
+          a supported configuration rather than a fault.
+        """
+        if self.failures and self.written == 0:
+            raise PollWroteNothing(f"{what}: no rows written; failures={self.failures}")
 
 
 def settled_utc_day(now: datetime | None = None) -> date:

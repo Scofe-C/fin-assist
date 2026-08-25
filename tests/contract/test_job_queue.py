@@ -172,6 +172,33 @@ async def test_transient_failure_requeues_with_a_later_run_after(
     assert row["locked_by"] is None
 
 
+async def test_a_partial_failure_is_readable_on_a_job_that_still_succeeded(
+    conn: psycopg.AsyncConnection,
+) -> None:
+    """A `done` row can carry a note, and `mark_done` afterwards must not erase it.
+
+    The ordering is the claim the docstring makes: the handler writes the note, the
+    runner calls `mark_done` on the same connection, and both are in the transaction the
+    runner commits. If `mark_done` were a whole-row write the note would vanish and the
+    only symptom would be a `done` row that looks exactly like a clean one -- which is
+    the shape of the defect this function exists to remove.
+    """
+    job_id = await _enqueue(conn, idempotency_key="partial")
+    await job_store.dequeue(conn, "worker-a")
+
+    await job_store.note_partial_failure(conn, job_id, "partial: 12 bars written; ['x']")
+    await job_store.mark_done(conn, job_id)
+
+    cur = await conn.execute(
+        "SELECT state, attempts, last_error, locked_by FROM job WHERE id=%s", (job_id,)
+    )
+    row = await cur.fetchone()
+    assert row["state"] == "done", "a partial failure is not a failed job"
+    assert row["last_error"] == "partial: 12 bars written; ['x']"
+    assert row["locked_by"] is None
+    assert row["attempts"] == 1, "noting a partial failure must not consume the budget"
+
+
 async def test_permanent_failure_goes_straight_to_dead(
     conn: psycopg.AsyncConnection,
 ) -> None:

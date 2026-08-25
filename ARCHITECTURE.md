@@ -439,11 +439,17 @@ app/
                        and empty means derive it from `web_ui_port`,
                        because it is what a mail's recipient clicks           built
 
-migrations/versions/   001-024: 26 tables, 5 DOMAIN types, partitions, seed,
-                       eleven instruments the demo ledger holds ten of, the
+migrations/versions/   001-026: 26 tables, 5 DOMAIN types, partitions, seed,
+                       sixteen instruments the demo ledger holds fifteen of, the
                        account dimension, the alpaca bar aliases, the reason a
-                       portfolio metric has no value, one trend rule, and the
-                       fourth trigger `agent_run`'s CHECK had to learn         built
+                       portfolio metric has no value, the fourth trigger
+                       `agent_run`'s CHECK had to learn, and -- since 025 --
+                       three storage names whose correlation is checkable plus
+                       the `SPY` alias 021 deferred until a client existed. The
+                       trend rule is at **version 2**: 023 derived its threshold
+                       from a nine-holding ledger and said so, and 025 made that
+                       paragraph false, so 026 is the seed following the data
+                       rather than the data being trimmed to fit the seed  built
 schemas/               alert_rule.v1.json (one of four types consumed)         partial
 scripts/               seven gates + check_all.py, and eight developer tools
                        that are deliberately not gates                         built
@@ -622,7 +628,7 @@ One line of responsibility each.
 | `ingest_poll` | REST polling with an explicit fallback chain | partial (crypto dailies, US equity dailies in both adjustments, and FX; still not a fallback *chain* -- three sources that each own their instruments is not two sources that can answer for the same one) |
 | `ledger` | Fold transactions into positions; average-cost method | partial (four of seven `txn` kinds; the other three and a reversal raise rather than skip) |
 | `valuation` | Value positions, period P&L, FX conversion at historical rates | partial (current valuation with an explicit refusal where no rate exists, and period P&L in `domain/series.py` -- each day converted at **that day's** rate. What remains is realized P&L at each transaction's own rate) |
-| `risk_model` | Volatility, drawdown, anomaly scoring. Three components, zero prediction | partial (EWMA volatility, the anomaly score, and six of the eight portfolio metrics **implemented** -- and since Unit 27 **persisted** once a day, so a metric has a history and a threshold can be asked "for how long" -- how many a given call can state depends on its data, and each refusal carries its own reason from one of three closed sets. No GARCH, because `arch` costs a measured 221MB against the 198MB this project already refused; no drawdown, which has no consumer until the `drawdown-diagnosis` skill; and the two unimplemented metrics are `beta_vs_benchmark` and `benchmark_sigma_percentile`, because `SPY` is an instrument row with no `instrument_alias` and so no source to backfill from) |
+| `risk_model` | Volatility, drawdown, anomaly scoring. Three components, zero prediction | partial (EWMA volatility, the anomaly score, and six of the eight portfolio metrics **implemented** -- and since Unit 27 **persisted** once a day, so a metric has a history and a threshold can be asked "for how long" -- how many a given call can state depends on its data, and each refusal carries its own reason from one of three closed sets. No GARCH, because `arch` costs a measured 221MB against the 198MB this project already refused; no drawdown, which has no consumer until the `drawdown-diagnosis` skill; and the two unimplemented metrics are `beta_vs_benchmark` and `benchmark_sigma_percentile`, whose blocker halved in Unit 34: `SPY` had no `instrument_alias` and therefore no source, and now has an `alpaca` one and three years of both series. What is left is the code -- both refusals are still unconditional literals -- so this is a prerequisite removed rather than a metric gained, and saying which is the difference between a day's work and a day's wait) |
 | `alert_engine` | The alert state machine, its rule evaluation, and what this build can evaluate at all | partial (the machine is complete and `ACKED` finally has a producer; one of four rule types is evaluated, on two of its four references -- and `capability` now says which of three reasons refuses the rest) |
 | `outbox` | Transactional outbox; exactly-once-observable notification | built (and since Unit 28 the 20-second window has something to wait for. The narrative is merged by a compare-and-set on `state`, so a paragraph that arrives after the mail is **dropped and logged** rather than forced -- the design's one otherwise-silent failure mode. Unit 29d gave it a second channel and a second window: five minutes for a report, sized for **one** attempt because `run_turn` is total and the narrative job never retries, and short enough that `fin_outbox_pending` does not acquire a standing exception. A report mail carries `alert_event_id IS NULL`, so it is invisible to the alerts page by construction -- and to any teardown that scopes itself through `alert_event`) |
 | `report` | Deterministic facts plus regenerable narrative | partial (**facts built**: every section of the 2.1 schema present, five of them carrying a reason token because this build has no producer -- no benchmark series, no drawdown evaluator, no IRR solver, no FX attribution, and a staleness list that has nothing to refer to in a closed period. Frozen at `facts_ready` by a compare-and-set. **Narrative built**: a fixed pipeline with no tools, grounded by `verify_within` against the rendered figures table rather than against a transcript, published under a write-once `delivered_narrative_id` so regeneration is an A/B version and never a replacement. Its failure policy is a third one -- neither chat's withheld prose nor the alert's dropped paragraph, but a report that stops at `facts_ready` with every figure standing. **Surface built**: three read endpoints, the archive and one report at every width in both locales, a printable view sharing one renderer with the page, and a four-column CSV that keeps full precision where the page rounds. **Delivery built**: `agent_report` writes the mail in the freeze's own transaction, carrying the whole figures table and the sentence it needs if no analysis ever arrives, so section 2.6's requirement that `facts_ready` still produces a mail is structural rather than a branch. **Preferences built** (Unit 30c): facts 1.2.0 freezes the snapshot, an attributable `report_focus` decides two weekly fields, and the narrative reads segment [5] out of the frozen document. **Backfill built**: twelve closed months on demand, zero mail, and the three fields section 2.5 says a backfilled report cannot state are already right without a backfill-only code path -- `alerts` asks the job log rather than the caller. Block 07 section 2 is closed) |
@@ -1051,6 +1057,9 @@ Unit 32a  the world a replayed answer needs, and
 Unit 33   the third of the contract suite CI had
           never run, and two tests that needed a
           database with history                     done
+Unit 34   a trading day the poller asked for and
+          was refused, a job that called that a
+          success, and five instruments            done
 ```
 
 Each unit's own record -- what it built, the defects it found, and what it
@@ -1101,7 +1110,8 @@ discovering it later:
   read on any venue the captured calendar covers, rather than `day_open` being
   refused wherever the day had sessions. And, since Unit 27, `metric_threshold`
   on six of its eight metrics, on a **daily** rhythm with its own job chain; the
-  other two need a benchmark series and `SPY` has no bar alias.
+  other two need a benchmark **evaluator**; the series they read exists since Unit
+  34, which aliased `SPY` and backfilled it.
 
   Everything unimplemented is recognised and skipped with a log line rather than
   silently ignored, and the skip is decided before any read: capability does not

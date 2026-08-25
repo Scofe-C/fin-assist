@@ -20,6 +20,24 @@ two different tapes into one `src` with nothing in the row saying which, and thi
 figures wearing the consolidated tape's name is the provenance defect this project has
 already paid for once.
 
+**"Reaching into today" was the wrong shape for that rule, and a missing session is what
+showed it.** The embargo is not about the calendar day; it is about the clock. `end` is
+sent as the last instant of the day asked for, so a nightly run at 00:12 UTC asks for an
+`end` twelve minutes in the *past* -- and that is refused too. Measured on 2026-08-25,
+one symbol, three windows differing only in `end`:
+
+    end = now - 2 minutes    ->  HTTP 403
+    end = now - 20 minutes   ->  200, and it holds the session that was missing
+    end = yesterday 23:59:59 ->  200 (the same request the 00:12 job made, hours later)
+
+So the restriction is a rolling window of roughly fifteen minutes, and the original
+sentence above only ever described the case that reaches furthest into it.
+`SIP_RECENCY_MARGIN` is the consequence: `end` is clamped to `now` minus that margin, so
+a request issued near midnight UTC asks for a window the subscription will answer. What
+this cost before the clamp was one trading day of every equity, silently -- the poll
+raised, `ingest_poll` swallowed the raise into `result.failures`, and the job recorded
+`state='done'` with an empty `last_error`.
+
 **It serves two adjustments, and this is the first provider where they differ.**
 `adjustment=raw` is the observed OHLC; `adjustment=all` is the series re-adjusted for
 splits *and dividends*. AAPL's 4:1 on 2020-08-31 is inside a three-year window, so a
@@ -71,6 +89,19 @@ FEED = "sip"
 # script records both, and deliberately **not** used as a fallback.
 FEED_IEX = "iex"
 
+# How far back from `now` a `sip` window's `end` has to sit to be answered at all. This is
+# a property of the subscription tier, not a choice: the free plan refuses "recent" SIP
+# data and the refusal is an HTTP 403, not an empty page. Measured rather than read off a
+# pricing page -- 2 minutes is refused, 20 is served -- which puts the real window at
+# roughly fifteen and makes this five minutes of headroom.
+#
+# It matters because `end` is the last instant of the day asked for, so the gap between
+# `end` and `now` is smallest exactly when the scheduler is at its most punctual: a
+# `daily_bars` run at 00:12 UTC asks for an `end` twelve minutes old and is refused for
+# every symbol. Widening the margin is safe (it only ever asks for less recent data);
+# narrowing it below the tier's window brings the whole defect back.
+SIP_RECENCY_MARGIN = timedelta(minutes=20)
+
 # The provider's own maximum rows per page for this endpoint.
 PAGE_LIMIT = 10_000
 # A bound rather than a budget, same reasoning as `binance_rest.MAX_PAGES`: an
@@ -100,19 +131,36 @@ MINUTE_MAX_PAGES = 8
 
 
 def bar_params(
-    start: date, end: date, adjustment: str, page_token: str | None, *, feed: str = FEED
+    start: date,
+    end: date,
+    adjustment: str,
+    page_token: str | None,
+    *,
+    feed: str = FEED,
+    now: datetime | None = None,
 ) -> dict[str, Any]:
     """The query for one page.
 
     `end` is sent as the last instant of that day, because the parameter is a timestamp
     and a bare date would be read as its midnight -- which excludes the day asked for.
+
+    It is then **clamped** to `now - SIP_RECENCY_MARGIN`, because that instant is what the
+    subscription refuses, not the date. A settled day asked for hours later is unaffected
+    -- the clamp only bites when the last instant of `end` is itself recent, which is the
+    nightly run's case and nobody else's. `now` is a parameter so the clamp is testable
+    without a clock; production passes nothing.
+
+    The precondition is `ingest_poll`'s and is not re-checked here: `end` is a session that
+    has already closed. Asking for a *running* day within twenty minutes of midnight UTC
+    would clamp `end` below `start`, and no caller does that -- `_fetch_bound` returns the
+    last settled session and the backfill script takes the same bound.
     """
+    end_ts = datetime.combine(end, datetime.max.time(), tzinfo=UTC)
+    ceiling = (now or datetime.now(UTC)) - SIP_RECENCY_MARGIN
     params: dict[str, Any] = {
         "timeframe": "1Day",
         "start": start.isoformat(),
-        "end": datetime.combine(end, datetime.max.time(), tzinfo=UTC)
-        .isoformat()
-        .replace("+00:00", "Z"),
+        "end": min(end_ts, ceiling).isoformat().replace("+00:00", "Z"),
         "limit": PAGE_LIMIT,
         "feed": feed,
         "adjustment": adjustment,

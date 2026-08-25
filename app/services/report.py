@@ -37,8 +37,9 @@ every report already written.
 Five sections ship unavailable in 1.0.0 and each has its own blocker, not one
 shared excuse:
 
-- `benchmark` and `risk_context` -- `SPY` is an `instrument` row with no
-  `instrument_alias`, so there is no source to backfill a benchmark series from.
+- `benchmark` and `risk_context` -- nothing here computes a benchmark comparison;
+  both are unconditional literals. Since Unit 34 that is a code gap and not a data
+  one: `SPY` carries an `alpaca` alias and three years of both adjustment series.
   The same reason `beta_vs_benchmark` has no evaluator.
 - `risk.max_drawdown` -- not implemented in `risk_model`; it has no consumer until
   the `drawdown-diagnosis` skill.

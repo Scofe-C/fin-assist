@@ -7,6 +7,7 @@ status; this is the record behind it. Newest first, in the order the units ran.
 Nothing here is a rule. The rules live in `ARCHITECTURE.md` section 6, and the
 per-change checks in its section 8; this file is why they say what they say.
 
+- [Unit 34: a trading day the poller asked for and was refused, a job that called that a success, and five instruments](#unit-34-a-trading-day-the-poller-asked-for-and-was-refused-a-job-that-called-that-a-success-and-five-instruments)
 - [Unit 33: the third of the contract suite CI had never run, and two tests that needed a database with history](#unit-33-the-third-of-the-contract-suite-ci-had-never-run-and-two-tests-that-needed-a-database-with-history)
 - [Unit 32a: the world a replayed answer needs, and a tolerance that would have forgiven a hundredfold](#unit-32a-the-world-a-replayed-answer-needs-and-a-tolerance-that-would-have-forgiven-a-hundredfold)
 - [Unit 31: the skills layer, a gate whose best check had never run, and a repair the budget could not afford](#unit-31-the-skills-layer-a-gate-whose-best-check-had-never-run-and-a-repair-the-budget-could-not-afford)
@@ -45,6 +46,204 @@ per-change checks in its section 8; this file is why they say what they say.
 - [Unit 7a: the surface, and what a real client changed](#unit-7a-the-surface-and-what-a-real-client-changed)
 - [Unit 6e: the provider, and what only running it could tell us](#unit-6e-the-provider-and-what-only-running-it-could-tell-us)
 - [Unit 6d: the seam that keeps reappearing](#unit-6d-the-seam-that-keeps-reappearing)
+
+## Unit 34: a trading day the poller asked for and was refused, a job that called that a success, and five instruments
+
+One missing row started this. `daily_bar` held every US equity session up to Friday
+2026-08-21 and none for Monday the 24th, while crypto and FX both reached the 24th. The
+`daily_bars` job for that trading day was `state='done'` with an empty `last_error`.
+
+### The calendar was innocent, and checking that first is what made the rest quick
+
+Four things had to be eliminated before the provider was worth suspecting, and all four
+came back correct: 2026-08-24 is an ARCX session in the capture (`calendar_data.py:823`,
+13:30-20:00Z); `covers("XNAS", 2026-08-25)` is `COVERED`, the horizon reaching 2027-08-19;
+`last_settled_session("XNAS", 2026-08-25T00:12Z)` is 2026-08-24; and `latest_daily` with
+`src='alpaca'` returned 2026-08-21, so `_resume_from` asked for 08-22..08-24 -- a window
+holding exactly the missing session.
+
+So the bar was requested. The interesting question was no longer "why did nobody ask" but
+"what happened to the answer", and the job row said nothing had.
+
+### The refusal is on the clock, not on the calendar
+
+`bar_params` sends `end` as the last instant of the day asked for, because the parameter
+is a timestamp and a bare date would be read as its midnight -- which excludes the day.
+`daily_bucket` fires on the first worker tick after 00:00 UTC. The run was at 00:12:06Z,
+so it asked for a window ending **twelve minutes in the past**, and Alpaca's free tier
+refuses "recent SIP data".
+
+The module docstring had described that refusal as being about "a window reaching into
+today", which is the case that reaches furthest into the restriction and not the rule.
+Three requests differing only in `end`, one symbol, measured on 2026-08-25:
+
+    end = now - 2 minutes     ->  HTTP 403
+    end = now - 20 minutes    ->  200, and it carries 2026-08-24
+    end = 2026-08-24 23:59:59 ->  200 (byte-identical to the failing request, hours later)
+
+A rolling window of roughly fifteen minutes, then. `SIP_RECENCY_MARGIN = 20 minutes`
+clamps `end` to `now` minus that, which leaves every settled window untouched -- the
+backfill's `end` is hours or years old and `min()` never picks the ceiling -- and moves
+only the edge the scheduler is punctual enough to hit.
+
+The alternative, moving `daily_bars` off midnight, was rejected for two reasons and the
+second is the real one. It would have killed the chain: `PrerequisiteNotReady` is
+bookkept identically to a transient failure (`runner.py:106-113`), the backoff is 2^n
+minutes and `max_attempts` is 5, so the five attempts span about 62 minutes and a poll at
+06:00 would put `compute_portfolio_metric`, `agent_report` and `evaluate_trend_alerts`
+into `dead` every day. But the reason to prefer the clamp even if the chain allowed it is
+that the embargo is a property of the **subscription tier**. A schedule that dodges it
+fixes the symptom by coincidence and breaks again when the window moves; a clamp names
+the constraint where the constraint lives.
+
+### The defect that made it invisible is the larger one
+
+`_poll_one_source` turns every per-symbol exception into an entry in `result.failures`,
+and both poll handlers logged the result at INFO and returned. So a run in which all six
+equities were refused recorded `state='done'` with an empty `last_error`, and the only
+trace was a log line inside a container that `up --build` later replaced.
+
+The rule those handlers were applying is in the module docstring and it is a good rule:
+*a provider failing is a partial success*, one symbol 500ing must not discard the bars
+that arrived, and retrying the whole run would re-fetch the half that worked. What was
+missing is that it has a precondition. There was no part that succeeded.
+
+`PollResult.raise_if_nothing_landed` separates three outcomes rather than two:
+
+- wrote nothing and something failed -> **raise**. There is no partial result to protect.
+- wrote something and something failed -> return, and the handler writes the failures onto
+  its own job row through `store/jobs.note_partial_failure`.
+- wrote nothing and nothing failed -> return. A shut venue and a source skipped for a
+  missing credential are both correct, and folding them in would make a weekend run go
+  dead and would make running without an Alpaca key -- which `.env.example` states is
+  supported -- a nightly failure.
+
+It lives on `PollResult` and not in the handler because `daily_fx` was byte-for-byte the
+same shape. Two handlers, one decision; the second copy is always the one that gets
+missed, and this file has the `NO_SEQ` precedent for exactly that.
+
+`note_partial_failure` reuses `last_error` rather than adding a column, and is called by
+the **handler** rather than the runner: the runner sees one bit, and a partly-successful
+poll is not expressible in one bit. It shares the handler's connection and the runner's
+commit, so it lands with `mark_done` or not at all.
+
+The mutation confirms the guard: delete the raise and
+`test_a_poll_that_wrote_nothing_and_failed_refuses_to_report_success` goes red rather
+than quiet -- run under `PYTHONDONTWRITEBYTECODE=1` with the original copied first,
+Unit 25's and Unit 24's lessons.
+
+### Five instruments, and the alias 021 deferred
+
+Migration 025 adds META, AMZN, MU, WDC and STX, all XNAS, each with an `alpaca` bar alias
+and a `finnhub_ws` stream alias. All five are on a venue `domain/staleness` already keys,
+so unlike 019 -- which had to add ARCX -- no threshold table moves.
+
+The three storage names are the point rather than the count. Every equity in this build
+was previously in a different industry from every other, so `avg_pairwise_corr` and `hhi`
+produced numbers with nothing to check them against; a correlation over six unrelated
+names says nothing a reader could have been wrong about. Three whose revenue moves with
+one memory cycle gives it an answer that can be sanity-checked, which is the only way a
+statistic like that is ever validated. STX is seeded into `Retirement` rather than beside
+the other two, because the correlation is a portfolio-level fact and must not quietly
+depend on them sharing an account.
+
+**`SPY` finally has an alias, and it is a prerequisite rather than a fix.** 021 seeded six
+equity bar aliases and deliberately not the ETF: "an alias would start a nightly fetch for
+a series with no reader. It joins when a benchmark comparison does." The comparison is
+still unbuilt -- `services/report.py:415,417` and `risk_model.py:713-714` are unconditional
+`no_benchmark` literals -- so nothing in the product changed. What changed is that those
+four refusals had two causes and now have one. Whoever writes the comparison should not
+also have to wait three years for a history to accumulate, and the tracked docs that said
+`SPY` has no source were corrected in the same change rather than left to be discovered.
+
+**No `watchlist` rows**, which is the one thing this migration must not do. `alert_rule`
+has no `instrument_id` and fans out over every T1 instrument, so a watchlist row would put
+the seeded `btc-drawdown-dev` rule onto META -- which has no reference price -- and produce
+a permanently `INSUFFICIENT_DATA` alert for an instrument nobody asked it to watch. 019 did
+that once and turned five alert contract tests red.
+
+### The ledger
+
+Seven transactions, all priced off `daily_bar` after the backfill rather than chosen to
+look plausible -- `tests/contract/test_demo_fixture.py` range-checks every one against its
+own session's high and low, and its sibling assertion requires every instrument in the
+fixture to have a daily source, so "backfill first, then write the rows" is enforced
+rather than merely preferred.
+
+One of them earns its place beyond making up a number: `demo:mu:002` sells 8 MU at 1043.19
+near the cycle high, against an average near 192. Every other sale in this ledger is flat
+or a loss, so before it `total_realized` was negative on every path and a sign error
+anywhere in the fold would have looked like the data.
+
+The fixture header claimed "AAPL is about a third of the market value", which the five new
+holdings took to roughly a fifth. The property it was protecting -- weights that differ by
+an order of magnitude, so an allocation chart and `coverage_by_cost` have something to
+show -- survived; only the figure did not. It now states the property. A fixture header
+that states a number rather than a property is a claim that goes stale every time somebody
+adds a row.
+
+### The seeded trend rule's threshold was derived from the ledger, and the ledger moved
+
+`tests/e2e/test_trend_delivery.py` went red on `assert state is not None` -- no
+portfolio-scoped `alert_state` row was written at all. Nothing was broken. Migration 023
+set `portfolio-concentration-dev` at `top1_weight gt 0.20` and recorded its arithmetic:
+*"Nine holdings give an equal-weight floor of 0.111 and the largest sits near a third, so
+0.20 has roughly 0.10 of headroom either side"* -- and, load-bearing, *"the ledger is
+append-only and this migration adds no transactions, so only prices move."*
+
+This unit adds transactions. Fifteen holdings put the floor at 0.067 and the largest
+weight measured 0.194, so the threshold ended up **above** the metric. `services/alerts`
+writes a state row only when the decision differs from the current status, and OK on a
+fresh row decides OK, so the rule produced no row rather than an OK one -- the daily path
+wired and never run, which is exactly what 023 exists to prevent, arriving from the other
+side. Migration 016 met the mirror image: a seeded reference so far below spot that the
+drawdown was unreachable.
+
+023's own rule decides it: *a demo threshold has to be set from the data rather than from
+the design.* Migration 026 is version **2** at 0.13, which restores the symmetric headroom
+0.20 had against nine holdings. Retire before insert, because
+`UNIQUE (user_id, rule_key) WHERE is_current` is a partial index -- the ordering
+`store/preferences.set_from_form` needs for the same reason. A new version and never an
+`UPDATE`, because `alert_event.rule_version` records which version fired.
+
+The alternative was trimming the new holdings until AAPL stayed above 20%, and it is the
+wrong one for a reason this repo has already written down: that puts the pressure on the
+guard rather than on the gap. A test that only passed because the demo portfolio happened
+to be concentrated is the Unit 33 shape again -- an unstated data precondition, green for
+months -- and the fix is to make the precondition true, not to preserve the coincidence.
+
+### What this deliberately does not do
+
+- **The stream source is unchanged.** `STREAM_SOURCE` is still `replay`, so the ten
+  original instruments keep their `simulated` badge and the five new ones do not carry one
+  -- their prices come from `alpaca`, which is in `MARKET_SOURCES`. Making both asset
+  classes live needs two streamer processes, and `heartbeat.ROLES` is a two-element tuple
+  while `stream_status.KEY` is a single Redis key, so two of them would overwrite each
+  other's health and the probe could not tell them apart. That is its own unit.
+- **No benchmark evaluator**, per above.
+- **No new `alert_rule`**, and no `watchlist` row.
+- **`minute_bar_params` is untouched.** It has the same clamp-shaped exposure, but its only
+  caller is `scripts/backfill_minute_bars.py`, which is a developer tool nothing schedules
+  -- so there is no nightly path where it could fail silently, which is the property that
+  made the daily one worth fixing.
+
+### Measured
+
+The five new symbols carry 752 bars each in both series, 2023-08-24 .. 2026-08-24. The six
+existing equities went from 08-21 to 08-24 on the same run, which is the defect closing
+against real data rather than against a test. `/v1/positions` reads 15 of 15 priced,
+`total_value` 218,709.80, and the five new rows render `daily_close` and greyed beside ten
+live ones -- the freshness design showing the difference between a settled close and a
+tick, at the moment somebody is most likely to read it as a fault.
+
+| tier | before | after |
+|---|---|---|
+| `tests/unit` | 1498 passed | **1505 passed** |
+| `tests/contract` | 437 passed | **438 passed** |
+| `tests/eval` | 26 passed | 26 passed |
+
+`check_all.py`: 14 passed, 0 failed, 1 skipped (e2e not requested), and `tests/e2e`
+12 passed with the token exported -- the trend chain firing again on version 2.
 
 ## Unit 33: the third of the contract suite CI had never run, and two tests that needed a database with history
 

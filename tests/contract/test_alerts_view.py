@@ -329,11 +329,12 @@ async def test_a_portfolio_rule_is_refused_on_its_metric_not_on_its_type(
 ):
     """The refusal the test above used to carry, pointed at the right thing.
 
-    `beta_vs_benchmark` has no evaluator because `SPY` is an instrument row with no
-    bar alias, so there is no benchmark series to compute against -- and no amount
-    of waiting or backfilling produces one. That is a different sentence and a
-    different fix from "nobody has written this rule type", which is why it is a
-    different token.
+    `beta_vs_benchmark` has no evaluator because nothing computes it -- the refusal
+    is an unconditional literal, and no amount of waiting or backfilling changes
+    that. Since Unit 34 the series it would read does exist (`SPY`, `alpaca`, three
+    years of both adjustments), which is what makes this a code verdict and not a
+    data one. That is a different sentence and a different fix from "nobody has
+    written this rule type", which is why it is a different token.
 
     Read through `get_alerts` rather than through `capability` directly, because
     the page is the consumer that has to tell the two apart, and the wire is where

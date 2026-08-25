@@ -124,6 +124,24 @@ async def mark_done(conn: AsyncConnection, job_id: int) -> None:
     )
 
 
+async def note_partial_failure(conn: AsyncConnection, job_id: int, note: str) -> None:
+    """Record something that went wrong inside a job that still succeeded.
+
+    Called by the handler, not by the runner, and that is deliberate: the runner sees
+    one bit -- the handler raised or it did not -- and a partly-successful poll is not
+    expressible in one bit. The handler holds the same connection and the same
+    transaction the runner commits with `mark_done`, so this lands or nothing does.
+
+    It reuses `last_error` rather than adding a column. The column means "what went
+    wrong last", which is exactly what this is; and a `done` row carrying a note is
+    strictly more honest than the alternative on record, which was a `done` row with an
+    empty `last_error` over a poll that had fetched nothing. Nothing reads this column to
+    decide health -- it is diagnostics, and the reason it is in the table rather than only
+    in a log line is that a container restart takes the log with it.
+    """
+    await conn.execute("UPDATE job SET last_error=%s WHERE id=%s", (note, job_id))
+
+
 async def mark_failed(
     conn: AsyncConnection, job_id: int, error: str, *, retry_at: datetime | None
 ) -> str:

@@ -151,11 +151,16 @@ being separate:
   disagree with the weight `/holdings` renders.
 - `not_enough_holdings` -- fewer than two holdings, so a pairwise statistic has no pair.
   There is nothing to wait for; the question does not apply.
-- `no_benchmark` -- no benchmark series exists in this deployment. Not a third flavour of
-  insufficient history: `SPY` is an `instrument` row with **no `instrument_alias`**, so
-  nothing can ever fetch a bar for it and no backfill would help. `portfolio_risk` therefore
-  takes no benchmark parameter at all, because a parameter with no implementation behind it
-  is an abstraction whose branch no test can reach.
+- `no_benchmark` -- no benchmark **comparison** exists in this deployment. Not a third
+  flavour of insufficient history, and since Unit 34 not a data problem either: `SPY` was
+  an `instrument` row with **no `instrument_alias`**, so nothing could fetch a bar for it
+  and no backfill would have helped; it now carries an `alpaca` alias and three years of
+  both adjustment series. The refusal did not move, because it never depended on the data
+  -- `refuse("beta_vs_benchmark", "no_benchmark", ...)` is an unconditional literal, and
+  `portfolio_risk` still takes no benchmark parameter at all, because a parameter with no
+  implementation behind it is an abstraction whose branch no test can reach. What changed
+  is that the token now names one blocker instead of two, and whoever writes the
+  comparison does not also have to wait three years for a history.
 
 Two rules the window itself has to follow. The shared window is an **intersection**, not a
 union: a covariance over a union pairs a real return against a hole, and filling the hole

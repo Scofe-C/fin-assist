@@ -388,13 +388,16 @@ def _renotify(rule: Rule, status: Status, reading: Reading) -> Decision:
 #   * `no_metric_evaluator`     the portfolio-scoped type is evaluated, this
 #                               *metric* is not. `beta_vs_benchmark` and
 #                               `benchmark_sigma_percentile` are the live cases:
-#                               `risk_model` implements neither, because `SPY` is
-#                               an instrument row with no bar alias and so no
-#                               source to backfill a benchmark series from. It is
-#                               the reference verdict's sibling and not the same
-#                               token, because the fix is different -- a reference
-#                               needs an evaluator wired to data that exists, and
-#                               this needs a benchmark series that does not.
+#                               `risk_model` implements neither, and both of its
+#                               refusals are unconditional literals. The series
+#                               they would read exists since Unit 34, which gave
+#                               `SPY` an `alpaca` alias and three years of both
+#                               adjustments -- so this is a day's work and no
+#                               longer a day's wait. It is the reference verdict's
+#                               sibling and not the same token, because the two
+#                               name different fields of the rule -- one `ref`,
+#                               one `metric` -- and an operator reading the skip
+#                               line has to know which one to change.
 #   * `reference_needs_clock`   `market_clock` has no calendar for this venue.
 #                               XSHE is the live case -- it keys both staleness
 #                               threshold tables and `exchange_calendars` has no
@@ -455,10 +458,11 @@ EVALUATED_REFERENCES = ("prev_close", "day_open")
 
 # The metrics a `metric_threshold` rule can actually be about. Six of
 # `risk_model.PORTFOLIO_METRICS`' eight, and the two that are missing are missing
-# for a reason that no amount of data changes: `beta_vs_benchmark` and
-# `benchmark_sigma_percentile` need a benchmark series, and `SPY` is an instrument
-# row with no bar alias, so `risk_model` returns `no_benchmark` for them
-# unconditionally.
+# for a reason no amount of data changes: `beta_vs_benchmark` and
+# `benchmark_sigma_percentile` need a comparison nothing has written, so
+# `risk_model` returns `no_benchmark` for them from an unconditional literal. The
+# *series* stopped being the blocker in Unit 34, which aliased `SPY` to `alpaca`
+# and backfilled three years of both adjustments -- what is left is code.
 #
 # Listed here rather than derived from `PORTFOLIO_METRICS` on purpose. That tuple
 # is the *storage* value set -- every member gets a `portfolio_metric` row, two of

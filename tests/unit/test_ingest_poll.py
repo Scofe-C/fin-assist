@@ -5,6 +5,8 @@ from __future__ import annotations
 from datetime import UTC, date, datetime
 from decimal import Decimal
 
+import pytest
+
 from app.providers import alpaca, binance_rest
 from app.providers.base import RAW, ProviderBar
 from app.services import ingest_poll
@@ -194,3 +196,76 @@ def test_a_half_configured_credential_is_also_a_skip(monkeypatch):
     monkeypatch.setattr(settings, "alpaca_key_id", "id", raising=False)
     monkeypatch.setattr(settings, "alpaca_secret_key", "", raising=False)
     assert ingest_poll.source_headers(alpaca.NAME) is None
+
+
+def test_a_poll_that_wrote_nothing_and_failed_refuses_to_report_success():
+    """The rule the missing 2026-08-24 equity session was hiding behind.
+
+    Alpaca refused all six symbols, `_poll_one_source` swallowed the raises into
+    `failures`, the handler logged and returned, and the job row said `state='done'`
+    with an empty `last_error`. Nothing anywhere in the system disagreed with that.
+    """
+    result = ingest_poll.PollResult(written=0, failures=["alpaca:AAPL: HTTP 403"])
+    with pytest.raises(ingest_poll.PollWroteNothing, match="daily bars"):
+        result.raise_if_nothing_landed("daily bars")
+
+
+def test_a_partly_successful_poll_still_succeeds():
+    """The reason this is not `if not self.ok`.
+
+    Retrying the whole run would re-fetch the half that worked, and the bars that did
+    arrive are not improved by discarding them. The failures are recorded on the job row
+    by the caller; they do not fail the job.
+    """
+    result = ingest_poll.PollResult(written=42, failures=["binance_rest:ETHUSDT: timeout"])
+    result.raise_if_nothing_landed("daily bars")
+
+
+def test_an_empty_window_with_no_failures_is_not_an_error():
+    """A day the venue was shut, and a source skipped for a missing credential.
+
+    Both write nothing and both are correct. Folding them in with the refusal above would
+    make a weekend run go dead after five attempts, and would make running without an
+    Alpaca key -- which `.env.example` states is supported -- a nightly failure.
+    """
+    ingest_poll.PollResult(written=0).raise_if_nothing_landed("daily bars")
+    ingest_poll.PollResult(
+        written=0, skipped=["alpaca: no credential configured"]
+    ).raise_if_nothing_landed("daily bars")
+
+
+def test_both_poll_handlers_act_on_the_outcome_rather_than_only_logging_it():
+    """The same defect lived in two files, so the guard has to name both.
+
+    `daily_fx` was byte-for-byte the same shape as `daily_bars` and would have been the
+    second place to find this. Asserting on the source is crude, but the alternative is
+    two integration tests standing up a provider each to prove that a call is made.
+
+    Read through `ast` rather than by substring, and that is the whole point of this
+    version. Both handlers name `raise_if_nothing_landed` in their own docstrings -- so
+    a substring assertion passed off the prose, and deleting the call it exists to
+    require left it green. A docstring is a `Constant` and never an `Attribute`, so the
+    parsed form cannot see it, and the two facts the test wants are separate: two names
+    must be *called*, and `log.warning` is only ever *referenced* -- it is assigned to
+    `emit` rather than invoked, which a call-only walk would miss in the other direction.
+    """
+    import ast
+    import pathlib
+
+    root = pathlib.Path(__file__).resolve().parents[2] / "app/services/jobs/handlers"
+    for name in ("daily_bars.py", "daily_fx.py"):
+        tree = ast.parse((root / name).read_text(encoding="utf-8"))
+        attributes = [node for node in ast.walk(tree) if isinstance(node, ast.Attribute)]
+        called = {
+            node.func.attr
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+        }
+        referenced = {
+            f"{node.value.id}.{node.attr}"
+            for node in attributes
+            if isinstance(node.value, ast.Name)
+        }
+        assert "raise_if_nothing_landed" in called, f"{name}: named but never called"
+        assert "note_partial_failure" in called, f"{name}: named but never called"
+        assert "log.warning" in referenced, f"{name}: a survived failure must not log as INFO"
