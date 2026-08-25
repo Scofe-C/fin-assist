@@ -202,6 +202,44 @@ describe("control boundaries are visible", () => {
     const tokens = block(selector);
     expect(tokens["--control-edge"]).not.toBe(tokens["--border"]);
   });
+
+  it("separates a measured extreme from the axis without using hue", () => {
+    // Every string on the P&L chart wore `.label`, so a figure read off the series looked
+    // like the axis furniture beside it. The fix must not reach for colour: `--fg-up` and
+    // `--fg-down` mean gain and loss, and a green high beside a red low would call this
+    // window's peak a profit and its trough a loss -- on a portfolio up all month both are
+    // profits. Ink weight, case and a marker instead, which is the same escape freshness
+    // and alert state take.
+    const chart = readFileSync(
+      new URL("../components/board/PnlChart.tsx", import.meta.url),
+      "utf8",
+    );
+    const extreme = chart.slice(chart.indexOf("function ExtremeLabel"));
+    const body = extreme.slice(0, extreme.indexOf("export function PnlChart"));
+    expect(body).toContain("text-fg");
+    expect(body).not.toContain("text-fg-muted");
+    for (const hue of ["fg-up", "fg-down", "fill-up", "fill-down"]) {
+      expect(body, `extreme labels must not wear ${hue}`).not.toContain(hue);
+    }
+  });
+
+  it.each(MODES)("--grid sits above the hairline and under the zero line in %s", (selector) => {
+    // The third line weight, and the same argument as the second one. A hairline works
+    // between two rows of text because the text locates it; drawn across the empty middle
+    // of a chart it locates nothing, and `--border` there measured as no grid at all. The
+    // upper bound matters just as much: the zero line wears `--fg-subtle` and is the one
+    // line on that chart that means something, so a grid drifting up to meet it would take
+    // the meaning away without changing a single number.
+    const tokens = block(selector);
+    const grid = contrast(tokens["--surface"], tokens["--grid"]);
+    const hairline = contrast(tokens["--surface"], tokens["--border"]);
+    const zero = contrast(tokens["--surface"], tokens["--fg-subtle"]);
+    expect(grid, `--grid ${tokens["--grid"]} is ${grid.toFixed(2)}:1`).toBeGreaterThan(
+      hairline,
+    );
+    expect(grid).toBeLessThan(zero);
+    expect(grid).toBeGreaterThanOrEqual(1.5);
+  });
 });
 
 describe("an unavailable control still says which control it is", () => {

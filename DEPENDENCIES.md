@@ -945,7 +945,7 @@ whole at every point is asserted, on real data
 
 ## A chart of any kind
 
-The geometry belongs in `frontend/lib/money.ts` -- `barWidth`, `baseline`,
+The geometry belongs in `frontend/lib/money.ts` -- `barWidth`, `plotSeries`,
 `divergingWidth`, `largestMagnitude` -- because a coordinate out of a decimal
 string is a number and that file is the only place allowed one. What leaves is
 text: path data, a percentage, a `y` attribute. This is also why no chart
@@ -954,6 +954,98 @@ and both take a `number[]`, which would put every figure on the page outside the
 one module that can be reasoned about. Hue is allowed **only** where the value
 is a direction of money -- the P&L band above and below zero, and a contribution
 bar -- and nowhere else, per section 2
+
+### A chart with an axis
+
+`plotSeries` replaced `baseline` in Unit 38 and the rename is not cosmetic: it
+returns ticks as well as paths, and three of its rules are ones a later change
+can quietly undo.
+
+**A daily series and a minute series are two entry points, not one with a
+field.** `PnlPointOut.at` is deliberately `null` at daily resolution -- inventing
+20:00Z for a day is our clock wearing the provider's -- so `at ?? day` is not
+available. Written that way it either fails the ISO shape check, putting **every
+daily chart** back on index positions, which is the defect being fixed and would
+show up only on the range nobody screenshotted; or the shape check is relaxed and
+one name becomes sometimes-a-date-and-sometimes-an-instant, which is the collapse
+`services/portfolio` refused when it gave the DTO two fields. The union in
+`PlotInput` makes a daily point carrying an `at` unrepresentable, and
+`pnl-view.plotInput` is the one place resolution picks a shape.
+
+**Zero is not in the domain any more, so a fill means one of two things.** The
+domain fits the series, which puts zero off screen on any window that never
+crosses it. Anchored at zero a fill's **height is a quantity** -- distance from
+break-even -- and both areas come back as one shape for the caller to clip apart
+at the axis. Anchored at the bottom of the box it is a **region tint**: this
+whole window was a gain, or this whole window was a loss, in the one colour every
+value shares. `zeroY` being `null` is what distinguishes them, and it also
+decides whether the caller clips: clipping a frame-anchored area against an axis
+that is not on screen erases it.
+
+The tint is only honest beside a **labelled** y axis, and that is the constraint
+to check before touching either. This was first written the other way -- no fill
+at all once zero left the domain -- because a band whose floor is invisible reads
+as a magnitude it does not have. The ticks are what removed that objection, so a
+change that takes the y labels away has to take the frame-anchored fill with
+them. A series flat at exactly zero gets neither colour: break-even is not a gain
+of nothing.
+
+**A degraded x axis loses its labels, not just its projection.** Any stamp that
+fails its shape check drops the whole series to index positions, and then
+`xTicks` is empty. Labels under an axis that is no longer time assert a spacing
+that is not there -- worse than the unlabelled axis this replaced, because they
+look authoritative. The two halves must move together.
+
+**The chart carries its own numbers, so the text around it must not repeat
+them.** The extremes are marked on the points that produced them -- `extremes`,
+`null` on a flat series where two labels would be one label drawn twice -- rather
+than printed in a footer, and `windowKey` returns `null` on a daily range because
+the first and last x labels already *are* `start` and `end`. It does not return
+`null` on a minute range: those labels are times of day, so that heading is the
+only thing naming the day, and deleting both would have taken a date off the page
+rather than a repetition. Anything added back around this chart is worth checking
+against the axis first.
+
+**And the extremes must not be separated from the axis by hue.** They started
+wearing `.label` like everything else, so a figure measured off the series looked
+like axis furniture. The obvious repair is a green high and a red low, and it is
+the one thing forbidden: on this chart more than anywhere else in the product
+those two colours mean gain and loss, and a portfolio up all month has a peak and
+a trough that are both profits. The separation is **ink weight** (`--fg` against
+the axis's `--fg-muted`), **case** (`mono` in natural case against `.label`'s
+uppercase and tracking) and **structure** (a dot on the point), which is the same
+escape freshness and alert state take. `frontend/tests/tokens.test.ts` reads the
+component and fails on `fg-up`, `fg-down`, `fill-up` or `fill-down` inside
+`ExtremeLabel`. The dot is HTML, not an SVG `<circle>`: inside a
+`preserveAspectRatio="none"` plot a circle is drawn as an ellipse.
+
+Two smaller ones with the same shape. The x tick **labels are stamps out of the
+series**, never interpolated: an interpolated label is a date nothing was
+measured on printed under a point that was. And `niceStep` rounds to the
+**nearest** candidate rather than up to the next: a real month of 55,539 to
+72,869 asks for a step of 5,025, misses 5,000 by half a percent, takes 10,000
+under the ceiling form and draws two grid lines on a box 160 units tall.
+
+The tick labels are **HTML**, not SVG `<text>`. The plot carries
+`preserveAspectRatio="none"` so a 720-unit path fills any width, and that would
+stretch a `<text>` by the same factor. Positions come back as percentages for
+this reason.
+
+Grid lines stay inside the SVG and take the *same* percentage strings the labels
+use, which is one value and not two -- but the two sides resolve it differently:
+the label against its HTML box, the line against the viewport the `viewBox`
+establishes. They agree because SVG resolves a percentage length against that
+viewport, which is a specification detail rather than arithmetic anything here
+tested, and "almost aligned" is how it would have failed. Measured on the running
+board: four labels, four lines, every pair 0.01px apart. A change that positions
+one of them in user units instead is the thing to re-measure.
+
+`--grid` is its own token because `--rule` and `--border` are hairlines at
+1.1--1.3:1. That is correct between two rows of text, where the text locates the
+line, and measures as no grid at all across the open middle of a chart.
+`frontend/tests/tokens.test.ts` pins it above the hairline and below
+`--fg-subtle`, which the zero line wears -- the grid says how far apart the
+numbers are, the zero line says which side of nothing you are on
 
 ## Adding or removing a provider
 

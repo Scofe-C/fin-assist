@@ -7,6 +7,7 @@ status; this is the record behind it. Newest first, in the order the units ran.
 Nothing here is a rule. The rules live in `ARCHITECTURE.md` section 6, and the
 per-change checks in its section 8; this file is why they say what they say.
 
+- [Unit 38: an axis that was the point index, a fill that measured nothing, and a control that could not succeed](#unit-38-an-axis-that-was-the-point-index-a-fill-that-measured-nothing-and-a-control-that-could-not-succeed)
 - [Unit 37: a legend swatch that identified nothing, and a palette that is measured rather than chosen](#unit-37-a-legend-swatch-that-identified-nothing-and-a-palette-that-is-measured-rather-than-chosen)
 - [Unit 36: an envelope that was right and read as broken, and a page that dated one holding by another one's quote](#unit-36-an-envelope-that-was-right-and-read-as-broken-and-a-page-that-dated-one-holding-by-another-ones-quote)
 - [Unit 35: two streamer processes, an identity nothing can contradict, and an instance that reached the status but not the heartbeat](#unit-35-two-streamer-processes-an-identity-nothing-can-contradict-and-an-instance-that-reached-the-status-but-not-the-heartbeat)
@@ -49,6 +50,205 @@ per-change checks in its section 8; this file is why they say what they say.
 - [Unit 7a: the surface, and what a real client changed](#unit-7a-the-surface-and-what-a-real-client-changed)
 - [Unit 6e: the provider, and what only running it could tell us](#unit-6e-the-provider-and-what-only-running-it-could-tell-us)
 - [Unit 6d: the seam that keeps reappearing](#unit-6d-the-seam-that-keeps-reappearing)
+
+## Unit 38: an axis that was the point index, a fill that measured nothing, and a control that could not succeed
+
+Five things reported off the running board. They resolved into three real
+defects, one design decision that had been read as a defect, and one data hole:
+
+| Reported | What it was |
+|---|---|
+| "x should be time, y should be P&L" | y **was** unrealised P&L. But the domain was padded to include zero, so a window that never crossed it drew as a band at the top; x was the **point index**, so a withheld day was silently closed up; and the SVG held no `<text>` at all -- no ticks, no axes, no grid |
+| "1H is always empty, just delete it" | Not empty: `services/portfolio` returns `intraday_hour` unconditionally, and a contract test pins it. Rendering it as a dashed segment was deliberate. Deleted anyway, for a reason this repo already had |
+| "why is there no minute data" | There is: 63,373 rows, fifteen instruments, 2026-08-13 onward |
+| "1D is often invalid" | The five holdings Unit 34 added had **no** minute history, and `1D` needs one UTC day covering *every* holding inside an eleven-day window. The intersection was empty at portfolio scope while every single-instrument `1D` was fine |
+| "market value never updates by itself" | Not a cache: `cache: "no-store"` plus `force-dynamic`, so nothing is cached. Nothing in the browser issues a second request. Deferred to Unit 39 |
+
+### The fill was the interesting half, not the flat line
+
+The obvious complaint was that a profitable month drew as a band at the top. The
+fix for that is one line -- fit the domain to the series -- and it exposes the
+part that mattered more.
+
+The two area fills are the one place in this product hue is allowed to mean
+something, and what they mean is **distance from zero**. Fit the domain and zero
+leaves the screen; the fill's height then measures nothing while still looking
+like a quantity. The first cut of this unit answered that by drawing **no fill at
+all** once zero left the domain, and wrote the rule into four documents.
+
+Review reversed it, and the reversal is worth keeping because the original
+argument was not wrong so much as **calibrated to the chart as it had been**. An
+unlabelled band whose floor is invisible does read as a magnitude. A band sitting
+beside a y axis reading 55,000 at the frame does not: the reader can see where
+the floor is. So the fill returns, anchored at the **bottom of the box** instead
+of at zero, in the single colour every value in the window shares -- and it is
+saying something different. Anchored at zero, height is a quantity and the two
+colours are split at the axis. Anchored at the frame it is a region tint: *all of
+this was a gain*, which is true and is not a measurement.
+
+`zeroY` being `null` is what tells the two apart, and it also decides whether the
+caller clips -- clipping a frame-anchored area against an axis that is off screen
+erases it. The constraint that replaced the old rule is the one to check before
+touching either: **the frame-anchored fill is honest only while the y axis is
+labelled.** Remove the ticks and it has to go too.
+
+A window flat at exactly zero takes neither colour. Break-even is not a gain of
+nothing and not a loss of nothing, which is the missing-versus-zero rule arriving
+in a place with no numbers in it at all.
+
+This is also the answer `page-portfolio.md` had been waiting for: it recorded the
+flat band as the next thing to decide and proposed that over one session the
+reference should become the session's *opening* P&L rather than zero -- a change
+to brief section 8. Fitting the domain is smaller and covers every range, and a
+reader who can read 55,000 and 70,000 off the side does not need the line to
+start from nothing.
+
+### Once the chart had an axis, the text around it was repeating it
+
+Three pieces of chrome, and all three existed because there was nothing to read
+the line against.
+
+A footer reading `low 55,539.39 USD ... high 72,869.61 USD` asked a reader to
+match two numbers to two places on a line by eye. Those figures now label the
+**points that produced them**, vertically centred on the point and extending away
+from the nearer edge so neither can leave the box -- and `extremes` is `null` on a
+flat series, where high and low are one value at one place and two labels would be
+one label drawn twice.
+
+A heading reading `2026-07-25 to 2026-08-24` printed the first and last x labels a
+second time, so `windowKey` returns `null` on a daily range. It does **not** on a
+minute one, and that asymmetry is the whole of the decision: those labels are
+times of day, so the heading is the only thing on the block naming which day.
+Deleting both would have taken a date off the page rather than a repetition.
+
+Then the extremes had the opposite problem: they wore `.label` like everything
+else, so a figure measured off the series looked like the axis furniture beside
+it. The obvious repair is a green high and a red low, and it is the one thing
+forbidden here -- on this chart those two hues mean gain and loss more literally
+than anywhere else in the product, and a portfolio up all month has a peak and a
+trough that are **both gains**. So the block now has three ink levels and none of
+the separation is hue: furniture uppercase and muted, a measured value in natural
+case at full ink with a dot on its own point, and a caveat about the data in
+`--fg-stale`. That is the same escape freshness and alert state already take, and
+`tokens.test.ts` reads the component to keep it.
+
+The withheld-days count stayed, on its own line. It was sharing a row with the
+extremes for no reason except symmetry, and it is a caveat about the data rather
+than a reading off the chart.
+
+### Daily and minute are two entry points, and `at ?? day` is the trap
+
+`PnlPointOut` carries `day` and `at` as two fields on purpose: `at` is `null` at
+daily resolution, because inventing 20:00Z for a day is our clock wearing the
+provider's. The natural way to write the geometry is one function taking
+`at ?? day`, and it fails in one of two ways. Either the ISO shape check rejects
+the date and **every daily chart** silently falls back to index positions -- the
+defect being fixed, surviving on the range nobody screenshotted -- or the check is
+relaxed, and one name becomes sometimes-a-date-and-sometimes-an-instant, which is
+the collapse the backend refused when it gave the DTO two fields.
+
+So `PlotInput` is a union and a daily point carrying an `at` is unrepresentable.
+`pnl-view.plotInput` is the single place resolution picks a shape, and it passes a
+missing `at` through as an **empty stamp** rather than substituting the day: the
+shape check then fails, the series degrades visibly, and nobody is shown a date
+drawn as if it were an instant.
+
+The degradation has a second half that is easy to leave out. A series whose stamps
+cannot be read loses its x **labels** as well as its projection -- `xTicks` comes
+back empty. Labels under an axis that is no longer time assert a spacing that is
+not there, which is worse than the unlabelled axis this replaced, because they
+look authoritative.
+
+### A control whose every activation does nothing
+
+`1H` was offered as a live segment that reported its own refusal, under a rule
+this project wrote down twice: a `disabled` segment says nothing, and a reader
+pressing a range and getting silence cannot tell an empty table from a broken
+page.
+
+That rule is about a refusal a reader might one day see lifted. `1H`'s cannot be:
+an hour only means something for a market trading in it, and this portfolio holds
+a 24-hour pair beside a US equity. The repo has the counter-rule already, written
+for a table row that linked nowhere -- *a control whose activation does nothing
+cannot be told from a broken one*. Two rules, and this segment sat exactly where
+they meet.
+
+`1D` is the proof the two are different. Its refusal was "the minute bars are not
+collected", it is per request rather than per range, and this unit's own backfill
+lifted it. So `1H` left `RANGES` and `1D` stayed. **The backend did not change**:
+`?range=1H` still answers `intraday_hour`, `tests/contract/test_period_pnl.py`
+still pins that, and `pnl.unavailable.intraday_hour` stays in both catalogues as
+the frontend's mirror of a closed backend set -- there is simply no UI path that
+produces it now, and the catalogue test is what keeps that honest rather than
+rotten.
+
+`KNOWN_RANGES` and the frontend `RANGES` are now **deliberately** different, and
+still ungated. `positions.py` says a test should assert they agree and no test
+imports it; that absence is now load-bearing and is left named rather than fixed.
+
+### Four things only rendering it could find
+
+**The grid was invisible.** `--rule` measures 1.10:1 against the surface in both
+modes and `--border` 1.26--1.30:1. Both are correct as hairlines *between two rows
+of text*, where the text on either side locates the line -- and both measure as no
+grid at all drawn across the open middle of a chart. Four y labels sat beside a
+picture with nothing to sit on. `--grid` is a third weight for the same reason
+`--control-edge` was a second one: one value cannot do two jobs, and
+`tokens.test.ts` pins it above the hairline and below `--fg-subtle`, which the
+zero line wears.
+
+**`niceStep` overshot on a real span.** Rounding the step *up* to the next
+candidate is the textbook form and it collapses on any quotient landing just above
+one: the live month ran 55,539 to 72,869, asked for 5,025, missed 5,000 by half a
+percent, took 10,000 and drew **two** grid lines on a box 160 units tall. Rounding
+to the nearest takes 5,000 and draws four. The measured case is a test.
+
+**The y label column was 80px and the labels are 97px.** `.label` is 11px mono at
+0.08em tracking, so `70,000.00 USD` needs about 97px -- and the labels are
+`absolute right-0` with nothing clipping them, so the overflow would have gone
+left, out of the card, silently. `measure_layout.py` reports unreachable overflow,
+which is the half of a width defect worse than a collision.
+
+**The panel said "from daily closes" over a minute chart.** That subtitle rendered
+for every portfolio-scoped answer and had been false on every `1D` since Unit 22 --
+a claim about provenance the points beneath it contradict. `basisKey` branches it
+the way `windowKey`, `withheldKey` and `tooShortKey` already branch.
+
+That last one is the third member of a set: `pnl.too_short` had no minute variant
+either, so a session with one stated point rendered as "Only 1 day(s)" -- a unit
+nothing measured. Splitting by resolution has now been needed four times, which is
+what makes `isMinuteResolution` reading the backend's own word rather than
+`range === "1D"` worth the line it costs.
+
+### The backfill, which is not code
+
+`1D` at portfolio scope was refusing because AMZN, META, MU, STX and WDC had no
+minute history at all. One `backfill_minute_bars.py --session 2026-08-24` run
+wrote 3,587 bars and the portfolio answer went from `intraday_session` to 1,440
+points. That had to happen **first**: without it there was no way to look at a
+minute-resolution chart and check the x axis carried times rather than indices.
+
+The eleven-day intersection rule is unchanged and should be. Its refusal already
+names which holdings are missing, which is right; relaxing "every holding" to
+"some holdings" would draw a partial sum.
+
+### Deliberately not built
+
+- **The `available: true` with zero points case.** `_window_series` returns that
+  when every day is withheld, and it renders "Only 0 day(s)". It is a missing
+  backend refusal kind, so it moves a closed set, its frontend mirror and both
+  catalogues -- its own unit.
+- **Auto-refresh.** Unit 39.
+- **A chart library.** `lightweight-charts` and `recharts` are both installed and
+  both still unused. Handing either a `number[]` is the one thing the number rules
+  exist to stop.
+- **Nudging an extreme label off the line.** At a peak that is also the last
+  point, the label extends left across a steeply rising line. Offsetting it
+  vertically would push it through the top of the box, because the domain's
+  padding is 8% and a label is taller than that. Left as it is: `measure_layout`
+  reports no text-on-text overlap, and the alternative is fragile.
+
+---
 
 ## Unit 37: a legend swatch that identified nothing, and a palette that is measured rather than chosen
 

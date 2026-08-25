@@ -152,10 +152,12 @@ async def pnl(
         str,
         Query(
             description=(
-                "The window. `1W`, `1M`, `1Y` and `since` are computed from daily closes. "
-                "`1H` and `1D` answer `available: false`, and with **different** kinds: "
-                "`1D` needs minute bars that are obtainable and not collected, while `1H` "
-                "needs a market trading in the hour and is refused by design."
+                "The window. `1W`, `1M`, `1Y` and `since` are computed from daily closes; "
+                "`1D` from minute bars, and it answers `available: false` on the days no "
+                "stored session covers every holding -- a refusal a backfill lifts. `1H` "
+                "answers `intraday_hour` unconditionally, because an hour only means "
+                "something for a market trading in it, and no collection fixes that. The "
+                "frontend stopped offering `1H` in Unit 38; this endpoint still answers it."
             ),
         ),
     ] = "1M",

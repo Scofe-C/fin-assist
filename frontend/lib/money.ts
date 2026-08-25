@@ -90,120 +90,289 @@ export function barWidth(s: string | null | undefined): string | null {
 }
 
 /**
- * The geometry of a baseline series, as SVG path text.
+ * The geometry of a P&L series: the line, its fills, and the ticks its axes need.
  *
- * Here for the reason `barWidth` is here: turning a decimal string into a coordinate is a
- * number, and this file is the only place allowed one. Everything that leaves is **text** --
- * path data, a `y` attribute, formatted extremes -- so a component never holds a figure it
- * could accidentally do arithmetic on.
+ * Here for the reason `barWidth` is here -- turning a decimal string into a coordinate is a
+ * number, and this file is the only place allowed one. Everything that leaves is **text**:
+ * path data, percentages, unformatted tick values a component runs through `fmtMoney`.
  *
- * ## Why a hand-written path rather than a chart library
+ * ## Daily and minute are two entry points, not a field
  *
- * `lightweight-charts` and `recharts` are both installed and both unused, and this reverses
- * nothing that was decided: `WeightBar` records the rule as "a proportional bar is one div
- * and it reads as the same thing". The same argument reaches a line: a polyline is a `path`
- * string, it renders on the server with no client JavaScript, and the alternative would hand
- * a third-party library a `number[]` -- which is the one thing this codebase's number rule
- * exists to prevent, since those numbers then live outside any module that can be reasoned
- * about. `FRONTEND_BRIEF.md` names `series.baseline` as the template; the template is the
- * shape, and this produces that shape.
+ * `PnlPointOut.at` is deliberately `null` at daily resolution -- inventing 20:00Z for a day
+ * would be our clock wearing the provider's clothes. So `at ?? day` is not available: it
+ * would either fail the shape check, putting every daily chart back on index positions --
+ * the defect this replaces -- or force one name to be sometimes a date and sometimes an
+ * instant, which the backend refused for exactly that reason. The union makes each caller
+ * say which it has, and makes a daily point carrying an `at` unrepresentable.
  *
- * ## The zero line is the point of a baseline chart
+ * ## x is time, and says so when it is not
  *
- * The domain is padded to **include zero** even when every value is on one side of it, so
- * a month of gains is drawn as a band above the axis rather than as a line that happens to
- * be high. The padding is a *drawing* decision and stays one: `high` and `low` report the
- * series, not the padded domain, or a caller labelling them says a month's low was zero
- * when nothing in it ever was. Two areas come back rather than one, because above and below zero are the one
- * place hue is allowed to mean something: gain and loss.
+ * Positions are projected from the stamps -- day ordinals for a daily series, real intervals
+ * for a minute one -- so a withheld day leaves a gap instead of being closed up. A stamp
+ * that fails the shape check degrades the whole series to index positions **and returns no
+ * x ticks**: labels under an axis that is no longer time would assert a spacing that is not
+ * there, which is worse than the unlabelled axis this started as.
  *
- * `null` when there is nothing to draw: fewer than two points. A single point is not a
- * series, and a straight line through one value would look like a flat month rather than
- * one observation.
+ * ## The domain fits the data, so the fill means two different things
  *
- * A malformed value **throws**, like every other function here -- `parse` constructs a
- * `Decimal` and decimal.js raises on input it cannot read. That is the right half of the
- * missing-versus-invalid distinction: absence is a rendering (`MISSING`, or `null`), while a
- * figure our own backend serialized wrongly is a defect and must not be drawn as a shape.
+ * The domain used to be padded to include zero, which squashed a profitable window into a
+ * band at the top of the box. It now fits the series, which puts zero off screen on any
+ * window that never crosses it -- and that changes what a fill is.
+ *
+ * Anchored at zero, a fill's **height is a quantity**: how far from break-even, split at
+ * the axis so the two colours are gain and loss. Anchored at the bottom of the box it is a
+ * **region tint**: this whole window was a gain, or this whole window was a loss. Both are
+ * true statements and the caller has to know which it has, which is what `zeroY` being
+ * `null` says -- and it is the difference between clipping the shape at the axis and not
+ * clipping it at all.
+ *
+ * The tint is only honest beside a **labelled** y axis. A reader has to be able to see the
+ * floor is 55,000 rather than nothing, or the band's size reads as a magnitude it does not
+ * have. That is why this was first written the other way -- no fill at all once zero left
+ * the domain -- and why it could be relaxed as soon as the ticks existed: the objection was
+ * calibrated to a chart with no axis, which is what this one was.
+ *
+ * `high` and `low` are the values **in the series**, never the ends of the domain: the one
+ * consumer prints them under the words "high" and "low", and it once printed `low 0.00 USD`
+ * for a month whose smallest P&L was 36,126.71.
+ *
+ * `null` when there is nothing to draw -- fewer than two points. A malformed value throws,
+ * like everything else here: absence is a rendering, while a figure our own backend
+ * serialized wrongly is a defect and must not be drawn as a shape.
  */
-export type Baseline = {
+export type PlotInput =
+  | { kind: "daily"; points: readonly { day: string; value: string }[] }
+  | { kind: "minute"; points: readonly { at: string; value: string }[] };
+
+/** Where a label attaches to a point, and which way it may extend from it. */
+export type PlotMark = { left: string; top: string; anchor: "start" | "end" };
+
+export type Plot = {
   /** The line itself, as `d`. */
   path: string;
-  /** The line closed down to the zero axis, for the gain fill. */
-  areaAbove: string;
-  /** The same, for the loss fill. */
-  areaBelow: string;
-  /** Where zero sits, as a `y` attribute. */
-  zeroY: string;
   /**
-   * The highest and lowest values **actually in the series**, already formatted.
+   * The line closed downward, in two halves.
    *
-   * Not the axis domain, and that distinction is the whole of this pair. The domain
-   * is padded to include zero, so on a window that never crosses zero one end of it
-   * is a value nobody measured -- and the only consumer prints these under the words
-   * "high" and "low". It printed `low 0.00 USD` for a month whose smallest
-   * unrealised P&L was 36,126.71: a figure on screen that no measurement produced,
-   * which is the one thing this codebase's number rules exist to prevent. The
-   * padding still happens; it is just internal to the scale now, where `zeroY` and
-   * the two area paths are the observable evidence of it.
+   * With zero in the domain these are the **same** shape and the caller clips each to its
+   * own side of `zeroY`. With zero outside it, exactly one of them is present -- the one
+   * matching the sign every value shares -- closed onto the bottom of the box, and the
+   * caller must not clip it.
    */
+  areaAbove: string | null;
+  areaBelow: string | null;
+  /** Where zero sits, as a `y` attribute; `null` when it is off screen. */
+  zeroY: string | null;
+  /** Whether x carries time. `"index"` means the stamps were unreadable. */
+  xScale: "time" | "index";
+  /** Labels are stamps out of the series itself, never interpolated. Empty on `"index"`. */
+  xTicks: { label: string; left: string }[];
+  /** `value` is unformatted: the caller owns the currency, this file owns the position. */
+  yTicks: { value: string; top: string }[];
+  /** The extremes **of the series**, already formatted. Not the domain. */
   high: string;
   low: string;
+  /**
+   * Where those two values sit, so they can be labelled on the point that produced them
+   * rather than in a footer. `null` for a flat series, where they are one value at one
+   * place and two labels would be one label drawn twice.
+   */
+  extremes: { high: PlotMark; low: PlotMark } | null;
 };
 
-export function baseline(
-  values: readonly string[],
-  width: number,
-  height: number
-): Baseline | null {
-  const parsed: Decimal[] = [];
-  for (const value of values) {
-    const d = parse(value);
-    if (d === null) return null;
-    parsed.push(d);
-  }
-  if (parsed.length < 2) return null;
+const DAY_SHAPE = /^\d{4}-\d{2}-\d{2}$/;
+const INSTANT_SHAPE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|\+00:00)$/;
 
-  let observedMin = parsed[0];
-  let observedMax = parsed[0];
-  for (const d of parsed) {
-    if (d.lessThan(observedMin)) observedMin = d;
-    if (d.greaterThan(observedMax)) observedMax = d;
+const MS_PER_DAY = 86400000;
+const MS_PER_MINUTE = 60000;
+
+/** How much of the series span to leave clear above and below it. */
+const PLOT_PAD = 0.08;
+
+/** How many x labels to aim for, how many horizontal grid lines, and a hard ceiling. */
+const X_TICKS = 5;
+const Y_TICKS = 3;
+const MAX_Y_TICKS = 8;
+
+/** A day string as an epoch-day ordinal, or `null` if it is not a day string. */
+function dayOrdinal(day: string): number | null {
+  if (!DAY_SHAPE.test(day)) return null;
+  const ms = Date.parse(`${day}T00:00:00Z`);
+  // Date.parse accepts 2026-02-30 and answers 2026-03-02, so the round trip is the check.
+  if (!Number.isFinite(ms)) return null;
+  return new Date(ms).toISOString().slice(0, 10) === day ? ms / MS_PER_DAY : null;
+}
+
+/** An instant as epoch minutes, or `null` if it is not one. */
+function instantOrdinal(at: string): number | null {
+  if (!INSTANT_SHAPE.test(at)) return null;
+  const ms = Date.parse(at);
+  return Number.isFinite(ms) ? ms / MS_PER_MINUTE : null;
+}
+
+/**
+ * A grid step a reader can add up in their head: 1, 2 or 5 times a power of ten.
+ *
+ * Found by stepping rather than by a logarithm. `log10` on a Decimal introduces a rounding
+ * regime, and the one thing a grid step must be is exact -- 999.9999 as a step lands every
+ * tick just off the round value its own label claims.
+ *
+ * Rounded to the **nearest** candidate rather than up to the next one, which is the
+ * difference between a grid and two lines. The ceiling form overshoots on every span whose
+ * quotient lands just above a candidate: a real month of 55,539 to 72,869 asks for a step of
+ * 5,025, misses 5,000 by half a percent, takes 10,000 instead and draws two grid lines on a
+ * box 160 units tall. The midpoints below let it take 5,000 and draw four.
+ */
+function niceStep(rough: Decimal): Decimal {
+  if (rough.lessThanOrEqualTo(0)) return new Decimal(1);
+  let power = new Decimal(1);
+  while (power.times(10).lessThanOrEqualTo(rough)) power = power.times(10);
+  while (power.greaterThan(rough)) power = power.dividedBy(10);
+  for (const [below, multiple] of [
+    [1.5, 1],
+    [3, 2],
+    [7, 5],
+  ]) {
+    if (rough.lessThan(power.times(below))) return power.times(multiple);
   }
-  // Zero is always inside the domain: a baseline chart whose baseline is off screen is a
-  // line chart with a misleading axis. Kept separate from the observed pair above, because
-  // the padded end is not a value anybody measured and the caller labels the observed one.
-  const zero = new Decimal(0);
-  const min = observedMin.greaterThan(zero) ? zero : observedMin;
-  const max = observedMax.lessThan(zero) ? zero : observedMax;
+  return power.times(10);
+}
+
+/** A coordinate as a percentage of the box, for an HTML label over a stretched SVG. */
+function pct(coordinate: Decimal, extent: number): string {
+  return `${coordinate.dividedBy(extent).times(100).toFixed(3)}%`;
+}
+
+export function plotSeries(input: PlotInput, width: number, height: number): Plot | null {
+  const values: Decimal[] = [];
+  for (const point of input.points) {
+    const value = parse(point.value);
+    if (value === null) return null;
+    values.push(value);
+  }
+  if (values.length < 2) return null;
+  const stamps =
+    input.kind === "daily"
+      ? input.points.map((point) => point.day)
+      : input.points.map((point) => point.at);
+
+  const ordinals: number[] = [];
+  for (const stamp of stamps) {
+    const ordinal = input.kind === "daily" ? dayOrdinal(stamp) : instantOrdinal(stamp);
+    if (ordinal === null) {
+      ordinals.length = 0;
+      break;
+    }
+    ordinals.push(ordinal);
+  }
+  // Every stamp identical is not a time axis either: it projects the series onto one x, and
+  // dividing by that span is the defect the flat-series branch avoids in y.
+  const xSpan = ordinals.length === 0 ? 0 : ordinals[ordinals.length - 1] - ordinals[0];
+  const byTime = xSpan > 0;
+
+  let observedMin = values[0];
+  let observedMax = values[0];
+  let minAt = 0;
+  let maxAt = 0;
+  values.forEach((value, index) => {
+    if (value.lessThan(observedMin)) {
+      observedMin = value;
+      minAt = index;
+    }
+    if (value.greaterThan(observedMax)) {
+      observedMax = value;
+      maxAt = index;
+    }
+  });
+  const pad = observedMax.minus(observedMin).times(PLOT_PAD);
+  const min = observedMin.minus(pad);
+  const max = observedMax.plus(pad);
   const span = max.minus(min);
-  // A flat series -- every value identical, including all zeros -- has no span to scale
-  // by. Drawing it down the middle is the honest reading: nothing moved.
+  // A flat series -- every value identical -- has no span to scale by. Down the middle is
+  // the honest picture, and the y label beside it says which value it is flat at.
   const scale = span.isZero() ? null : span;
 
-  const y = (d: Decimal): Decimal =>
+  const y = (value: Decimal): Decimal =>
     scale === null
       ? new Decimal(height).dividedBy(2)
-      : new Decimal(height).minus(d.minus(min).dividedBy(scale).times(height));
+      : new Decimal(height).minus(value.minus(min).dividedBy(scale).times(height));
   const x = (index: number): Decimal =>
-    new Decimal(index).dividedBy(parsed.length - 1).times(width);
+    byTime
+      ? new Decimal(ordinals[index] - ordinals[0]).dividedBy(xSpan).times(width)
+      : new Decimal(index).dividedBy(values.length - 1).times(width);
 
-  const points = parsed.map((d, index) => `${x(index).toFixed(2)},${y(d).toFixed(2)}`);
-  const zeroLine = y(zero);
+  const points = values.map((value, index) => `${x(index).toFixed(2)},${y(value).toFixed(2)}`);
+
+  const zero = new Decimal(0);
+  const zeroInside =
+    scale !== null && min.lessThanOrEqualTo(zero) && max.greaterThanOrEqualTo(zero);
+  const axis = zeroInside ? y(zero).toFixed(2) : null;
   const first = x(0).toFixed(2);
-  const last = x(parsed.length - 1).toFixed(2);
-  const axis = zeroLine.toFixed(2);
+  const last = x(values.length - 1).toFixed(2);
+  // The floor the fill closes onto: zero when zero is on screen, and the bottom of the box
+  // when it is not. Those are two different claims and the caller has to know which it
+  // got, which is what `zeroY` being `null` says. Anchored at zero the fill's height is a
+  // quantity -- how far from break-even -- and the two halves are clipped apart at the
+  // axis. Anchored at the frame it is a region tint: this whole window was a gain, or this
+  // whole window was a loss. That is only honest beside a **labelled** y axis, because the
+  // reader has to be able to see that the floor is 55,000 and not nothing; before this
+  // chart had ticks the same fill would have been a band whose size meant nothing.
+  const floor = axis ?? new Decimal(height).toFixed(2);
+  const closed = `M${first},${floor}L${points.join("L")}L${last},${floor}Z`;
+  // Which side the window is on, when zero is not on screen to split it. A series that is
+  // flat at exactly zero is neither, and gets no fill: it is break-even, not a gain of
+  // nothing and not a loss of nothing.
+  const allGain = observedMin.greaterThanOrEqualTo(zero) && observedMax.greaterThan(zero);
+  const allLoss = observedMax.lessThanOrEqualTo(zero) && observedMin.lessThan(zero);
+
+  const yTicks: { value: string; top: string }[] = [];
+  if (scale === null) {
+    yTicks.push({ value: observedMax.toFixed(), top: pct(y(observedMax), height) });
+  } else {
+    const step = niceStep(span.dividedBy(Y_TICKS));
+    let value = min.dividedBy(step).ceil().times(step);
+    // Bounded: a step that failed to advance would spin here, and a grid is worth rendering
+    // short rather than not at all.
+    for (let drawn = 0; value.lessThanOrEqualTo(max) && drawn < MAX_Y_TICKS; drawn += 1) {
+      yTicks.push({ value: value.toFixed(), top: pct(y(value), height) });
+      value = value.plus(step);
+    }
+  }
+
+  const xTicks: { label: string; left: string }[] = [];
+  if (byTime) {
+    const wanted = Math.min(X_TICKS, values.length);
+    const stride = (values.length - 1) / (wanted - 1);
+    let previous = -1;
+    for (let slot = 0; slot < wanted; slot += 1) {
+      const index = Math.round(slot * stride);
+      if (index === previous) continue;
+      previous = index;
+      xTicks.push({ label: stamps[index], left: pct(x(index), width) });
+    }
+  }
+
+  // Vertically centred on the point, extending away from the nearer edge, so neither label
+  // can leave the box: the domain's own padding keeps the extreme at least 8% of the height
+  // from the frame, which is more than half a label.
+  const mark = (index: number): PlotMark => ({
+    left: pct(x(index), width),
+    top: pct(y(values[index]), height),
+    anchor: x(index).times(2).lessThan(width) ? "start" : "end",
+  });
 
   return {
     path: `M${points.join("L")}`,
-    // Both fills are the same closed shape; the SVG clips each to its own half. Computing
-    // two separate polygons here would mean deciding where the line crosses zero, which is
-    // interpolation -- a value nobody measured, drawn as if measured.
-    areaAbove: `M${first},${axis}L${points.join("L")}L${last},${axis}Z`,
-    areaBelow: `M${first},${axis}L${points.join("L")}L${last},${axis}Z`,
+    // Both fills are the same closed shape; the SVG clips each to its own half. Two polygons
+    // would mean deciding where the line crosses zero, which is a value nobody measured.
+    areaAbove: zeroInside || allGain ? closed : null,
+    areaBelow: zeroInside || allLoss ? closed : null,
     zeroY: axis,
+    xScale: byTime ? "time" : "index",
+    xTicks,
+    yTicks,
     high: observedMax.toFixed(2),
     low: observedMin.toFixed(2),
+    extremes: scale === null ? null : { high: mark(maxAt), low: mark(minAt) },
   };
 }
 

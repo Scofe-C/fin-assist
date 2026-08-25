@@ -10,23 +10,32 @@
  */
 
 import type { components } from "./api-types";
+import { dateOnlyUtc } from "./board";
+import type { PlotInput } from "./money";
 
 type Pnl = components["schemas"]["PnlOut"];
 
 /**
  * Every range the control offers, in the order `page-portfolio.md` lists them.
  *
- * `1H` is included even though the backend always refuses it. An unavailable segment is a
- * **live** control that reports why: "a `disabled` segment says nothing -- a user pressing
- * `1M` and getting no response cannot tell an empty `daily_bar` from a broken page".
- * Hiding it would be the same silence with fewer pixels.
+ * **`1H` is not one of them, and that reverses a decision rather than tidying it.** It used
+ * to be offered as a live segment that reported its own refusal, on the rule that a
+ * `disabled` segment says nothing and a reader pressing `1M` to silence cannot tell an empty
+ * `daily_bar` from a broken page. That rule is about a refusal a reader might see lifted.
+ * `1H`'s cannot be: an hour only means something for a market trading in it, `services/
+ * portfolio` refuses it unconditionally, and a contract test pins that. So the segment was a
+ * control whose every activation does nothing -- which this project already says elsewhere
+ * cannot be told apart from a broken one.
+ *
+ * The backend is unchanged and still answers `?range=1H` with `intraday_hour`. What is gone
+ * is the frontend offering it; `parseRange` now treats it as any other unknown value.
  *
  * `1D` is answered as of Unit 22, from `minute_bar`, and it can still refuse -- when no
  * stored UTC day has bars for every holding, or when every stored one has a transaction in
- * it. So availability here is per request rather than per range, which is why
- * `PERMANENTLY_UNAVAILABLE` below holds one member and not two.
+ * it. So availability is per request rather than per range, which is why nothing here is
+ * pre-marked any more.
  */
-export const RANGES = ["1H", "1D", "1W", "1M", "1Y", "since"] as const;
+export const RANGES = ["1D", "1W", "1M", "1Y", "since"] as const;
 
 export type Range = (typeof RANGES)[number];
 
@@ -140,22 +149,6 @@ export function showsContribution(pnl: Pnl): boolean {
   return pnl.available && pnl.symbol === null && pnl.contributions.length > 0;
 }
 
-/**
- * Ranges this deployment can never answer, and can therefore be marked dashed before asking.
- *
- * **Only `1H`.** `1D` used to be here and was removed in Unit 22, when it started being
- * answerable: its refusal was ever only "the minute bars are not collected", so a frontend
- * that kept it permanently dashed would be asserting a limitation that no longer holds. `1H`
- * stays because its refusal is structural -- an hour only has meaning for a market trading in
- * it -- and no backfill lifts it.
- *
- * A range absent from here renders as an ordinary segment and reports the real reason when
- * pressed, which is the honest default: the frontend does not know until it asks.
- */
-export const PERMANENTLY_UNAVAILABLE: Partial<Record<Range, string>> = {
-  "1H": "pnl.unavailable.intraday_hour",
-};
-
 /** Whether the points in this answer are minutes rather than days. */
 export function isMinuteResolution(pnl: Pnl): boolean {
   // The backend's own word, not `range === "1D"`. Same rule as `unavailableKey`: a client
@@ -165,19 +158,84 @@ export function isMinuteResolution(pnl: Pnl): boolean {
 }
 
 /**
- * The label above the chart: a window for a daily range, a single session for a minute one.
+ * The heading above the chart, or `null` for no heading at all.
  *
- * `1D` has `start === end`, so the window phrasing would read "2026-08-17 to 2026-08-17" --
- * true, and it reads like a bug. The two forms are separate catalogue keys rather than a
- * conditional inside the component, so both are translatable and both are testable.
+ * It used to be a window on a daily range and a session on a minute one, split because `1D`
+ * has `start === end` and "2026-08-17 to 2026-08-17" is true and reads like a bug. Unit 38
+ * gave the chart an x axis and the daily half became a duplicate: the first and last x
+ * labels *are* `start` and `end`, so printing them again was the same two dates twice.
+ *
+ * The minute half survives, and the asymmetry is the reason it does. Its x labels are times
+ * of day -- `00:00Z` to `23:59Z` -- so without this line nothing on the block says which
+ * day is being shown. Deleting both would have taken a date off the page rather than
+ * removing a repetition.
  */
-export function windowKey(pnl: Pnl): string {
-  return isMinuteResolution(pnl) ? "pnl.session" : "pnl.window";
+export function windowKey(pnl: Pnl): string | null {
+  return isMinuteResolution(pnl) ? "pnl.session" : null;
 }
 
 /** The label for points that could not be stated -- days, or minutes. */
 export function withheldKey(pnl: Pnl): string {
   return isMinuteResolution(pnl) ? "pnl.withheld.minutes" : "pnl.withheld";
+}
+
+/**
+ * What the line is computed from, as a message key.
+ *
+ * The panel used to say "from daily closes" whenever the subject was the portfolio, which
+ * is a claim about provenance and was false on every `1D`: those points come from minute
+ * bars, and Unit 22 built that path without moving the label. A subtitle asserting a source
+ * the answer contradicts is the same defect class as an `as_of` that stands for the wrong
+ * set -- nothing renders wrong, the sentence beside it is just untrue.
+ */
+export function basisKey(pnl: Pnl): string {
+  return isMinuteResolution(pnl) ? "board.pnl.basis.minutes" : "board.pnl.basis";
+}
+
+/**
+ * The sentence for a window with too few points to draw.
+ *
+ * Split by resolution for the reason `windowKey` and `withheldKey` are, and it was the one
+ * of the three that had been missed: a single-minute session rendered as "Only 1 day(s)",
+ * which is a unit nothing measured.
+ */
+export function tooShortKey(pnl: Pnl): string {
+  return isMinuteResolution(pnl) ? "pnl.too_short.minutes" : "pnl.too_short";
+}
+
+/**
+ * Which geometry entry point this answer belongs to.
+ *
+ * The one place the resolution decides a shape, and it is here rather than in the component
+ * for the reason everything else in this file is. A minute answer with a null `at` is passed
+ * through as an empty stamp on purpose: `plotSeries` fails its shape check and degrades the
+ * whole series to index positions with no x labels, which is a visible consequence. Filling
+ * it in from `day` would be the `at ?? day` collapse the backend refused.
+ */
+export function plotInput(pnl: Pnl): PlotInput {
+  return isMinuteResolution(pnl)
+    ? {
+        kind: "minute",
+        points: pnl.points.map((point) => ({ at: point.at ?? "", value: point.unrealized })),
+      }
+    : {
+        kind: "daily",
+        points: pnl.points.map((point) => ({ day: point.day, value: point.unrealized })),
+      };
+}
+
+/**
+ * A tick label, from the stamp `plotSeries` took out of the series.
+ *
+ * Seconds are dropped on a minute axis: five labels reading `14:31:00Z` are five labels of
+ * which two thirds is the same three characters, and the axis is already known to be one
+ * session because the heading says so. An unreadable stamp is returned whole rather than
+ * sliced into a lie.
+ */
+export function tickLabel(pnl: Pnl, stamp: string): string {
+  if (!isMinuteResolution(pnl)) return dateOnlyUtc(stamp);
+  const match = /^\d{4}-\d{2}-\d{2}T(\d{2}:\d{2}):\d{2}/.exec(stamp);
+  return match === null ? stamp : `${match[1]}Z`;
 }
 
 /**

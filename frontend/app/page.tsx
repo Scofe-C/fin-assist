@@ -15,7 +15,7 @@ import { scopeName } from "../lib/board";
 import { translator } from "../lib/i18n";
 import { currentLocale } from "../lib/locale";
 import { collapsedPanels } from "../lib/panels-server";
-import { parseRange, parseSymbol, pnlHref, showsContribution } from "../lib/pnl-view";
+import { basisKey, parseRange, parseSymbol, pnlHref, showsContribution } from "../lib/pnl-view";
 import { fetchJson } from "../lib/server/api";
 import { readPortfolio } from "../lib/server/portfolio";
 
@@ -194,7 +194,7 @@ export default async function Board({
         <>
           <Panel
             title={t("board.pnl")}
-            meta={pnl.symbol === null ? t("board.pnl.basis") : pnl.symbol}
+            meta={pnl.symbol === null ? t(basisKey(pnl)) : pnl.symbol}
           >
             {/* The subject control is above the chart rather than in the panel header,
                 because it wraps to as many lines as the holding count needs and a header
