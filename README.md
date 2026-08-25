@@ -63,11 +63,16 @@ Everything below has been run, not just designed.
 
 ### Infrastructure and schema
 
-- **Six-service Docker Compose stack** -- `postgres`, `redis`, `web-api`,
-  `web-ui`, `streamer`, `worker`, plus a one-shot `migrate` and two
-  development-only tools, MailHog for mail and `pgweb` for browsing the tables.
-  All base images pinned by digest, not tag. Whole stack comes up healthy on
-  Windows and Linux from one command.
+- **Seven-service Docker Compose stack** -- `postgres`, `redis`, `web-api`,
+  `web-ui`, `streamer-crypto`, `streamer-equities`, `worker`, plus a one-shot
+  `migrate` and three development-only tools: MailHog for mail, `pgweb` for
+  browsing the tables, and `streamer-replay` behind `--profile replay`. The
+  streamer is two services because one process cannot hold two websockets to two
+  providers; each derives its own Redis keys from its own `STREAM_SOURCE`, so the
+  service name and the keys it writes cannot disagree. All base images pinned by
+  digest, not tag. Comes up on Windows and Linux from one command -- healthy in
+  full if `FINNHUB_API_KEY` is set, and see Configuration below for what happens
+  when it is not.
 - **17 Alembic migrations**: 26 tables, 5 `DOMAIN` types, range partitioning and
   every index, verified `up` / `down` / `up`. Postgres doubles as the job queue
   and the transactional outbox -- no Celery, no separate broker.
@@ -610,8 +615,8 @@ uv run python scripts/check_api_types_drift.py --write
 
 ### The walking-skeleton acceptance
 
-One drawdown, one mail, one recovery, across all six processes. Nothing is
-mocked and no network is used.
+One drawdown, one mail, one recovery, across the processes on the alert path.
+Nothing is mocked and no network is used.
 
 It is automated, and that is the version to reach for first:
 
@@ -627,11 +632,16 @@ not up, and says which one.
 
 The manual procedure below is what to read when the automated one fails, since a
 timeout tells you delivery stopped but not where. It uses the replay fixture and
-the seeded rule instead: 
+the seeded rule instead -- so it needs the **replay profile**, and the two live
+streamers stopped. `fixtures/ticks/dev.jsonl` and this recording both cover
+instruments the live feeds cover, and two feeds over one instrument make a
+`minute_bar` row that sums both:
 
 ```bash
+docker compose -f compose.dev.yml up -d --build
+docker compose -f compose.dev.yml stop streamer-crypto streamer-equities
 STREAM_REPLAY_PATH=/app/fixtures/ticks/alert_drawdown.jsonl \
-  docker compose -f compose.dev.yml up -d --build
+  docker compose -f compose.dev.yml --profile replay up -d streamer-replay
 ```
 
 The recording loops every five minutes: 190 seconds at 6% below the reference
@@ -699,7 +709,7 @@ pnpm gen:api                            # openapi.json -> TypeScript types
 | Frontend | Next.js App Router - TypeScript - Tailwind (shadcn/ui planned), thin BFF with no business logic |
 | Charts | `lightweight-charts` for time series, `recharts` for small charts |
 | Numerics | `Decimal` everywhere; `numpy` / `arch` confined to `risk_model` |
-| Containers | Docker Compose, six services |
+| Containers | Docker Compose, seven services (the streamer is one process per feed) |
 
 Versions are pinned to the patch level with no `^` or `~` ranges, and lockfiles
 are committed. Base images are pinned by digest.
@@ -716,14 +726,36 @@ image is 285MB.
 and `REDIS_URL` have no default and fail when settings are constructed -- nothing
 in this system does anything useful without them. Every other secret defaults to
 empty and fails on the one code path that needs it, through `require_secret()`,
-which names the variable. That is what lets `docker compose up` bring the whole
-stack up healthy with no provider keys at all: the streamer replays a recorded
-fixture, MailHog needs no credentials, and only the feature you actually reach
-complains.
+which names the variable, so only the feature you actually reach complains.
+
+**One service is now an exception to that, and it is worth reading before the
+first `up`.** Since the market source became real, compose starts
+`streamer-crypto` (Binance, no credential) and `streamer-equities` (Finnhub,
+which needs `FINNHUB_API_KEY`). With no key that one service logs a single record
+naming the variable and exits 2, and `restart: unless-stopped` loops it; nothing
+else in the stack is affected, and the crypto feed is live either way. For a
+stack that is healthy with **no keys and no network**, use the replay profile:
+
+```bash
+docker compose -f compose.dev.yml stop streamer-crypto streamer-equities
+docker compose -f compose.dev.yml --profile replay up -d streamer-replay
+```
+
+While the replay profile is what is running, `/metrics` exports no streamer
+series. That is by design rather than a fault: web-api enumerates a *declared*
+list (`STREAM_INSTANCES`, default `binance,finnhub`) because it cannot ask a
+container which feed it opened, and a declared instance that is not running looks
+exactly like a dead one -- absent, never zero. Set `STREAM_INSTANCES=replay` on
+web-api if you want the series while replaying.
+
+Note that Finnhub allows one connection per key, so `scripts/capture_ws_fixture.py`
+cannot run while `streamer-equities` is up -- and the symptom of trying is silence
+for one of them rather than an error.
 
 Needed at startup: `DATABASE_URL` `REDIS_URL`. Needed by the feature that uses it:
 `INTERNAL_API_TOKEN` (every `/v1` call), the selected LLM provider's key (a chat
-turn), `FINNHUB_API_KEY` or `ALPACA_*` (a live feed, not the replay default),
+turn), `FINNHUB_API_KEY` (the equities feed, which the default stack starts) or
+`ALPACA_*` (historical daily bars),
 `SMTP_*` (real mail rather than MailHog). Read but not yet enforced anywhere:
 `SESSION_SECRET`, which belongs to the cookie session Block 06 describes and has
 no reader until that lands.

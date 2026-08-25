@@ -80,7 +80,7 @@ async def test_recovers_after_outage_without_restart(
             raise ConnectionError("redis is down")
         return object()
 
-    async def fake_beat(client, role, ttl_seconds):
+    async def fake_beat(client, role, ttl_seconds, instance=None):
         calls["beat"] += 1
 
     monkeypatch.setattr(_runloop, "open_client", flaky_open)
@@ -148,3 +148,64 @@ async def test_a_millisecond_wait_sleeps_out_its_full_time_otherwise() -> None:
 
     assert loop.time() - started >= 0.08
     assert not stopping.is_set()
+
+
+async def test_a_role_that_is_not_a_kind_is_refused_rather_than_written(
+    fast_settings: None,
+) -> None:
+    """`role` used to reach `beat` unvalidated.
+
+    A typo wrote a heartbeat under a key no probe reads and no metric enumerates,
+    so the process looked healthy from the inside and absent from the outside --
+    the least useful pair of symptoms available. Raising here is safe with respect
+    to "nothing before _runloop.run can log", because both entrypoints call
+    configure() first, deliberately.
+    """
+    with pytest.raises(ValueError, match="not a process kind"):
+        await _runloop.run("streamr")
+
+
+async def test_the_instance_reaches_the_heartbeat_and_not_only_the_caller(
+    fast_settings: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The gap a live run found, which no isolated test of either half could see.
+
+    The streamer threaded its instance into the status it publishes but not into
+    `run`, so it beat on `hb:streamer` while publishing `stream:status:replay`.
+    The probe resolves one instance and reads *both* keys under it, so the
+    process was running and reported as never started -- observed as an unhealthy
+    container whose logs showed a working feed.
+    """
+    seen: list[tuple[str, str | None]] = []
+
+    async def fake_beat(client, role, ttl_seconds, instance=None):
+        seen.append((role, instance))
+
+    monkeypatch.setattr(_runloop, "open_client", _async_noop)
+    monkeypatch.setattr(_runloop, "close_client", _async_noop)
+    monkeypatch.setattr(_runloop, "beat", fake_beat)
+
+    task = asyncio.create_task(_runloop.run("streamer", instance="binance"))
+    await asyncio.sleep(2)
+    assert seen, "no heartbeat was written at all"
+    assert seen[0] == ("streamer", "binance")
+    await _stop(task)
+
+
+async def test_the_worker_still_beats_with_no_instance(
+    fast_settings: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The other half of that asymmetry: `hb:worker` did not move, so the kind
+    with one process must keep passing None rather than acquiring a name."""
+    seen: list[tuple[str, str | None]] = []
+
+    async def fake_beat(client, role, ttl_seconds, instance=None):
+        seen.append((role, instance))
+
+    monkeypatch.setattr(_runloop, "open_client", _async_noop)
+    monkeypatch.setattr(_runloop, "close_client", _async_noop)
+    monkeypatch.setattr(_runloop, "beat", fake_beat)
+
+    task = await _run_briefly(2)
+    assert seen and seen[0] == ("worker", None)
+    await _stop(task)

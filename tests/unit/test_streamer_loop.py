@@ -1,18 +1,26 @@
-"""The ingest loop's one decision: after the source ends, redial or idle?
+"""The ingest loop's one decision, and how the process refuses to start.
 
-This is the only thing in the streamer that is not either the pipeline's job
-or resilient_loop's, and until Unit 4 it was answered by the wrong flag. The
-tests drive ingest_body directly rather than the loop around it, so no test
-here waits out a reconnect interval.
+The loop's decision -- after the source ends, redial or idle? -- is the only
+thing in the streamer that is not either the pipeline's job or resilient_loop's,
+and until Unit 4 it was answered by the wrong flag. Those tests drive
+ingest_body directly rather than the loop around it, so none of them waits out a
+reconnect interval.
+
+The startup refusal is here because the default stack now starts a feed that
+needs a credential, so "no FINNHUB_API_KEY" went from an opt-in mistake to the
+ordinary state of a fresh clone.
 """
 
 from __future__ import annotations
 
 import asyncio
+import logging
 
 import pytest
 
+from app.services import stream_sources, streamer
 from app.services.streamer import ingest_body
+from app.settings import MissingSecretError
 
 
 class FakeSource:
@@ -103,3 +111,82 @@ async def test_only_reconnects_decides_whether_the_body_returns(expects: bool, r
 
     stopping.set()
     assert await finishes_within(task, 500)
+
+
+# -- refusing to start ----------------------------------------------------------
+
+
+class _Settings:
+    """Just the fields main() reads before build_source can fail."""
+
+    heartbeat_interval_seconds = 10
+    heartbeat_stale_factor = 3
+    stream_flush_interval_seconds = 5
+    stream_replay_path = ""
+    stream_replay_mode = "once"
+
+    def __init__(self, stream_source: str) -> None:
+        self.stream_source = stream_source
+
+    def require_secret(self, field: str) -> str:
+        raise MissingSecretError(
+            f"environment variable {field.upper()} is not set; see .env.example"
+        )
+
+
+async def test_a_missing_credential_is_a_named_exit_and_not_a_traceback(
+    monkeypatch: pytest.MonkeyPatch, caplog
+):
+    """`restart: unless-stopped` loops this, so whatever it says it says
+    repeatedly -- and a JSON record with a trace_id is greppable through
+    scripts/logs.py where a bare traceback on stderr is not.
+
+    Exit 2 rather than 1: a configuration error, the same code the probe uses for
+    a usage error, and one that retrying can never fix.
+
+    Asserted through the real `build_source`, not a stubbed raise, because the
+    thing worth pinning is that the provider seam still raises MissingSecretError
+    on this path at all.
+    """
+    monkeypatch.setattr(streamer, "get_settings", lambda: _Settings("finnhub"))
+    monkeypatch.setattr(stream_sources, "get_settings", lambda: _Settings("finnhub"))
+    monkeypatch.setattr(streamer, "configure", lambda *a, **k: None)
+
+    async def unreachable(*args, **kwargs):
+        raise AssertionError("open_pool must not be reached without a source")
+
+    monkeypatch.setattr(streamer, "open_pool", unreachable)
+
+    with caplog.at_level(logging.ERROR):
+        with pytest.raises(SystemExit) as exc:
+            await streamer.main()
+
+    assert exc.value.code == 2
+    records = [r for r in caplog.records if r.message == "streamer cannot start"]
+    assert records, "the failure was not logged as a record"
+    assert records[0].instance == "finnhub"
+    assert "FINNHUB_API_KEY" in records[0].error
+
+
+async def test_a_source_needing_no_credential_gets_past_that_branch(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """The other half: the refusal must be about the credential and not about
+    build_source being called at all. `none` needs nothing, so this reaches the
+    pool -- which is the next thing main() does."""
+    monkeypatch.setattr(streamer, "get_settings", lambda: _Settings("none"))
+    monkeypatch.setattr(stream_sources, "get_settings", lambda: _Settings("none"))
+    monkeypatch.setattr(streamer, "configure", lambda *a, **k: None)
+
+    reached = False
+
+    async def marker():
+        nonlocal reached
+        reached = True
+        raise RuntimeError("stop here")
+
+    monkeypatch.setattr(streamer, "open_pool", marker)
+
+    with pytest.raises(RuntimeError, match="stop here"):
+        await streamer.main()
+    assert reached

@@ -19,8 +19,18 @@ Every section marks build status:
 
 ## 1. Runtime topology
 
-Six long-lived services, plus a one-shot migrator and two development-only tools.
-One command brings the whole thing up, identically on Windows and Linux.
+Seven long-lived services, plus a one-shot migrator and three development-only
+tools. One command brings the whole thing up, identically on Windows and Linux.
+
+The streamer is **two** services since Unit 35, one per feed, because one process
+cannot hold two websockets to two providers. What made that a unit rather than a
+copied compose block is that everything observing a streamer assumed there was
+one: `heartbeat.ROLES` named kinds and was read as if it named processes, and
+`stream:status` was a single Redis key whose `source` field the second publisher
+would have overwritten. A process's identity is now **derived** from its own
+`STREAM_SOURCE` (`health.stream_status.instance_of`) rather than configured
+beside it, for the reason `services/market` derives `simulated` rather than
+storing it: two fields that can disagree eventually do.
 
 | Service | Role | Status |
 |---|---|---|
@@ -29,7 +39,9 @@ One command brings the whole thing up, identically on Windows and Linux.
 | `migrate` | One-shot `alembic upgrade head`, runs before anything else | built |
 | `web-api` | FastAPI. Read-only REST plus chat SSE. Runs no scheduled work | partial (health, metrics, chat SSE, eleven read-only resources -- positions, accounts, pnl, holdings, txn, the two alert reads, the three report reads and the preference read -- and **five** writes. The report archive is the first resource addressed by a caller-supplied surrogate id, so its user scope is in `store/report`'s statements rather than in its routes; `/v1/preferences/{key}` is the third answer this API has given to what a resource's identity is, and it takes the natural key for a reason neither of the first two had -- the table is append-only, so the id of the row a page rendered is what the write invalidates. The two writes Unit 30d-1 added are on that same table and are addressed by **id**, which is the first time one table has answered to both kinds of identity: a proposal card outlives the row its key points at, so it is also this API's second surrogate-id resource) |
 | `web-ui` | Next.js App Router. Thin BFF, no business logic | built (all six surfaces of section 7's list: the board, `/holdings`, the holding detail page, the chat page, `/alerts` and -- since Unit 29c -- `/reports`, one report, a printable view and a CSV download. Plus `/settings` since Unit 30b, which is **not** one of that six: the brief never covered it, and the six pages `docs/blocks/06-frontend.md` names are a different six that includes it. `docs/blocks-frontend/page-settings.md` was written in 30b against that gap. Unit 30d-2 adds no route and one component to two of them: a proposal card at the top of `/settings` and at the end of a report, which section 3.3 calls two positions for one record -- so it is rendered from one component and carried by neither the printable view nor the mail) |
-| `streamer` | WebSocket ingestion, last price, minute bars | partial (Binance and Finnhub trades; no reconnect proven against a real drop) |
+| `streamer-crypto` | WebSocket ingestion for the four crypto instruments, via Binance. Keyless | partial (proven live: 23k trades accepted, four minute bars a minute. `expects_continuous_ticks=True`, so its probe judges **tick age** and not just the heartbeat -- and it is provable at any hour, because the venue never closes. No reconnect proven against a real drop) |
+| `streamer-equities` | WebSocket ingestion for the eleven US equities, via Finnhub. Needs `FINNHUB_API_KEY` | partial (proven live **inside a session**, which is the only time it can be: `expects_continuous_ticks=False`, because outside one silence is correct and indistinguishable from a broken feed. So the heartbeat is the whole of its health, and the `market_clock` input `stream_status` wants is still missing -- one connection covers XNAS, XNYS and ARCX and the record names none of them. One connection per key, so `capture_ws_fixture.py` cannot run beside it) |
+| `streamer-replay` | The same process over a recorded fixture. Behind `--profile replay`, and **not** one of the seven | built (the offline path, the no-key path, and what the walking-skeleton acceptance drives. Profiled rather than default because `fixtures/ticks/dev.jsonl` covers every instrument both live feeds cover, so replay beside a live feed is two writers on one instrument -- and compose cannot express mutual exclusion, so the *default set* is what gets made safe) |
 | `worker` | Poller, alert engine, outbox sender, agent runs | partial (job runtime, alert evaluation on both rhythms, the first prerequisite chain, outbox sender, and -- since Unit 28 -- **agent runs**: the alert narrative is the first model call made outside an HTTP request. Unit 29a added `agent_report`, which shares that job runtime and makes no model call at all: it computes a period's figures and freezes them. Unit 29b added the prose as that separate kind, `report_narrative` -- so this process now holds two of the three model drivers, and both of them run for somebody who did not ask. Unit 29d added no kind at all: `agent_report` also writes the **mail**, in the freeze's own transaction, and `report_narrative` merges its outcome into a row that already exists. Unit 30d-1 added `expire_stale_proposals`, the first daily kind with no market in it: nothing waits on it and it stamps no `trading_day`, because whether a reader has left a card alone for thirty days is a calendar question) |
 | `mailhog` | Development mail sink, never sends real mail | built |
 | `pgweb` | Development table browser. Bound to `127.0.0.1` only, unlike everything else here: an unauthenticated database console reachable from the LAN is a different class of exposure from a health endpoint | built |
@@ -49,16 +61,22 @@ infrastructure.
 Redis and the Alembic head. Compose `depends_on` uses liveness, because a
 readiness-based dependency turns one dependency blip into a cascading restart.
 
-The `streamer` and `worker` have no HTTP server and are probed by `python -m
-app.health.probe <name>`, which checks a heartbeat plus -- for sources that
+The streamers and the `worker` have no HTTP server and are probed by `python -m
+app.health.probe <kind>`. The argument is the process **kind**, so both streamer
+services carry a byte-identical healthcheck line and `ROLES` stays two long;
+which streamer a container is comes from its own `STREAM_SOURCE`, resolved by the
+probe from its own environment. `probe streamer-crypto` is therefore a usage
+error and not a second spelling -- pinned by `tests/unit/test_health_probe.py`,
+because a service spelling its own instance there would exit 2 on every check and
+flap for ever. The probe which checks a heartbeat plus -- for sources that
 promise a continuous feed -- the age of the last tick. Heartbeat alone cannot
 tell you the connection is alive but has produced nothing for 90 seconds.
 
 ## 2. Data flow
 
 ```
-Finnhub WS ---+
-Binance WS ---+--> streamer --> Redis lp:{id} --+
+Finnhub WS ---> streamer-equities --+
+Binance WS ---> streamer-crypto   --+--> Redis lp:{id} --+
                                                 |  per-minute job
 Alpaca / AkShare / Frankfurter --> poller --> Postgres --> alert_engine
                                                                 |  same txn
@@ -115,7 +133,12 @@ app/
   api/
     main.py            FastAPI app, /healthz /readyz, traceparent middleware,
                        and RFC 9457 for the framework's own refusals            built
-    metrics.py         Prometheus text exposition, hand-written                built
+    metrics.py         Prometheus text exposition, hand-written. Enumerates the
+                       streamer instances from a **declared** list rather than by
+                       scanning Redis, because a label set that is a function of
+                       live state cannot be pinned against compose -- and both
+                       per-instance loops sit inside the helpers, or `_render`
+                       emits a second `# HELP` and the exposition is invalid  built
     deps.py            the internal-token check and the model client seam      built
     sse.py             SSE framing. Pure, hand-written, no new dependency      built
     v1/chat.py         POST /v1/chat and GET /v1/chat/runs/{id}; the second
@@ -208,7 +231,13 @@ app/
     calendar_data.py   the capture itself. Generated, literal, stdlib-only, and
                        carrying a per-exchange `valid_through` it refuses past  built
   services/            all I/O lives here
-    streamer.py        streamer entrypoint                                     built
+    streamer.py        streamer entrypoint, one process per feed. Derives its
+                       instance from `STREAM_SOURCE` and threads it into the
+                       heartbeat *and* the status -- the probe reads both under
+                       one instance, so a per-instance status beside a bare-kind
+                       heartbeat is a process that runs and reports as never
+                       started. A missing credential is a named log record and
+                       `SystemExit(2)`, not a traceback in a restart loop    built
     worker.py          worker entrypoint                                       built
     _runloop.py        composable supervised loops                             built
     ingest_stream.py   tick -> Redis + minute bar                              built
@@ -431,7 +460,11 @@ app/
                        `stale` is decided on the **id** rather than on
                        `created_at`, because `now()` is the transaction's clock
                        and cannot order two rows written inside one              built
-  health/              heartbeat, readiness, exec probe, stream status         built
+  health/              heartbeat, readiness, exec probe, stream status. Keys are
+                       `hb:{role}[:{instance}]` and `stream:status:{instance}`;
+                       `hb:worker` deliberately did not move. `stream_status` is
+                       the naming authority -- `INSTANCES`, `status_key` and
+                       `instance_of`, which is the identity function on purpose  built
   logging_setup.py     JSON logs; renames keys that collide with LogRecord     built
   tracing.py           W3C traceparent, propagated into job payloads           built
   settings.py          fail loud at startup and name the missing variable, and
@@ -623,8 +656,8 @@ One line of responsibility each.
 | Component | Responsibility | Status |
 |---|---|---|
 | `market_clock` | Sole owner of trading-day and session logic; supports multiple sessions per day (A-share and HK lunch breaks) | partial (sessions, including both lunch breaks, US half-days and DST -- all of it **data** rather than logic, because the capture stores each date's bounds already resolved to UTC. Counting arrived in Unit 26b with its callers: `sessions_between` and `last_settled_session`. `previous_trading_day` was named beside them and is **not** written -- nothing needed it, and `sessions_between(x, d, d + 1) == 0` answers the same question. Two clock rules and they must not be merged: `trading_day_of` anchors on the last session to have *opened*, `last_settled_session` on the last to have *closed*, and mid-session they differ by a day) |
-| `providers/*` | Adapt each external feed to one internal shape; the only abstraction point in the codebase | partial (two websocket feeds; no REST provider yet) |
-| `ingest_stream` | WebSocket ticks to last price and minute bars | built |
+| `providers/*` | Adapt each external feed to one internal shape; the only abstraction point in the codebase | partial (two websocket feeds, and since Unit 35 both run **at once** in separate processes -- which is what turned "two implementations behind one seam" from a claim into something exercised. Three REST sources exist but there is still no BarProvider protocol) |
+| `ingest_stream` | WebSocket ticks to last price and minute bars | built (two concurrent instances since Unit 35, and its correctness now rests on where its instruments come from rather than on being alone. `TickPipeline` holds no module-level state, the Lua CAS is per `lp:{id}` and server-side, and `minute_bar`'s upsert is a column-wise merge -- all three were already multi-writer-safe. What is **not** safe is two feeds over one instrument: the merge would add `volume` and `tick_count` from two providers reporting the same trades and `src` would name whichever wrote last, so the row would describe neither. Disjointness is a property of `instrument_alias`, so it is asserted by `tests/contract/test_instrument_aliases.py` rather than trusted) |
 | `ingest_poll` | REST polling with an explicit fallback chain | partial (crypto dailies, US equity dailies in both adjustments, and FX; still not a fallback *chain* -- three sources that each own their instruments is not two sources that can answer for the same one) |
 | `ledger` | Fold transactions into positions; average-cost method | partial (four of seven `txn` kinds; the other three and a reversal raise rather than skip) |
 | `valuation` | Value positions, period P&L, FX conversion at historical rates | partial (current valuation with an explicit refusal where no rate exists, and period P&L in `domain/series.py` -- each day converted at **that day's** rate. What remains is realized P&L at each transaction's own rate) |
@@ -726,7 +759,7 @@ notify nobody). Do not use one threshold table for both.
 - **`UNIQUE (kind, idempotency_key)`**, not a global unique -- a prefix naming
   convention promoted into a structural constraint.
 - **Every enqueued job payload carries `traceparent`**, enforced by a `NOT NULL`
-  column. One `X-Trace-Id` must grep out the full chain across six processes.
+  column. One `X-Trace-Id` must grep out the full chain across every process.
 - **Errors are RFC 9457 `application/problem+json`.**
 
 ### LLM boundary
@@ -1057,6 +1090,9 @@ Unit 32a  the world a replayed answer needs, and
 Unit 33   the third of the contract suite CI had
           never run, and two tests that needed a
           database with history                     done
+Unit 35   two streamer processes, an identity nothing
+          can contradict, and an instance that reached
+          the status but not the heartbeat            done
 Unit 34   a trading day the poller asked for and
           was refused, a job that called that a
           success, and five instruments            done
@@ -1070,7 +1106,7 @@ unit's findings are read when they are relevant, not held resident.
 
 **Walking-skeleton acceptance**: replay ticks, trigger three minute-evaluations
 by hand, and MailHog receives **exactly one** mail; one `X-Trace-Id` greps out
-the complete chain across six processes; recovery moves the alert to `RESOLVED`
+the complete chain across the running processes; recovery moves the alert to `RESOLVED`
 and sends no second mail.
 
 Passed on 2026-08-14, driven by `fixtures/ticks/alert_drawdown.jsonl`; the
@@ -1127,7 +1163,7 @@ discovering it later:
   produces both kinds *and stamps them with a trading day*, and one that drives
   the two handlers directly through firing, exactly one mail, and the ack. Neither
   half alone is the acceptance, and saying which is which is the point.
-- **"Across six processes" is really across two.** `web-api` and `web-ui` are
+- **"Across every process" is really across two.** `web-api` and `web-ui` are
   not on the alert path, and ticks carry no trace of their own -- the chain runs
   from the evaluation job through the transition to the mail.
 
@@ -1244,7 +1280,8 @@ carries no link, because there is nothing further to say.
 | **A provider that needs a credential** | `rest_client(headers=...)`, one client per source; `ingest_poll.source_headers` returns `None` and never `{}` | [why](DEPENDENCIES.md#a-provider-that-needs-a-credential) |
 | **A price in the demo ledger** | `tests/contract/test_demo_fixture.py`; every dated amount must be a price that instrument really traded at, read off `daily_bar`; the unverifiable set stays empty | [why](DEPENDENCIES.md#a-price-in-the-demo-ledger) |
 | **An intraday series, or a second one** | `domain/series.intraday_series`: fold the ledger **once**, pick the session from the data, carry sparse minutes forward from the close strictly before it; `gaps()` answers `None` for a day that is not a candidate | [why](DEPENDENCIES.md#an-intraday-series-or-a-second-one) |
-| **A minute-bar writer** | `upsert_minute_bars` is a column-wise merge, so one `src` per window; `scripts/backfill_minute_bars.py` refuses loudly; `tick_count` is the venue's own count | [why](DEPENDENCIES.md#a-minute-bar-writer) |
+| **A second long-lived process of an existing kind** | `heartbeat.key`'s instance component and `heartbeat.STREAMER`; `stream_status.INSTANCES` / `instance_of` / `status_key`, and the instance goes in the **key** rather than in the record -- a field would be overwritten by the second publisher and the last writer's `source` would win. Derive the identity from the setting that already picks the feed; a free-form name beside it is a lie nothing catches. `_runloop.run` takes the instance **and** validates `role in ROLES`, and it must reach `beat` and not only the caller's own publishing -- the probe resolves one instance and reads both keys under it, so a per-instance status beside a bare-kind heartbeat is a process that runs and reports as never started. The probe's argv stays the **kind**, so every service's healthcheck line is identical and the instance comes from the container. `/metrics` enumerates `settings.declared_streamers` -- **declared, not scanned**, because only a tracked list can be pinned against compose -- with the loop **inside** the helpers, or `_render` emits a second `# HELP` and the exposition is invalid | [why](DEPENDENCIES.md#a-second-long-lived-process-of-an-existing-kind) |
+| **A minute-bar writer** | `upsert_minute_bars` is a column-wise merge, so one `src` per window -- and since Unit 35 the premise is one writer **per instrument** rather than one writer at all, owned by `instrument_alias` and asserted by `tests/contract/test_instrument_aliases.py`; `scripts/backfill_minute_bars.py` refuses loudly; `tick_count` is the venue's own count | [why](DEPENDENCIES.md#a-minute-bar-writer) |
 | **A series over time** | `domain/series.py`: fold **per account, as of every day**; the closes must be `raw`; a day that cannot be stated produces no point and is counted | [why](DEPENDENCIES.md#a-series-over-time) |
 | **A range, a scope, or any other reason a window is withheld** | `services/portfolio.UNAVAILABLE_KINDS` and `lib/pnl-view.UNAVAILABLE_KINDS`, pinned by `tests/pnl-view.test.ts` against both message catalogues | [why](DEPENDENCIES.md#a-range-a-scope-or-any-other-reason-a-window-is-withheld) |
 | **A read of `txn` for a person rather than for the fold** | `store/ledger.entries_for_instrument` and `LedgerEntry` -- a **second** read, ordered for display, returning every kind and every reversal | [why](DEPENDENCIES.md#a-read-of-txn-for-a-person-rather-than-for-the-fold) |
@@ -1254,7 +1291,7 @@ carries no link, because there is nothing further to say.
 | **A chart of any kind** | The geometry lives in `frontend/lib/money.ts` -- `barWidth`, `baseline`, `divergingWidth`, `largestMagnitude`. No chart library, and hue only where the value is a direction of money | [why](DEPENDENCIES.md#a-chart-of-any-kind) |
 | Evaluation rhythm | **Nothing** in the state machine -- it uses timestamps, not counters, and Unit 27 exercised that at a daily rhythm. But a **rule's own durations** are wall-clock, so an exact multiple of the cadence loses to jitter: `cooldown_minutes: 1440` on a daily rule silently skips a day, and `max_per_trading_day` is checked first and is already that control | [why](DEPENDENCIES.md#evaluation-rhythm) |
 | Adding or removing a provider | The `instrument_alias.src`, `daily_bar.src` and `minute_bar.src` value sets; the fallback chain; and `domain/types.MARKET_SOURCES`, which is an **allowlist** on purpose | [why](DEPENDENCIES.md#adding-or-removing-a-provider) |
-| Aliasing one instrument to a second live feed | Two writers then share a `minute_bar` row, and `src`, `tick_count` and `volume` stop describing one feed. The seed keeps one feed per instrument | [why](DEPENDENCIES.md#aliasing-one-instrument-to-a-second-live-feed) |
+| **Aliasing one instrument to a second live feed** | Two writers then share a `minute_bar` row, and `src`, `tick_count` and `volume` stop describing one feed -- the merge **adds** two providers' counts for the same trades. This was an unenforced sentence until Unit 35 gave it `tests/contract/test_instrument_aliases.test_no_instrument_is_streamed_by_two_feeds`, read from the **seed migrations** and not from the database, because hand-inserting such a row is the documented way to exercise Finnhub out of hours and a test that reddens during a recommended procedure gets deleted. `fixtures/ticks/dev.jsonl` covers every instrument both live feeds cover, which is why `streamer-replay` is profiled rather than default | [why](DEPENDENCIES.md#aliasing-one-instrument-to-a-second-live-feed) |
 | **Anything a turn waits on** | The limit has to be enforced where the time is spent, not only between rounds: `core` wraps the model call in `asyncio.timeout(budget.remaining_ms / 1000)`, and a deadline reached mid-request is `budget_exceeded` and never `model_error` | [why](DEPENDENCIES.md#anything-a-turn-waits-on) |
 | **A response the provider cut short** | `Completion.truncated` -- `max_tokens` is `budget_exceeded` and never an answer, its reason names the ceiling, and a fragment's tool calls are **not** invoked. Both clients already normalise onto that one value | [why](DEPENDENCIES.md#a-response-the-provider-cut-short) |
 | **Anything that publishes a turn's prose** | The gate lives in `core._finish`, so every exit passes it, not in the one branch where the model stopped asking for tools. One `_withhold`; the stop reason is **composed, never replaced** | [why](DEPENDENCIES.md#anything-that-publishes-a-turns-prose) |

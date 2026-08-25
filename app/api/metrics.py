@@ -19,8 +19,9 @@ What is worth alerting on, and why each one exists:
                                         been missing runs (Block 02 section 13)
   fin_outbox_pending                    a stuck outbox means alerts are not
                                         being delivered
-  fin_heartbeat_age_seconds             per role, from the same Redis key the
-                                        exec probe reads
+  fin_heartbeat_age_seconds             per role, and additionally per instance
+                                        for the streamer kind, from the same
+                                        Redis keys the exec probe reads
   fin_stream_last_tick_age_seconds      a connected but silent feed; the
                                         heartbeat cannot see this
   fin_stream_ticks_total                by outcome. Sustained growth in
@@ -34,13 +35,15 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
-from app.health.heartbeat import ROLES, age
+from app.health.heartbeat import ROLES, STREAMER, age
 from app.health.stream_status import read as read_stream_status
 from app.services.partitions import default_partition_rows
+from app.settings import get_settings
 from app.store import jobs as job_store
 from app.store import outbox as outbox_store
 from app.store.db import connection
 from app.store.partitions import PARTITIONED_TABLES
+from app.store.redis import get_client
 
 CONTENT_TYPE = "text/plain; version=0.0.4; charset=utf-8"
 
@@ -75,54 +78,77 @@ async def _default_partition_rows(conn) -> list[tuple[dict[str, str], int]]:
     return out
 
 
-async def _heartbeat_ages() -> list[tuple[dict[str, str], int]]:
-    from app.store.redis import get_client
+Series = list[tuple[dict[str, str], int]]
 
-    out: list[tuple[dict[str, str], int]] = []
+
+async def _heartbeat_ages(client, instances: tuple[str, ...]) -> Series:
+    """One sample per live process: the worker, plus each declared streamer.
+
+    The worker carries no `instance` label rather than an empty one, so
+    `fin_heartbeat_age_seconds{role="worker"}` keeps matching exactly what it
+    matched before this became per-instance.
+
+    The loop is in here rather than around `_render` on purpose: `_render` emits a
+    `# HELP` and a `# TYPE` line for any non-empty sample list, so calling it once
+    per instance would produce a second `# HELP fin_heartbeat_age_seconds` -- which
+    is invalid exposition format and which nothing in this module would notice.
+    """
+    out: Series = []
     try:
-        client = get_client()
         for role in ROLES:
-            elapsed = await age(client, role)
-            if elapsed is None:
-                # No heartbeat recorded is not "zero seconds old". Omit it.
-                continue
-            out.append(({"role": role}, int(elapsed.total_seconds())))
+            wanted: tuple[str | None, ...] = instances if role == STREAMER else (None,)
+            for instance in wanted:
+                elapsed = await age(client, role, instance=instance)
+                if elapsed is None:
+                    # No heartbeat recorded is not "zero seconds old". Omit it.
+                    # At the instance level too: one silent feed beside a healthy
+                    # one must not read as the whole kind being down.
+                    continue
+                labels = {"role": role}
+                if instance is not None:
+                    labels["instance"] = instance
+                out.append((labels, int(elapsed.total_seconds())))
     except Exception:  # noqa: BLE001  metrics must never fail the scrape
         return []
     return out
 
 
-Series = list[tuple[dict[str, str], int]]
+async def _stream_series(client, instances: tuple[str, ...]) -> tuple[Series, Series]:
+    """(last tick age, tick counts) over every declared instance.
 
+    Both empty when no declared instance has reported. One try around the whole
+    loop rather than one per instance, because they share the connection: a Redis
+    outage blanks all of them together, which is the honest answer.
 
-async def _stream_series() -> tuple[Series, Series]:
-    """(last tick age, tick counts). Both empty when no streamer has reported."""
-    from app.store.redis import get_client
-
+    `src` is the provider that wrote the record and `instance` is the process that
+    published it -- related and not equal, `finnhub_ws` against `finnhub`. Both are
+    carried so the tick-age series can be joined to the heartbeat series above,
+    which is the query for "the process is up and its feed is silent".
+    """
+    ages: Series = []
+    counts: Series = []
     try:
-        status = await read_stream_status(get_client())
+        for instance in instances:
+            status = await read_stream_status(client, instance)
+            if status is None:
+                continue
+            labels = {"instance": instance, "src": status.source}
+            if status.last_tick_at is not None:
+                # No tick yet is not "zero seconds since the last tick". Omitted, so
+                # an alert on this series cannot fire on a streamer that has never
+                # received anything -- that case belongs to the probe, which knows
+                # whether the source promised ticks at all.
+                since = int((datetime.now(UTC) - status.last_tick_at).total_seconds())
+                ages.append((labels, since))
+            counts += [
+                ({**labels, "outcome": "accepted"}, status.accepted),
+                ({**labels, "outcome": "rejected"}, status.rejected),
+                ({**labels, "outcome": "late"}, status.late),
+                ({**labels, "outcome": "unknown_instrument"}, status.unknown_instrument),
+                ({**labels, "outcome": "future_dated"}, status.future_dated),
+            ]
     except Exception:  # noqa: BLE001  metrics must never fail the scrape
         return [], []
-    if status is None:
-        return [], []
-
-    ages: list[tuple[dict[str, str], int]] = []
-    if status.last_tick_at is not None:
-        # No tick yet is not "zero seconds since the last tick". Omitted, so
-        # an alert on this series cannot fire on a streamer that has never
-        # received anything -- that case belongs to the probe, which knows
-        # whether the source promised ticks at all.
-        ages.append(
-            ({"src": status.source}, int((datetime.now(UTC) - status.last_tick_at).total_seconds()))
-        )
-
-    counts = [
-        ({"src": status.source, "outcome": "accepted"}, status.accepted),
-        ({"src": status.source, "outcome": "rejected"}, status.rejected),
-        ({"src": status.source, "outcome": "late"}, status.late),
-        ({"src": status.source, "outcome": "unknown_instrument"}, status.unknown_instrument),
-        ({"src": status.source, "outcome": "future_dated"}, status.future_dated),
-    ]
     return ages, counts
 
 
@@ -161,13 +187,19 @@ async def render() -> str:
             [({}, await outbox_store.pending_depth(conn))],
         )
 
+    # Declared rather than discovered: see Settings.declared_streamers. The client
+    # is resolved once and passed in, so both helpers read one connection and are
+    # reachable from a test without patching module internals.
+    client = get_client()
+    instances = get_settings().declared_streamers
+
     lines += _render(
         "fin_heartbeat_age_seconds",
         "Seconds since each long-running process last wrote its heartbeat.",
-        await _heartbeat_ages(),
+        await _heartbeat_ages(client, instances),
     )
 
-    tick_ages, tick_counts = await _stream_series()
+    tick_ages, tick_counts = await _stream_series(client, instances)
     lines += _render(
         "fin_stream_last_tick_age_seconds",
         "Seconds since the streamer last received a tick from its source.",

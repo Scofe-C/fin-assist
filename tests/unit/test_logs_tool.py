@@ -30,9 +30,21 @@ from logs import (  # noqa: E402
 # Real shapes, copied from `docker compose logs --timestamps` against this stack
 # rather than invented. The prefix is the service, then Docker's receive time.
 OURS = (
-    'streamer-1  | 2026-08-18T14:59:09.768974000Z {"ts": "2026-08-18T14:59:09.768974+00:00", '
-    '"level": "INFO", "logger": "app.services.ingest_stream", "msg": "minute bars written", '
-    '"trace_id": "97d49ef54e104c34e29338a5b65fe68e", "bars": 6}'
+    "streamer-crypto-1    | 2026-08-25T14:27:01.078227549Z "
+    '{"ts": "2026-08-25T14:27:01.078001+00:00", "level": "INFO", '
+    '"logger": "app.services.ingest_stream", "msg": "minute bars written", '
+    '"trace_id": "1ae987a0eca447ff493b34bf8e8aedf3", "bars": 4, "instruments": 4, '
+    '"oldest_bucket": "2026-08-25T14:27:00+00:00"}'
+)
+# The longest service name in the stack, captured at the same moment. Docker pads
+# every prefix to the longest one present, so these two lines carry a different
+# number of spaces before the pipe -- which is why the parser must not count them.
+LONGEST_SERVICE = (
+    "streamer-equities-1  | 2026-08-25T14:27:06.952802227Z "
+    '{"ts": "2026-08-25T14:27:06.951617+00:00", "level": "INFO", '
+    '"logger": "app.services._runloop", "msg": "process started", "trace_id": "", '
+    '"role": "streamer", "instance": "finnhub", "heartbeat_interval_s": 10, '
+    '"extra_loops": 2}'
 )
 PG_ERROR = (
     "postgres-1  | 2026-08-18T15:04:12.853095700Z 2026-08-18 15:04:12.852 UTC [88948] "
@@ -59,16 +71,64 @@ def only(**overrides):
 
 # -- parsing ------------------------------------------------------------------
 
+
 def test_our_own_record_parses_into_its_fields():
     record = parse_line(OURS)
     assert record is not None
     assert record.parsed
-    assert record.service == "streamer-1"
+    assert record.service == "streamer-crypto-1"
     assert record.level == "INFO"
     assert record.msg == "minute bars written"
     assert record.logger == "app.services.ingest_stream"
-    assert record.trace_id == "97d49ef54e104c34e29338a5b65fe68e"
-    assert record.extras == {"bars": 6}
+    assert record.trace_id == "1ae987a0eca447ff493b34bf8e8aedf3"
+    assert record.extras == {
+        "bars": 4,
+        "instruments": 4,
+        "oldest_bucket": "2026-08-25T14:27:00+00:00",
+    }
+
+
+def test_the_longest_service_name_parses_and_carries_its_instance():
+    """Unit 35 made the longest name in the stack `streamer-equities-1`, 19 chars.
+
+    Two things here. The prefix padding differs between this line and OURS --
+    Docker pads to the longest service present -- so the parser must find the
+    pipe rather than count columns. And `instance` is an ordinary extra, which is
+    what makes `logs.py --grep finnhub` able to separate two streamers whose
+    `role` is identical.
+    """
+    record = parse_line(LONGEST_SERVICE)
+    assert record is not None
+    assert record.parsed
+    assert record.service == "streamer-equities-1"
+    assert record.extras["instance"] == "finnhub"
+    assert record.extras["role"] == "streamer"
+
+
+def test_the_service_column_fits_the_longest_name_in_compose():
+    """A minimum width, so too small misaligns rather than truncating -- which is
+    how it went unnoticed at 9 while `postgres-1` was already 10.
+
+    Read from compose so adding a longer service name fails here instead of
+    silently stepping the column. Two is for Docker's `-1` replica suffix.
+    """
+    import yaml
+    from logs import SERVICE_COLUMN  # noqa: PLC0415
+
+    compose = yaml.safe_load((REPO_ROOT / "compose.dev.yml").read_text("utf-8"))
+    longest = max(len(name) + 2 for name in compose["services"])
+
+    assert longest <= SERVICE_COLUMN, (
+        f"the longest service name needs {longest} columns, SERVICE_COLUMN is {SERVICE_COLUMN}"
+    )
+
+
+def test_the_continuation_indent_is_derived_from_the_columns():
+    """It used to be the literal 38, which is 27 + 1 + 9 + 1 written a second
+    time. One rule in two literals is a thing this repo has already paid for."""
+    from logs import CONTINUATION_INDENT, SERVICE_COLUMN, TIMESTAMP_COLUMN  # noqa: PLC0415
+
+    assert CONTINUATION_INDENT == TIMESTAMP_COLUMN + 1 + SERVICE_COLUMN + 1
 
 
 def test_a_records_own_timestamp_wins_over_dockers():
@@ -80,7 +140,7 @@ def test_a_records_own_timestamp_wins_over_dockers():
     record = parse_line(OURS)
     assert record is not None
     assert record.own_timestamp is True
-    assert record.when == "2026-08-18T14:59:09.768974+00:00"
+    assert record.when == "2026-08-25T14:27:01.078001+00:00"
 
 
 def test_a_plain_text_line_keeps_its_text_and_borrows_dockers_timestamp():
@@ -113,8 +173,7 @@ def test_a_truncated_json_line_is_kept_as_text_not_discarded():
     remove it. This is the same reasoning as the 32KB tool-result cap: a truncated
     document that reads as complete is the worst outcome."""
     truncated = (
-        'worker-1  | 2026-08-18T15:00:00.000000000Z '
-        '{"ts": "2026-08-18T15:00:00", "msg": "hal'
+        'worker-1  | 2026-08-18T15:00:00.000000000Z {"ts": "2026-08-18T15:00:00", "msg": "hal'
     )
     record = parse_line(truncated)
     assert record is not None
@@ -123,6 +182,7 @@ def test_a_truncated_json_line_is_kept_as_text_not_discarded():
 
 
 # -- reading a level out of somebody else's format -----------------------------
+
 
 def test_raw_level_reads_the_third_party_formats_we_actually_run():
     assert raw_level(PG_ERROR) == "ERROR"
@@ -145,6 +205,7 @@ def test_a_bare_traceback_counts_as_trouble_even_with_no_level_word():
 
 
 # -- the filter, in both directions -------------------------------------------
+
 
 def test_errors_keeps_a_postgres_error():
     """The direction the first version got right."""
@@ -201,8 +262,8 @@ def test_a_trace_matches_on_a_prefix():
     """So a reader can paste the first few characters out of a log line."""
     record = parse_line(OURS)
     assert record is not None
-    assert matches(record, **only(trace="97d49ef5"))
-    assert matches(record, **only(trace="97d49ef54e104c34e29338a5b65fe68e"))
+    assert matches(record, **only(trace="1ae987a0"))
+    assert matches(record, **only(trace="1ae987a0eca447ff493b34bf8e8aedf3"))
     assert not matches(record, **only(trace="deadbeef"))
 
 
@@ -223,7 +284,7 @@ def test_one_of_our_records_with_no_level_field_is_not_treated_as_above_the_thre
     distinction this codebase draws everywhere else and did not draw here.
     """
     no_level = (
-        'worker-1  | 2026-08-18T15:00:00.000000000Z '
+        "worker-1  | 2026-08-18T15:00:00.000000000Z "
         '{"ts": "2026-08-18T15:00:00+00:00", "msg": "no level here"}'
     )
     record = parse_line(no_level)
@@ -254,8 +315,7 @@ def test_level_of_answers_for_every_shape_the_stack_produces():
     assert level_of(parse_line(PG_LOG)) == "INFO"
     assert level_of(parse_line(UVICORN_ACCESS)) == "INFO"
     no_level = (
-        'worker-1  | 2026-08-18T15:00:00.000000000Z '
-        '{"ts": "2026-08-18T15:00:00+00:00", "msg": "x"}'
+        'worker-1  | 2026-08-18T15:00:00.000000000Z {"ts": "2026-08-18T15:00:00+00:00", "msg": "x"}'
     )
     assert level_of(parse_line(no_level)) is None
     redis_ready = "redis-1  | 2026-08-18T15:00:00.000000000Z 1:M Ready to accept connections"

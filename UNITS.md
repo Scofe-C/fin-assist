@@ -7,6 +7,7 @@ status; this is the record behind it. Newest first, in the order the units ran.
 Nothing here is a rule. The rules live in `ARCHITECTURE.md` section 6, and the
 per-change checks in its section 8; this file is why they say what they say.
 
+- [Unit 35: two streamer processes, an identity nothing can contradict, and an instance that reached the status but not the heartbeat](#unit-35-two-streamer-processes-an-identity-nothing-can-contradict-and-an-instance-that-reached-the-status-but-not-the-heartbeat)
 - [Unit 34: a trading day the poller asked for and was refused, a job that called that a success, and five instruments](#unit-34-a-trading-day-the-poller-asked-for-and-was-refused-a-job-that-called-that-a-success-and-five-instruments)
 - [Unit 33: the third of the contract suite CI had never run, and two tests that needed a database with history](#unit-33-the-third-of-the-contract-suite-ci-had-never-run-and-two-tests-that-needed-a-database-with-history)
 - [Unit 32a: the world a replayed answer needs, and a tolerance that would have forgiven a hundredfold](#unit-32a-the-world-a-replayed-answer-needs-and-a-tolerance-that-would-have-forgiven-a-hundredfold)
@@ -46,6 +47,221 @@ per-change checks in its section 8; this file is why they say what they say.
 - [Unit 7a: the surface, and what a real client changed](#unit-7a-the-surface-and-what-a-real-client-changed)
 - [Unit 6e: the provider, and what only running it could tell us](#unit-6e-the-provider-and-what-only-running-it-could-tell-us)
 - [Unit 6d: the seam that keeps reappearing](#unit-6d-the-seam-that-keeps-reappearing)
+
+## Unit 35: two streamer processes, an identity nothing can contradict, and an instance that reached the status but not the heartbeat
+
+`STREAM_SOURCE` was still `replay`, so every price in this build carried the
+`simulated` badge. Making both asset classes live needs two streamer processes --
+one websocket per provider, and no process holds two -- and everything that
+observed a streamer assumed there was one of it.
+
+That assumption sat in three places, each of which looked local and correct.
+`heartbeat.ROLES` was a two-element tuple named after *kinds* and read as if it
+named processes. `stream:status` was a single Redis key with the publisher's name
+*inside* the record, so a second publisher would have overwritten another feed's
+counters while the last writer's `source` field won -- a probe reading a healthy
+record written by a process it was not asking about. And `/metrics` iterated
+`ROLES`, so whichever feed lost the race would simply not be exported. None of
+the three is wrong alone; all three are wrong the moment there are two, and
+nothing in the tests or the types said so.
+
+### The identity is derived, which is a departure from the plan
+
+The plan for this unit said `STREAM_NAME`, threaded through heartbeat, status,
+probe and compose. That is the thing to refuse. `STREAM_NAME=equities` beside
+`STREAM_SOURCE=finnhub` is a contradiction nothing can catch, and this repo had
+already written the verdict on that shape: `services/market.Quote.simulated` and
+`.stale` are derived rather than stored, because *two fields that can disagree
+eventually do*.
+
+So `stream_status.instance_of` derives the instance from the one setting that
+already decides which feed the process opens. It is the identity function, and
+saying that plainly in its docstring is most of why it exists -- the membership
+gate plus one documented place where the derivation is written down.
+
+The derivation looks like it has a flaw and the flaw is the argument for it.
+`STREAM_SOURCE=none` on a live service **renames its own keys**, so its series
+goes absent and the probe says "no heartbeat recorded". A free-form name would
+have gone on announcing `equities` over a feed that was never opened. It is also
+not `source.name` -- that is `replay:dev.jsonl`, a Redis key that moves when you
+change fixture file.
+
+The instance goes in the **key**, not in the record. `StreamStatus.source` stayed
+a field because it is a different fact: `finnhub_ws` is the provider that wrote
+the record, `finnhub` is the process that published it.
+
+### The probe resolves its own instance, which collapses three problems into none
+
+`ROLES` did not have to grow, the argv gate did not need new values, and both
+streamer services carry a byte-identical healthcheck line -- because the argument
+is the process kind and the container's own `STREAM_SOURCE` says which one it is.
+`probe streamer-crypto` stays a usage error, pinned by a test, because a service
+spelling its own instance there would exit 2 on every check and flap for ever
+with the reason being one word in a list.
+
+While in that file, `role == "streamer"` became a named predicate. The heartbeat
+key and the status key had been decided by two different rules, so a renamed role
+would have kept its heartbeat check and silently dropped its tick check -- the
+half that actually matters for a streamer.
+
+### The defect a green unit suite could not see
+
+Every new test passed and the container was still **unhealthy**.
+
+The instance reached `stream_status.publish` and not `_runloop.run`, so the
+process beat on `hb:streamer` while publishing `stream:status:replay`. The probe
+resolves one instance and reads **both** keys under it, so "the process is
+running" and "reports as never started" were simultaneously true -- an unhealthy
+container whose own logs showed a working feed. Neither helper's isolated test
+could see it, because the gap was in the wiring rather than in either half. The
+guard written for it asserts the wiring:
+`test_the_instance_reaches_the_heartbeat_and_not_only_the_caller`.
+
+That is also what made Step 3 not deferrable, which had been the plan.
+
+`_runloop.run` gained a `role in ROLES` check at the same time. `role` had been
+an unvalidated string on its way to `beat`, so a typo wrote a heartbeat under a
+key no probe reads and no metric enumerates: healthy from the inside, absent from
+the outside, nothing red. Raising there is safe against section 8's "anything
+before `_runloop.run` cannot log" row, because both entrypoints call `configure()`
+first -- checked rather than assumed.
+
+### /metrics enumerates a declaration, and the first reason for that was wrong
+
+web-api carries no `STREAM_*` environment and cannot ask a container which feed
+it opened, so the instance list is `settings.declared_streamers`.
+
+The reason initially written down was that a declared list lets a dead instance
+still emit a series with a null age. That is **false about this code**:
+`metrics.py` already did `if elapsed is None: continue`, so a dead instance emits
+nothing either way and the exposition output is identical. The reason that
+survives is different and better: a declared list makes the label set a function
+of **tracked configuration**, which is the only thing that lets a test read both
+files and assert they agree. Its cost is stated rather than hidden -- a shell
+`STREAM_SOURCE=` override desynchronises a service from the declaration, and the
+symptom, one absent series, is identical to a dead process.
+
+Both per-instance loops went **inside** the helpers. `_render` emits `# HELP` and
+`# TYPE` for any non-empty sample list, so a loop around it ships two
+`# HELP fin_stream_last_tick_age_seconds` lines: invalid exposition format, every
+sample present and correctly labelled, and nothing in the module would notice. So
+the assertion counts `# HELP` lines rather than samples.
+
+### The compose shape was forced, not chosen
+
+`fixtures/ticks/dev.jsonl` carries instrument ids 1-7 and 9-11 -- a *complete*
+overlap with both live alias sets. So a replay streamer beside a live one is the
+case `store/bars.py` names by hand: two feeds reporting the same trades have
+`volume` and `tick_count` **added** by the column-wise merge, under whichever
+`src` wrote last, so the row describes neither feed and nothing goes red.
+
+Compose cannot express mutual exclusion, so the *default set* is what gets made
+safe. `streamer-crypto` and `streamer-equities` are default-on; `streamer-replay`
+sits behind `profiles: ["replay"]`. A bare `up` can never collide, and producing
+one takes explicitly typing `--profile replay` with the live pair running. Replay
+was kept rather than deleted because it is the only offline path, the only
+no-credential path, and what the walking-skeleton acceptance drives.
+
+`STREAM_SOURCE` is a pinned literal per service rather than `${STREAM_SOURCE:-...}`.
+The override existed so another feed could be reached without editing a tracked
+file; three services serve that need now, and pinning is what makes each service
+name true -- and what lets the compose-pinning test read a string instead of
+parsing interpolation syntax.
+
+### One-writer-per-instrument finally has a test
+
+`services/streamer`'s first docstring line said it was "the only process allowed
+to write `lp:*`", which this unit made false. The replacement is narrower and had
+to be stated exactly: one writer **per instrument**, owned by `instrument_alias`.
+
+That is a property of the *seed*, not of the code, so it is now asserted --
+`test_no_instrument_is_streamed_by_two_feeds` and three siblings, in
+`tests/contract/test_instrument_aliases.py`. Where they read from is the
+interesting decision: the **seed migrations**, not the database, because
+hand-inserting an overlapping alias is the documented way to exercise the Finnhub
+path outside US market hours, and a test that reddens during a procedure this
+codebase recommends gets deleted. The database is checked one-directionally
+instead -- every seeded stream row must be present, extra rows allowed.
+
+The rule is scoped to *stream* srcs deliberately, and that is asserted too so
+nobody "fixes" it: instrument 1 carries `finnhub_ws` and `alpaca`, different
+tables and different writers, and a rule over all srcs would forbid the shipped
+seed.
+
+### Two smaller things found in the files being edited
+
+`stream_status.publish` never `HDEL`-ed `last_tick_at_ms`, so a process that
+restarted and had not yet ticked inherited its own pre-restart timestamp and read
+as a live feed. Masked for as long as the only continuous source declared
+`expects_ticks=False` -- and Binance declares `True`, so the mask was about to
+go. The delete happens **before** the write: a reader takes the hash in one
+`HGETALL`, so deleting first shows no-tick beside old counters (harmless) where
+writing first shows new counters beside a stale tick (the lie).
+
+`scripts/logs.py` formatted the service column at width 9, which never fitted --
+`postgres-1` and `streamer-1` are 10, and `streamer-equities-1` is 19. Being a
+*minimum* width, too small misaligns rather than truncating, so nothing broke and
+nothing said anything. `SERVICE_COLUMN` is 19 now and `CONTINUATION_INDENT` is
+**derived** from it, because the old `{'':>38}` was `27 + 1 + 9 + 1` written down
+a second time.
+
+### Measured
+
+Both feeds live, and the equity half was proven inside a US session because that
+is the only time it can be: 2026-08-25 14:24-14:27Z. Binance 23,378 ticks
+accepted with `expects_ticks=True`; Finnhub 204 accepted and 11 symbols
+subscribed with `expects_ticks=False`, so its health is the heartbeat alone.
+`(instrument_id, bucket)` unique across the window and the 14:24 bucket carrying
+exactly one live `src` each -- 14 ticks for AAPL, 1,984 for BTCUSDT.
+
+Stopping `streamer-equities` left `hb:streamer:binance` beating, the crypto probe
+answering `streamer:binance: healthy`, and the finnhub series **absent from
+/metrics rather than zero**. `hb:worker` never moved.
+
+The rollout window the plan predicted was observed rather than reasoned about: a
+container whose process was old code beside a healthcheck reading the
+bind-mounted new code reports unhealthy until restarted, after which
+`hb:streamer` expired on its own TTL and nothing rewrote it.
+
+A missing `FINNHUB_API_KEY` produces one JSON record naming the instance and the
+variable, then `SystemExit(2)` -- exit 2 and not 1, because a configuration error
+cannot be fixed by retrying.
+
+| Tier | Before | After |
+|---|---|---|
+| `tests/unit` | 1505 | **1554** |
+| `tests/contract` | 438 | **443** |
+| `tests/eval` | 26 | 26 |
+
+Gate: `check_all.py` **14 passed / 0 failed / 1 skipped**. Twenty mutations run
+against the new guards -- `stream_status` 4, `heartbeat` 2, `metrics` 4,
+`_runloop` 2, `probe` 4, `streamer` 1, `compose` 3 -- each red before green, with
+originals copied first and `compose.dev.yml` and migration 025 confirmed
+byte-identical afterwards.
+
+### What this deliberately does not do
+
+- **No reconnect proven against a real drop.** Unchanged from Unit 4, and now
+  more visible: both feeds are real, so a provoked disconnect is finally cheap to
+  arrange. Nothing here provokes one.
+- **The `market_clock` input `stream_status` wants is still missing.** Splitting
+  the process does not supply it. One Finnhub connection still covers XNAS, XNYS
+  and ARCX and the record still names no exchange, so outside a session the
+  equities feed is judged by its heartbeat alone. Closer, not closed, and the
+  module docstring says so rather than implying the split fixed it.
+- **The dashboard's `AS OF` envelope.** Found in Unit 34, correct behaviour, and
+  now the nightly norm rather than an oddity: after the US close the envelope
+  retreats to that day's close while BTC is live. It needs its own rendering for
+  mixed freshness, which is Unit 36.
+- **`fin_stream_undeclared_publisher`.** Considered: a gauge fed by
+  `SCAN hb:streamer*`, to make a third writer visible within one scrape. Rejected
+  -- a new metric plus a SCAN in the scrape path, to detect a hazard no bare `up`
+  can produce.
+- **An `src`-refusing `minute_bar` upsert.** It would close the one gap the
+  disjointness test cannot: an operator hand-inserting an alias, which is also
+  the recommended out-of-hours procedure. It is a change to the hot write path
+  and `executemany` cannot report per-row refusals cleanly, so it wants its own
+  unit.
 
 ## Unit 34: a trading day the poller asked for and was refused, a job that called that a success, and five instruments
 

@@ -967,7 +967,136 @@ Over-warning is the safe half
 ## Aliasing one instrument to a second live feed
 
 Two writers then share a `minute_bar` row, and `src`, `tick_count` and `volume`
-stop describing one feed. The seed keeps one feed per instrument for this reason
+stop describing one feed. The seed keeps one feed per instrument for this reason.
+
+Unit 35 made this load-bearing and then, for the first time, enforced it. With
+one streamer process the rule was a nicety; with one process per feed it is the
+whole of what replaced "only the streamer writes `lp:*`". The replacement is
+narrower and has to be stated exactly: **one writer per instrument**, owned by
+`instrument_alias`, because a stream `src` claims a disjoint set of instrument
+ids.
+
+What overlap costs is not a crash. `upsert_minute_bars` is a column-wise merge,
+so two feeds reporting the same trades have their `volume` and `tick_count`
+**added** and `src` names whichever process wrote last. The row then describes
+neither feed and nothing anywhere goes red.
+
+`tests/contract/test_instrument_aliases.test_no_instrument_is_streamed_by_two_feeds`
+is the enforcement, and where it reads from is the interesting decision. It reads
+the **seed migrations**, not the database, because inserting an overlapping alias
+by hand is the documented way to exercise the Finnhub path outside US market
+hours -- and a test that goes red during a procedure this codebase recommends
+gets deleted, after which it guards nothing. The database is checked
+one-directionally instead: every seeded stream row must be present, and extra
+rows are allowed.
+
+The rule is scoped to *stream* srcs deliberately. Instrument 1 carries
+`finnhub_ws` and `alpaca`, which is the normal case -- different tables,
+different writers, no interaction -- so a rule over all srcs would forbid the
+shipped seed. That is asserted too, so nobody "fixes" it.
+
+The same overlap is why `streamer-replay` sits behind a compose profile:
+`fixtures/ticks/dev.jsonl` covers every instrument both live feeds cover, so
+replay beside a live feed is exactly this hazard. Compose cannot express mutual
+exclusion, so the *default set* is what gets made safe -- a bare `up` can never
+collide, and producing one takes an explicit `--profile replay`.
+
+## A second long-lived process of an existing kind
+
+The defect that made this row necessary is not the Redis keys. It is that **the
+observers of a process assumed there was one of it**, in three different places
+that each looked local and correct.
+
+`heartbeat.ROLES` was a two-element tuple named after kinds and read as if it
+named processes. `stream:status` was one Redis key with the publisher's name
+*inside* the record, so a second publisher would have overwritten another feed's
+counters and the last writer's `source` field would have won -- a probe reading a
+healthy record written by a process it was not asking about. And `/metrics`
+iterated `ROLES`, so whichever feed lost the race would simply not be exported.
+None of the three is wrong on its own. All three are wrong the moment there are
+two, and nothing in the type system or the tests said so.
+
+**Derive the identity, do not configure it.** The plan for this unit said
+`STREAM_NAME`, and that is the thing to refuse. `STREAM_NAME=equities` beside
+`STREAM_SOURCE=finnhub` is a contradiction nothing can catch, and this repo has
+already written the verdict on that shape: `services/market.Quote.simulated` and
+`.stale` are derived rather than stored, *"two fields that can disagree
+eventually do"*. So `stream_status.instance_of` derives the instance from the one
+setting that already decides which feed the process opens.
+
+That derivation looks like it has a flaw, and the flaw is the argument for it:
+`STREAM_SOURCE=none` on a live service **renames its own keys**, so its series
+goes absent and the probe says "no heartbeat recorded". A free-form name would
+have gone on announcing `equities` over a feed that was never opened. Note also
+that the instance is not `source.name` -- that is `replay:dev.jsonl`, a Redis key
+that moves when you change fixture file.
+
+**The instance belongs in the key, not in the record.** `StreamStatus.source`
+stayed a field, and it is a different fact: `finnhub_ws` is the provider that
+wrote the record, `finnhub` is the process that published it. Putting the
+instance in the key is what makes it impossible to read a record somebody else
+wrote and believe it is yours.
+
+**It has to reach the heartbeat, not only the caller's own publishing.** This is
+the one thing a green unit suite did not catch, and it was found by looking at a
+running container. The streamer threaded its instance into `stream_status.publish`
+and *not* into `_runloop.run`, so it beat on `hb:streamer` while publishing
+`stream:status:replay`. The probe resolves one instance and reads **both** keys
+under it, so the process was running and reported as never started -- an
+unhealthy container whose own logs showed a working feed. Neither helper's
+isolated test could see it, because the gap was in the wiring; the guard that
+exists now (`test_the_instance_reaches_the_heartbeat_and_not_only_the_caller`)
+asserts the wiring rather than either half.
+
+While in `_runloop.run`, `role` also gained a check against `ROLES`. It had been
+an unvalidated string on its way to `beat`, so a typo wrote a heartbeat under a
+key no probe reads and no metric enumerates: healthy from the inside, absent from
+the outside, and nothing anywhere red. Raising there is safe against the
+"anything before `_runloop.run` cannot log" row above, because both entrypoints
+call `configure()` first.
+
+**The probe's argument stays the kind.** Every streamer service in compose
+carries a byte-identical healthcheck line, and which streamer a container is
+comes from its own `STREAM_SOURCE`. So `ROLES` did not need to grow, the argv
+gate did not need new values, and `probe streamer-crypto` is a usage error --
+pinned, because a service spelling its own instance there would exit 2 on every
+check and flap for ever with the reason being one word in a list.
+
+**`/metrics` enumerates a declared list, not a scan.** web-api carries no
+`STREAM_*` environment and cannot ask a container which feed it opened, so
+`settings.declared_streamers` is the list. The reason is *not* the one that first
+suggests itself -- "a dead instance still emits a series with a null age" is
+false about this code, because `metrics.py` already skips on `None` and a dead
+instance emits nothing either way. The reason that survives is that a declared
+list makes the label set a function of **tracked configuration**, which is the
+only thing that lets a test read both files and assert they agree. Its cost is
+stated rather than hidden: a shell `STREAM_SOURCE=` override desynchronises a
+service from the declaration, and the symptom -- one absent series -- is
+identical to a dead process.
+
+**Both per-instance loops go inside the helpers.** `_render` emits `# HELP` and
+`# TYPE` for any non-empty sample list, so a loop around it ships two
+`# HELP fin_stream_last_tick_age_seconds` lines. That is invalid exposition
+format, every sample is present and correctly labelled, and nothing in the module
+would notice -- so the assertion is a count of `# HELP` lines and not a count of
+samples.
+
+**One `try` per read block, not per instance.** The instances share the
+connection, so a Redis outage blanks all of them together. A half-populated
+scrape would invite an alert on the difference between two instances when the
+fact is that Redis is down.
+
+Two smaller things that came with it. `publish` never `HDEL`-ed
+`last_tick_at_ms`, so a process that restarted and had not yet ticked inherited
+its own pre-restart timestamp and read as a live feed -- masked for as long as
+the only continuous source declared `expects_ticks=False`, and Binance declares
+`True`. The delete goes **before** the write: a reader takes the hash in one
+`HGETALL`, so deleting first shows no-tick beside old counters (harmless) where
+writing first shows new counters beside a stale tick (the lie). And `hb:worker`
+did not move, which is why this change is not breaking for the kind that has only
+ever had one process; the only window is a partial rollout, bounded by one `up`
+and by a 30s TTL, and it was observed -- a container running old code beside a
+healthcheck reading new code reports unhealthy until it is restarted.
 
 ## Anything a turn waits on
 

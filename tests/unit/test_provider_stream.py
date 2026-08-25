@@ -10,10 +10,8 @@ from __future__ import annotations
 
 import asyncio
 from decimal import Decimal
-from pathlib import Path
 
 import pytest
-import yaml
 from websockets.exceptions import InvalidStatus
 from websockets.http11 import Response
 
@@ -24,6 +22,7 @@ from app.providers.base import (
     stream_quotes,
 )
 from app.providers.binance import BinanceQuoteProvider
+from tests.unit.test_compose_streamers import compose_streamers
 from tests.ws_fakes import FakeConnect, FakeSocket
 
 PROVIDER = BinanceQuoteProvider()
@@ -163,12 +162,21 @@ def test_the_close_handshake_cannot_eat_the_shutdown_budget():
 
     # Read from compose rather than restated, so shortening the grace period
     # without revisiting this fails here instead of at 2am on a deploy.
-    compose = yaml.safe_load(
-        (Path(__file__).resolve().parents[2] / "compose.dev.yml").read_text("utf-8")
-    )
-    grace = compose["services"]["streamer"]["stop_grace_period"]
-    assert grace.endswith("s")
-    assert CLOSE_TIMEOUT_SECONDS * 2 < int(grace[:-1])
+    #
+    # Every streamer service, not a named one. This used to index
+    # compose["services"]["streamer"], which asserted the property for whichever
+    # service happened to be called that -- so adding a second streamer could
+    # ship one with no grace period at all, and renaming the first turned the
+    # test into a KeyError rather than a failure that says what is wrong.
+    services = compose_streamers()
+    assert services, "no streamer service to check"
+    for name, service in sorted(services.items()):
+        grace = service["stop_grace_period"]
+        assert grace.endswith("s"), f"{name}: {grace!r}"
+        assert CLOSE_TIMEOUT_SECONDS * 2 < int(grace[:-1]), (
+            f"{name} allows {grace} for a shutdown that takes up to "
+            f"{CLOSE_TIMEOUT_SECONDS * 2}s"
+        )
 
 
 @pytest.mark.asyncio

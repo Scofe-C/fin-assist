@@ -4,8 +4,10 @@
 #   docker compose -f compose.dev.yml up --build
 #   docker compose -f compose.dev.yml down -v
 #
-# Six services: postgres, redis, web-api, web-ui, streamer, worker.
-# Plus migrate (one-shot) and mailhog (development only).
+# Seven services: postgres, redis, web-api, web-ui, streamer-crypto,
+# streamer-equities, worker. Plus migrate (one-shot) and the development-only
+# mailhog, pgweb and streamer-replay -- the last behind `--profile replay`,
+# because it must not run beside a live feed.
 #
 # Image publishing (GHCR, multi-arch, tag strategy, and a compose.yml that
 # references published images) is Block 08.
@@ -187,7 +189,24 @@ services:
       retries: 5
       start_period: 15s
 
-  streamer:
+  # Three streamer services, one per feed, and the default set is the two real
+  # ones. A process's Redis keys are derived from its own STREAM_SOURCE -- see
+  # app/health/stream_status.instance_of -- so the service name and the keys it
+  # writes cannot disagree, and there is no second variable to keep in step.
+  #
+  # STREAM_SOURCE is a pinned literal here rather than ${STREAM_SOURCE:-...}.
+  # The override existed so another feed could be reached without editing a
+  # tracked file; three services serve that need now, and pinning is what makes
+  # each service name true.
+  #
+  # Why replay is not in the default set: fixtures/ticks/dev.jsonl covers every
+  # instrument both live feeds cover, so a replay streamer beside a live one is
+  # two writers on one instrument -- `volume` and `tick_count` get summed and
+  # `src` names whoever wrote last (see the comment on minute_bar.src, and
+  # tests/contract/test_instrument_aliases.py). Compose cannot express mutual
+  # exclusion, so the *default* is made safe instead: a bare `up` can never
+  # collide, and producing one takes an explicit --profile replay.
+  streamer-crypto:
     build: { context: ., dockerfile: Dockerfile }
     image: fin-backend:dev
     <<: [*backend-env, *logging]
@@ -202,31 +221,13 @@ services:
       # rather than adding to it -- YAML merge keys do not deep-merge -- so
       # this repeats what the anchor sets.
       PYTHONUNBUFFERED: "1"
-      # Development feed. The recording is replayed onto the current clock and
-      # looped, so the stack behaves like something is trading without any
-      # provider key or network access.
-      #
-      # Overridable because the alternatives need the network: 'binance' and
-      # 'finnhub' open a real websocket, and checking that they work should not
-      # require editing a tracked file. 'none' for silence.
-      #
-      #   STREAM_SOURCE=binance docker compose -f compose.dev.yml up -d streamer
-      #
-      # Note for finnhub: one API key allows one connection at a time, so the
-      # capture script and this service cannot both be running.
-      STREAM_SOURCE: ${STREAM_SOURCE:-replay}
-      # Overridable for the same reason: the walking-skeleton acceptance needs
-      # a recording that breaches the seeded alert threshold, and dev.jsonl
-      # deliberately does not -- a default feed that fires an alert every four
-      # minutes would train you to ignore the mail.
-      #
-      #   STREAM_REPLAY_PATH=/app/fixtures/ticks/alert_drawdown.jsonl \
-      #     docker compose -f compose.dev.yml up -d streamer
-      STREAM_REPLAY_PATH: ${STREAM_REPLAY_PATH:-/app/fixtures/ticks/dev.jsonl}
-      STREAM_REPLAY_MODE: ${STREAM_REPLAY_MODE:-live}
+      # Crypto, and the half of the split that can be proven at any hour: the
+      # venue never closes, so this source declares expects_continuous_ticks
+      # and its probe judges tick age rather than the heartbeat alone. Needs no
+      # credential, so a fresh clone gets a real feed with no key.
+      STREAM_SOURCE: binance
     volumes:
       - ./app:/app/app:ro
-      - ./fixtures:/app/fixtures:ro
     depends_on:
       # Postgres as well as Redis since Unit 3: last price goes to Redis, but
       # minute bars go to Postgres and the instrument set is read from it.
@@ -236,6 +237,92 @@ services:
     healthcheck:
       # Exec probe: heartbeat, plus tick age when the source promises a
       # continuous stream. This process gets no HTTP server.
+      #
+      # The argument is the process KIND and is identical in all three services.
+      # Which streamer this container is comes from its own STREAM_SOURCE, so
+      # `probe streamer-crypto` here would exit 2 on every check and flap for
+      # ever. Pinned by tests/unit/test_compose_streamers.py.
+      test: ["CMD", "python", "-m", "app.health.probe", "streamer"]
+      interval: 15s
+      timeout: 10s
+      retries: 3
+      start_period: 20s
+
+  streamer-equities:
+    build: { context: ., dockerfile: Dockerfile }
+    image: fin-backend:dev
+    <<: [*backend-env, *logging]
+    restart: unless-stopped
+    stop_grace_period: 10s
+    command: ["python", "-m", "app.services.streamer"]
+    environment:
+      PYTHONUNBUFFERED: "1"
+      # US equities. Two things about this one are not like the crypto feed.
+      #
+      # It needs FINNHUB_API_KEY. Without it the process logs one record naming
+      # the variable and exits 2, and `restart: unless-stopped` then loops that
+      # -- which is why it is a log record and not a traceback. See README's
+      # setup section: this is the one service a fresh clone cannot start.
+      #
+      # And one API key allows ONE connection at a time, so
+      # scripts/capture_ws_fixture.py cannot run while this is up, and neither
+      # can a second environment sharing the key. The symptom of breaking that
+      # is silence for one of them, not an error.
+      #
+      # Sessions close, so this source declares expects_continuous_ticks=False
+      # and is covered by the heartbeat alone -- outside a session, silence is
+      # correct. It can therefore only be *proven* inside a US session.
+      STREAM_SOURCE: finnhub
+    volumes:
+      - ./app:/app/app:ro
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis:    { condition: service_healthy }
+      migrate:  { condition: service_completed_successfully }
+    healthcheck:
+      test: ["CMD", "python", "-m", "app.health.probe", "streamer"]
+      interval: 15s
+      timeout: 10s
+      retries: 3
+      start_period: 20s
+
+  # Not in the default set. Started explicitly, and only with the live pair
+  # stopped:
+  #
+  #   docker compose -f compose.dev.yml stop streamer-crypto streamer-equities
+  #   docker compose -f compose.dev.yml --profile replay up -d streamer-replay
+  #
+  # Kept rather than deleted because it is the only offline path, the only
+  # no-credential path, and what the walking-skeleton acceptance in README runs
+  # -- that needs alert_drawdown.jsonl, which dev.jsonl deliberately is not: a
+  # default feed that fires an alert every four minutes would train you to
+  # ignore the mail.
+  streamer-replay:
+    profiles: ["replay"]
+    build: { context: ., dockerfile: Dockerfile }
+    image: fin-backend:dev
+    <<: [*backend-env, *logging]
+    restart: unless-stopped
+    stop_grace_period: 10s
+    command: ["python", "-m", "app.services.streamer"]
+    environment:
+      PYTHONUNBUFFERED: "1"
+      STREAM_SOURCE: replay
+      # Overridable: the walking-skeleton acceptance needs a recording that
+      # breaches the seeded alert threshold.
+      #
+      #   STREAM_REPLAY_PATH=/app/fixtures/ticks/alert_drawdown.jsonl \
+      #     docker compose -f compose.dev.yml --profile replay up -d streamer-replay
+      STREAM_REPLAY_PATH: ${STREAM_REPLAY_PATH:-/app/fixtures/ticks/dev.jsonl}
+      STREAM_REPLAY_MODE: ${STREAM_REPLAY_MODE:-live}
+    volumes:
+      - ./app:/app/app:ro
+      - ./fixtures:/app/fixtures:ro
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis:    { condition: service_healthy }
+      migrate:  { condition: service_completed_successfully }
+    healthcheck:
       test: ["CMD", "python", "-m", "app.health.probe", "streamer"]
       interval: 15s
       timeout: 10s

@@ -155,6 +155,22 @@ class Settings(BaseSettings):
     # Bars are written when their minute is over, so this only decides how
     # soon after the boundary that happens.
     stream_flush_interval_seconds: int = Field(default=5, ge=1, le=60)
+    # Which streamer instances this deployment runs, read by **web-api only** and
+    # by nothing that streams. A streamer knows which one it is from its own
+    # STREAM_SOURCE; /metrics has to enumerate processes it is not, and web-api
+    # deliberately carries no STREAM_* environment of its own.
+    #
+    # A declaration rather than an observation, and the difference is the point.
+    # Scanning `hb:streamer*` would make the label set a function of live Redis
+    # state, so a dead instance whose TTL expired would vanish from the metric --
+    # and, more importantly, nothing could then pin the label set against
+    # compose. This default is the tracked declaration, which is why the test
+    # that compares it to the streamer services in compose.dev.yml can exist.
+    #
+    # Comma-separated for `model_chain`'s reason: pydantic-settings wants JSON for
+    # a complex type, and STREAM_INSTANCES=["a","b"] in a .env is a thing people
+    # get wrong once each.
+    stream_instances: str = "binance,finnhub"
 
     @property
     def model_chain(self) -> tuple[str, ...]:
@@ -176,6 +192,17 @@ class Settings(BaseSettings):
             return ()
         rest = [m.strip() for m in self.llm_fallback_models.split(",") if m.strip()]
         return (self.llm_model, *rest)
+
+    @property
+    def declared_streamers(self) -> tuple[str, ...]:
+        """The streamer instances /metrics should enumerate.
+
+        Empty is a real answer: a deployment running no streamer exports no
+        streamer series, which is not the same as exporting zeros. It is also the
+        one thing this property cannot distinguish from a misconfiguration, so the
+        default is populated and a test pins it against compose.
+        """
+        return tuple(name.strip() for name in self.stream_instances.split(",") if name.strip())
 
     def require_secret(self, field: str) -> str:
         value = getattr(self, field)

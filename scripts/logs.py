@@ -294,12 +294,29 @@ def level_of(record: Record) -> str | None:
     return raw_level(record.raw) or ("ERROR" if RAW_TROUBLE_RE.search(record.raw) else None)
 
 
+# Width of the timestamp field, and of the service field beside it.
+#
+# The service column was 9, which never fitted: `postgres-1` and `streamer-1`
+# are 10, and Unit 35's `streamer-equities-1` is 19. Being a *minimum* width,
+# too small misaligns rather than truncating -- so nothing broke and nothing
+# said anything either. Pinned against compose by
+# tests/unit/test_compose_streamers.py, so a longer service name fails there
+# rather than quietly stepping the column again.
+TIMESTAMP_COLUMN = 27
+SERVICE_COLUMN = 19
+# Where a continuation line starts: timestamp, the own-timestamp mark, the
+# service, and the space before the level. Derived, because it used to be the
+# literal 38 -- which is 27 + 1 + 9 + 1 written down a second time, and this
+# repo has already paid four times for one rule living in two literals.
+CONTINUATION_INDENT = TIMESTAMP_COLUMN + 1 + SERVICE_COLUMN + 1
+
+
 def format_record(record: Record, *, show_extras: bool) -> str:
-    when = record.when or "-" * 27
+    when = record.when or "-" * TIMESTAMP_COLUMN
     # A tilde marks a Docker receive time standing in for a missing record
     # timestamp, so the two are never silently presented as the same thing.
     mark = " " if record.own_timestamp else "~"
-    head = f"{when[:27]:<27}{mark}{record.service:<9}"
+    head = f"{when[:TIMESTAMP_COLUMN]:<{TIMESTAMP_COLUMN}}{mark}{record.service:<{SERVICE_COLUMN}}"
     if not record.parsed:
         return f"{head} {'raw':<8} {record.raw}"
 
@@ -308,7 +325,7 @@ def format_record(record: Record, *, show_extras: bool) -> str:
         line += f"  [{record.trace_id[:12]}]"
     if show_extras and record.extras:
         rendered = " ".join(f"{k}={json.dumps(v, default=str)}" for k, v in record.extras.items())
-        line += f"\n{'':>38}{rendered}"
+        line += f"\n{'':>{CONTINUATION_INDENT}}{rendered}"
     return line
 
 

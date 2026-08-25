@@ -29,7 +29,7 @@ import asyncio
 import signal
 from collections.abc import Awaitable, Callable
 
-from app.health.heartbeat import beat
+from app.health.heartbeat import ROLES, beat
 from app.logging_setup import configure, get_logger
 from app.settings import get_settings
 from app.store.redis import close_client, open_client
@@ -122,10 +122,10 @@ async def resilient_loop(
         await sleep_or_stop(stopping, interval_seconds)
 
 
-def _heartbeat_body(role: str, ttl_seconds: int) -> Body:
+def _heartbeat_body(role: str, instance: str | None, ttl_seconds: int) -> Body:
     async def body() -> None:
         client = await open_client()
-        await beat(client, role, ttl_seconds=ttl_seconds)
+        await beat(client, role, ttl_seconds=ttl_seconds, instance=instance)
 
     return body
 
@@ -138,6 +138,8 @@ async def run(
     tick: Body | None = None,
     loops: tuple[LoopFactory, ...] = (),
     stopping: asyncio.Event | None = None,
+    *,
+    instance: str | None = None,
 ) -> None:
     """Run the process: heartbeat plus any extra loops, until SIGTERM.
 
@@ -149,7 +151,24 @@ async def run(
     function is reached also has to wake on shutdown -- the streamer's tick
     source paces itself and has to be interruptible, and it is constructed
     first.
+
+    `role` is a *kind* and is checked against ROLES. It used to be an unvalidated
+    string on its way to `beat`, so a typo wrote a heartbeat under a key no probe
+    reads and no metric enumerates, and nothing failed anywhere -- the process
+    looked healthy from the inside and absent from the outside. Raising here is
+    safe with respect to the rule that nothing before this function can log,
+    because both entrypoints call `configure()` before reaching it, deliberately
+    and with the reason in a comment.
+
+    `instance` is which process of that kind this is, for the kinds that have more
+    than one. It has to reach `beat`, not only the caller's own publishing: the
+    probe resolves one instance and reads the heartbeat *and* the stream status
+    under it, so a per-instance status beside a bare-kind heartbeat is a process
+    that is running and reports as never started. Keyword-only, so `run("worker")`
+    and the existing streamer call are unchanged.
     """
+    if role not in ROLES:
+        raise ValueError(f"role {role!r} is not a process kind; expected one of {', '.join(ROLES)}")
     configure()
     settings = get_settings()
     interval = settings.heartbeat_interval_seconds
@@ -159,7 +178,7 @@ async def run(
         stopping = asyncio.Event()
     install_signal_handlers(stopping)
 
-    heartbeat = _heartbeat_body(role, ttl)
+    heartbeat = _heartbeat_body(role, instance, ttl)
 
     async def heartbeat_and_tick() -> None:
         await heartbeat()
@@ -168,7 +187,12 @@ async def run(
 
     log.info(
         "process started",
-        extra={"role": role, "heartbeat_interval_s": interval, "extra_loops": len(loops)},
+        extra={
+            "role": role,
+            "instance": instance,
+            "heartbeat_interval_s": interval,
+            "extra_loops": len(loops),
+        },
     )
 
     try:
@@ -183,4 +207,4 @@ async def run(
     finally:
         stopping.set()
         await close_client()
-        log.info("process stopped", extra={"role": role})
+        log.info("process stopped", extra={"role": role, "instance": instance})

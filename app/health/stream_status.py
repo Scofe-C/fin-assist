@@ -12,6 +12,13 @@ process is alive" and "data is arriving" are different facts with different
 consequences, and merging them into one record is how you end up unable to
 tell a dead process from a dead feed.
 
+One record per *instance*, because there is more than one streamer process. The
+key carries the instance and the record does not, which is the same distinction
+one level down: two publishers on one key overwrite each other's counters and
+the last writer's `source` field wins, so a probe reads a healthy record written
+by a process it was not asking about. `instance_of` is the only place a process
+name is derived, and it derives it from STREAM_SOURCE rather than accepting one.
+
 Two fields decide whether tick age is even a fault:
 
   expects_ticks   whether *this* source is supposed to produce a continuous
@@ -33,6 +40,11 @@ field to a record that is already published to Redis, where a running streamer
 and a redeployed probe disagree for the length of a rollout. Until then such a
 source declares expects_ticks=False and is covered by the heartbeat alone.
 Claiming to check something we cannot check would be worse than the gap.
+
+Splitting one streamer into one per feed does NOT close that gap, and it would be
+easy to read it as having done so. The equities instance is now known to be
+equities-only, which is closer -- but one connection still covers three exchanges
+and this record still names none of them, so the missing input is unchanged.
 """
 
 from __future__ import annotations
@@ -44,7 +56,46 @@ from redis.asyncio import Redis
 
 from app.domain.ticks import from_epoch_ms, to_epoch_ms
 
-KEY = "stream:status"
+# The instances a streamer process can be, which is exactly the values STREAM_SOURCE
+# accepts. Written out here rather than read off `Settings` with `get_args`, so that
+# `app.health` does not import `app.settings`; a test pins the two together, which is
+# the seam where a fifth source would otherwise become an un-nameable instance.
+INSTANCES: tuple[str, ...] = ("none", "replay", "finnhub", "binance")
+
+KEY_PREFIX = "stream:status:"
+
+
+def status_key(instance: str) -> str:
+    return f"{KEY_PREFIX}{instance}"
+
+
+def instance_of(source: str) -> str:
+    """Which instance a process configured with this STREAM_SOURCE is.
+
+    The identity function, and that is the design decision rather than an accident
+    of it. A process's Redis keys are derived from the one setting that already
+    decides which feed it opens, so there is no second field to contradict the
+    first -- the alternative considered was a free-form STREAM_NAME, and
+    STREAM_NAME=equities beside STREAM_SOURCE=finnhub is a lie nothing catches.
+    This repo has already written that verdict once: `services/market.Quote.stale`
+    and `.simulated` are derived rather than stored, because two fields that can
+    disagree eventually do.
+
+    What the derivation costs is worth stating, because it looks like a flaw and is
+    the argument: STREAM_SOURCE=none on a live service renames its own keys, so its
+    heartbeat goes absent and the probe says "no heartbeat recorded". A free-form
+    name would have kept announcing `equities` over a feed that was never opened.
+
+    So this returns its argument, and exists for the membership gate plus one
+    documented place where the derivation is written down. Inlining it would break
+    nothing except that.
+    """
+    if source not in INSTANCES:
+        raise ValueError(
+            f"STREAM_SOURCE={source!r} is not a stream instance; expected one of "
+            f"{', '.join(INSTANCES)}"
+        )
+    return source
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,7 +112,13 @@ class StreamStatus:
     bars_written: int
 
 
-async def publish(client: Redis, status: StreamStatus, ttl_seconds: int) -> None:
+async def publish(client: Redis, status: StreamStatus, ttl_seconds: int, *, instance: str) -> None:
+    """Write this instance's record. `instance` is required, and deliberately so.
+
+    A default would be a second answer to "which process is this", and the whole
+    point of `instance_of` is that there is one. See the module docstring.
+    """
+    key = status_key(instance)
     mapping: dict[str, str] = {
         "source": status.source,
         "expects_ticks": "1" if status.expects_ticks else "0",
@@ -75,19 +132,35 @@ async def publish(client: Redis, status: StreamStatus, ttl_seconds: int) -> None
     }
     if status.last_tick_at is not None:
         mapping["last_tick_at_ms"] = str(to_epoch_ms(status.last_tick_at))
-    await client.hset(KEY, mapping=mapping)
+    else:
+        # Removed rather than left, and removed BEFORE the write.
+        #
+        # The field is only ever written when a tick exists, and nothing used to
+        # delete it -- so a process that restarted and had not yet ticked inherited
+        # its own pre-restart timestamp and read as a live feed. Masked until now by
+        # the only continuous source declaring expects_ticks=False; Binance declares
+        # True, so the mask is gone.
+        #
+        # The order is the whole of the atomicity story, because these are separate
+        # round trips against a hash a reader takes in one HGETALL. Deleting first
+        # means an interleaved read sees no tick beside the old counters, which
+        # understates progress and is harmless. Writing first means it sees the new
+        # counters beside a stale tick, which is exactly the lie being removed.
+        await client.hdel(key, "last_tick_at_ms")
+    await client.hset(key, mapping=mapping)
     # Same backstop as the heartbeat: after kill -9 the key expires rather
     # than leaving a frozen status that reads as current.
-    await client.expire(KEY, ttl_seconds)
+    await client.expire(key, ttl_seconds)
 
 
-async def read(client: Redis) -> StreamStatus | None:
-    """Read the published status, or None if the streamer has published none.
+async def read(client: Redis, instance: str) -> StreamStatus | None:
+    """Read one instance's published status, or None if it has published none.
 
-    None is "no streamer has spoken", which is not the same as "a streamer
-    reporting zeros". The probe and /metrics treat them differently.
+    None is "this instance has not spoken", which is not the same as "a streamer
+    reporting zeros" -- and, now that there is more than one, also not the same as
+    "no streamer has spoken". The probe and /metrics treat them differently.
     """
-    stored = await client.hgetall(KEY)
+    stored = await client.hgetall(status_key(instance))
     if not stored:
         return None
     last_tick_ms = stored.get("last_tick_at_ms")

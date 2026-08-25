@@ -3,6 +3,11 @@
     python -m app.health.probe streamer
     python -m app.health.probe worker
 
+The argument is the process *kind*, and the two streamer services in compose pass
+the same one. Which streamer this container is comes from its own STREAM_SOURCE,
+so `probe streamer-crypto` is a usage error rather than a second spelling -- see
+check() and health.stream_status.instance_of.
+
 Exit 0 = healthy, 1 = unhealthy, 2 = usage error.
 """
 
@@ -12,8 +17,8 @@ import asyncio
 import sys
 from datetime import UTC, datetime
 
-from app.health.heartbeat import ROLES, age
-from app.health.stream_status import read, tick_fault
+from app.health.heartbeat import ROLES, STREAMER, age
+from app.health.stream_status import instance_of, read, tick_fault
 from app.settings import get_settings
 from app.store.redis import close_client, open_client
 
@@ -26,30 +31,52 @@ async def check(role: str) -> tuple[bool, str]:
     whose feed died an hour ago as healthy. So the streamer is also judged on
     tick age -- but only where the source promises continuity; see
     health.stream_status.
+
+    There is more than one streamer process, and this resolves which one it is
+    from its OWN environment rather than from its argument. That is what keeps
+    the compose healthcheck line byte-identical between the two streamer
+    services and keeps `ROLES` a tuple of kinds: the caller says what kind of
+    process this is, and the container's STREAM_SOURCE says which one.
+
+    Inside the try on purpose. A STREAM_SOURCE that is not an instance is a
+    probe *message* and an unhealthy verdict, not a traceback out of a
+    healthcheck. (A value that is not in the Literal at all fails earlier, in
+    get_settings, which is outside this block and predates this unit.)
     """
     settings = get_settings()
     tolerance = settings.heartbeat_interval_seconds * settings.heartbeat_stale_factor
+    instance: str | None = None
     try:
+        instance = instance_of(settings.stream_source) if role == STREAMER else None
         client = await open_client()
-        elapsed = await age(client, role)
-        status = await read(client) if role == "streamer" else None
+        elapsed = await age(client, role, instance=instance)
+        # One predicate for both keys. These used to be decided separately -- the
+        # heartbeat by the argument, the status by `role == "streamer"` -- so a
+        # renamed role would have kept its heartbeat check and silently dropped
+        # its tick check, which is the half that matters for a streamer.
+        status = await read(client, instance) if instance is not None else None
     except Exception as exc:  # noqa: BLE001  a probe should not vary by error type
         return False, f"{role}: cannot read heartbeat ({type(exc).__name__}: {exc})"
     finally:
         await close_client()
 
+    # The message names the instance, because it is the only string `docker
+    # inspect` shows and with two streamers "streamer: heartbeat stalled 47s"
+    # does not say which feed died.
+    label = role if instance is None else f"{role}:{instance}"
+
     if elapsed is None:
-        return False, f"{role}: no heartbeat recorded (not started, or killed)"
+        return False, f"{label}: no heartbeat recorded (not started, or killed)"
     if elapsed.total_seconds() > tolerance:
         stalled = f"{elapsed.total_seconds():.0f}"
-        return False, f"{role}: heartbeat stalled {stalled}s, limit {tolerance}s"
+        return False, f"{label}: heartbeat stalled {stalled}s, limit {tolerance}s"
 
     if status is not None:
         fault = tick_fault(status, datetime.now(UTC), settings.stream_tick_max_age_seconds)
         if fault is not None:
-            return False, f"{role}: {fault}"
+            return False, f"{label}: {fault}"
 
-    return True, f"{role}: healthy, last beat {elapsed.total_seconds():.0f}s ago"
+    return True, f"{label}: healthy, last beat {elapsed.total_seconds():.0f}s ago"
 
 
 def main(argv: list[str]) -> int:
