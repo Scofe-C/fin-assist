@@ -226,3 +226,130 @@ async def watchlist_for(conn: AsyncConnection, user_id: int) -> list[tuple[Instr
         )
         for row in await cur.fetchall()
     ]
+
+
+async def insert_instrument(
+    conn: AsyncConnection,
+    *,
+    asset_class: str,
+    exchange: str,
+    display_symbol: str,
+    currency: str,
+    name: str | None,
+) -> int | None:
+    """Create one instrument. Returns its id, or **None if it was already there**.
+
+    Same discipline as `ledger.insert_txn` and for the same reason: "created" and
+    "already existed" are two things that happened, and the caller has to act on the
+    difference rather than on the row existing afterwards. Here the consequence is
+    concrete -- a create that made a row schedules a backfill and one that did not must
+    not, because the instrument it collided with has a history and a nightly poll of its
+    own.
+
+    `ON CONFLICT (exchange, display_symbol)` is the table's own unique constraint, which
+    is also the right identity: `AAPL` on XNAS and a hypothetical `AAPL` elsewhere are
+    different instruments, and the symbol alone is not unique across venues.
+
+    The id comes from the serial rather than being chosen. Every seed migration sets `id`
+    explicitly and then calls `setval`, which is consistent with this today -- and a
+    *later* migration seeding explicit ids after runtime rows exist would collide, so a
+    new seed has to start above `max(id)` rather than at a number somebody picked.
+    """
+    cur = await conn.execute(
+        """
+        INSERT INTO instrument (asset_class, exchange, display_symbol, currency, name)
+        VALUES (%s, %s, %s, %s, %s)
+        ON CONFLICT (exchange, display_symbol) DO NOTHING
+        RETURNING id
+        """,
+        (asset_class, exchange, display_symbol, currency, name),
+    )
+    row = await cur.fetchone()
+    return None if row is None else row["id"]
+
+
+async def instrument_id_for(
+    conn: AsyncConnection, *, exchange: str, display_symbol: str
+) -> int | None:
+    """The id of the instrument that owns this (venue, symbol) pair, active or not.
+
+    What a create reads after a conflict. `is_active` is deliberately not filtered: the
+    unique constraint does not filter it either, so a deactivated instrument still owns
+    its pair and answering `None` would send a caller to create a row that cannot be
+    created.
+    """
+    cur = await conn.execute(
+        "SELECT id FROM instrument WHERE exchange = %s AND display_symbol = %s",
+        (exchange, display_symbol),
+    )
+    row = await cur.fetchone()
+    return None if row is None else row["id"]
+
+
+async def insert_alias(
+    conn: AsyncConnection, *, src: str, provider_symbol: str, instrument_id: int
+) -> bool:
+    """Point one provider symbol at one instrument. False if that pair was already taken.
+
+    The primary key is `(src, provider_symbol)`, so a conflict means **another
+    instrument** already answers to this symbol on this feed -- and silently doing
+    nothing would leave the new instrument with no source on that side, priced by
+    nothing, with the create reporting success. The caller has to see it.
+    """
+    cur = await conn.execute(
+        """
+        INSERT INTO instrument_alias (src, provider_symbol, instrument_id)
+        VALUES (%s, %s, %s)
+        ON CONFLICT (src, provider_symbol) DO NOTHING
+        RETURNING instrument_id
+        """,
+        (src, provider_symbol, instrument_id),
+    )
+    return await cur.fetchone() is not None
+
+
+async def alias_count(conn: AsyncConnection, src: str) -> int:
+    """How many **active** instruments this source is subscribed to.
+
+    Active only, and it has to match `aliases_for` exactly: that is the function the
+    streamer builds its subscription list from, so a count over every row would refuse a
+    create because of symbols the feed is not actually paying for. Two readings of "how
+    many symbols am I subscribed to" is the whole failure this guards against, arriving
+    inside the guard.
+    """
+    cur = await conn.execute(
+        """
+        SELECT count(*) AS n
+        FROM instrument_alias a
+        JOIN instrument i ON i.id = a.instrument_id
+        WHERE a.src = %s AND i.is_active
+        """,
+        (src,),
+    )
+    row = await cur.fetchone()
+    return 0 if row is None else row["n"]
+
+
+async def stream_srcs_for(
+    conn: AsyncConnection, instrument_id: int, stream_srcs: Sequence[str]
+) -> list[str]:
+    """Which tick feeds already claim this instrument.
+
+    The runtime half of `tests/contract/test_instrument_aliases`'s premise. That test
+    reads the **seed migrations** and its docstring explains why it must keep doing so --
+    hand-inserting an overlapping row is the documented way to exercise Finnhub out of
+    hours, and a test that reddens during a recommended procedure gets deleted. So this is
+    a second check at a second door rather than a relocation of that one.
+
+    What two feeds over one instrument costs is not a crash: `bars.upsert_minute_bars` is
+    a column-wise merge, so `volume` and `tick_count` from two providers reporting the same
+    trades are **added** and `src` names whichever wrote last. The row describes neither
+    feed and nothing goes red.
+    """
+    if not stream_srcs:
+        return []
+    cur = await conn.execute(
+        "SELECT src FROM instrument_alias WHERE instrument_id = %s AND src = ANY(%s) ORDER BY src",
+        (instrument_id, list(stream_srcs)),
+    )
+    return [row["src"] for row in await cur.fetchall()]

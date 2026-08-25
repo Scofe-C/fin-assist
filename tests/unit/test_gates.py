@@ -242,7 +242,15 @@ USER_SCOPED_ENDPOINTS = {
     # per-user question: what "today" is, in `app_user.timezone`. The moment a route
     # accepts a user id, the boundary is a parameter for every field it returns, and the
     # harmless fields are how that arrives.
-    "instruments.py": {"instruments"},
+    #
+    # Unit 40 added `venues` and `add_instrument`. Read deliberately, which is what this
+    # map is for. `venues` touches no database at all and is per-build rather than
+    # per-user, so it is the weakest member of this set -- and it stays in it, because a
+    # module is either scoped or it is not, and an exemption per handler is how the next
+    # one gets added without anybody re-reading anything. `add_instrument` is the seventh
+    # write on this API and takes a **body**, which is what turned the old
+    # "no BaseModel anywhere" assertion below into a check over field names.
+    "instruments.py": {"instruments", "venues", "add_instrument"},
     # Unit 18. `alerts.py` carries the same `DEMO_USER` and the API's **first write**, and a
     # `user_id` parameter is worse on a write than on a read: it would let one caller
     # acknowledge another user's alert, which is a different class of thing from reading one.

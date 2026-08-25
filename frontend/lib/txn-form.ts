@@ -70,8 +70,16 @@ export const UNREACHABLE = "unreachable";
 /** The query parameter that says which form, if any, `/holdings` is showing. */
 export const ADD_PARAM = "add";
 
-/** The forms this page can disclose. Extended by Unit 40, which adds `instrument`. */
-export const ADD_FORMS = ["txn"] as const;
+/**
+ * The forms `/holdings` can disclose.
+ *
+ * Two, and they are two rather than one form with a mode because they write different
+ * tables under different rules -- a transaction needs a rendered idempotency key and an
+ * instrument does not, because `(exchange, display_symbol)` is already its identity.
+ * What they share is the disclosure, which is why the parameter lives here rather than
+ * being duplicated in `instrument-form.ts`.
+ */
+export const ADD_FORMS = ["txn", "instrument"] as const;
 
 export type AddForm = (typeof ADD_FORMS)[number];
 
@@ -93,6 +101,25 @@ function one(value: string | string[] | undefined): string | undefined {
 export function parseAddForm(params: SearchParams): AddForm | null {
   const value = one(params[ADD_PARAM]);
   return (ADD_FORMS as readonly string[]).includes(value ?? "") ? (value as AddForm) : null;
+}
+
+/**
+ * What the panel is called, which is not a constant because the panel holds two forms.
+ *
+ * Closed, it offers both, so it is titled for neither -- a panel headed "Add a
+ * transaction" with an "add an instrument" link under it names one of its two controls
+ * and hides the other. Open, it takes the title of the form that is showing, because at
+ * that point the heading is the only thing saying which of the two a reader is looking
+ * at.
+ *
+ * Here rather than in the page for the reason everything else on this page is: the
+ * decision is one line of JSX away from being untestable, and it was wrong for exactly
+ * as long as it lived there.
+ */
+export function panelTitleKey(form: AddForm | null): string {
+  if (form === "instrument") return "instrument.add.title";
+  if (form === "txn") return "txn.add.title";
+  return "board.add.title";
 }
 
 /** Where the disclosure control points, carrying the scope. */

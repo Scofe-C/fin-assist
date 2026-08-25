@@ -346,7 +346,22 @@ export interface paths {
          */
         get: operations["instruments_v1_instruments_get"];
         put?: never;
-        post?: never;
+        /**
+         * Create an instrument the seed never had
+         * @description The seventh write on this API, and the first that adds something to price.
+         *
+         *     Eight outcomes and all of them 200 with a token; only a malformed *shape* is a 422.
+         *     Same split this API has now drawn five times -- "no provider serves that venue" is an
+         *     answer and a broken client is not.
+         *
+         *     `AliasConflict` is caught here rather than returned by the service, and the difference
+         *     is the transaction. By the time an alias can collide the instrument row is already
+         *     written, so a returned refusal would commit an instrument with a missing source --
+         *     priced by nothing, created by a call that said it had refused. Raising rolls the whole
+         *     thing back and this turns it into the same 200 with a token, so the wire contract does
+         *     not know the difference.
+         */
+        post: operations["add_instrument_v1_instruments_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -710,6 +725,37 @@ export interface paths {
          *     a control on the page whose successful use blanks the portfolio.
          */
         post: operations["add_txn_v1_txn_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/venues": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Every market this build can create an instrument on
+         * @description The venue table, which is a property of the build rather than of the database.
+         *
+         *     Its own route rather than a field on `/v1/instruments`, and the reason is the one
+         *     that split this module off `positions.py`: a catalogue of instruments and a catalogue
+         *     of admissible markets are different resources. The practical half is that adding it
+         *     to the other response would change a shape shipped one gate earlier -- TypedDict,
+         *     recursing key-set test, `openapi.json` and `api-types.ts` regenerated, two drift
+         *     gates -- for a payload nothing on that page reads.
+         *
+         *     No database at all, so it cannot fail the way a read does. What it can be is *wrong*,
+         *     which is what `tests/unit/test_venues.py` is for: every venue here has to have a
+         *     staleness threshold, calendar coverage, and a provider name this build recognises.
+         */
+        get: operations["venues_v1_venues_get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1086,6 +1132,60 @@ export interface components {
             unavailable_reason: string | null;
         };
         /**
+         * InstrumentBody
+         * @description One instrument to create.
+         *
+         *     No `src` and no `provider_symbol`. Both are derived from the venue by
+         *     `domain/venues.aliases_for`, because a caller able to name a source is a caller able
+         *     to contradict the venue -- and the resulting row would be an instrument aliased to a
+         *     feed that does not carry it, which nothing downstream can detect.
+         *
+         *     `currency` **is** a field, and that asymmetry is the interesting one. US venues quote
+         *     in USD and there is nothing to choose; `CRYPTO` carries `BTCUSDT` in USD and `BTCEUR`
+         *     in EUR on one venue and one feed, so the quote asset is a property of the pair rather
+         *     than of the market. The venue's `currencies` bound it to a closed set, which makes a
+         *     wrong answer reachable but never silent.
+         *
+         *     `streamed` defaults to true and is not a downgrade path: a create that asks for a
+         *     live feed and cannot have one is refused rather than quietly given bars only. What it
+         *     is for is the decision migration 025 made by hand for `SPY` -- a benchmark wants a
+         *     history and not a tick.
+         *
+         *     `extra="forbid"`, for the reason `TxnBody` and `PreferenceBody` both give: a body is a
+         *     contract between a deployed frontend and a deployed API, and a silently ignored field
+         *     is a setting somebody believes they chose.
+         */
+        InstrumentBody: {
+            /**
+             * Asset Class
+             * @description One of the venue's own asset classes.
+             */
+            asset_class: string;
+            /**
+             * Currency
+             * @description One of the venue's own currencies. Not derivable on CRYPTO.
+             */
+            currency: string;
+            /**
+             * Display Symbol
+             * @description The symbol as a person would say it, which is also the provider symbol on both of the venue's sources. Uppercase: the table stores it that way and `resolve_symbols` matches case-insensitively against it.
+             */
+            display_symbol: string;
+            /**
+             * Exchange
+             * @description One of the venues /v1/venues reports as admissible.
+             */
+            exchange: string;
+            /** Name */
+            name?: string | null;
+            /**
+             * Streamed
+             * @description Grant a live tick alias as well as the bar alias. False is bars only, which is what a benchmark wants.
+             * @default true
+             */
+            streamed: boolean;
+        };
+        /**
          * InstrumentOut
          * @description One row of the selector, and the currency the form must not ask for.
          */
@@ -1102,6 +1202,33 @@ export interface components {
             id: number;
             /** Name */
             name: string | null;
+        };
+        /**
+         * InstrumentWriteOut
+         * @description A 200 with a token, the shape every other write on this API already uses.
+         *
+         *     `instrument_id` is the identity of the thing that was **asked about**, so it is
+         *     present on `already_exists` as well -- a caller that collided still needs to know
+         *     what with. Which is why `backfill_enqueued` is a separate field rather than being
+         *     read off the id: "an instrument exists" and "this call scheduled its history" are
+         *     different claims, and only the second is about what just happened.
+         *
+         *     `streamed` says whether a tick alias was granted at all. `live_after_restart` is the
+         *     caveat that has to travel: the streamer reads its subscription list when it connects,
+         *     so a granted alias does nothing until that process reconnects, and a page that showed
+         *     a new holding with no price and no explanation would be reporting a defect.
+         */
+        InstrumentWriteOut: {
+            /** Backfill Enqueued */
+            backfill_enqueued: boolean;
+            /** Instrument Id */
+            instrument_id: number | null;
+            /** Live After Restart */
+            live_after_restart: boolean;
+            /** Outcome */
+            outcome: string;
+            /** Streamed */
+            streamed: boolean;
         };
         /**
          * InstrumentsOut
@@ -1874,6 +2001,33 @@ export interface components {
             /** Twr */
             twr: string | components["schemas"]["Unavailable"];
         };
+        /**
+         * VenueOut
+         * @description One admissible market, as a form needs to render it.
+         *
+         *     `stream_src` and `bar_src` travel because the page has a sentence to write with them:
+         *     a new instrument is not live until that streamer restarts, and naming the feed is the
+         *     difference between a caveat and a rumour. They are not a control -- there is no field
+         *     to submit them in, because a caller able to name a source is a caller able to
+         *     contradict the venue.
+         */
+        VenueOut: {
+            /** Asset Classes */
+            asset_classes: string[];
+            /** Bar Src */
+            bar_src: string;
+            /** Currencies */
+            currencies: string[];
+            /** Exchange */
+            exchange: string;
+            /** Stream Src */
+            stream_src: string;
+        };
+        /** VenuesOut */
+        VenuesOut: {
+            /** Venues */
+            venues: components["schemas"]["VenueOut"][];
+        };
     };
     responses: never;
     parameters: never;
@@ -2279,6 +2433,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["InstrumentsOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    add_instrument_v1_instruments_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Internal-Token"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["InstrumentBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InstrumentWriteOut"];
                 };
             };
             /** @description Validation Error */
@@ -2698,6 +2887,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TxnWriteOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    venues_v1_venues_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Internal-Token"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VenuesOut"];
                 };
             };
             /** @description Validation Error */

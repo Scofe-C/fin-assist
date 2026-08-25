@@ -37,7 +37,7 @@ the same shape and the second one is always the one that gets missed.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, time, timedelta
 
@@ -256,6 +256,7 @@ async def poll_daily_bars(
     through: date | None = None,
     catchup_days: int = CATCHUP_DAYS,
     now: datetime | None = None,
+    instrument_ids: Collection[int] | None = None,
 ) -> PollResult:
     """Fetch and store every missing daily bar up to each instrument's last session.
 
@@ -263,6 +264,14 @@ async def poll_daily_bars(
     backfill and the tests want: one bound, stated, with no calendar in the way.
     Left unset the bound is per instrument, because the venues in one run do not
     close together -- Binance never stops and the US tape was last open on Friday.
+
+    `instrument_ids` narrows the run to a named set and is what `backfill_instrument`
+    uses. A filter here rather than a second function, because everything below this
+    line -- one client per source, the credential skip, the resume point, the write --
+    is exactly what the nightly job does, and a parallel implementation is how a
+    backfill comes to leave a history the poller then believes it has caught up on.
+    A source with no matching alias is skipped and **named**, so a backfill for a
+    crypto instrument does not read as an Alpaca outage.
     """
     moment = now or datetime.now(UTC)
     result = PollResult()
@@ -272,6 +281,9 @@ async def poll_daily_bars(
     # every host it talks to.
     for src in sorted(_bar_sources()):
         aliases = await instrument_store.aliases_for(conn, src)
+        if instrument_ids is not None:
+            wanted = set(instrument_ids)
+            aliases = {s: i for s, i in aliases.items() if i in wanted}
         if not aliases:
             result.skipped.append(f"{src}: no aliases")
             continue

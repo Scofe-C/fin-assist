@@ -15,6 +15,7 @@ import {
   kindHref,
   kindKey,
   outcomeKey,
+  panelTitleKey,
   parseAddForm,
   parseKind,
   priceLabelKey,
@@ -162,7 +163,29 @@ describe("which form the URL asks for", () => {
   });
 
   it("knows about exactly the forms this build has", () => {
-    expect([...ADD_FORMS]).toEqual(["txn"]);
+    expect([...ADD_FORMS]).toEqual(["txn", "instrument"]);
+  });
+
+  it("titles the panel for the form that is open, and for neither when none is", () => {
+    // A panel headed "Add a transaction" with an "add an instrument" link under it names
+    // one of its two controls and hides the other. It was wrong for exactly as long as
+    // the decision lived in JSX, which is the argument this whole module is written on.
+    const keys = [
+      panelTitleKey(null),
+      panelTitleKey("txn"),
+      panelTitleKey("instrument"),
+    ];
+    expect(new Set(keys).size).toBe(3);
+    for (const { locale, keys: catalogue } of MESSAGES) {
+      for (const key of keys) expect(catalogue, `${key} in ${locale}`).toContain(key);
+    }
+  });
+
+  it("reads the second form too", () => {
+    // Both go through one parameter, because what they share is the disclosure. What
+    // they do not share is the write: a transaction needs a rendered idempotency key
+    // and an instrument does not.
+    expect(parseAddForm({ [ADD_PARAM]: "instrument" })).toBe("instrument");
   });
 });
 

@@ -433,13 +433,32 @@ Designed in full, not yet implemented:
   cannot be a `DELETE` -- `alert_rule` versions are kept forever for
   `alert_event.rule_version`.
 
-  Adding a transaction is now a form on `/holdings`. **Correcting one is not**, and
-  that is a domain gap rather than a missing endpoint: in an append-only ledger a correction is a reversing row, and
+  Adding a transaction is now a form on `/holdings`, and since Unit 40 so is adding an
+  **instrument** -- `POST /v1/instruments` plus `GET /v1/venues`, so the catalogue grows
+  without a migration. That write enforces three things at the write door which nothing
+  else catches in time: the venue must be one this build has a provider for (`XSHG` and
+  `XSHE` are excluded because AkShare has no code, not because of a calendar); the
+  provider's symbol quota, whose existing check fires at *subscribe* time and takes the
+  whole connection with it; and one tick feed per instrument. It also schedules three
+  years of daily history in the create's own transaction.
+
+  **Correcting a transaction is not**, and that is a domain gap rather than a missing
+  endpoint: in an append-only ledger a correction is a reversing row, and
   `fold_positions` refuses to fold one, because folding a reversing buy as a sell would
   manufacture realised P&L out of a data-entry fix. The reversal test comes first and it
   moves `FOLD_EFFECTS` and both message catalogues;
   `scripts/seed_demo_portfolio.py`'s own docstring gives the same reason for offering no
-  `--reverse`. Creating an **account** is still migration-only.
+  `--reverse`. **Deactivating an instrument** is unbuilt for a different reason -- it
+  changes what the streamer subscribes to and what the nightly poller fetches, so it is a
+  write with three consequences. Creating an **account** is still migration-only.
+
+  **Re-running a failed backfill is unbuilt**, and it is the gap an operator meets first.
+  A create schedules its history in the same transaction; a *second* create answers
+  `already_exists` and schedules nothing, by design. So if that job dies -- for instance
+  against a worker deployed before the handler existed, which is how Unit 40 found it --
+  the instrument exists with no history and nothing queued, and there is no way to ask for
+  another from inside the product. The `dead` job carries the instrument id in its payload;
+  recovery today is an `INSERT INTO job` by hand.
 - **Multi-turn chat.** One question, one answer, one `conversation` row. The
   frozen preference snapshot landed without it in Unit 30a -- written to
   `conversation.preference_snapshot` and read **back** from the row, so the freeze

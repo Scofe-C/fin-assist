@@ -1120,6 +1120,64 @@
         "title": "HoldingOut",
         "type": "object"
       },
+      "InstrumentBody": {
+        "additionalProperties": false,
+        "description": "One instrument to create.\n\nNo `src` and no `provider_symbol`. Both are derived from the venue by\n`domain/venues.aliases_for`, because a caller able to name a source is a caller able\nto contradict the venue -- and the resulting row would be an instrument aliased to a\nfeed that does not carry it, which nothing downstream can detect.\n\n`currency` **is** a field, and that asymmetry is the interesting one. US venues quote\nin USD and there is nothing to choose; `CRYPTO` carries `BTCUSDT` in USD and `BTCEUR`\nin EUR on one venue and one feed, so the quote asset is a property of the pair rather\nthan of the market. The venue's `currencies` bound it to a closed set, which makes a\nwrong answer reachable but never silent.\n\n`streamed` defaults to true and is not a downgrade path: a create that asks for a\nlive feed and cannot have one is refused rather than quietly given bars only. What it\nis for is the decision migration 025 made by hand for `SPY` -- a benchmark wants a\nhistory and not a tick.\n\n`extra=\"forbid\"`, for the reason `TxnBody` and `PreferenceBody` both give: a body is a\ncontract between a deployed frontend and a deployed API, and a silently ignored field\nis a setting somebody believes they chose.",
+        "properties": {
+          "asset_class": {
+            "description": "One of the venue's own asset classes.",
+            "maxLength": 16,
+            "title": "Asset Class",
+            "type": "string"
+          },
+          "currency": {
+            "description": "One of the venue's own currencies. Not derivable on CRYPTO.",
+            "pattern": "^[A-Z]{3}$",
+            "title": "Currency",
+            "type": "string"
+          },
+          "display_symbol": {
+            "description": "The symbol as a person would say it, which is also the provider symbol on both of the venue's sources. Uppercase: the table stores it that way and `resolve_symbols` matches case-insensitively against it.",
+            "maxLength": 32,
+            "minLength": 1,
+            "pattern": "^[A-Z0-9.:-]+$",
+            "title": "Display Symbol",
+            "type": "string"
+          },
+          "exchange": {
+            "description": "One of the venues /v1/venues reports as admissible.",
+            "maxLength": 16,
+            "title": "Exchange",
+            "type": "string"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "streamed": {
+            "default": true,
+            "description": "Grant a live tick alias as well as the bar alias. False is bars only, which is what a benchmark wants.",
+            "title": "Streamed",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "exchange",
+          "display_symbol",
+          "asset_class",
+          "currency"
+        ],
+        "title": "InstrumentBody",
+        "type": "object"
+      },
       "InstrumentOut": {
         "description": "One row of the selector, and the currency the form must not ask for.",
         "properties": {
@@ -1164,6 +1222,47 @@
           "name"
         ],
         "title": "InstrumentOut",
+        "type": "object"
+      },
+      "InstrumentWriteOut": {
+        "description": "A 200 with a token, the shape every other write on this API already uses.\n\n`instrument_id` is the identity of the thing that was **asked about**, so it is\npresent on `already_exists` as well -- a caller that collided still needs to know\nwhat with. Which is why `backfill_enqueued` is a separate field rather than being\nread off the id: \"an instrument exists\" and \"this call scheduled its history\" are\ndifferent claims, and only the second is about what just happened.\n\n`streamed` says whether a tick alias was granted at all. `live_after_restart` is the\ncaveat that has to travel: the streamer reads its subscription list when it connects,\nso a granted alias does nothing until that process reconnects, and a page that showed\na new holding with no price and no explanation would be reporting a defect.",
+        "properties": {
+          "backfill_enqueued": {
+            "title": "Backfill Enqueued",
+            "type": "boolean"
+          },
+          "instrument_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Instrument Id"
+          },
+          "live_after_restart": {
+            "title": "Live After Restart",
+            "type": "boolean"
+          },
+          "outcome": {
+            "title": "Outcome",
+            "type": "string"
+          },
+          "streamed": {
+            "title": "Streamed",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "outcome",
+          "instrument_id",
+          "backfill_enqueued",
+          "streamed",
+          "live_after_restart"
+        ],
+        "title": "InstrumentWriteOut",
         "type": "object"
       },
       "InstrumentsOut": {
@@ -3010,6 +3109,62 @@
         ],
         "title": "ValueFacts",
         "type": "object"
+      },
+      "VenueOut": {
+        "description": "One admissible market, as a form needs to render it.\n\n`stream_src` and `bar_src` travel because the page has a sentence to write with them:\na new instrument is not live until that streamer restarts, and naming the feed is the\ndifference between a caveat and a rumour. They are not a control -- there is no field\nto submit them in, because a caller able to name a source is a caller able to\ncontradict the venue.",
+        "properties": {
+          "asset_classes": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Asset Classes",
+            "type": "array"
+          },
+          "bar_src": {
+            "title": "Bar Src",
+            "type": "string"
+          },
+          "currencies": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Currencies",
+            "type": "array"
+          },
+          "exchange": {
+            "title": "Exchange",
+            "type": "string"
+          },
+          "stream_src": {
+            "title": "Stream Src",
+            "type": "string"
+          }
+        },
+        "required": [
+          "exchange",
+          "asset_classes",
+          "currencies",
+          "stream_src",
+          "bar_src"
+        ],
+        "title": "VenueOut",
+        "type": "object"
+      },
+      "VenuesOut": {
+        "properties": {
+          "venues": {
+            "items": {
+              "$ref": "#/components/schemas/VenueOut"
+            },
+            "title": "Venues",
+            "type": "array"
+          }
+        },
+        "required": [
+          "venues"
+        ],
+        "title": "VenuesOut",
+        "type": "object"
       }
     }
   },
@@ -3723,6 +3878,64 @@
           }
         },
         "summary": "Every active instrument, and what a form may enter",
+        "tags": [
+          "instruments"
+        ]
+      },
+      "post": {
+        "description": "The seventh write on this API, and the first that adds something to price.\n\nEight outcomes and all of them 200 with a token; only a malformed *shape* is a 422.\nSame split this API has now drawn five times -- \"no provider serves that venue\" is an\nanswer and a broken client is not.\n\n`AliasConflict` is caught here rather than returned by the service, and the difference\nis the transaction. By the time an alias can collide the instrument row is already\nwritten, so a returned refusal would commit an instrument with a missing source --\npriced by nothing, created by a call that said it had refused. Raising rolls the whole\nthing back and this turns it into the same 200 with a token, so the wire contract does\nnot know the difference.",
+        "operationId": "add_instrument_v1_instruments_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "X-Internal-Token",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Internal-Token"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InstrumentBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InstrumentWriteOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Create an instrument the seed never had",
         "tags": [
           "instruments"
         ]
@@ -4542,6 +4755,56 @@
         "summary": "Append one hand-entered transaction",
         "tags": [
           "portfolio"
+        ]
+      }
+    },
+    "/v1/venues": {
+      "get": {
+        "description": "The venue table, which is a property of the build rather than of the database.\n\nIts own route rather than a field on `/v1/instruments`, and the reason is the one\nthat split this module off `positions.py`: a catalogue of instruments and a catalogue\nof admissible markets are different resources. The practical half is that adding it\nto the other response would change a shape shipped one gate earlier -- TypedDict,\nrecursing key-set test, `openapi.json` and `api-types.ts` regenerated, two drift\ngates -- for a payload nothing on that page reads.\n\nNo database at all, so it cannot fail the way a read does. What it can be is *wrong*,\nwhich is what `tests/unit/test_venues.py` is for: every venue here has to have a\nstaleness threshold, calendar coverage, and a provider name this build recognises.",
+        "operationId": "venues_v1_venues_get",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "X-Internal-Token",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Internal-Token"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VenuesOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Every market this build can create an instrument on",
+        "tags": [
+          "instruments"
         ]
       }
     }

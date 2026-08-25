@@ -730,6 +730,193 @@ the same reason for offering no `--reverse`.
 
 ---
 
+## An instrument somebody added
+
+Every `instrument` row in this build arrived through a migration -- 013, 019 and 025 -- so
+adding a symbol meant editing code, running Alembic, and remembering four things that were
+recorded, when they were recorded at all, in a migration comment. Unit 40 makes it a
+runtime write, and this row is what that write has to get right.
+
+The INSERT is one statement. What makes it a unit is that three separate things break
+**later and elsewhere** if it is done unguarded, and none of them is caught by anything
+that runs at write time.
+
+### The "closed set of exchanges" was two sets that disagree
+
+`ARCHITECTURE.md` reads as though there were one. There are two, and neither is the right
+question:
+
+- `domain/staleness` keys both threshold tables on `{XNYS, XNAS, ARCX, CRYPTO, XSHG, XSHE}`
+- `domain/calendar_data.VALID_THROUGH` covers `{ARCX, XHKG, XNAS, XNYS, XSHG}`
+
+`XSHE` has thresholds and no captured calendar. `XHKG` has a calendar and no thresholds.
+`CRYPTO` is deliberately in neither calendar table, because a 24/7 venue has no session
+bounds inside a UTC day and `market_clock.is_continuous` answers for it first.
+
+Both absences are silent and they fail in opposite directions. An exchange missing from the
+threshold tables takes `DEFAULT_DISPLAY_MAX_AGE_SECONDS`, which is the **max** of the
+table, and `DEFAULT_ALERT_MAX_AGE_SECONDS`, which is the **min** -- so it gets the most
+forgiving display rule and the strictest alerting one, neither chosen for it and neither
+visible anywhere. One missing from the calendar makes `evaluability` refuse every rule on
+the instrument with `no_calendar_for_day` for as long as it exists.
+
+So admissibility is asked of `domain/venues.VENUES`, which is narrower than both and asks a
+third question: **does this build have a provider?** `XSHG` and `XSHE` are excluded for that
+reason and not for a calendar one -- AkShare has no module, no dependency and no code, so an
+A-share instrument would be a row with no source, priced by nothing, permanently
+`INSUFFICIENT_DATA`. Written as a test rather than as an omission, so undoing it is a
+decision somebody makes rather than a dict entry somebody adds.
+
+Three assertions keep the map honest rather than trusting it. Every key has an entry in
+**both** staleness tables and is either continuous or inside `VALID_THROUGH`. Every `src` it
+names is a member of `domain/types.MARKET_SOURCES` -- a provider name spelled here and
+nowhere else would be invisible twice, because `is_simulated` answers True for a name it
+does not recognise, so every price on the instrument would be flagged as invented, and the
+alias would match no fetcher, so no price would arrive to be flagged. And every seeded
+instrument's `(exchange, asset_class, currency)` triple is admitted by its own venue, which
+is what makes the table a measurement rather than a guess.
+
+### The Finnhub quota has to be counted before the row exists
+
+`providers/finnhub.MAX_SYMBOLS` is 50 and the existing check runs at **subscribe** time.
+That is not a refusal of the fifty-first symbol; it fails the connection, so the other fifty
+go with it, at the next reconnect, at a moment unconnected to the write that caused it. A
+row already in the table by then is a row somebody has to find and delete under pressure.
+
+`services/instruments.FEED_CAPS` is a map rather than a constant, because the cap is a
+property of the provider's tier and the two feeds do not share one -- Binance's combined
+stream has no equivalent limit, which is why it is **absent** from the map rather than
+present with a large number. A missing entry means uncapped, and inventing a ceiling for a
+feed that has none would refuse a create for a reason that does not exist.
+
+`store.alias_count` filters `is_active`, and that has to match `aliases_for` exactly. That
+is the function the streamer builds its subscription list from, so a count over every row
+would refuse a create because of symbols the feed is not paying for -- two readings of "how
+many symbols am I subscribed to", inside the guard that exists to stop precisely that.
+
+**A create that asks for a live feed and cannot have one is refused, not quietly given bars
+only.** Silently returning less than was asked for is missing-is-not-zero applied to a
+write, and the reader would find out weeks later from a price that never moves. What
+`streamed=False` is for is the decision migration 025 made by hand for `SPY`: a benchmark
+wants a history and not a tick, and spending a capped symbol on a series no page reads is
+the wrong trade. Making it a parameter is what stops the next such instrument being argued
+about in a migration comment.
+
+### One tick feed per instrument, at a second door
+
+`tests/contract/test_instrument_aliases.test_no_instrument_is_streamed_by_two_feeds` reads
+the **seed migrations**, and its docstring explains why it must keep doing so:
+hand-inserting an overlapping row is the documented way to exercise Finnhub out of hours,
+and a test that reddens during a recommended procedure gets deleted. So
+`store.stream_srcs_for` is a **second** check, in code, at the runtime door -- not a
+relocation of that one, and the seed test must not be touched.
+
+What two feeds over one instrument costs is not a crash. `store/bars.upsert_minute_bars` is
+a column-wise merge, so `volume` and `tick_count` from two providers reporting the same
+trades are **added** and `src` names whichever wrote last. The row describes neither feed
+and nothing goes red anywhere.
+
+On the create path the rule holds by construction -- a new instrument gets exactly one
+stream alias -- and it is asserted anyway, because it is cheap and because the thing it
+guards against costs nothing visible.
+
+### The aliases are derived, never typed
+
+A venue names its stream source and its bar source, so the body has no `src` field for a
+caller to contradict the venue with; `extra="forbid"` makes one a 422 rather than something
+silently ignored. The provider symbol is the display symbol at all 24 seeded alias rows
+across both feeds and both bar sources, so it is derived too. A `provider_symbol` field
+would be a field that can disagree with the symbol the rest of the product shows, and the
+resulting row would be an instrument aliased to a feed that does not carry it -- which
+nothing downstream can detect.
+
+### The currency is a set, not a derivation, and that limit is named
+
+US venues quote in USD and there is nothing to choose. `CRYPTO` is the one that cannot be
+derived: `BTCUSDT` is recorded in USD and `BTCEUR` in EUR, both on the same venue and the
+same feed, so the quote asset is a property of the pair rather than of the market.
+
+Deriving it from the symbol's suffix was the alternative and is not taken. It needs a
+quote-asset table -- `USDT` to USD, `USDC` to USD, then a guess for the next stablecoin --
+and a wrong guess is a position denominated in a currency nobody chose, which
+`value_positions` would convert at a rate for a different asset. A closed set per venue
+makes the wrong answer *reachable* -- somebody may still record BTCEUR as USD -- but never
+*silent*. Nothing in this build knows what Binance quotes a pair in, so the limit is real
+and is stated rather than papered over.
+
+### The refusal has to roll back, which is why it is an exception
+
+By the time an alias can collide, the instrument row is already written. `insert_alias` is
+`ON CONFLICT DO NOTHING`, so **nothing errored at the database** -- a Python exception does
+not abort a Postgres transaction, and the row is sitting there uncommitted.
+
+So `AliasConflict` is raised rather than returned, and what undoes the row is the route's
+`async with pool.connection()` ending badly. A returned token would have been a clean exit,
+the context manager would have committed, and the table would hold an instrument with no
+source on one side -- priced by nothing, created by a call that said it had refused. The
+route catches it and answers the same 200 with a token, so the wire contract does not know
+the difference. `tests/contract/test_instruments_api.py` pins the HTTP half and
+`test_instrument_write.py` pins that the row **is** still present at the moment of the raise,
+which is the assertion that makes the exception necessary rather than stylistic.
+
+### No `watchlist` row
+
+`alert_rule` has no `instrument_id`; a rule fans out over every T1 instrument the user has.
+Migration 025 records that 019 did exactly this once, put the seeded drawdown rule onto an
+instrument with no reference price, and turned five alert contract tests red. Block 02 also
+separates subscription *intent* from the *fact* of holding, and adding an instrument is
+neither.
+
+### The history is a job, and the enqueue shares the create's transaction
+
+A three-year fetch is tens of seconds across two providers and must not share a fate with
+the request: a provider down at the moment somebody adds an instrument should not lose them
+the instrument. So `backfill_instrument` is enqueued **inside the create's own
+transaction** -- the instrument and the promise of its history commit together or not at
+all, the same property the alert write and its outbox row have. There is no path that
+creates the row and forgets to schedule it.
+
+It is the first **event-driven** kind that is about a row somebody made. `trading_day` stays
+NULL, so `store/jobs.is_kind_done` can never match it and it can never be another kind's
+prerequisite -- correct, because whether an instrument has a history is not a question about
+a market being open. Its `idempotency_key` is `backfill:{instrument_id}`, which is how the
+scheduler's one-run-per-bucket rule is written for something with no bucket.
+
+**Nothing is enqueued on `already_exists`**, and that is a decision rather than a
+consequence of `ON CONFLICT` returning no id: the instrument that was already there has a
+history and a nightly poll of its own, and re-fetching three years because somebody
+submitted a form twice is a cost nobody asked for. Which is why `backfill_enqueued` is a
+field of its own beside `instrument_id`: "an instrument exists" and "this call scheduled its
+history" are different claims, and a page inferring one from the other would tell somebody a
+backfill was running when nothing was.
+
+`validate_schedule` checks only that *scheduled* kinds have handlers, so nothing catches an
+unregistered event-driven kind but a `dead` job. The test that stands in for it has to read
+`handlers/__init__.py` off the **AST**: a test importing the handler module to name its
+payload registers it as a side effect, and then measures its own import rather than the
+package's. That was the first version and it stayed green through the mutation.
+
+### Dailies only, and the minute bars are named rather than forgotten
+
+`scripts/backfill_minute_bars.py` says in its own docstring that a scheduled minute path is
+a separate decision with its own `trading_day`. The consequence of not having one is already
+designed for: portfolio-scope `1D` needs one UTC day covering **every** holding, so a new
+holding with no minute history makes that window answer the `intraday_session` refusal **by
+name**, with copy saying the bars are obtainable and are not collected yet. An honest
+degradation rather than a break -- and it is a degradation for every other holding too, so
+the operator step belongs in the runbook.
+
+### The serial, and a later seed
+
+Runtime rows take the serial. Every seed migration to date sets `id` explicitly and then
+calls `setval`, which is consistent with this today -- and a *later* migration seeding
+explicit ids after runtime rows exist would collide. Measured on this stack, the first
+created instrument took **7001**, because a sequence is not transactional and the contract
+suite's rolled-back inserts consume `nextval` regardless. So a new seed has to start above
+`max(id)` rather than at the next number a reader would guess from the table.
+
+---
+
 ## An alert's identity, in a URL or anywhere else
 
 The (rule, instrument) **pair**, never a single id. `alert_state` has no

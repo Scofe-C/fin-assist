@@ -5,6 +5,7 @@ import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 
 import { postAck } from "../lib/server/alerts";
+import { postInstrument } from "../lib/server/instruments";
 import { postTxn } from "../lib/server/ledger";
 import { decideProposal, putPreference } from "../lib/server/preferences";
 
@@ -17,6 +18,11 @@ import {
   toggled,
 } from "../lib/panels";
 import { nextLocale, themeChoice } from "../lib/prefs";
+import {
+  VENUE_PARAM,
+  UNREACHABLE as INSTRUMENT_UNREACHABLE,
+  createdRow,
+} from "../lib/instrument-form";
 import { UNREACHABLE as PROPOSAL_UNREACHABLE } from "../lib/proposals-view";
 import { UNREACHABLE } from "../lib/settings-view";
 import { THEME_COOKIE, THEME_FIELD } from "../lib/theme";
@@ -428,6 +434,81 @@ export async function addTransaction(formData: FormData): Promise<void> {
   // is an answer; "the API did not reply" is not, and only one of them tells somebody
   // whether pressing again is safe -- which here it is, because the id was rendered.
   query.set("wrote", result.ok ? result.data.outcome : TXN_UNREACHABLE);
+
+  refresh();
+  redirect(`/holdings?${query.toString()}`);
+}
+
+
+/**
+ * Create one instrument, then land back on `/holdings` with what happened.
+ *
+ * ## No idempotency key, and that asymmetry with `addTransaction` is the point
+ *
+ * A transaction needs a rendered `external_id` because two identical trades are two
+ * legitimate rows -- only the key can tell a repeated submission from a second purchase.
+ * An instrument's identity **is** `(exchange, display_symbol)`, so the table is the
+ * deduplication: a second press answers `already_exists` and names the id it collided
+ * with. Adding a key here would be machinery guarding a property the schema already has.
+ *
+ * ## The symbol is upper-cased here and nothing else is normalised
+ *
+ * The column stores symbols uppercase and `resolve_symbols` matches case-insensitively
+ * against that, so `tsla` typed into a form has to become `TSLA` somewhere. Here rather
+ * than in the API, because the API's `display_symbol` pattern is uppercase-only and
+ * lower-casing at the boundary would make the pattern unenforceable -- a rule that
+ * silently rewrites its input is not a rule. So the browser sends what a person typed,
+ * this normalises it once, and a symbol with a space in it is still a 422.
+ *
+ * ## `streamed` is a checkbox, and an absent checkbox is false
+ *
+ * That is HTML's own encoding and it is the one place a missing field legitimately means
+ * something, rather than meaning a truncated post. The form renders it checked by
+ * default, so the default travels as a submitted value and the absence only happens when
+ * somebody unticked it.
+ */
+export async function addInstrument(formData: FormData): Promise<void> {
+  const one = (name: string): string | null => {
+    const value = formData.get(name);
+    return typeof value === "string" && value.length > 0 ? value : null;
+  };
+
+  const exchange = one("exchange");
+  const symbol = one("display_symbol");
+  const assetClass = one("asset_class");
+  const currency = one("currency");
+  // A submission missing any of these is a truncated post rather than a choice, and
+  // changing nothing is the outcome that cannot create something nobody asked for.
+  if (exchange === null || symbol === null) return;
+  if (assetClass === null || currency === null) return;
+
+  const result = await postInstrument({
+    exchange,
+    display_symbol: symbol.toUpperCase(),
+    asset_class: assetClass,
+    currency,
+    name: one("name"),
+    streamed: one("streamed") !== null,
+  });
+
+  const account = one("account");
+  const query = new URLSearchParams();
+  if (account !== null) query.set("account", account);
+  // The form stays open on anything that is not a create, and it keeps the venue the
+  // reader was on. A refusal about a currency should not also cost them their venue.
+  if (!(result.ok && createdRow(result.data.outcome))) {
+    query.set(ADD_PARAM, "instrument");
+    query.set(VENUE_PARAM, exchange);
+  }
+  query.set("created", result.ok ? result.data.outcome : INSTRUMENT_UNREACHABLE);
+  // Two more claims the page renders separately, because they are separately true: a
+  // create that scheduled no history, and a create whose feed is not live until the
+  // streamer reconnects. Carried as flags rather than inferred from the outcome, which
+  // is the same rule `backfillKey` and `pendingFeedKey` are written under.
+  if (result.ok && createdRow(result.data.outcome)) {
+    if (!result.data.backfill_enqueued) query.set("nohistory", "1");
+    if (result.data.live_after_restart) query.set("pending", "1");
+  }
 
   refresh();
   redirect(`/holdings?${query.toString()}`);

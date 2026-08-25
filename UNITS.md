@@ -7,6 +7,7 @@ status; this is the record behind it. Newest first, in the order the units ran.
 Nothing here is a rule. The rules live in `ARCHITECTURE.md` section 6, and the
 per-change checks in its section 8; this file is why they say what they say.
 
+- [Unit 40: an instrument the seed never had, and a closed set of exchanges that was two sets that disagree](#unit-40-an-instrument-the-seed-never-had-and-a-closed-set-of-exchanges-that-was-two-sets-that-disagree)
 - [Unit 39: a hand-written transaction, and a subtraction the frontend is not allowed to do](#unit-39-a-hand-written-transaction-and-a-subtraction-the-frontend-is-not-allowed-to-do)
 - [Unit 38: an axis that was the point index, a fill that measured nothing, and a control that could not succeed](#unit-38-an-axis-that-was-the-point-index-a-fill-that-measured-nothing-and-a-control-that-could-not-succeed)
 - [Unit 37: a legend swatch that identified nothing, and a palette that is measured rather than chosen](#unit-37-a-legend-swatch-that-identified-nothing-and-a-palette-that-is-measured-rather-than-chosen)
@@ -51,6 +52,289 @@ per-change checks in its section 8; this file is why they say what they say.
 - [Unit 7a: the surface, and what a real client changed](#unit-7a-the-surface-and-what-a-real-client-changed)
 - [Unit 6e: the provider, and what only running it could tell us](#unit-6e-the-provider-and-what-only-running-it-could-tell-us)
 - [Unit 6d: the seam that keeps reappearing](#unit-6d-the-seam-that-keeps-reappearing)
+
+## Unit 40: an instrument the seed never had, and a closed set of exchanges that was two sets that disagree
+
+Unit 39's transaction form can reach the sixteen instruments migrations put in the table
+and nothing else. This is where the seventeenth comes from -- every `instrument` row in
+this build arrived through a migration, so adding a symbol meant editing code, running
+Alembic, and remembering four things recorded, where they were recorded at all, in a
+migration comment.
+
+The INSERT is one statement. Three separate things break **later and elsewhere** if it is
+done unguarded, and none of them is caught by anything that runs at write time.
+
+### The first gate was not the gate I expected to find
+
+`ARCHITECTURE.md` reads as though there were one closed set of exchanges. There are two,
+and they disagree:
+
+- `domain/staleness` keys both threshold tables on `{XNYS, XNAS, ARCX, CRYPTO, XSHG, XSHE}`
+- `domain/calendar_data.VALID_THROUGH` covers `{ARCX, XHKG, XNAS, XNYS, XSHG}`
+
+`XSHE` has thresholds and no calendar. `XHKG` has a calendar and no thresholds. `CRYPTO` is
+in neither calendar table on purpose, because a 24/7 venue has no session bounds inside a
+UTC day.
+
+Both absences are silent and they fail in opposite directions, which is what makes "just
+check the exchange" the wrong instruction. Missing from the threshold tables, an exchange
+takes `DEFAULT_DISPLAY_MAX_AGE_SECONDS` -- the **max** of the table -- and
+`DEFAULT_ALERT_MAX_AGE_SECONDS`, the **min**: the most forgiving display rule and the
+strictest alerting one, neither chosen for it. Missing from the calendar, `evaluability`
+refuses every rule on the instrument by name for as long as it exists.
+
+So `domain/venues` asks a third question, narrower than both: **does this build have a
+provider?** That admits `XNAS`, `XNYS`, `ARCX` and `CRYPTO` and excludes the A-share
+venues -- and the reason is AkShare having no module, no dependency and no code, not
+anything about a calendar. An instrument there would be a row with no source, priced by
+nothing, permanently `INSUFFICIENT_DATA`. Written as a test, so undoing it is a decision
+rather than a dict entry.
+
+Three assertions keep the map honest rather than trusting it: every key has an entry in
+**both** staleness tables and is continuous or inside `VALID_THROUGH`; every `src` it names
+is in `types.MARKET_SOURCES`; and every seeded instrument's `(exchange, asset_class,
+currency)` is admitted by its own venue. The last is what makes the table a measurement --
+`CRYPTO` carries USD *and* EUR because `BTCUSDT` and `BTCEUR` are both seeded on it, read
+off the table rather than decided.
+
+The `MARKET_SOURCES` check is the one whose failure would have been worst. A provider name
+spelled in `venues.py` and nowhere else is invisible twice: `is_simulated` answers True for
+a name it does not recognise, so every price on the instrument would be flagged as
+invented -- and the alias would match no fetcher, so no price would arrive to be flagged.
+
+### The currency is the one thing that could not be derived
+
+Everything else a new instrument inherits comes from its venue. Both aliases do -- the body
+has no `src` and no `provider_symbol` field, because a caller able to name a source is a
+caller able to contradict the venue, and `provider_symbol` equals `display_symbol` at all 24
+seeded alias rows across both feeds and both bar sources.
+
+The currency does not. US venues quote in USD and there is nothing to choose; `CRYPTO`
+records `BTCUSDT` in USD and `BTCEUR` in EUR on **one venue and one feed**, so the quote
+asset is a property of the pair.
+
+Deriving it from the symbol's suffix was the alternative and was not taken. It needs a
+quote-asset table -- `USDT` to USD, `USDC` to USD, then a guess for the next stablecoin --
+and a wrong guess is a position denominated in a currency nobody chose, which
+`value_positions` converts at a rate for a different asset. A closed set per venue makes the
+wrong answer **reachable** and never **silent**: somebody may still record BTCEUR as USD,
+and nothing in this build knows what Binance quotes a pair in, so the limit is stated rather
+than papered over.
+
+That asymmetry is also what shaped the form. A venue whose vocabulary has one member is a
+fact, not a choice, so `isChoice` decides and a single option renders as text plus a hidden
+field. On XNAS the asset class is a `<select>` and the currency is fixed; on CRYPTO it is
+exactly the other way round. A one-option `<select>` is a control whose every activation
+does nothing, which this repo has now refused for a table row, for the `1H` range, and here.
+
+### The quota gate's whole value is *when* it fires
+
+`providers/finnhub.MAX_SYMBOLS` is 50 and the check that exists runs at **subscribe** time.
+It does not refuse the fifty-first symbol; it fails the connection, so the other fifty go
+with it, at the next reconnect, at a moment with no visible connection to the write that
+caused it. A row already in the table by then is one somebody has to find and delete under
+pressure.
+
+`FEED_CAPS` is a map and Binance is **absent** from it rather than present with a large
+number, because its combined stream has no equivalent limit and inventing a ceiling would
+refuse a create for a reason that does not exist.
+
+The count filters `is_active`, and it has to match `aliases_for` exactly -- that is the read
+the streamer builds its subscription list from, so counting every row would refuse a create
+because of symbols the feed is not paying for. Two readings of "how many symbols am I
+subscribed to", inside the guard written to stop that.
+
+**A create that asks for a live feed and cannot have one is refused, not quietly given bars
+only.** Returning less than was asked for is missing-is-not-zero on a write, and the reader
+finds out weeks later from a price that never moves. `streamed=False` is the escape, and it
+is migration 025's `SPY` decision made a parameter instead of a comment.
+
+### The refusal that has to roll back
+
+By the time an alias can collide the instrument row is written, and `insert_alias` is
+`ON CONFLICT DO NOTHING` -- so **nothing errored at the database**. A Python exception does
+not abort a Postgres transaction; the row is sitting there uncommitted.
+
+So `AliasConflict` raises rather than returning a token, and what undoes the row is the
+route's `async with pool.connection()` ending badly. A returned refusal would have been a
+clean exit, the context manager would have committed, and the table would hold an instrument
+with no source on one side -- priced by nothing, by a call that said it had refused.
+
+That is also what the tests had to be rewritten to say. The first version asserted the row
+was gone *after a rollback the test itself issued*, which proves rollback works and nothing
+else. It now asserts the row **is still present** at the moment of the raise -- the
+assertion that makes the exception necessary rather than stylistic -- and
+`test_instruments_api.py` pins the other half over HTTP, on a committing connection, where
+it is genuinely observable.
+
+### Two things this write must not do
+
+**No `watchlist` row.** `alert_rule` has no `instrument_id` and fans out over T1, so a row
+here would put the seeded drawdown rule onto an instrument with no reference price.
+Migration 025 records 019 doing exactly that and turning five alert contract tests red.
+
+**No claim that the feed is live.** The streamer reads `aliases_for` when it subscribes, so
+a granted tick alias does nothing until that process reconnects. That is a state, and it
+gets a sentence: `live_after_restart` travels on the response and the page renders it. A new
+holding with no price and no explanation would be reporting a defect the system does not
+have.
+
+### The history is a job, and the enqueue shares the create's transaction
+
+A three-year fetch is tens of seconds across two providers and must not share a fate with
+the request -- a provider down when somebody adds an instrument should not lose them the
+instrument. So `backfill_instrument` is enqueued **inside the create's own transaction**:
+the instrument and the promise of its history commit together or not at all, the property
+the alert write and its outbox row already have.
+
+It is the first **event-driven** kind about a row somebody made. `trading_day` stays NULL,
+so it can never be another kind's prerequisite -- correct, because whether an instrument has
+a history is not a market question -- and the key is `backfill:{instrument_id}`, which is
+how the one-run-per-bucket rule is written for something with no bucket.
+
+Nothing is enqueued on `already_exists`, and that is a decision rather than a consequence of
+`ON CONFLICT` returning no id: that instrument has a history and a nightly poll of its own.
+Which is why `backfill_enqueued` is its own field beside `instrument_id` -- "an instrument
+exists" and "this call scheduled its history" are different claims, and the page renders
+them as different sentences.
+
+**Dailies only.** `backfill_minute_bars.py` says a scheduled minute path is a separate
+decision with its own `trading_day`, and the consequence of not having one is already
+designed for: portfolio-scope `1D` answers the `intraday_session` refusal **by name**. An
+honest degradation rather than a break -- and a degradation for every other holding too, so
+the operator step is in the runbook rather than only here.
+
+### The test that measured its own import
+
+`scheduler.validate_schedule()` turns an unimported handler into a startup failure, and it
+checks only **scheduled** kinds. `backfill_instrument` has no schedule, so a dropped import
+produces no error anywhere: creates keep succeeding, enqueues keep happening, and every job
+goes `dead` while the instrument sits there with no history.
+
+The test written to stand in for that asserted `KIND in registered_kinds()` -- and this test
+module imports the handler for its `Payload`, which runs `@register` as a side effect. The
+mutation (delete the import from `handlers/__init__.py`) stayed **green**. It was measuring
+its own import.
+
+It now reads `handlers/__init__.py` off the AST, which a file cannot satisfy by being
+imported. Same shape as `docs/LESSONS.md`'s "an assertion over source text can pass off the
+prose it is asserting about", in its import-graph form -- and it is the second time in two
+units that a check had to stop asking Python and start reading a file.
+
+### Measured, and the dead job was real
+
+Every branch driven against the running stack. Five refusals answer 200 with their own
+token; a `src` field and a lowercase symbol are both 422 -- `extra="forbid"` is what makes
+the first one a refusal rather than something ignored.
+
+**The first backfill went `dead`, for the exact reason this unit's own docstring predicts.**
+The worker container had been running since before the handler existed and `python -m
+app.services.worker` does not reload, so it dequeued `backfill_instrument` and found no
+handler. `dead` is not undone by re-deploying, which is the rule `ARCHITECTURE.md` states
+and which cost eight jobs in Unit 29d; restarting the worker fixed nothing until the job was
+re-enqueued by hand. A demonstration nobody asked for and worth keeping.
+
+After the restart, four creates and four backfills, all `done`, all against real providers:
+XRPUSDT 1,096 Binance bars from 2023-08-25, and TSLA, NVO and IVV 1,502 Alpaca bars each --
+about twice the session count, because Alpaca returns both adjustment series. `alpaca: no
+aliases` is skipped and **named** on the crypto run, so a backfill for a crypto instrument
+does not read as an Alpaca outage.
+
+The no-JavaScript submit was verified as `docs/LESSONS.md` requires: the form's own action
+id, no `Next-Action` header. A create closes the form; a refusal reopens it **on the venue
+the reader was on**; a lowercase `nvo` was upper-cased by the action and created as `NVO`;
+and an unticked checkbox produced `IVV` with an `alpaca` alias and no tick feed, which is
+`streamed=False` end to end.
+
+Seven mutations, each red before green: admit a venue with no calendar and no provider; drop
+the quota check; count every alias instead of the active ones; write a `watchlist` row;
+enqueue the backfill outside the transaction; leave the handler unimported; hand out two
+stream aliases. The third was re-run at the end, because the file it was first measured
+against was destroyed mid-unit by a careless `git checkout` and rebuilt by hand -- a
+mutation is evidence about a specific file, and that one no longer existed.
+
+`live_after_restart` is the one claim this unit makes to the reader that no test can
+reach, so it was driven: `docker compose restart streamer-equities`, and the subscription
+went from **11 symbols to 13** -- the two new streamed equities, picked up because the
+process re-read `aliases_for` on connect, and not before. That is exactly what the sentence
+says. No TSLA or NVO print arrived in the following minutes and that is not a defect: it was
+19:20 ET, extended hours, and in the same window only MSFT and NVDA printed at all out of
+eleven equities. The claim verified is the subscription, which is the claim made.
+
+`measure_layout.py` at 1440 / 1280 / 1024 / 768 in both locales, on both venues and on the
+three-sentence outcome. No overlaps and no unreachable overflow. It found one thing and the
+form was not it: the panel's **title** still read "Add a transaction" over the instrument
+form, because the panel holds two forms and the heading was a literal in JSX. `panelTitleKey`
+now decides -- neither form's name when the panel is closed, since a panel headed for one of
+its two controls hides the other.
+
+`check_all.py` 14 passed / 0 failed / 1 skipped. Backend unit 1587 -> 1628, contract
+462 -> 489, vitest 411 -> 432. Screenshots `docs/shots/unit-40/{en,zh,en-crypto}/` (**D
+drive**).
+
+### The unit broke its own tests, which is the finding
+
+`test_instrument_write.py` rolls every test back, so using a real ticker as "an instrument
+the seed does not have" looked free. `TSLA` and `IVV` were the obvious choices.
+
+Both were in the database within minutes -- added by the **verification for this very
+unit**, through the endpoint the tests are about. Five tests went from `created` to
+`already_exists` and the suite went red on a feature behaving exactly as designed.
+
+The assumption was never "these tests clean up after themselves"; it was "this symbol is
+absent", and that assumption stopped being available to anybody the moment instruments
+became creatable at runtime. Before this unit it was guaranteed by the fact that the only
+way to add one was a migration. So the probe symbols are now `ZZ`-prefixed -- the
+convention `test_instruments_api.py` was already using for its committing writes, for the
+same reason -- and the constant carries the story.
+
+Worth stating as a shape rather than as a slip: **a feature that lets somebody create
+something invalidates every test that assumed that thing was absent**, and rollback does
+not protect against it, because the row a test collides with was committed by somebody
+else.
+
+### One thing worth knowing about the ids
+
+The first created instrument took **7001**, not 17. A sequence is not transactional, so the
+contract suite's rolled-back inserts consume `nextval` regardless, and every run advances it.
+Nothing is wrong -- but it sharpens the note in `DEPENDENCIES.md`: a later seed migration
+that picks explicit ids has to start above `max(id)` rather than at the number a reader
+would guess from the table.
+
+### What is left in the database, and it does not come out
+
+Four instruments -- `TSLA` (7001), `XRPUSDT` (7003), `NVO` (7004), `IVV` (7006) -- plus
+Unit 39's one AAPL transaction. They are the verification and they **stay**: each now joins
+the nightly `daily_bars` run, and deactivating an instrument is unbuilt (below), so there is
+no way to undo them from inside the product either. None carries a transaction or a
+`watchlist` row, so no figure on any page moves because of them; what they change is the
+size of the catalogue and the nightly poll.
+
+### Deliberately not built
+
+- **Re-running a failed backfill**, and this is the deferral an operator meets first. The
+  state is reachable and this unit produced it: TSLA's first job went `dead`, a second
+  create answers `already_exists` and enqueues nothing by design, so "instrument exists,
+  history missing, nothing scheduled" has **no path out of the product**. Recovery was a
+  hand-written `INSERT INTO job`. The `dead` row carries the instrument id in its payload,
+  which is where to look; what is missing is a way to act on it without SQL. It is a small
+  endpoint and it wants a decision first -- whether re-enqueuing is a caller's to ask for or
+  something the runner should do when a `dead` job's subject still has no rows.
+- **A minute-bar backfill job.** `backfill_minute_bars.py` argues in its own docstring that
+  a scheduled minute path is a separate decision with its own `trading_day`, and
+  portfolio-scope `1D` already refuses by name rather than breaking.
+- **Editing or deactivating an instrument.** `is_active` has a column, a default and four
+  readers, and no writer outside a migration. Deactivating is the honest form of "remove",
+  since `daily_bar` and `txn` both carry foreign keys -- but it changes what the streamer
+  subscribes to and what the nightly poller fetches, so it is a write with three consequences
+  and its own unit.
+- **AkShare.** The reason `XSHG` and `XSHE` are excluded, unchanged since Block 01.
+- **A search endpoint.** `GET /v1/instruments` is unpaged and unfiltered at twenty rows. The
+  moment that stops being true the answer is a search resource with its own shape, not an
+  optional `q` bolted onto a catalogue.
+- **`search_instruments` as an agent tool.** Still owed from Unit 39, still its own change.
+
+---
 
 ## Unit 39: a hand-written transaction, and a subtraction the frontend is not allowed to do
 

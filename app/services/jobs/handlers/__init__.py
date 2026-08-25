@@ -8,6 +8,7 @@ scheduler.validate_schedule() turns that into a startup failure.
 
 from app.services.jobs.handlers import (  # noqa: F401
     agent_report,
+    backfill_instrument,
     compute_portfolio_metric,
     daily_bars,
     daily_fx,
@@ -22,6 +23,7 @@ from app.services.jobs.handlers import (  # noqa: F401
 
 __all__ = [
     "agent_report",
+    "backfill_instrument",
     "compute_portfolio_metric",
     "daily_bars",
     "daily_fx",
