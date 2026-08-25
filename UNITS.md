@@ -7,6 +7,7 @@ status; this is the record behind it. Newest first, in the order the units ran.
 Nothing here is a rule. The rules live in `ARCHITECTURE.md` section 6, and the
 per-change checks in its section 8; this file is why they say what they say.
 
+- [Unit 39: a hand-written transaction, and a subtraction the frontend is not allowed to do](#unit-39-a-hand-written-transaction-and-a-subtraction-the-frontend-is-not-allowed-to-do)
 - [Unit 38: an axis that was the point index, a fill that measured nothing, and a control that could not succeed](#unit-38-an-axis-that-was-the-point-index-a-fill-that-measured-nothing-and-a-control-that-could-not-succeed)
 - [Unit 37: a legend swatch that identified nothing, and a palette that is measured rather than chosen](#unit-37-a-legend-swatch-that-identified-nothing-and-a-palette-that-is-measured-rather-than-chosen)
 - [Unit 36: an envelope that was right and read as broken, and a page that dated one holding by another one's quote](#unit-36-an-envelope-that-was-right-and-read-as-broken-and-a-page-that-dated-one-holding-by-another-ones-quote)
@@ -51,6 +52,287 @@ per-change checks in its section 8; this file is why they say what they say.
 - [Unit 6e: the provider, and what only running it could tell us](#unit-6e-the-provider-and-what-only-running-it-could-tell-us)
 - [Unit 6d: the seam that keeps reappearing](#unit-6d-the-seam-that-keeps-reappearing)
 
+## Unit 39: a hand-written transaction, and a subtraction the frontend is not allowed to do
+
+Reported as a question: *where can I add or delete a stock, or change a holding?* The
+answer, after checking, was **nowhere**. `txn` has had exactly one writer since migration
+002 -- `scripts/seed_demo_portfolio.py`, reading `fixtures/portfolio/demo_txns.jsonl` --
+and none of this API's five writes touched the ledger. `MEMORY.md` has carried that as a
+debt since Unit 13.
+
+In an append-only model the answer is not an edit. **Changing a holding is writing another
+transaction**, and this unit is that write.
+
+### The numbering, which two tracked files disagreed about
+
+Unit 38's own record deferred "auto-refresh" to Unit 39, twice. The number was reassigned
+before either was built: 39 is this, 40 is an instrument the seed never had, and
+auto-refresh is owed with no number. Both stale lines are corrected in place rather than
+left to be discovered, because a reader who finds two answers has to work out which one is
+newer, and neither says.
+
+### The schema was built for this in 2026 and had never been used
+
+Almost nothing here is new machinery, which is the pleasant half of the unit:
+
+- `txn.source` defaults to `'manual'` and the seed writes `'csv'`, so a hand-entered
+  `external_id` can never collide with a seeded one inside
+  `UNIQUE (user_id, source, external_id)`. That column was built for this.
+- The index is the idempotency, already there.
+- Four CHECKs -- `sign_in`, `sign_out`, `need_px`, `need_ratio` -- already hold the
+  validation in the one place that really refuses a row.
+- `txn` is not partitioned, so there is no `ensure_months` to forget.
+
+The work was arranging the code so that none of that is restated anywhere it can drift.
+`domain/ledger.check_entry` is the four CHECKs read as questions about a form, and
+`tests/unit/test_signed_quantity.py` plus `tests/contract/test_txn_write.py` are two suites
+on the same rules for one reason: a rule that passes in Python and fails in Postgres is a
+mirror that has come loose, and that is the only failure worth having both for.
+
+### The subtraction is the interesting part
+
+`sign_out` requires `quantity < 0` for a `sell`. Negating a decimal string is arithmetic,
+and `lib/money.ts` is the only module in the frontend allowed one -- eslint and a CI grep
+both enforce it, and the grep reads comments, so it cannot hide in a docstring either.
+
+So the form posts an **unsigned magnitude** plus a kind, and `domain/ledger.signed_quantity`
+applies the sign. Adding `negate()` to `money.ts` was the other road and was not taken: it
+opens a legitimate exit on the no-arithmetic line for a subtraction that belongs in the
+backend, and it would leave the sign convention in two files with nothing tying them
+together. The convention is `domain/ledger`'s and those two CHECKs are its enforcer, so the
+minus sign goes where the rule already lives.
+
+Two things fell out of writing it there. It refuses a kind outside `FOLDABLE_KINDS` rather
+than defaulting to positive -- two of the three unfoldable kinds genuinely are positive and
+`transfer_out` is not, so a guessing function would be right twice and wrong once, and the
+wrong one understates a holding. And it refuses an already-negative magnitude, because a
+caller that applied the sign itself would have a sell double-negated into a buy of the same
+size: a row past every CHECK describing the opposite transaction.
+
+### The form's vocabulary is the fold's, not the column's
+
+`txn.kind` allows seven values and `fold_positions` folds four. One `transfer_in` entered
+by hand is a perfectly legal row that puts `/`, `/holdings` and the holding detail page
+into their whole-page fold-failure state -- a correct write and a broken product, with
+nothing red anywhere. The demo fixture already records the hazard under
+`no_fee_transfer_rows`.
+
+So `ENTERABLE_KINDS` is `FOLDABLE_KINDS`, asserted rather than kept in step, and the offer
+travels to the browser on the wire. That is deliberately **not** how the outcome vocabulary
+travels, and the asymmetry is worth writing down because it reads as inconsistent: an
+outcome is a *response* the page needs copy for whether or not the server mentioned it --
+including when the server never answered -- so it is mirrored in `lib/txn-form.ts` and
+pinned against both catalogues. A kind is an *offer*, and a mirrored offer would let the
+form keep drawing a control after the fold stopped understanding it.
+
+### One refusal is stricter than the CHECK it mirrors, on purpose
+
+`need_px` covers `buy` and `sell` only, so the database will take a `dividend` with no
+price. `_dividend` reads `quantity * price` as the cash received, so that row folds as
+**zero income** -- a figure a reader is shown, produced by an absence. `check_entry`
+refuses it. Missing-is-not-zero arriving on the write path, where it is cheaper to stop
+than to explain later.
+
+The mirror image is `split`, which is not asked about its quantity at all: that column is
+not a position delta and nothing reads it, so a required positive quantity would refuse a
+correctly-filled form. The whole per-kind table therefore had to be a table rather than a
+boolean, and the frontend's `fieldsFor` mirrors it one-directionally -- `fieldsFor` decides
+what to **draw**, `check_entry` decides what to **accept**.
+
+### Four things that had to be kept off the wire
+
+**`currency`.** It has no CHECK tying it to `instrument.currency`, and `domain/valuation`
+assumes in as many words that every input's currency is the instrument's. A form field able
+to contradict that would not surface as an error; it would surface as a wrong total. Read
+off the instrument, no field to submit.
+
+**The sign**, above.
+
+**Every amount as a `Decimal`.** "Strings at every JSON boundary" was written about what
+this API emits, and `TxnBody` is the first thing it receives. A `Decimal`-annotated Pydantic
+field accepts a JSON float and converts it -- a float that touched money on the way in,
+silently, on a path no gate watches, because `check_no_float_money.py` reads our source and
+not the wire. The fields are `str` with a pattern; `"3.7.2"` is a 422 rather than a rounded
+number.
+
+**Both ids as JSON numbers.** They started as `int` and could not stay: `Number()` is a
+restricted global in the frontend and the restriction is not only about money. An id is
+opaque, `board.scopeFromParam` already handles `?account=` by matching digits against data
+rather than parsing them, and `int()` now happens once in the route where the value is about
+to become a database parameter.
+
+### `insert_txn` returns an id or None, and the caller acts on it
+
+At-least-once delivery plus an append-only table means a replay is a thing that happened,
+and an audit table claiming two entries where somebody typed one has no correcting record.
+`ON CONFLICT DO NOTHING ... RETURNING id` makes the two distinguishable and the caller has
+to look. Same shape as `acknowledge` returning no `from_state` for a row already ACKED.
+
+It reaches the reader: `written` and `already_written` are separate outcomes with separate
+sentences, and `txn_id` is **null** on the replay branch even though a row exists -- the
+pre-existing id would have made the two identical to anything reading only that field.
+
+The other half is where the key comes from. `external_id` is a `crypto.randomUUID()` the
+server puts in a hidden field **when it draws the form**, so the id belongs to the rendered
+markup and not to the press. Generating it inside the action would have left the property
+nominally in place and actually absent, which is the failure mode that looks exactly like
+working. Measured: the second POST of the same rendered form comes back
+`/holdings?add=txn&kind=buy&wrote=already_written`, and the table holds one row.
+
+### A split writes one row, and the page says so
+
+`fold_positions` runs per account, so a split is one row per account holding the instrument
+-- the fixture records this under `a_split_needs_a_row_per_account`, after one row folded
+396 shares into 1584. The write does what it was asked and does not fan out.
+
+That is a decision, not an omission. Fanning out would be this code deciding invisibly
+which of somebody's accounts a corporate action touched. The form carries the sentence
+instead -- the same choice the proposal card's "later" made.
+
+### Whose today
+
+A future `trade_date` is refused. `settled_utc_day()` is yesterday and would refuse a trade
+made this morning; UTC's today refuses one made this evening in Shanghai. It is today in
+`app_user.timezone`, because this is a hand-typed date and the person used their own
+calendar. An unknown timezone falls back to UTC -- the lenient direction, since a data
+problem in our own table must not cost somebody their entry.
+
+Deliberately not a `market_clock` question. The calendar can say XNAS was shut on a date,
+and refusing a trade there would refuse a correction somebody is entitled to make. The only
+thing knowable enough to refuse is a date that has not happened.
+
+### The gate that had to change, and why the change is not a loosening
+
+`test_no_v1_endpoint_can_be_pointed_at_another_user` asserted `"BaseModel" not in source`.
+That is a proxy -- "no body at all" standing in for "no user id in a body" -- and it held
+only while every module in its map happened to take none. It is the same shape as that
+test's *earlier* proxy, "no parameters at all", which Unit 13 broke by giving `positions` a
+legitimate `account`; the docstring already tells that story.
+
+A transaction is content, not identity. The ban would have fired on correct work, which is
+the direction whose cheapest fix under time pressure is to delete the gate. It now reads
+**field names off the AST** and refuses any that is user-shaped, which is stronger than what
+it replaced and immune to the failure `docs/LESSONS.md` records about assertions over source
+text -- the docstring explaining this boundary contains the word "user", and a substring
+check cannot tell the explanation from the violation. `chat.py` keeps its string version,
+which already has to strip `user_message` out of the class body to work.
+
+`instruments.py` joined the map in the same change. Its resource is a table of symbols owned
+by nobody, and it is scoped anyway because it answers one per-user question -- what "today"
+is. The moment a route accepts a user id the boundary is a parameter for every field it
+returns, and a harmless field is how that arrives.
+
+### The page
+
+`/holdings`, in its own panel, disclosed from the URL like the sort and the filter already
+are -- so the page keeps its zero-client-JavaScript property. That is what shapes the rest:
+choosing a kind changes which inputs are drawn and there is nothing to redraw them, so the
+kind selector is a row of **links** and the kind is a query parameter. The cost is a round
+trip per kind change on a page that server-renders anyway; the gain is that every decision
+lives in `lib/txn-form.ts` where `vitest` can reach it, instead of as a chain of `&&` in
+JSX.
+
+The outcome sentence is its own component. A **successful** write closes the form -- the
+reader wanted the table back -- so a banner inside the form would only ever have shown
+refusals. That is `proposals-view.orphanOutcome`'s shape again: every answer removes its own
+card, so the sentence saying what happened needs somewhere else to render.
+
+The panel is on the empty-portfolio branch too, which is the branch where it matters most.
+Until this unit the honest answer to an account with nothing in it was a seed script.
+
+### Measured
+
+Every branch driven against the running stack. The five refusals answer 200 with their own
+token; `"3.7.2"` and an extra `currency` field are both 422, which is the split this API has
+now drawn four times -- a rule about ledgers is an answer, a broken client is not. The
+no-JavaScript submit was verified the way `docs/LESSONS.md` says to: posting the form's own
+action id with **no** `Next-Action` header, which answered 303 to
+`/holdings?wrote=written`. A refusal comes back with `add=txn` and the failing kind still in
+the URL, so the form is where the reader left it; a success drops both.
+
+One real transaction and its replay: 225 AAPL on `/v1/positions` and `/v1/holdings/AAPL`,
+201 under account 1, and the new row at the top of `/v1/txn?symbol=AAPL` reading
+`increases_position`. Four consumers of one fold, which is the only thing that check can
+tell you.
+
+**Two rows reached the demo ledger and one of them carries a price nothing traded at.**
+`unit39-verify-aapl-1` is one AAPL at 310.34, read off `daily_bar` for 2026-08-24, which is
+the rule. The no-JavaScript probe wrote a second -- 0.01 BTCUSDT at **61,000** on the same
+date, when that bar closed at **78,992.75**, because the figure was taken from a seeded
+reference price named in a design document instead of from the tape. 22.8% low, and it
+understates the demo's cost basis by 179.93 USD.
+
+`DEPENDENCIES.md`'s *A price in the demo ledger* row says every dated amount must be a price
+the instrument really traded at, and `tests/contract/test_demo_fixture.py` enforces it --
+against `fixtures/portfolio/demo_txns.jsonl`. This row is not in that file, so the gate is
+green and always would have been. That is the honest shape of it: the rule was written for a
+fixture, and this unit opened a second door into the same table that nothing checks.
+
+It could not be withdrawn from inside the product -- `txn` is append-only, `fold_positions`
+refuses a reversing row, and a compensating sell would realise a P&L nobody earned, which is
+this unit's own correction gap met immediately and from the other side. **Deleted in SQL on
+review**, deliberately and as an exception: what was removed is a test artefact, not a
+transaction anybody made, and the append-only rule exists to stop *corrections* being
+silently rewritten. The demo's BTCUSDT average cost is 71,545.39 over 0.47 again. The AAPL
+row stays -- its price is real, and it is the evidence the write path works.
+
+The general lesson survives the deletion and is the part worth keeping: a fixture gate does
+not cover a table once something else can write to it. `test_demo_fixture.py` reads
+`demo_txns.jsonl`, and there is now a second writer. Closing that properly means a contract
+test comparing every `source='manual'` price against the instrument's own `daily_bar`, which
+is a change of its own and is not in this unit.
+
+Six mutations, each red before green: invert the sign rule; drop the `already_written`
+branch; widen `ENTERABLE_KINDS` to the column's CHECK; hard-code the currency; put a
+`user_id` on the request body; drop the account scope check.
+
+`measure_layout.py` at 1440 / 1280 / 1024 / 768 in both locales, and on the split form,
+which is the narrowest. It found one thing and it was copy: the price placeholder read
+"in the instrument's currency" and was clipped to `in the instrument's c` inside a 136px
+box -- a placeholder that cannot be read is a field with no unit on it. Shortened, and the
+field widened to `w-40`.
+
+`check_all.py` 14 passed / 0 failed / 1 skipped. Backend unit 1563 -> 1587, contract
+443 -> 462, vitest 389 -> 411.
+
+### Found and not fixed
+
+`/holdings` at **768** has an overlapping-text pair and an unreachable overflow, and they
+are not this unit's: `td.mono` holds `BTCEURCRYPTOsettled close` in 135px of a 164px need,
+and the freshness label lands on the quantity cell. It is state-dependent: the same URL
+measured clean twenty minutes earlier, and in the second run every equity row was wearing a
+`settled close` label the first run did not have. That label is what does not fit in the
+column; **why** the freshness changed between the two runs was not chased, so read the
+timing as observed rather than explained. The panel is a separate
+`Panel`, and the finding reproduces with the form closed.
+
+It belongs to the holdings column budget: `lib/table-widths.ts`'s symbol floor has no room
+for a freshness label at the narrowest tier. Fixing it means re-measuring an allowance with
+`measure_layout.py --fit` in both locales, which is its own change.
+
+### Deliberately not built
+
+- **Editing or deleting a transaction.** The same thing in an append-only ledger -- a
+  reversing row -- and `fold_positions` refuses to fold one, because a correction is not a
+  sale and folding a reversing buy as a sell would manufacture realised P&L out of a
+  data-entry fix. A **domain** gap before it is a UI one: the reversal test comes first and
+  it moves `FOLD_EFFECTS` and both catalogues. `seed_demo_portfolio.py`'s docstring gives
+  the same reason for offering no `--reverse`.
+- **An entry point on the holding detail page**, pre-filled with that instrument. The
+  natural second step, and it is one component rendered in two places by the `ProposalCard`
+  precedent rather than a second form.
+- **A `note` field on the form.** The column and the wire both carry one and nothing draws
+  it; a free-text box beside four numeric fields is a design decision `page-holdings.md`
+  does not cover.
+- **Creating an account.** Still migration-only, which is the other half of the Unit 13
+  debt this unit paid down.
+- **`search_instruments`** as an agent tool. Three lines now that `GET /v1/instruments`
+  exists, and it bumps `TOOLSET_VERSION`, moves `app/agent/tools/__init__.py` and the skill
+  gate, and sits at the very front of the cached prefix. Its own change.
+- **Auto-refresh**, which Unit 38 called Unit 39. Still owed, still unnumbered.
+
+---
+
 ## Unit 38: an axis that was the point index, a fill that measured nothing, and a control that could not succeed
 
 Five things reported off the running board. They resolved into three real
@@ -62,7 +344,7 @@ defects, one design decision that had been read as a defect, and one data hole:
 | "1H is always empty, just delete it" | Not empty: `services/portfolio` returns `intraday_hour` unconditionally, and a contract test pins it. Rendering it as a dashed segment was deliberate. Deleted anyway, for a reason this repo already had |
 | "why is there no minute data" | There is: 63,373 rows, fifteen instruments, 2026-08-13 onward |
 | "1D is often invalid" | The five holdings Unit 34 added had **no** minute history, and `1D` needs one UTC day covering *every* holding inside an eleven-day window. The intersection was empty at portfolio scope while every single-instrument `1D` was fine |
-| "market value never updates by itself" | Not a cache: `cache: "no-store"` plus `force-dynamic`, so nothing is cached. Nothing in the browser issues a second request. Deferred to Unit 39 |
+| "market value never updates by itself" | Not a cache: `cache: "no-store"` plus `force-dynamic`, so nothing is cached. Nothing in the browser issues a second request. Deferred -- to a "Unit 39" that no longer means this: the number was reassigned to the transaction write before either was built, so auto-refresh is owed **without a number** |
 
 ### The fill was the interesting half, not the flat line
 
@@ -238,7 +520,9 @@ names which holdings are missing, which is right; relaxing "every holding" to
   when every day is withheld, and it renders "Only 0 day(s)". It is a missing
   backend refusal kind, so it moves a closed set, its frontend mirror and both
   catalogues -- its own unit.
-- **Auto-refresh.** Unit 39.
+- **Auto-refresh.** Written here as Unit 39 and it is not: 39 is the transaction write and 40 is a
+  new instrument. Still owed, and now unnumbered. Cost measured since: 231KB at minute resolution,
+  which is traffic rather than storage.
 - **A chart library.** `lightweight-charts` and `recharts` are both installed and
   both still unused. Handing either a `number[]` is the one thing the number rules
   exist to stop.

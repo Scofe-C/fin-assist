@@ -328,6 +328,31 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/instruments": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Every active instrument, and what a form may enter
+         * @description The catalogue a transaction form renders its selector from.
+         *
+         *     Unpaged and unfiltered. Sixteen rows today and every one of them is an instrument
+         *     somebody may transact in, so a search parameter would be a control with nothing to
+         *     narrow -- and the moment it stops being sixteen, the right answer is a search
+         *     endpoint with its own shape rather than an optional `q` bolted onto this one.
+         */
+        get: operations["instruments_v1_instruments_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/pnl": {
         parameters: {
             query?: never;
@@ -659,7 +684,32 @@ export interface paths {
          */
         get: operations["txns_v1_txn_get"];
         put?: never;
-        post?: never;
+        /**
+         * Append one hand-entered transaction
+         * @description The sixth write on this API, and the first one that changes what the user owns.
+         *
+         *     ## A 200 with a token, on every refusal
+         *
+         *     Ten outcomes, and eight of them are refusals a person has to be able to tell apart:
+         *     a split with no ratio and a buy with no price are different mistakes and want
+         *     different sentences. `check_openapi_drift` guards what a handler *declares*, so a
+         *     branch answered with `problem+json` is absent from `openapi.json` and arrives at the
+         *     BFF as `unknown` -- the same reason `/v1/holdings/{symbol}` and the ack both answer
+         *     this way.
+         *
+         *     Malformed *shape* is still a 422 and that split is deliberate. "3.7.2 is not a
+         *     number" is a broken client; "a split needs a ratio" is a rule about ledgers. The
+         *     first is FastAPI's to refuse and the second is `domain/ledger`'s.
+         *
+         *     ## What is not here
+         *
+         *     No `user_id`, ever -- `DEMO_USER`, like every other route in this module, and the
+         *     temptation is stronger on a write than on a read. No reversal and no delete: `txn`
+         *     is append-only and a correction is a reversing row, which `fold_positions` currently
+         *     refuses to fold at all. Offering the write before the fold understands it would put
+         *     a control on the page whose successful use blanks the portfolio.
+         */
+        post: operations["add_txn_v1_txn_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1034,6 +1084,46 @@ export interface components {
             unavailable_kind: string | null;
             /** Unavailable Reason */
             unavailable_reason: string | null;
+        };
+        /**
+         * InstrumentOut
+         * @description One row of the selector, and the currency the form must not ask for.
+         */
+        InstrumentOut: {
+            /** Asset Class */
+            asset_class: string;
+            /** Currency */
+            currency: string;
+            /** Display Symbol */
+            display_symbol: string;
+            /** Exchange */
+            exchange: string;
+            /** Id */
+            id: number;
+            /** Name */
+            name: string | null;
+        };
+        /**
+         * InstrumentsOut
+         * @description The catalogue, plus the vocabularies a form has to render controls for.
+         *
+         *     `kinds` travels on the wire rather than being a literal in the component, which is
+         *     the `choices` precedent from the preferences work: a hard-coded list in JSX is a list
+         *     that goes stale the day `FOLDABLE_KINDS` moves, and the staleness is invisible --
+         *     the form keeps rendering and simply offers the wrong set.
+         *
+         *     `today` is here for the same reason. The form needs a `max` on its date input and
+         *     the answer is the user's today, which the browser cannot compute: it knows the
+         *     reader's device timezone, and `app_user.timezone` is a stored setting that may
+         *     differ. A client-computed bound would disagree with the server's refusal.
+         */
+        InstrumentsOut: {
+            /** Instruments */
+            instruments: components["schemas"]["InstrumentOut"][];
+            /** Kinds */
+            kinds: string[];
+            /** Today */
+            today: string;
         };
         /** NarrativeOut */
         NarrativeOut: {
@@ -1574,6 +1664,87 @@ export interface components {
             tool: string;
         };
         /**
+         * TxnBody
+         * @description One hand-entered transaction.
+         *
+         *     ## Every amount is a string, and so is every id
+         *
+         *     "Strings at every JSON boundary" is an invariant about what we *emit*, and this is
+         *     the first body that has to receive one. A `Decimal`-annotated field would accept a
+         *     JSON float and convert it, which is a float that touched money on its way in -- and
+         *     it would do so silently, on a path no gate watches, because
+         *     `check_no_float_money.py` reads our source rather than the wire. So the fields are
+         *     `str` with a pattern and `Decimal` is applied once, in the route.
+         *
+         *     The pattern bounds the length as well as the shape. Postgres' `numeric(38,18)` is
+         *     the real limit; this refuses a thousand-digit body before any parsing rather than
+         *     letting it reach a `Decimal` constructor.
+         *
+         *     ## `quantity` is unsigned, and there is no field for the sign
+         *
+         *     `sign_out` requires a negative quantity for a `sell`, and the negation is
+         *     `domain/ledger.signed_quantity`'s. A body carrying a signed quantity would put the
+         *     ledger's sign convention on the wire, where a client could disagree with it -- and
+         *     the disagreement would pass every CHECK, because a `buy` of -5 is refused but a
+         *     `sell` of -5 submitted as a `buy` is not.
+         *
+         *     `extra="forbid"`, for the reason `PreferenceBody` gives: a body is a contract
+         *     between a deployed frontend and a deployed API, and a silently ignored field is a
+         *     transaction somebody believes they entered.
+         */
+        TxnBody: {
+            /**
+             * Account Id
+             * @description Which account the transaction happened in.
+             */
+            account_id: string;
+            /**
+             * External Id
+             * @description The caller's own id for this entry, which is what makes the write idempotent. Generate it when the form is rendered, not when it is submitted, or a second press writes a second row.
+             */
+            external_id: string;
+            /**
+             * Fee
+             * @description Commission or withholding.
+             * @default 0
+             */
+            fee: string;
+            /**
+             * Instrument Id
+             * @description The instrument, by id from /v1/instruments.
+             */
+            instrument_id: string;
+            /**
+             * Kind
+             * @description One of the kinds /v1/instruments reports as enterable. Narrower than the column's CHECK: the three kinds the fold has no rule for are refused here.
+             */
+            kind: string;
+            /** Note */
+            note?: string | null;
+            /**
+             * Price
+             * @description Trade price per unit; for a dividend, the cash paid per share.
+             */
+            price?: string | null;
+            /**
+             * Quantity
+             * @description Unsigned magnitude. The sign is applied by the ledger's own rule.
+             * @default 0
+             */
+            quantity: string;
+            /**
+             * Split Ratio
+             * @description New shares per old share. Splits only.
+             */
+            split_ratio?: string | null;
+            /**
+             * Trade Date
+             * Format: date
+             * @description The date of the trade, in the user's own timezone.
+             */
+            trade_date: string;
+        };
+        /**
          * TxnListOut
          * @description One instrument's ledger, newest first, and never a refusal about the fold.
          *
@@ -1644,6 +1815,22 @@ export interface components {
             trade_date: string;
             /** Txn Id */
             txn_id: number;
+        };
+        /**
+         * TxnWriteOut
+         * @description A 200 with a token, the shape `AckOut` and `PreferenceWriteOut` already use.
+         *
+         *     `txn_id` is the new row on the one branch that made one, and `None` everywhere else
+         *     -- including on `already_written`, where a row exists and this call did not create
+         *     it. Returning the pre-existing id would make the two branches indistinguishable to
+         *     anything that only looked at this field, which is the distinction the whole outcome
+         *     set is here to keep.
+         */
+        TxnWriteOut: {
+            /** Outcome */
+            outcome: string;
+            /** Txn Id */
+            txn_id: number | null;
         };
         /**
          * Unavailable
@@ -2074,6 +2261,37 @@ export interface operations {
             };
         };
     };
+    instruments_v1_instruments_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Internal-Token"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InstrumentsOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     pnl_v1_pnl_get: {
         parameters: {
             query?: {
@@ -2445,6 +2663,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TxnListOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    add_txn_v1_txn_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Internal-Token"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TxnBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TxnWriteOut"];
                 };
             };
             /** @description Validation Error */

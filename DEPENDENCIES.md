@@ -554,6 +554,182 @@ is append-only. The redirect must carry the scope **and** the selection: this is
 a POST landing back on a filtered view, and losing `?account=` silently changes
 what every figure is about
 
+## A transaction somebody typed in
+
+`txn` had one writer from migration 002 until Unit 39: `scripts/seed_demo_portfolio.py`,
+reading a JSONL fixture. So the product's answer to "where do I add a stock, or change
+what I hold" was *nowhere*, and the honest answer to an empty account was a shell script.
+In an append-only model changing a holding is **writing another transaction**, and this
+row is what that write has to get right.
+
+Almost none of it is new machinery. The schema was built for hand entry in 2026 and had
+simply never been used: `txn.source` defaults to `'manual'` while the seed writes `'csv'`,
+so the two channels can never collide inside `UNIQUE (user_id, source, external_id)`; that
+index is the idempotency; and four CHECKs -- `sign_in`, `sign_out`, `need_px`,
+`need_ratio` -- already hold the validation in the one place that really refuses a row.
+The work was arranging the code so none of that is restated somewhere it can drift.
+
+### The frontend may not put a minus sign on a quantity
+
+`sign_out` requires `quantity < 0` for a `sell`. Negating a decimal string is arithmetic,
+and `frontend/lib/money.ts` is the only module allowed one -- an eslint rule and a CI grep
+both say so, and the grep reads comments, so the literal cannot hide in a docstring.
+
+So the form submits an **unsigned magnitude** plus a kind, and `domain/ledger.signed_quantity`
+applies the sign. Not the route, and not `money.ts` with a new `negate()`: that would open a
+legitimate exit on the no-arithmetic line for a subtraction that belongs in the backend, and
+it would put the ledger's sign convention in two files with nothing tying them together.
+`signed_quantity` refuses a kind outside `FOLDABLE_KINDS` rather than defaulting to positive,
+which is the same attitude `fold_effect` takes: two of the three unfoldable kinds genuinely
+are positive and `transfer_out` is not, so a function that guessed would be right twice and
+wrong once, and the wrong one understates a holding.
+
+It also refuses an already-negative magnitude. That is the caller having applied the sign
+itself, and passing it through would double-negate a sell into a buy of the same size -- a
+row that passes every CHECK and describes the opposite transaction.
+
+### The form's vocabulary is `FOLDABLE_KINDS`, not `txn.kind`'s CHECK
+
+The column allows seven kinds; the fold folds four and **raises** on `fee`, `transfer_in`
+and `transfer_out`. One `transfer_in` entered through a form is a perfectly legal row that
+puts `/holdings`, `/` and the holding detail page into their whole-page fold-failure state
+-- a correct write and a broken product, with nothing going red anywhere.
+`fixtures/portfolio/demo_txns.jsonl` records the same hazard under `no_fee_transfer_rows`.
+
+`ENTERABLE_KINDS` is therefore `FOLDABLE_KINDS` and the two must not become two lists that
+agree today. The offer travels to the browser **on the wire**, from `GET /v1/instruments`,
+and is deliberately not mirrored in `lib/txn-form.ts` the way the outcome set is. The
+difference is worth stating because it looks inconsistent: an outcome is a *response* the
+page needs copy for whether or not the server mentioned it -- including when the server did
+not answer at all -- while a kind is an *offer*, and a mirrored offer would let the form keep
+rendering a control after the fold stopped understanding it.
+
+### A dividend is refused for something the schema permits
+
+`need_px` requires a price for `buy` and `sell` only. But `_dividend` reads
+`quantity * price` as the cash received, so a dividend with a NULL price folds as **zero
+income** -- a figure a reader is shown, produced by an absence. `check_entry` refuses it,
+which makes the mirror deliberately *stricter* than the constraint it copies rather than a
+copy of it.
+
+The reverse asymmetry is on `split`: its `quantity` column is not a position delta and
+nothing reads it, so the magnitude is not asked about at all and the form draws no quantity
+box. A required positive quantity there would refuse a correctly-filled form.
+
+The whole per-kind table is `check_entry`, in `domain/`, and the frontend's `fieldsFor`
+mirrors it one-directionally: `fieldsFor` decides what to **draw** and `check_entry` decides
+what to **accept**. Drawing a field the backend ignores is clutter; not drawing one it needs
+is a form that cannot be submitted successfully.
+
+### `currency` is not a field
+
+`txn.currency` has no CHECK tying it to `instrument.currency`, and `domain/valuation` states
+in as many words that "every input's currency is the instrument's, so there is nothing to
+convert". A form field able to contradict the assumption the fold runs under is a defect
+waiting for its first multi-currency portfolio -- and it would not surface as an error, it
+would surface as a wrong total. So `services/ledger` reads the currency off the instrument
+and the wire has no place to put one. What the form shows is the instrument's own currency
+on the selector row, so a reader typing a price knows the unit.
+
+### The return of `insert_txn` is the point, not a courtesy
+
+`ON CONFLICT (user_id, source, external_id) DO NOTHING ... RETURNING id` gives a row on an
+insert and nothing on a conflict, and the caller **must act on the difference**. This runtime
+is at-least-once and `txn` is append-only, so "this was written" and "this was a replay" are
+two things that happened, and an audit table claiming two entries where somebody typed one has
+no correcting record. Same shape as `alert_engine.acknowledge` returning no `from_state` for a
+row already ACKED. An id rather than a bool, because a later reversal has to point
+`reverses_txn_id` at something.
+
+That difference reaches the reader: `written` and `already_written` are separate members of
+`WRITE_OUTCOMES` with separate sentences in both catalogues, and `txn_id` is **null** on the
+replay branch even though a row exists -- returning the pre-existing id would make the two
+indistinguishable to anything reading only that field.
+
+### `external_id` is generated when the form is rendered
+
+NULLs do not conflict in a Postgres unique index, so an absent `external_id` makes the insert
+unconditional and the idempotency silently disappears -- the failure mode that looks exactly
+like working. The server puts a `crypto.randomUUID()` in a hidden field **when it draws the
+form**, so the id belongs to the rendered markup rather than to the press: a double-click, a
+refresh-and-resubmit or a retried POST all carry the same id and the second one is a no-op the
+API reports rather than a second transaction. Generating it inside the action would make every
+submission a fresh write with the property nominally in place.
+
+### Every amount and both ids cross the wire as strings
+
+"Strings at every JSON boundary" was written about what this API *emits*; `TxnBody` is the
+first thing it receives. A `Decimal`-annotated Pydantic field accepts a JSON float and converts
+it, which is a float that touched money on the way in -- silently, on a path no gate watches,
+because `check_no_float_money.py` reads our source and not the wire. So the amount fields are
+`str` with a pattern, `Decimal` is applied once in the route, and `"3.7.2"` is a 422 rather
+than a rounded number.
+
+The two **ids** are strings for a different reason: `Number()` is a restricted global in the
+frontend and the restriction is not only about money. An id is opaque, nothing arithmetic ever
+happens to it, and `board.scopeFromParam` already handles `?account=` by matching the digits
+against data rather than parsing them. `int()` happens once, where the value is about to become
+a database parameter.
+
+### A split writes one row, in one account
+
+`fold_positions` runs per account, so a split is one row per account holding the instrument --
+the demo fixture records this under `a_split_needs_a_row_per_account`, after one row folded 396
+shares into 1584. The write does exactly what it was asked for and does **not** fan out.
+
+That is a decision rather than an omission. Fanning out would be this code deciding, on
+somebody's behalf and invisibly, which of their accounts a corporate action touched. The form
+carries the sentence instead, which is the same choice the proposal card's "later" made: say it
+rather than build a control that quietly does something the reader did not ask for.
+
+### "Today" is the user's today, and it is not a market question
+
+A future `trade_date` is refused and whose calendar decides is a real choice.
+`settled_utc_day()` is yesterday and would refuse a trade made this morning; UTC's today
+refuses one made this evening in Shanghai. It is today in `app_user.timezone` -- a column that
+has existed since 002 -- because this is a hand-typed date and the person used their own
+calendar. An unrecognised timezone falls back to UTC, which is the lenient direction: a data
+problem in our own table must not cost somebody their entry, and UTC's answer is at worst a day
+early.
+
+It is deliberately **not** a `market_clock` question. The calendar can say XNAS was shut on a
+date, and refusing a trade there would be refusing a correction somebody is entitled to make.
+The only thing knowable enough to refuse is a date that has not happened.
+
+### The user-boundary gate stopped banning request bodies
+
+`test_no_v1_endpoint_can_be_pointed_at_another_user` asserted `"BaseModel" not in source` for
+every user-scoped `/v1` module. That is a proxy -- "no body at all" standing in for "no user id
+in a body" -- and it held only while every module in the map happened to take none, exactly the
+way the same test's earlier "no parameters at all" held until Unit 13 gave `positions` an
+`account`.
+
+A transaction is **content**, not identity: its ten fields are the transaction rather than whose
+it is. The blanket ban would have fired on correct work, which is the direction whose cheapest
+fix under time pressure is to delete the gate. It now reads **field names off the AST** and
+refuses any that is user-shaped -- stronger than the ban it replaced, and immune to the failure
+`docs/LESSONS.md` records about assertions over source text, since the docstring explaining this
+boundary contains the word "user" and a substring check cannot tell the explanation from the
+violation. (`chat.py` keeps its own string version, which already has to strip `user_message`
+out of the class body to work.)
+
+`instruments.py` joins the map at the same time. Its resource is a table of symbols owned by
+nobody, and it is scoped anyway, because it answers one per-user question -- what "today" is.
+The moment a route accepts a user id, the boundary is a parameter for every field it returns,
+and a harmless field is how that arrives.
+
+### What is still not here
+
+Editing and deleting. Both are the same thing in an append-only ledger -- a reversing row --
+and `fold_positions` refuses to fold one: a correction is not a sale, so folding a reversing buy
+as a sell would manufacture realised P&L out of a data-entry fix. Undoing a reversal properly
+means finding the row it reverses and un-applying it, which is order-dependent in a way the four
+rules are not. So it is a **domain** gap before it is a UI one, the reversal test comes first,
+and it moves `FOLD_EFFECTS` and both catalogues. `seed_demo_portfolio.py`'s own docstring gives
+the same reason for offering no `--reverse`.
+
+---
+
 ## An alert's identity, in a URL or anywhere else
 
 The (rule, instrument) **pair**, never a single id. `alert_state` has no

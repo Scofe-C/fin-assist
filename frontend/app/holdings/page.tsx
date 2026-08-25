@@ -5,6 +5,7 @@ import { CoverageBanner } from "../../components/board/CoverageBanner";
 import { FoldFailure } from "../../components/board/FoldFailure";
 import { HoldingCards } from "../../components/board/HoldingCards";
 import { HoldingsTable } from "../../components/board/HoldingsTable";
+import { TxnForm, TxnOutcome } from "../../components/board/TxnForm";
 import { Kpis } from "../../components/board/Kpis";
 import { SimulatedBanner } from "../../components/board/SimulatedBanner";
 import { SegmentedControl, type Segment } from "../../components/primitives/SegmentedControl";
@@ -25,7 +26,9 @@ import {
 import { translator } from "../../lib/i18n";
 import { currentLocale } from "../../lib/locale";
 import { collapsedPanels } from "../../lib/panels-server";
+import { readInstruments } from "../../lib/server/ledger";
 import { readPortfolio } from "../../lib/server/portfolio";
+import { addHref, parseAddForm, parseKind } from "../../lib/txn-form";
 
 /**
  * `/holdings` -- the full position list. `page-holdings.md`.
@@ -77,6 +80,55 @@ export default async function Holdings({
   const { accounts, scope, result } = await readPortfolio(params.account);
   const view = parseView(params);
 
+  // The catalogue is fetched only when the form is open. A second request on every
+  // paint of this page would be paid by every reader who never opens it, and the read
+  // is not scoped to the account so it cannot ride along on `readPortfolio` without
+  // looking as though it were.
+  const addForm = parseAddForm(params);
+  const catalogue = addForm === null ? null : await readInstruments();
+  // What the last submission did, carried in the URL rather than in a flash cookie --
+  // `acknowledgeAlert`'s rule: a cookie would have to be cleared, which is a second
+  // write and a state that can be left behind. Passed through unvalidated, because
+  // `outcomeKey` falls back to one sentence for anything it does not recognise.
+  const wrote = typeof params.wrote === "string" ? params.wrote : null;
+
+  const addPanel = (
+    <Panel
+      title={t("txn.add.title")}
+      meta={
+        addForm === null ? (
+          <Link className="underline hover:text-fg" href={addHref(PATH, scope, "txn")}>
+            {t("txn.add.open")}
+          </Link>
+        ) : (
+          <Link className="underline hover:text-fg" href={addHref(PATH, scope, null)}>
+            {t("txn.add.close")}
+          </Link>
+        )
+      }
+    >
+      <div className="flex flex-col gap-3">
+        {wrote === null ? null : <TxnOutcome outcome={wrote} t={t} />}
+        {addForm === null ? (
+          <p className="text-sm text-fg-muted">{t("txn.add.blurb")}</p>
+        ) : catalogue === null || !catalogue.ok ? (
+          // The form is refused rather than drawn empty. A selector with nothing in it
+          // is a control whose activation cannot succeed, and this page has already
+          // refused two of those.
+          <p className="text-sm text-fg-muted">{t("txn.add.catalogue_unreachable")}</p>
+        ) : (
+          <TxnForm
+            catalogue={catalogue.data}
+            accounts={accounts}
+            kind={parseKind(params, catalogue.data.kinds) ?? ""}
+            scope={scope}
+            t={t}
+          />
+        )}
+      </div>
+    </Panel>
+  );
+
   const switcher = <ScopeSwitcher accounts={accounts} current={scope} t={t} basePath={PATH} />;
   const shell = (content: React.ReactNode) => (
     <AppShell
@@ -112,17 +164,23 @@ export default async function Holdings({
   const portfolio = result.data;
 
   if (portfolio.positions.length === 0) {
+    // The form is offered here as well, and this is the branch where it matters most:
+    // an empty scope is exactly when somebody needs to enter a transaction, and until
+    // Unit 39 the honest answer was a seed script.
     return shell(
-      <Panel title={t("holdings.title")} meta={switcher}>
-        {/* An account with nothing in it is not an empty ledger, and sending somebody to the
-            seed script would be wrong -- their other accounts have holdings. */}
-        <p className="text-sm text-fg">
-          {t(scope === null ? "board.empty.title" : "board.empty.scope.title")}
-        </p>
-        <p className="mt-1 text-sm text-fg-muted">
-          {t(scope === null ? "board.empty.body" : "board.empty.scope.body")}
-        </p>
-      </Panel>
+      <div className="space-y-4">
+        <Panel title={t("holdings.title")} meta={switcher}>
+          {/* An account with nothing in it is not an empty ledger, and sending somebody to the
+              seed script would be wrong -- their other accounts have holdings. */}
+          <p className="text-sm text-fg">
+            {t(scope === null ? "board.empty.title" : "board.empty.scope.title")}
+          </p>
+          <p className="mt-1 text-sm text-fg-muted">
+            {t(scope === null ? "board.empty.body" : "board.empty.scope.body")}
+          </p>
+        </Panel>
+        {addPanel}
+      </div>
     );
   }
 
@@ -144,6 +202,8 @@ export default async function Holdings({
 
       <CoverageBanner portfolio={portfolio} t={t} />
       <SimulatedBanner portfolio={portfolio} t={t} />
+
+      {addPanel}
 
       <Panel
         title={scopeName(scope, accounts) ?? t("holdings.title")}

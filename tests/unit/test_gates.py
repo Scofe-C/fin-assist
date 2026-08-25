@@ -231,7 +231,18 @@ def test_the_chat_endpoint_cannot_be_pointed_at_another_user():
 # discovered so that adding an endpoint fails here first: the point is that somebody re-reads
 # the boundary deliberately rather than inheriting it.
 USER_SCOPED_ENDPOINTS = {
-    "positions.py": {"positions", "accounts", "pnl", "holding", "txns"},
+    # Unit 39 added `add_txn`, the sixth handler and the module's **first write** -- and
+    # the first anywhere on this API that changes what the user owns rather than what a
+    # state machine has been told. Read deliberately, which is what this map is for: it
+    # takes a request body, which every other module here refuses to, so the body's own
+    # field names are checked below rather than the class being banned outright.
+    "positions.py": {"positions", "accounts", "pnl", "holding", "txns", "add_txn"},
+    # Unit 39. The instrument catalogue is the least sensitive resource on this API -- a
+    # table of symbols, owned by nobody -- and it is here anyway, because it answers one
+    # per-user question: what "today" is, in `app_user.timezone`. The moment a route
+    # accepts a user id, the boundary is a parameter for every field it returns, and the
+    # harmless fields are how that arrives.
+    "instruments.py": {"instruments"},
     # Unit 18. `alerts.py` carries the same `DEMO_USER` and the API's **first write**, and a
     # `user_id` parameter is worse on a write than on a read: it would let one caller
     # acknowledge another user's alert, which is a different class of thing from reading one.
@@ -259,6 +270,25 @@ USER_SCOPED_ENDPOINTS = {
     # missing `WHERE` clause.
     "reports.py": {"reports", "report", "report_csv"},
 }
+
+
+def _body_fields(source: str) -> list[str]:
+    """Every annotated field on every Pydantic model declared in one module.
+
+    The AST rather than a regex, for the reason `docs/LESSONS.md` records about an
+    assertion over source text: a check that reads prose can be satisfied -- or tripped --
+    by the comment explaining the rule rather than by the code obeying it.
+    """
+    fields: list[str] = []
+    for node in ast.walk(ast.parse(source)):
+        if not isinstance(node, ast.ClassDef):
+            continue
+        if not any(isinstance(base, ast.Name) and base.id == "BaseModel" for base in node.bases):
+            continue
+        for statement in node.body:
+            if isinstance(statement, ast.AnnAssign) and isinstance(statement.target, ast.Name):
+                fields.append(statement.target.id)
+    return fields
 
 
 @pytest.mark.parametrize("module", sorted(USER_SCOPED_ENDPOINTS))
@@ -325,13 +355,26 @@ def test_no_v1_endpoint_can_be_pointed_at_another_user(module: str):
             "constant"
         )
 
-    # And no handler may take the pair as a body either. A write is where this is tempting:
-    # a JSON body naming the alert reads as tidier than two path segments, and one extra field
-    # in it is the whole boundary. `alerts.py` deliberately takes no body at all.
-    assert "BaseModel" not in source, (
-        f"{module} grew a request body; the pair belongs in the path, where a `user_id` cannot "
-        "be smuggled alongside it"
-    )
+    # And no request body may carry a user-shaped field. A body is where this is tempting:
+    # a JSON object naming the subject reads as tidier than two path segments, and one extra
+    # field in it is the whole boundary.
+    #
+    # This used to be `"BaseModel" not in source`, which is a proxy -- "no body at all" stood
+    # in for "no user id in a body", and it held only while every module here happened to take
+    # none. Unit 39's `POST /v1/txn` takes a real payload: a transaction is *content*, not
+    # identity, and the ten fields it carries are the transaction rather than whose it is. The
+    # blanket ban would have fired on correct work, which is the direction whose cheapest fix
+    # is to delete the gate.
+    #
+    # Field names off the AST rather than out of the text, because a docstring explaining the
+    # boundary contains the word "user" and a substring check cannot tell the explanation from
+    # the violation. `chat.py`'s own version of this check is a string test on one class and
+    # already has to strip `user_message` out of it to work.
+    for field in _body_fields(source):
+        assert "user" not in field.lower(), (
+            f"a request body in {module} grew the field {field!r}; the free-tier boundary in "
+            "ARCHITECTURE.md requires the subject to be the fixed id, not something posted"
+        )
 
     # And the account scope may never widen past the one user. `get_portfolio` filters
     # on `user_id` in the same statement, so this is about the call site staying honest.

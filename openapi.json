@@ -1120,6 +1120,82 @@
         "title": "HoldingOut",
         "type": "object"
       },
+      "InstrumentOut": {
+        "description": "One row of the selector, and the currency the form must not ask for.",
+        "properties": {
+          "asset_class": {
+            "title": "Asset Class",
+            "type": "string"
+          },
+          "currency": {
+            "title": "Currency",
+            "type": "string"
+          },
+          "display_symbol": {
+            "title": "Display Symbol",
+            "type": "string"
+          },
+          "exchange": {
+            "title": "Exchange",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          }
+        },
+        "required": [
+          "id",
+          "display_symbol",
+          "exchange",
+          "currency",
+          "asset_class",
+          "name"
+        ],
+        "title": "InstrumentOut",
+        "type": "object"
+      },
+      "InstrumentsOut": {
+        "description": "The catalogue, plus the vocabularies a form has to render controls for.\n\n`kinds` travels on the wire rather than being a literal in the component, which is\nthe `choices` precedent from the preferences work: a hard-coded list in JSX is a list\nthat goes stale the day `FOLDABLE_KINDS` moves, and the staleness is invisible --\nthe form keeps rendering and simply offers the wrong set.\n\n`today` is here for the same reason. The form needs a `max` on its date input and\nthe answer is the user's today, which the browser cannot compute: it knows the\nreader's device timezone, and `app_user.timezone` is a stored setting that may\ndiffer. A client-computed bound would disagree with the server's refusal.",
+        "properties": {
+          "instruments": {
+            "items": {
+              "$ref": "#/components/schemas/InstrumentOut"
+            },
+            "title": "Instruments",
+            "type": "array"
+          },
+          "kinds": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Kinds",
+            "type": "array"
+          },
+          "today": {
+            "title": "Today",
+            "type": "string"
+          }
+        },
+        "required": [
+          "instruments",
+          "kinds",
+          "today"
+        ],
+        "title": "InstrumentsOut",
+        "type": "object"
+      },
       "NarrativeOut": {
         "properties": {
           "created_at": {
@@ -2543,6 +2619,104 @@
         "title": "ToolCallOut",
         "type": "object"
       },
+      "TxnBody": {
+        "additionalProperties": false,
+        "description": "One hand-entered transaction.\n\n## Every amount is a string, and so is every id\n\n\"Strings at every JSON boundary\" is an invariant about what we *emit*, and this is\nthe first body that has to receive one. A `Decimal`-annotated field would accept a\nJSON float and convert it, which is a float that touched money on its way in -- and\nit would do so silently, on a path no gate watches, because\n`check_no_float_money.py` reads our source rather than the wire. So the fields are\n`str` with a pattern and `Decimal` is applied once, in the route.\n\nThe pattern bounds the length as well as the shape. Postgres' `numeric(38,18)` is\nthe real limit; this refuses a thousand-digit body before any parsing rather than\nletting it reach a `Decimal` constructor.\n\n## `quantity` is unsigned, and there is no field for the sign\n\n`sign_out` requires a negative quantity for a `sell`, and the negation is\n`domain/ledger.signed_quantity`'s. A body carrying a signed quantity would put the\nledger's sign convention on the wire, where a client could disagree with it -- and\nthe disagreement would pass every CHECK, because a `buy` of -5 is refused but a\n`sell` of -5 submitted as a `buy` is not.\n\n`extra=\"forbid\"`, for the reason `PreferenceBody` gives: a body is a contract\nbetween a deployed frontend and a deployed API, and a silently ignored field is a\ntransaction somebody believes they entered.",
+        "properties": {
+          "account_id": {
+            "description": "Which account the transaction happened in.",
+            "pattern": "^[0-9]{1,18}$",
+            "title": "Account Id",
+            "type": "string"
+          },
+          "external_id": {
+            "description": "The caller's own id for this entry, which is what makes the write idempotent. Generate it when the form is rendered, not when it is submitted, or a second press writes a second row.",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "External Id",
+            "type": "string"
+          },
+          "fee": {
+            "default": "0",
+            "description": "Commission or withholding.",
+            "pattern": "^-?\\d{1,24}(\\.\\d{1,18})?$",
+            "title": "Fee",
+            "type": "string"
+          },
+          "instrument_id": {
+            "description": "The instrument, by id from /v1/instruments.",
+            "pattern": "^[0-9]{1,18}$",
+            "title": "Instrument Id",
+            "type": "string"
+          },
+          "kind": {
+            "description": "One of the kinds /v1/instruments reports as enterable. Narrower than the column's CHECK: the three kinds the fold has no rule for are refused here.",
+            "maxLength": 32,
+            "title": "Kind",
+            "type": "string"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          },
+          "price": {
+            "anyOf": [
+              {
+                "pattern": "^-?\\d{1,24}(\\.\\d{1,18})?$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Trade price per unit; for a dividend, the cash paid per share.",
+            "title": "Price"
+          },
+          "quantity": {
+            "default": "0",
+            "description": "Unsigned magnitude. The sign is applied by the ledger's own rule.",
+            "pattern": "^-?\\d{1,24}(\\.\\d{1,18})?$",
+            "title": "Quantity",
+            "type": "string"
+          },
+          "split_ratio": {
+            "anyOf": [
+              {
+                "pattern": "^-?\\d{1,24}(\\.\\d{1,18})?$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "New shares per old share. Splits only.",
+            "title": "Split Ratio"
+          },
+          "trade_date": {
+            "description": "The date of the trade, in the user's own timezone.",
+            "format": "date",
+            "title": "Trade Date",
+            "type": "string"
+          }
+        },
+        "required": [
+          "account_id",
+          "instrument_id",
+          "kind",
+          "trade_date",
+          "external_id"
+        ],
+        "title": "TxnBody",
+        "type": "object"
+      },
       "TxnListOut": {
         "description": "One instrument's ledger, newest first, and never a refusal about the fold.\n\nThis endpoint answers whatever `txn` holds. It cannot 422 and it deliberately does not\nknow how to: the rows it exists to display are precisely the rows that make the fold\nrefuse, so a shared failure mode would make the explanation unreachable exactly when it\nis wanted.\n\nIt *can* refuse about the **subject**, with the same two kinds and the same spellings\n`/v1/pnl` and `/v1/holdings/{symbol}` use, because \"there is no such instrument\" is one\nfact however many endpoints are asked it.\n\n`txns` is top-level for the reason the module docstring gives: a list nested inside an\nobject leaves the 32KB tool-result cap with nothing to trim.",
         "properties": {
@@ -2689,6 +2863,32 @@
           "split_ratio"
         ],
         "title": "TxnRowOut",
+        "type": "object"
+      },
+      "TxnWriteOut": {
+        "description": "A 200 with a token, the shape `AckOut` and `PreferenceWriteOut` already use.\n\n`txn_id` is the new row on the one branch that made one, and `None` everywhere else\n-- including on `already_written`, where a row exists and this call did not create\nit. Returning the pre-existing id would make the two branches indistinguishable to\nanything that only looked at this field, which is the distinction the whole outcome\nset is here to keep.",
+        "properties": {
+          "outcome": {
+            "title": "Outcome",
+            "type": "string"
+          },
+          "txn_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Txn Id"
+          }
+        },
+        "required": [
+          "outcome",
+          "txn_id"
+        ],
+        "title": "TxnWriteOut",
         "type": "object"
       },
       "Unavailable": {
@@ -3478,6 +3678,56 @@
         ]
       }
     },
+    "/v1/instruments": {
+      "get": {
+        "description": "The catalogue a transaction form renders its selector from.\n\nUnpaged and unfiltered. Sixteen rows today and every one of them is an instrument\nsomebody may transact in, so a search parameter would be a control with nothing to\nnarrow -- and the moment it stops being sixteen, the right answer is a search\nendpoint with its own shape rather than an optional `q` bolted onto this one.",
+        "operationId": "instruments_v1_instruments_get",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "X-Internal-Token",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Internal-Token"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InstrumentsOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Every active instrument, and what a form may enter",
+        "tags": [
+          "instruments"
+        ]
+      }
+    },
     "/v1/pnl": {
       "get": {
         "description": "One calculation, two renderings: the baseline series and the contribution bars.\n\n**An unavailable range is a 200, not a 4xx.** `1H` is a legitimate thing to ask for and\nthe answer is that this deployment cannot compute it yet; `available: false` plus a\nreason lets the control that was pressed report why, which is what\n`SegmentedControl`'s dashed segment is for. A 400 would make a client guess whether it\nhad sent a bad request or met a limitation, and an unknown range name answers the same\nway for the same reason -- with a message naming the ranges that do exist.\n\nA day inside the window that could not be stated produces **no point** and is counted\nin `withheld_days`, with the symbols responsible in `incomplete`. Plotting the rest\nwould draw a line that dips wherever a history begins, which reads as a loss.\n\nThe window ends at the last settled session rather than at now, because every point is\na close and today's live price is a different kind of figure. The KPI row is where that\none belongs.",
@@ -4232,6 +4482,64 @@
           }
         },
         "summary": "One instrument's ledger, newest first, with what the fold does to each row",
+        "tags": [
+          "portfolio"
+        ]
+      },
+      "post": {
+        "description": "The sixth write on this API, and the first one that changes what the user owns.\n\n## A 200 with a token, on every refusal\n\nTen outcomes, and eight of them are refusals a person has to be able to tell apart:\na split with no ratio and a buy with no price are different mistakes and want\ndifferent sentences. `check_openapi_drift` guards what a handler *declares*, so a\nbranch answered with `problem+json` is absent from `openapi.json` and arrives at the\nBFF as `unknown` -- the same reason `/v1/holdings/{symbol}` and the ack both answer\nthis way.\n\nMalformed *shape* is still a 422 and that split is deliberate. \"3.7.2 is not a\nnumber\" is a broken client; \"a split needs a ratio\" is a rule about ledgers. The\nfirst is FastAPI's to refuse and the second is `domain/ledger`'s.\n\n## What is not here\n\nNo `user_id`, ever -- `DEMO_USER`, like every other route in this module, and the\ntemptation is stronger on a write than on a read. No reversal and no delete: `txn`\nis append-only and a correction is a reversing row, which `fold_positions` currently\nrefuses to fold at all. Offering the write before the fold understands it would put\na control on the page whose successful use blanks the portfolio.",
+        "operationId": "add_txn_v1_txn_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "X-Internal-Token",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Internal-Token"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TxnBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TxnWriteOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Append one hand-entered transaction",
         "tags": [
           "portfolio"
         ]

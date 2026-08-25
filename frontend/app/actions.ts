@@ -5,6 +5,7 @@ import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 
 import { postAck } from "../lib/server/alerts";
+import { postTxn } from "../lib/server/ledger";
 import { decideProposal, putPreference } from "../lib/server/preferences";
 
 import { LOCALE_COOKIE } from "../lib/locale";
@@ -19,6 +20,13 @@ import { nextLocale, themeChoice } from "../lib/prefs";
 import { UNREACHABLE as PROPOSAL_UNREACHABLE } from "../lib/proposals-view";
 import { UNREACHABLE } from "../lib/settings-view";
 import { THEME_COOKIE, THEME_FIELD } from "../lib/theme";
+import {
+  ADD_PARAM,
+  KIND_PARAM,
+  UNREACHABLE as TXN_UNREACHABLE,
+  fieldsFor,
+  wroteRow,
+} from "../lib/txn-form";
 
 /**
  * The two preference cookies' only writers, and -- since Unit 18 -- the one action that
@@ -327,4 +335,100 @@ export async function decideProposalAction(formData: FormData): Promise<void> {
 
   refresh();
   redirect(`${path}?${query.toString()}`);
+}
+
+
+/**
+ * Append one transaction, then land back on `/holdings` with what happened.
+ *
+ * ## The idempotency key is rendered, not generated here
+ *
+ * `external_id` arrives in a hidden field that the **server put there when it drew the
+ * form**. Generating one in this action would make every submission a fresh write, so
+ * a double-click, a refresh-and-resubmit or a retried POST would each append a
+ * transaction -- on an append-only table with no delete. Because the id belongs to the
+ * rendered form rather than to the press, re-posting the same form is a no-op by
+ * construction and the API says `already_written` rather than succeeding twice.
+ *
+ * The id is passed through unvalidated except for being non-empty. It is opaque to
+ * everything here; the API bounds its length and the unique index does the rest.
+ *
+ * ## Nothing here parses a number, and nothing here applies a sign
+ *
+ * Every amount goes to the API as the string it arrived as. `lib/money.ts` is the only
+ * module in this frontend allowed a JS number, and a negation is arithmetic -- so a
+ * `sell` posts an unsigned magnitude and `domain/ledger.signed_quantity` makes it
+ * negative. That is not a division of labour for tidiness: the ledger's sign convention
+ * is what the database's `sign_in` and `sign_out` CHECKs enforce, and a second copy of
+ * it in a browser is a copy nothing tests.
+ *
+ * The two ids are checked as digits and **not parsed**, which is `decideProposalAction`'s
+ * rule and `scopeFromParam`'s: an id is opaque, nothing arithmetic ever happens to it,
+ * and `Number()` is a restricted global here for reasons that are not only about money.
+ * They go over the wire as digit strings and the API converts once, at the point one
+ * becomes a database parameter.
+ *
+ * ## Which fields are read depends on the kind, and the kind is submitted
+ *
+ * A split carries a ratio and no quantity; a buy carries the reverse. The action cannot
+ * infer which from the fields present, for the reason `savePreference` gives: an absent
+ * field and an empty one look identical in `FormData`. So the form submits its kind, and
+ * unwanted fields are sent as `null` rather than as empty strings -- the API's pattern
+ * refuses `""`, and a 422 on a field the reader was never shown is the worst kind.
+ */
+export async function addTransaction(formData: FormData): Promise<void> {
+  const one = (name: string): string | null => {
+    const value = formData.get(name);
+    return typeof value === "string" && value.length > 0 ? value : null;
+  };
+  const digits = (name: string): string | null => {
+    const value = one(name);
+    return value !== null && /^[0-9]+$/.test(value) ? value : null;
+  };
+
+  const accountId = digits("account_id");
+  const instrumentId = digits("instrument_id");
+  const kind = one("kind");
+  const tradeDate = one("trade_date");
+  const externalId = one("external_id");
+  // A submission missing any of these is a truncated post rather than a choice, and
+  // changing nothing is the outcome that cannot write a row nobody meant -- the rule
+  // `acknowledgeAlert` and `togglePanel` both follow.
+  if (accountId === null || instrumentId === null) return;
+  if (kind === null || tradeDate === null || externalId === null) return;
+
+  const fields = fieldsFor(kind);
+  const result = await postTxn({
+    account_id: accountId,
+    instrument_id: instrumentId,
+    kind,
+    trade_date: tradeDate,
+    // Zero rather than absent for a kind with no quantity: the field is non-optional on
+    // the wire, and a split's quantity is a column nothing reads. `check_entry` does not
+    // ask a split about it.
+    quantity: fields.quantity ? (one("quantity") ?? "") : "0",
+    price: fields.price ? one("price") : null,
+    fee: fields.fee ? (one("fee") ?? "0") : "0",
+    split_ratio: fields.ratio ? one("split_ratio") : null,
+    external_id: externalId,
+    note: one("note"),
+  });
+
+  const account = one("account");
+  const query = new URLSearchParams();
+  if (account !== null) query.set("account", account);
+  // The form stays open on a refusal and closes on a write. A reader who mistyped a
+  // price should find the form still there; one who succeeded should find the table.
+  const wrote = result.ok && wroteRow(result.data.outcome);
+  if (!wrote) {
+    query.set(ADD_PARAM, "txn");
+    query.set(KIND_PARAM, kind);
+  }
+  // A transport failure is not an outcome the API reported. "That is not a valid entry"
+  // is an answer; "the API did not reply" is not, and only one of them tells somebody
+  // whether pressing again is safe -- which here it is, because the id was rendered.
+  query.set("wrote", result.ok ? result.data.outcome : TXN_UNREACHABLE);
+
+  refresh();
+  redirect(`/holdings?${query.toString()}`);
 }

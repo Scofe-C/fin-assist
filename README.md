@@ -420,16 +420,26 @@ Designed in full, not yet implemented:
   unimplemented is recognised and skipped with a log line rather
   than silently ignored, and the skip names **which** of five reasons it is,
   because they are five different fixes.
-- **Watchlist, and alert rule creation.** `/v1/positions`, `/v1/accounts`,
-  `/v1/pnl`, `/v1/holdings/{symbol}`, `/v1/txn`, the three `/v1/alerts` reads and
-  the acknowledgement write, the three `/v1/reports` reads, the five
+- **Watchlist, alert rule creation, and correcting a transaction.**
+  `/v1/positions`, `/v1/accounts`, `/v1/pnl`, `/v1/holdings/{symbol}`, `/v1/txn`
+  (read **and**, since Unit 39, write), `/v1/instruments`, the three `/v1/alerts`
+  reads and the acknowledgement write, the three `/v1/reports` reads, the five
   `/v1/preferences` routes, plus `/v1/chat` and its run fetch, are all live -- so
-  `FIRING -> ACKED` has had a trigger since Unit 18 and a preference has had a
-  writer since Unit 30b. `/v1/watchlist` does not exist, which is what blocks
-  watchlist tier management on `/settings`; rule creation and deletion are blocked
-  on a design decision about whether a rule belongs to a user or to an account,
-  and on the fact that "delete" cannot be a `DELETE` -- `alert_rule` versions are
-  kept forever for `alert_event.rule_version`.
+  `FIRING -> ACKED` has had a trigger since Unit 18, a preference has had a writer
+  since Unit 30b, and the ledger has had one outside a seed script since Unit 39.
+  `/v1/watchlist` does not exist, which is what blocks watchlist tier management on
+  `/settings`; rule creation and deletion are blocked on a design decision about
+  whether a rule belongs to a user or to an account, and on the fact that "delete"
+  cannot be a `DELETE` -- `alert_rule` versions are kept forever for
+  `alert_event.rule_version`.
+
+  Adding a transaction is now a form on `/holdings`. **Correcting one is not**, and
+  that is a domain gap rather than a missing endpoint: in an append-only ledger a correction is a reversing row, and
+  `fold_positions` refuses to fold one, because folding a reversing buy as a sell would
+  manufacture realised P&L out of a data-entry fix. The reversal test comes first and it
+  moves `FOLD_EFFECTS` and both message catalogues;
+  `scripts/seed_demo_portfolio.py`'s own docstring gives the same reason for offering no
+  `--reverse`. Creating an **account** is still migration-only.
 - **Multi-turn chat.** One question, one answer, one `conversation` row. The
   frozen preference snapshot landed without it in Unit 30a -- written to
   `conversation.preference_snapshot` and read **back** from the row, so the freeze

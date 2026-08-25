@@ -3,11 +3,10 @@
 `txn` has existed since migration 002 and has had no reader and no writer. This
 is the reader; `scripts/seed_demo_portfolio.py` is the first writer.
 
-Reads only, deliberately. There is no `insert_txn` here: the only thing writing
-transactions today is a development script seeding simulated holdings, and giving
-it a store function would put an append-only write path into the library before
-anything in the product needs one. The tools are read-only by design and the API
-has no write endpoint.
+That sentence used to end "reads only, deliberately", on the grounds that the only
+writer was a development seed script and an append-only write path with no product
+behind it is a liability. Unit 39 gave it one: `insert_txn` is at the bottom, and it
+is the first time anything a person operates has added a row to this table.
 """
 
 from __future__ import annotations
@@ -280,3 +279,79 @@ async def accounts_for(conn: AsyncConnection, *, user_id: int) -> list[Account]:
         )
         for row in await cur.fetchall()
     ]
+
+
+async def insert_txn(
+    conn: AsyncConnection,
+    *,
+    user_id: int,
+    account_id: int,
+    instrument_id: int,
+    kind: str,
+    trade_date: date,
+    quantity: Decimal,
+    price: Decimal | None,
+    fee: Decimal,
+    currency: str,
+    split_ratio: Decimal | None,
+    external_id: str,
+    note: str | None = None,
+) -> int | None:
+    """Append one hand-entered transaction. Returns its id, or **None if it was already there**.
+
+    ## The return is the point, not a courtesy
+
+    `ON CONFLICT (user_id, source, external_id) DO NOTHING ... RETURNING id` gives back a
+    row on an insert and nothing on a conflict, and the caller has to act on the
+    difference. This runtime is at-least-once and `txn` is append-only, so "this was
+    written" and "this was a replay" are two different things that happened, and there is
+    no correcting record for an append-only table if they are conflated. It is the same
+    shape `alert_engine.acknowledge` already has -- no `from_state` for a row that was
+    already acked, and the caller appends an event only when something transitioned.
+
+    Returning a bare `bool` would have done as much and is worse for one reason: the id
+    is what a later reversal has to point `reverses_txn_id` at.
+
+    ## `source` is `'manual'`, and the collision was designed away in 2026
+
+    The column's default is literally `'manual'` and the seed writes `'csv'`, so a
+    hand-entered `external_id` can never collide with a seeded one inside
+    `UNIQUE (user_id, source, external_id)`. That column was built for this and has been
+    waiting since migration 002. It is written explicitly rather than left to the default,
+    because a default is a property of the schema and this is a claim by the caller.
+
+    ## `external_id` is required here even though the column is nullable
+
+    NULLs do not conflict in a Postgres unique constraint, so a NULL `external_id` makes
+    this statement an unconditional insert and the idempotency silently disappears -- the
+    one failure mode that looks identical to working. The caller generates the id when it
+    renders the form, so re-posting an already-rendered form is a no-op by construction.
+
+    `txn` is not partitioned, so there is no `ensure_months` call to forget.
+    """
+    cur = await conn.execute(
+        """
+        INSERT INTO txn (user_id, account_id, instrument_id, kind, trade_date,
+                         quantity, price, fee, currency, split_ratio,
+                         source, external_id, note)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 'manual', %s, %s)
+        ON CONFLICT (user_id, source, external_id) DO NOTHING
+        RETURNING id
+        """,
+        (
+            user_id,
+            account_id,
+            instrument_id,
+            kind,
+            trade_date,
+            quantity,
+            price,
+            fee,
+            currency,
+            split_ratio,
+            external_id,
+            note,
+        ),
+    )
+    row = await cur.fetchone()
+    return None if row is None else row["id"]

@@ -1,9 +1,16 @@
-"""What the demo user holds, and what it is worth.
+"""What the demo user holds, what it is worth, and -- since Unit 39 -- how it changes.
 
 The first read-only `/v1` resource. Unit 8 built `services/portfolio.get_portfolio`
 and deliberately did not expose it, on the grounds that an endpoint whose wire shape
 nothing types is a contract with no reader -- so it lands here, with the page that
 renders it.
+
+Six routes now, and the sixth is a **write**: `POST /v1/txn`, sharing a path with the
+read of the same name. It is the first thing in this codebase outside a seed script to
+append to `txn`, and it is on this module rather than beside the instrument catalogue
+because what it changes is the resource these other five read. In an append-only ledger
+there is no edit and no delete -- correcting a holding is writing another transaction,
+which is what this endpoint does and the whole of what it does.
 
 ## Why the return type is `PortfolioOut` and not `dict`
 
@@ -39,12 +46,16 @@ gate test asserts this module does not grow one.
 
 from __future__ import annotations
 
+from datetime import date
+from decimal import Decimal
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, status
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.api.deps import require_internal_token
 from app.domain.ledger import UnfoldableTxnError
+from app.services.ledger import TxnWriteOut, add_transaction
 from app.services.portfolio import (
     RANGES,
     SCOPE_UNAVAILABLE_KINDS,
@@ -109,9 +120,7 @@ async def positions(
     """
     async with get_pool().connection() as conn:
         try:
-            result = await get_portfolio(
-                conn, get_client(), user_id=DEMO_USER, account_id=account
-            )
+            result = await get_portfolio(conn, get_client(), user_id=DEMO_USER, account_id=account)
         except UnfoldableTxnError as exc:
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
@@ -342,10 +351,131 @@ async def txns(
     they are reading is complete, which is the question this page exists to answer.
     """
     async with get_pool().connection() as conn:
-        result = await get_holding_txns(
-            conn, user_id=DEMO_USER, symbol=symbol, account_id=account
-        )
+        result = await get_holding_txns(conn, user_id=DEMO_USER, symbol=symbol, account_id=account)
     return result.as_json()
+
+
+# -- the write ------------------------------------------------------------------
+
+
+_DECIMAL = r"^-?\d{1,24}(\.\d{1,18})?$"
+# An id is opaque and is never arithmetic. Sent as digits rather than as a JSON
+# number because the frontend may not call `Number()` outside `lib/money.ts` -- an
+# eslint rule and a CI grep both say so, and the rule is not about money alone. The
+# conversion happens once, here, where the value is about to become a bigint
+# parameter.
+_ID = r"^[0-9]{1,18}$"
+
+
+class TxnBody(BaseModel):
+    """One hand-entered transaction.
+
+    ## Every amount is a string, and so is every id
+
+    "Strings at every JSON boundary" is an invariant about what we *emit*, and this is
+    the first body that has to receive one. A `Decimal`-annotated field would accept a
+    JSON float and convert it, which is a float that touched money on its way in -- and
+    it would do so silently, on a path no gate watches, because
+    `check_no_float_money.py` reads our source rather than the wire. So the fields are
+    `str` with a pattern and `Decimal` is applied once, in the route.
+
+    The pattern bounds the length as well as the shape. Postgres' `numeric(38,18)` is
+    the real limit; this refuses a thousand-digit body before any parsing rather than
+    letting it reach a `Decimal` constructor.
+
+    ## `quantity` is unsigned, and there is no field for the sign
+
+    `sign_out` requires a negative quantity for a `sell`, and the negation is
+    `domain/ledger.signed_quantity`'s. A body carrying a signed quantity would put the
+    ledger's sign convention on the wire, where a client could disagree with it -- and
+    the disagreement would pass every CHECK, because a `buy` of -5 is refused but a
+    `sell` of -5 submitted as a `buy` is not.
+
+    `extra="forbid"`, for the reason `PreferenceBody` gives: a body is a contract
+    between a deployed frontend and a deployed API, and a silently ignored field is a
+    transaction somebody believes they entered.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    account_id: str = Field(pattern=_ID, description="Which account the transaction happened in.")
+    instrument_id: str = Field(
+        pattern=_ID, description="The instrument, by id from /v1/instruments."
+    )
+    kind: str = Field(
+        max_length=32,
+        description=(
+            "One of the kinds /v1/instruments reports as enterable. Narrower than the "
+            "column's CHECK: the three kinds the fold has no rule for are refused here."
+        ),
+    )
+    trade_date: date = Field(description="The date of the trade, in the user's own timezone.")
+    quantity: str = Field(
+        default="0",
+        pattern=_DECIMAL,
+        description="Unsigned magnitude. The sign is applied by the ledger's own rule.",
+    )
+    price: str | None = Field(
+        default=None,
+        pattern=_DECIMAL,
+        description="Trade price per unit; for a dividend, the cash paid per share.",
+    )
+    fee: str = Field(default="0", pattern=_DECIMAL, description="Commission or withholding.")
+    split_ratio: str | None = Field(
+        default=None, pattern=_DECIMAL, description="New shares per old share. Splits only."
+    )
+    external_id: str = Field(
+        min_length=1,
+        max_length=64,
+        description=(
+            "The caller's own id for this entry, which is what makes the write "
+            "idempotent. Generate it when the form is rendered, not when it is "
+            "submitted, or a second press writes a second row."
+        ),
+    )
+    note: str | None = Field(default=None, max_length=500)
+
+
+@router.post("/txn", summary="Append one hand-entered transaction")
+async def add_txn(body: TxnBody) -> TxnWriteOut:
+    """The sixth write on this API, and the first one that changes what the user owns.
+
+    ## A 200 with a token, on every refusal
+
+    Ten outcomes, and eight of them are refusals a person has to be able to tell apart:
+    a split with no ratio and a buy with no price are different mistakes and want
+    different sentences. `check_openapi_drift` guards what a handler *declares*, so a
+    branch answered with `problem+json` is absent from `openapi.json` and arrives at the
+    BFF as `unknown` -- the same reason `/v1/holdings/{symbol}` and the ack both answer
+    this way.
+
+    Malformed *shape* is still a 422 and that split is deliberate. "3.7.2 is not a
+    number" is a broken client; "a split needs a ratio" is a rule about ledgers. The
+    first is FastAPI's to refuse and the second is `domain/ledger`'s.
+
+    ## What is not here
+
+    No `user_id`, ever -- `DEMO_USER`, like every other route in this module, and the
+    temptation is stronger on a write than on a read. No reversal and no delete: `txn`
+    is append-only and a correction is a reversing row, which `fold_positions` currently
+    refuses to fold at all. Offering the write before the fold understands it would put
+    a control on the page whose successful use blanks the portfolio.
+    """
+    async with get_pool().connection() as conn:
+        return await add_transaction(
+            conn,
+            user_id=DEMO_USER,
+            account_id=int(body.account_id),
+            instrument_id=int(body.instrument_id),
+            kind=body.kind,
+            trade_date=body.trade_date,
+            magnitude=Decimal(body.quantity),
+            price=None if body.price is None else Decimal(body.price),
+            fee=Decimal(body.fee),
+            split_ratio=None if body.split_ratio is None else Decimal(body.split_ratio),
+            external_id=body.external_id,
+            note=body.note,
+        )
 
 
 # Re-exported for the same reason `KNOWN_RANGES` is: a test asserts the endpoints refuse

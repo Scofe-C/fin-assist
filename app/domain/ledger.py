@@ -73,7 +73,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from datetime import date
 from decimal import ROUND_HALF_EVEN, Decimal, localcontext
 
-from app.domain.types import Position, Txn
+from app.domain.types import InvalidTxnError, Position, Txn
 
 # The four kinds with a rule. The rest are named in `types.TXN_KINDS` and refused.
 FOLDABLE_KINDS = frozenset({"buy", "sell", "split", "dividend"})
@@ -140,6 +140,120 @@ def stops_the_fold(effect: str) -> bool:
     if effect not in FOLD_EFFECTS:  # pragma: no cover - a programming error
         raise ValueError(f"unknown fold effect {effect!r}; expected one of {FOLD_EFFECTS}")
     return effect in (NO_RULE, REVERSAL)
+
+
+# Why one hand-written entry cannot be folded, as a closed set.
+#
+# These are the database's own four CHECKs -- `sign_in`, `sign_out`, `need_px` and
+# `need_ratio` (002_ledger.py) -- read as questions about a form rather than as
+# constraints on a row. Mirrored here rather than invented in the route for the reason
+# `TXN_KINDS` is mirrored: two validation schemes drift, and only one of them is the one
+# that actually rejects a write.
+#
+# They are tokens rather than prose because the page that renders them is bilingual, and
+# because a caller has to be able to switch on them exhaustively. Same shape as
+# `preferences.WRITE_OUTCOMES` and for the same reason: "that is not a valid entry" is an
+# answer about ledger rules, not about wire shape, so it is a 200 with a token rather than
+# a 422.
+UNSUPPORTED_KIND = "unsupported_kind"
+INVALID_QUANTITY = "invalid_quantity"
+MISSING_PRICE = "missing_price"
+MISSING_RATIO = "missing_ratio"
+INVALID_RATIO = "invalid_ratio"
+ENTRY_REFUSALS = (
+    UNSUPPORTED_KIND,
+    INVALID_QUANTITY,
+    MISSING_PRICE,
+    MISSING_RATIO,
+    INVALID_RATIO,
+)
+
+# Which of the seven kinds a person may type in, and it is deliberately narrower than
+# `types.TXN_KINDS`.
+#
+# The column's CHECK allows seven; this module folds four and **raises** on the other
+# three. A `transfer_in` written through a form would therefore put every page that folds
+# this ledger into its whole-page refusal state -- one write breaking the product's main
+# view, with the row itself perfectly legal. `fixtures/portfolio/demo_txns.jsonl` records
+# the same hazard under `no_fee_transfer_rows`.
+#
+# So the form's vocabulary is `FOLDABLE_KINDS` and not the CHECK, and the two must not be
+# merged: the CHECK says what may be stored, this says what may be entered, and the gap
+# between them is exactly the three kinds nobody has decided the meaning of.
+ENTERABLE_KINDS = FOLDABLE_KINDS
+
+
+def check_entry(
+    *,
+    kind: str,
+    magnitude: Decimal,
+    price: Decimal | None,
+    split_ratio: Decimal | None,
+) -> str | None:
+    """Which member of `ENTRY_REFUSALS` refuses this entry, or None if none does.
+
+    Pure, and the only place the per-kind field requirements are written down on the
+    write path. A route asking these questions itself would be a second copy of the four
+    CHECKs, and the copy is the one that goes stale.
+
+    `magnitude` is **unsigned** -- see `signed_quantity` for why the sign is not the
+    caller's to apply -- so "greater than zero" is the whole of the quantity rule here,
+    and `sign_in` / `sign_out` are satisfied downstream by construction rather than by
+    validation.
+
+    A `dividend` needs a price for a reason `need_px` does not enforce: the schema
+    requires one only for `buy` and `sell`, but `_dividend` reads `quantity * price` as
+    the cash received, so a dividend with no price folds as **zero income** rather than
+    as an error. That is missing-treated-as-zero in a number a reader is shown, and it is
+    refused here even though the database would accept it.
+    """
+    if kind not in ENTERABLE_KINDS:
+        return UNSUPPORTED_KIND
+    if kind == "split":
+        # A split's quantity is not a position delta and the schema does not read it, so
+        # the magnitude is not asked about at all. `need_ratio` is the whole rule.
+        if split_ratio is None:
+            return MISSING_RATIO
+        if split_ratio <= 0:
+            return INVALID_RATIO
+        return None
+    if magnitude <= 0:
+        return INVALID_QUANTITY
+    if price is None:
+        return MISSING_PRICE
+    return None
+
+
+def signed_quantity(kind: str, magnitude: Decimal) -> Decimal:
+    """Apply this ledger's sign convention to an unsigned magnitude.
+
+    `Txn.quantity` is signed and the schema enforces it: `sign_in` requires
+    `quantity > 0` for `buy` and `transfer_in`, `sign_out` requires `quantity < 0` for
+    `sell` and `transfer_out`. The convention is this module's rule and those two CHECKs
+    are its enforcer, so the negation belongs here.
+
+    It matters where, because of who else could have done it. A form cannot: a quantity
+    arrives as a decimal string and negating one is arithmetic, which in the frontend is
+    confined to `lib/money.ts` by an eslint rule and a CI grep. A route could, and then
+    the sign convention would live in two files -- `_sell`'s `quantity` handling and a
+    route's minus sign -- with nothing tying them together.
+
+    Raises outside `FOLDABLE_KINDS`, the same attitude `fold_effect` takes toward a kind
+    with no rule: a quantity signed by guesswork is worse than a refusal, because
+    `transfer_in`'s direction is knowable and `fee`'s is not.
+    """
+    if kind not in FOLDABLE_KINDS:
+        raise UnfoldableTxnError(
+            f"no sign convention for txn kind {kind!r}; enterable kinds are "
+            f"{sorted(FOLDABLE_KINDS)}"
+        )
+    if magnitude < 0:
+        raise InvalidTxnError(
+            f"quantity magnitude must be unsigned; got {magnitude}. The sign is this "
+            f"function's to apply, not the caller's"
+        )
+    return -magnitude if kind == "sell" else magnitude
+
 
 # Quantities and prices are `numeric(38,18)` in Postgres, so eighteen places is
 # the scale the rest of the system already works in.

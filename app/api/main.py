@@ -25,6 +25,7 @@ from fastapi.responses import JSONResponse, PlainTextResponse
 from app.api import metrics as metrics_module
 from app.api.v1 import alerts as alerts_v1
 from app.api.v1 import chat as chat_v1
+from app.api.v1 import instruments as instruments_v1
 from app.api.v1 import positions as positions_v1
 from app.api.v1 import preferences as preferences_v1
 from app.api.v1 import reports as reports_v1
@@ -182,3 +183,4 @@ app.include_router(positions_v1.router)
 app.include_router(alerts_v1.router)
 app.include_router(reports_v1.router)
 app.include_router(preferences_v1.router)
+app.include_router(instruments_v1.router)

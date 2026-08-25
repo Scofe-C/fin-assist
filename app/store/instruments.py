@@ -79,9 +79,44 @@ class Instrument:
     name: str | None
 
 
-async def resolve_symbols(
-    conn: AsyncConnection, symbols: Sequence[str]
-) -> dict[str, Instrument]:
+async def active_instruments(conn: AsyncConnection) -> list[Instrument]:
+    """Every active instrument, ordered for a person to pick one out of a list.
+
+    The fourth read of this table and the first that is neither a provider symbol nor a
+    symbol somebody typed: it is the *catalogue*, and its caller is a selector that has
+    to render every option before anything has been chosen.
+
+    Ordered by symbol rather than by id so the control does not reshuffle when an
+    instrument is added -- the same rule `ledger.accounts_for` follows for the account
+    switcher, and the same reason `watchlist_for` orders at all.
+
+    `is_active` filters, unlike `by_ids`. That exception is about the ledger, where a
+    position in a delisted instrument is still a position; this read starts from a form,
+    and offering a delisted instrument as something to buy would be offering a control
+    whose result nothing can price.
+    """
+    cur = await conn.execute(
+        """
+        SELECT id, display_symbol, exchange, currency, asset_class, name
+        FROM instrument
+        WHERE is_active
+        ORDER BY display_symbol
+        """
+    )
+    return [
+        Instrument(
+            id=row["id"],
+            display_symbol=row["display_symbol"],
+            exchange=row["exchange"],
+            currency=row["currency"].strip(),
+            asset_class=row["asset_class"],
+            name=row["name"],
+        )
+        for row in await cur.fetchall()
+    ]
+
+
+async def resolve_symbols(conn: AsyncConnection, symbols: Sequence[str]) -> dict[str, Instrument]:
     """Display symbol -> instrument, for active instruments only.
 
     Keyed by the symbol as stored, and matched case-insensitively, because a
