@@ -16,6 +16,7 @@ reused as a fixture across modules; this file takes its own marks the same way.
 
 from __future__ import annotations
 
+import json
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -333,6 +334,83 @@ async def test_the_thread_records_what_it_was_opened_under(
     assert row["updated_at"] >= row["created_at"]
 
 
+async def test_a_preference_changed_mid_thread_does_not_reach_the_second_turn(
+    api: httpx.AsyncClient, redis_client: Redis
+):
+    """The claim `conversation.preference_snapshot` has existed for, finally observable.
+
+    ARCHITECTURE section 6 says the preference snapshot is frozen within a thread, and
+    `open_thread` reads it back out of the column rather than reusing what it just wrote
+    so that the freeze is a property of the data. README and DEPENDENCIES both recorded
+    the same caveat: a single-turn thread **cannot observe** that it is frozen, because
+    there is no second turn to observe it from.
+
+    There is one now. So: open a thread, move an active preference through the ordinary
+    write path, take a second turn, and read the *system blocks the model was sent*. The
+    assertion is on the prompt rather than on the answer, because a recorded model would
+    say the same thing either way.
+
+    Block 04's own wording for the cost of this design: "a preference changed mid
+    conversation will not be used by this conversation". That is what is being asserted,
+    not worked around.
+    """
+    await seed_price(redis_client)
+    use_model(FIRST)
+    thread_id = answer_of(await ask(api, "how is BTC"))["conversation_id"]
+
+    conn = await fresh()
+    try:
+        cur = await conn.execute(
+            "SELECT pref_value FROM user_preference "
+            "WHERE user_id = %s AND pref_key = 'risk_tolerance' AND status = 'active'",
+            (DEMO_USER,),
+        )
+        before = (await cur.fetchone())["pref_value"]
+    finally:
+        await conn.close()
+
+    # A value that is genuinely different, or the test asserts nothing.
+    moved = "aggressive" if before != "aggressive" else "conservative"
+    written = await api.put(
+        "/v1/preferences/risk_tolerance", json={"value": moved}, headers=HEADERS
+    )
+    assert written.status_code == 200, written.text
+    # `updated`, not `written`: `WRITE_OUTCOMES` distinguishes a first value from a
+    # replacement, and the seeded user already has one. Asserting the specific member
+    # rather than "not unchanged", because `unchanged` writes nothing at all and would
+    # make the rest of this test vacuous.
+    assert written.json()["outcome"] == "updated", written.json()
+
+    try:
+        replay = use_model(SECOND)
+        second = answer_of(await ask(api, "and now?", thread=thread_id))
+        assert second["status"] == "answered", second.get("reason")
+
+        system = json.dumps(replay.requests[0]["system"])
+        assert str(before) in system, (
+            "the second turn was not answered under the preferences turn one froze; "
+            "the snapshot is being read live"
+        )
+        assert moved not in system, (
+            f"a preference changed mid-thread reached the prompt: {moved!r} is in "
+            "segment [5], which is inside the cached prefix"
+        )
+
+        # And a *new* thread does see it, or the freeze would be indistinguishable from
+        # the write not having happened.
+        fresh_replay = use_model(FIRST)
+        answer_of(await ask(api, "starting over"))
+        assert moved in json.dumps(fresh_replay.requests[0]["system"])
+    finally:
+        # Put it back: this is the seeded user's own row and the write path supersedes
+        # rather than updates, so the test's row has to be removed and the old one
+        # reinstated by writing it again.
+        restore = await api.put(
+            "/v1/preferences/risk_tolerance", json={"value": before}, headers=HEADERS
+        )
+        assert restore.status_code == 200, restore.text
+
+
 # -- the refusals, and what they must not cost -------------------------------
 
 
@@ -535,6 +613,20 @@ async def test_a_question_nobody_answered_is_not_in_the_history(
 
     The row stays in the table, which is the point of append-only, and it still counts
     toward the cap: a question that cost a turn cost a turn.
+
+    ## Three turns, because two cannot tell the two predicates apart
+
+    An earlier version of this test inserted the orphan question and then asked once,
+    and it passed under `reply.seq > message.seq` as well as under
+    `reply.seq = message.seq + 1` -- the orphan was the **last** row, so no later
+    assistant row existed under either rule and both excluded it. The state the strict
+    form exists for is an unanswered turn in the **middle**:
+
+        1 user   2 assistant   3 user (withheld)   4 user   5 assistant
+
+    where "some later assistant row exists" keeps row 3 and hands the provider adjacent
+    `user` roles at 3 and 4. So the test asks a third time, which is what puts rows 4
+    and 5 after the orphan and makes the difference observable.
     """
     await seed_price(redis_client)
     use_model(FIRST)
@@ -551,15 +643,25 @@ async def test_a_question_nobody_answered_is_not_in_the_history(
     finally:
         await conn.close()
 
-    replay = use_model(SECOND)
+    # Turn two, which lands at seq 4 and 5 -- putting an answered pair *after* the
+    # orphan and leaving it in the middle.
+    use_model(SECOND)
     assert answer_of(await ask(api, "and now?", thread=thread_id))["status"] == "answered"
+
+    # Turn three is the one that reads the history containing the buried orphan.
+    replay = use_model(SECOND)
+    assert answer_of(await ask(api, "once more?", thread=thread_id))["status"] == "answered"
 
     sent = replay.requests[0]["messages"]
     contents = [m["content"] for m in sent]
-    assert "a question that was never answered" not in contents
-    # And the roles still alternate, which is the property the exclusion is for.
+    assert "a question that was never answered" not in contents, (
+        "an unanswered question in the middle of a thread reached the prompt; the "
+        f"history predicate is reading loosely. Got {contents}"
+    )
+    # And the roles alternate, which is the property the exclusion is for -- asserted
+    # over the whole prompt including the current message.
     roles = [m["role"] for m in sent]
-    assert all(a != b for a, b in zip(roles, roles[1:], strict=False)), roles
+    assert roles == ["user", "assistant", "user", "assistant", "user"], roles
 
 
 async def test_history_is_not_a_whitelist_for_verification(
