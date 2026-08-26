@@ -19,6 +19,7 @@ sys.path.insert(0, str(REPO_ROOT / "scripts"))
 
 from check_all import PASS, SKIP, decide_skills_gate  # noqa: E402
 from check_ascii_source import offenders  # noqa: E402
+from check_doc_links import anchors, slugify  # noqa: E402
 from check_no_float_money import FloatFinder  # noqa: E402
 from check_skills import estimate_tokens  # noqa: E402
 
@@ -123,6 +124,76 @@ def test_ascii_gate_reports_at_most_one_hit_per_line(tmp_path: Path):
     f = tmp_path / "sample.py"
     f.write_text(f'X = "{_CJK * 3}"\n', encoding="utf-8")
     assert len(offenders(f)) == 1
+
+
+# -- check_doc_links ----------------------------------------------------------
+
+
+def write_md(tmp_path: Path, name: str, text: str) -> Path:
+    path = tmp_path / name
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def run_doc_links(root: Path, monkeypatch) -> int:
+    import check_doc_links
+
+    monkeypatch.setattr(check_doc_links, "REPO_ROOT", root)
+    monkeypatch.setattr(check_doc_links, "tracked_markdown", lambda: sorted(root.glob("*.md")))
+    return check_doc_links.main()
+
+
+def test_a_dot_in_a_heading_is_dropped_and_not_hyphenated():
+    # The defect this gate found on its own first run, kept as the regression it is.
+    # ARCHITECTURE.md linked to `#anything-a-process-does-before-_runloop-run` while
+    # the heading produces `..._runlooprun`, and that link had already shipped.
+    assert (
+        slugify("Anything a process does before `_runloop.run`")
+        == "anything-a-process-does-before-_runlooprun"
+    )
+
+
+def test_an_underscore_survives_and_markup_does_not():
+    # Two opposite rules that one "strip the punctuation" pass would collapse:
+    # `_` is part of the slug, and `**` and backticks are not part of the text.
+    assert slugify("`numeric_verify` rules") == "numeric_verify-rules"
+    assert slugify("**A second writer** on `alert_state`") == "a-second-writer-on-alert_state"
+
+
+def test_repeated_headings_are_reachable_by_suffix(tmp_path: Path):
+    # UNITS.md has forty-five sections and most of them contain a `### Done`.
+    path = write_md(tmp_path, "u.md", "### Done\n\ntext\n\n### Done\n\ntext\n")
+    assert anchors(path) == {"done", "done-1"}
+
+
+def test_a_hash_inside_a_fence_is_not_a_heading(tmp_path: Path):
+    path = write_md(tmp_path, "f.md", "# Real\n\n```\n# Not a heading\n```\n")
+    assert anchors(path) == {"real"}
+
+
+def test_the_gate_catches_a_dead_anchor(tmp_path: Path, monkeypatch, capsys):
+    write_md(tmp_path, "target.md", "## A section\n")
+    write_md(tmp_path, "index.md", "See [it](target.md#a-sectionn).\n")
+    assert run_doc_links(tmp_path, monkeypatch) == 1
+    assert "a-sectionn" in capsys.readouterr().out
+
+
+def test_the_gate_passes_a_live_anchor(tmp_path: Path, monkeypatch):
+    write_md(tmp_path, "target.md", "## A section\n")
+    write_md(tmp_path, "index.md", "See [it](target.md#a-section).\n")
+    assert run_doc_links(tmp_path, monkeypatch) == 0
+
+
+def test_the_gate_catches_a_missing_file(tmp_path: Path, monkeypatch, capsys):
+    write_md(tmp_path, "index.md", "See [it](gone.md#x).\n")
+    assert run_doc_links(tmp_path, monkeypatch) == 1
+    assert "does not exist" in capsys.readouterr().out
+
+
+def test_the_gate_fails_rather_than_passing_over_nothing(tmp_path: Path, monkeypatch):
+    # A check that ran over no files must not print OK. This project's oldest defect,
+    # and the reason every gate here carries an empty-input branch.
+    assert run_doc_links(tmp_path, monkeypatch) == 1
 
 
 # -- check_skills -------------------------------------------------------------

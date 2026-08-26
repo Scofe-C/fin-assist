@@ -2,7 +2,12 @@
 # and Linux.
 #
 #   docker compose -f compose.dev.yml up --build
-#   docker compose -f compose.dev.yml down -v
+#   docker compose -f compose.dev.yml down
+#
+# `down` keeps the data. `down -v` deletes the `pgdata` volume, and with it the
+# ledger -- which is hand-entered, append-only, and the one dataset in here no
+# provider can re-fetch. Bars, FX and ticks all rebuild; `txn` does not. Take a
+# backup first: `python scripts/backup_db.py`.
 #
 # Seven services: postgres, redis, web-api, web-ui, streamer-crypto,
 # streamer-equities, worker. Plus migrate (one-shot) and the development-only
@@ -68,6 +73,12 @@ services:
     # Digest-pinned; verified with docker buildx imagetools inspect.
     image: postgres:17-alpine@sha256:742f40ea20b9ff2ff31db5458d127452988a2164df9e17441e191f3b72252193
     <<: *logging
+    # Every application service below carries this; the four infrastructure
+    # services did not, so a host reboot brought the stack back with no database
+    # underneath it. `depends_on` conditions are evaluated by `up`, not by the
+    # daemon's restart pass, so nothing waits -- you get a crash loop until
+    # somebody runs `up` by hand.
+    restart: unless-stopped
     environment:
       POSTGRES_USER: fin
       POSTGRES_PASSWORD: fin
@@ -75,7 +86,18 @@ services:
       # initdb locale inside the container; unrelated to the business, but
       # omitting it produces a warning on alpine.
       POSTGRES_INITDB_ARGS: "--encoding=UTF8"
-    ports: ["5432:5432"]
+    # Loopback, for the same reason pgweb is: the credentials below are `fin`
+    # and `fin`. Locking the console while leaving the database it fronts open
+    # to the LAN was securing the door and not the wall.
+    #
+    # BOTH loopback families, and that is not tidiness. `0.0.0.0` implicitly
+    # binds `[::]` as well; `127.0.0.1` alone does not. On Windows
+    # `getaddrinfo("localhost")` returns `::1` first, so a v4-only binding takes
+    # every host-side client that resolves `localhost` -- the contract suite
+    # included -- through a refused v6 attempt first.
+    ports:
+      - "127.0.0.1:5432:5432"
+      - "[::1]:5432:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -89,8 +111,13 @@ services:
     # (Block 01 section 4, clause 3).
     image: redis:7-alpine@sha256:e7723ff73d963f5cc6d9c4643ea3d989527a402a319239054e9472a7fb9219a2
     <<: *logging
+    restart: unless-stopped
     command: ["redis-server", "--save", "", "--appendonly", "no"]
-    ports: ["6379:6379"]
+    # Loopback: no `requirepass`, so anyone who can reach the port owns it.
+    # Both families, for the `localhost` -> `::1` reason spelled out on postgres.
+    ports:
+      - "127.0.0.1:6379:6379"
+      - "[::1]:6379:6379"
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -104,9 +131,14 @@ services:
     # Dev-only tool, so not worth switching yet.
     image: mailhog/mailhog:v1.0.1@sha256:8d76a3d4ffa32a3661311944007a415332c4bb855657f4f6c57996405c009bea
     <<: *logging
+    restart: unless-stopped
+    # Loopback: the web UI is every alert and report mail this stack has ever
+    # produced, with no authentication in front of it.
     ports:
-      - "1025:1025"   # SMTP
-      - "8025:8025"   # Web UI
+      - "127.0.0.1:1025:1025"   # SMTP
+      - "[::1]:1025:1025"
+      - "127.0.0.1:8025:8025"   # Web UI
+      - "[::1]:8025:8025"
 
   pgweb:
     # Development table browser: http://localhost:8081

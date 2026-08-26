@@ -356,7 +356,7 @@ postgres reporting its own errors. Lines stating no level at all are excluded fr
 
 ### Engineering gates
 
-`uv run python scripts/check_all.py` runs fourteen checks in about 55 seconds and
+`uv run python scripts/check_all.py` runs fifteen checks in about 70 seconds and
 reports `PASS` / `FAIL` / `SKIP` as three distinct outcomes:
 
 | Gate | Enforces |
@@ -368,16 +368,23 @@ reports `PASS` / `FAIL` / `SKIP` as three distinct outcomes:
 | `check_openapi_drift.py` | committed `openapi.json` matches the code |
 | `check_api_types_drift.py` | committed `frontend/lib/api-types.ts` matches `openapi.json` |
 | `check_frontend_token.py` | `INTERNAL_API_TOKEN` is read in exactly one frontend module |
+| `check_message_catalogues.py` | `en.json` and `zh.json` agree on keys and placeholders |
+| `check_doc_links.py` | every `](FILE.md#anchor)` between the tracked docs resolves |
 | `check_skills.py` | skill frontmatter, token ceilings, tool names exist |
 | `pytest tests/unit` | the domain and decoder tests; zero services required |
 | `pytest tests/contract` | contract + fixture replay (needs live Postgres) |
+| `pytest tests/eval` | Regime 3 mode A: replayed prose against live tools in a frozen world |
 | `pytest tests/e2e` | the acceptance against the running stack; `--e2e` only |
 | `eslint` | the frontend money rules, including decimal.js's own `toNumber()` |
 | `vitest` | the pure frontend modules: money formatting, SSE framing |
 
-The unit suite passes with no Postgres, no Redis and no network. The GitHub
-Actions workflow exists but is **dormant and has never run** -- there is no
-remote yet, and `check_all.py` is the real gate until Block 08 turns CI on.
+The unit suite passes with no Postgres, no Redis and no network. `ci.yml` runs
+most of this list -- the static gates, the Linux and Windows unit matrix, the
+contract suite against a real Postgres **and** Redis, and the regime A eval --
+and its own header enumerates the delta rather than summarising it. **Four rows
+run here and not there**: `check_message_catalogues.py`, `vitest`, api-types
+drift, and `tests/e2e`. That is why `check_all.py` is still what guards a commit
+locally, and closing those four is the remaining CI work.
 
 The three tiers differ in what they are allowed to assume, and the difference is
 the point rather than a convenience:
@@ -509,10 +516,10 @@ Designed in full, not yet implemented:
   Still unbuilt in that block: mode B and everything needing a real model, Regime
   2's volatility evaluation (blocked on a decision -- the candidate model is GARCH,
   `arch` is a measured 221MB this project refused twice, and `risk_model` has no
-  loss function at all), the layered CI, and the release pipeline. And `ci.yml`
-  cannot run the eval tier yet: its `contract` job declares Postgres and no Redis,
-  which is also why thirty-five contract tests have been skipping there, reported
-  as a green step.
+  loss function at all), the release pipeline, and image publishing. The CI
+  layering itself landed in Unit 33 -- Redis on the contract job, the eval tier as
+  its own job, and `--require-services` so an absent service fails instead of
+  skipping -- and what is left of it is the four rows named above.
 
   Block 05's skills layer is half built. Tiers 1 and 2 run -- an `always` skill in
   the prefix, an index the model routes on, `load_skill` for the body -- with two
@@ -531,6 +538,55 @@ Designed in full, not yet implemented:
   becomes a session count without the bar's own date and a `now`. XSHE also keys
   both threshold tables and has no captured calendar at all, so the calendar-day
   rule survives underneath as the uncovered-venue fallback whatever else changes.
+- **Auto-refresh, which is owed and has no unit number.** Nothing in the browser
+  ever issues a second request: the pages are `force-dynamic` with `cache: "no-store"`,
+  so a market value is correct when the server renders it and never afterwards. Unit
+  38 deferred this to "Unit 39"; that number was reassigned to the transaction write
+  before either was built, so the debt is real and unnumbered. The cost was measured
+  rather than guessed -- 231KB at minute resolution, which is traffic and not storage
+  -- and what it needs first is a refresh *policy*, because a page that reloads
+  itself has to decide what happens to a form somebody is halfway through.
+- **A forced reconnect against a real endpoint.** The unit tests cover "the socket
+  ended, redial", but no real drop has ever been provoked. Waiting for one is cheap;
+  simulating one well is not.
+- **Finnhub's trade-conditions field.** The decoder drops `c`, which for US equities
+  decides whether a trade updates the official last price. That was a deferral rather
+  than an oversight, and it is now testable. The first captured recording was all
+  `BINANCE:BTCUSDT`, taken out of hours, so the field could not appear in it;
+  `fixtures/ticks/trades_equity.jsonl` is AAPL during a session and carries it.
+
+Smaller things, named here so they are not lost:
+
+- `search_instruments` as an agent tool -- three lines of logic, its own change,
+  because it bumps `toolset_version` and moves the front of the cached prefix.
+- `get_bars`, the seventh of Block 03's portfolio reads, which has no reader; it is
+  also what the empty price-chart slot on the holding detail page is waiting for.
+- The freshness label has no room in the holdings column budget at 768, which needs
+  re-measuring with `measure_layout.py --fit` in both locales.
+- A transaction entry point on the holding detail page, pre-filled with that symbol.
+- The `note` column on `txn` reaches the wire and nothing draws it.
+- `stream_status` carries no venue: one equities connection covers XNAS, XNYS and
+  ARCX, and the record names none of them.
+- No `BarProvider` protocol, so the three REST sources share no seam the way the two
+  websocket feeds do.
+- `market_clock.previous_trading_day` was named in the plan and never written;
+  `sessions_between(x, d, d + 1) == 0` answers the same question.
+- `validate_schedule` checks only that *scheduled* kinds have handlers, so an
+  unregistered event-driven kind shows up as a `dead` job and nothing else.
+- `GET /v1/instruments` neither pages nor filters. When twenty rows stops being
+  true the answer is a search resource, not an optional `q` on a catalogue.
+- `schemas/` holds one of the four types this codebase consumes.
+- The `/settings` unread badge, and a daily provider liveness workflow.
+
+Three things read like gaps and are not:
+
+- **No chart library**, though `lightweight-charts` and `recharts` are both
+  installed. Handing either one a `number[]` is precisely what the money rules
+  exist to prevent, so this is a refusal that has already been made.
+- **Skill tier 3** (`load_skill_reference`) is refused by the skills design itself.
+- **Allocation colour follows rank, not entity**, so changing account scope can
+  repaint a holding. The alternative is hashing the symbol, where a collision makes
+  the legend lie; this is a chosen trade-off.
 
 The hard gate before chat could go in front of anyone was `numeric_verify` plus
 replay regime A, and both are in place in the sense that matters: the checks run
@@ -558,8 +614,12 @@ identically on Windows and Linux.
 cp .env.example .env        # fill in what you have; provider keys are not
                             # needed for the replay path
 docker compose -f compose.dev.yml up --build
-docker compose -f compose.dev.yml down -v
+docker compose -f compose.dev.yml down
 ```
+
+`down` keeps the data. **`down -v` deletes the `pgdata` volume and with it the
+ledger** -- take a backup first, and see below for what that means.
+
 
 | Service | URL |
 |---|---|
@@ -640,6 +700,54 @@ Regenerate after any API change:
 
 ```bash
 uv run python scripts/check_api_types_drift.py --write
+```
+
+### Backups, and why there is a script for it
+
+The ledger is the only thing in here that cannot be re-fetched. Bars, FX rates
+and ticks all rebuild from a provider; `txn` is hand-entered, append-only, and a
+correction is a reversing row rather than an edit -- so there is no copy of it
+anywhere else.
+
+```bash
+python scripts/backup_db.py           # -> backups/fin-<utc-stamp>.dump, verified
+python scripts/backup_db.py --keep 30
+```
+
+Two things it does that a bare `pg_dump` does not. It **verifies every dump**,
+with no flag to turn that off: `pg_restore --list` reads the archive's table of
+contents, so a dump truncated by a full disk fails now rather than three months
+from now when it is the only copy. And it writes **outside the volume it is
+backing up** -- `backups/` is on the host and gitignored, because a dump stored
+in `pgdata` is deleted by the same command that makes you need it.
+`FIN_BACKUP_DIR` overrides the destination.
+
+The verify step earned its keep on its first run. The dump was fine and the
+*check* was broken: `pg_restore --list /dev/stdin` looks like the obvious form
+and fails with `did not find magic string in file header`, because a
+custom-format archive has to be seekable and the stdin `docker compose exec -T`
+hands over is not. That is the exact shape of failure this script exists to
+catch, met immediately.
+
+Restore is printed rather than performed -- it is destructive and belongs to a
+person who has decided to do it:
+
+```bash
+docker compose -f compose.dev.yml exec -T postgres \
+  pg_restore -U fin -d fin --clean --if-exists < backups/fin-<stamp>.dump
+```
+
+**A backup that has never been restored is not a backup.** Restoring into a
+scratch database is the non-destructive way to prove one, and it is worth doing
+after the first backup rather than after the first loss:
+
+```bash
+docker compose -f compose.dev.yml exec -T postgres createdb -U fin fin_restore_test
+docker compose -f compose.dev.yml exec -T postgres sh -c \
+  'cat > /tmp/r.dump && pg_restore -U fin -d fin_restore_test --no-owner /tmp/r.dump' \
+  < backups/fin-<stamp>.dump
+# compare, then:
+docker compose -f compose.dev.yml exec -T postgres dropdb -U fin fin_restore_test
 ```
 
 ### The walking-skeleton acceptance
@@ -784,7 +892,7 @@ for one of them rather than an error.
 Needed at startup: `DATABASE_URL` `REDIS_URL`. Needed by the feature that uses it:
 `INTERNAL_API_TOKEN` (every `/v1` call), the selected LLM provider's key (a chat
 turn), `FINNHUB_API_KEY` (the equities feed, which the default stack starts) or
-`ALPACA_*` (historical daily bars),
+`ALPACA_*` (historical daily bars; a paper-trading credential is enough),
 `SMTP_*` (real mail rather than MailHog). Read but not yet enforced anywhere:
 `SESSION_SECRET`, which belongs to the cookie session Block 06 describes and has
 no reader until that lands.
@@ -833,22 +941,25 @@ Development uses MailHog as the mail sink, so no real mail is ever sent.
 app/
   agent/       the tool loop, budget, context, verification, the model client
   api/         FastAPI app, health endpoints, /metrics, /v1/chat and its SSE
-               framing, and the read-only resources: positions, accounts, pnl,
-               holdings, txn, alerts, reports, preferences
+               framing, thirteen read-only resources -- positions, accounts,
+               pnl, holdings, txn, alerts, reports, preferences, instruments
+               and venues -- and seven writes
   domain/      pure functions, zero I/O, import-linter enforced -- the ledger fold,
                valuation, the alert machine, both staleness tables
   health/      liveness, readiness, heartbeat, exec probes
-  providers/   external market data adapters (the websocket half)
+  providers/   external market data adapters, both the websocket and the REST half
   services/    streamer, worker, job runtime, ingestion, alerts, outbox, DTOs
   store/       Postgres and Redis access
-migrations/    24 Alembic migrations
+migrations/    26 Alembic migrations
 schemas/       JSON Schema for alert rules
 scripts/       CI gates, the local check runner, and the developer tools that are
                deliberately not gates: the fixture captures, the portfolio seeder,
                and logs.py, which reads the whole stack as one timeline
 tests/         unit (no I/O, property-based over the ledger), contract (needs
-               Postgres) and e2e (needs the whole stack, opt-in)
+               Postgres and Redis), eval (regime 3 mode A) and e2e (needs the
+               whole stack, opt-in)
 frontend/      Next.js App Router -- seven routes and two BFF routes
+evals/         the frozen world, the case format and the golden cases
 fixtures/      recorded provider frames, synthetic ticks, and the demo portfolio
 ```
 

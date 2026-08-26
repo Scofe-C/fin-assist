@@ -4,9 +4,9 @@ The index is `ARCHITECTURE.md` section 8: what change triggers a check, and
 which files and symbols to check. This file is the *why* behind each row -- the
 defect that made the row necessary, and what collapsing the distinction costs.
 
-One section per indexed row, in the order the table lists them. The prose is the
-table cell's own, rewrapped and otherwise unchanged. Rows short enough to state
-their whole check in the index have no section here.
+One section per indexed row. The index carries the symbols and paths a change has
+to visit; the argument for why lives here, and only here. Rows short enough to
+state their whole check in one line have no section.
 
 This file is tracked and deliberately not imported by `CLAUDE.md`. Reach it from
 the row that sent you.
@@ -1431,6 +1431,12 @@ narrower and has to be stated exactly: **one writer per instrument**, owned by
 `instrument_alias`, because a stream `src` claims a disjoint set of instrument
 ids.
 
+Three things were already multi-writer-safe and are worth naming, because the one
+that was not is the whole risk: `TickPipeline` holds no module-level state, the
+Lua compare-and-set is per `lp:{id}` and runs server-side, and `minute_bar`'s
+upsert is a column-wise merge. Two feeds over one instrument is the case none of
+them covers.
+
 What overlap costs is not a crash. `upsert_minute_bars` is a column-wise merge,
 so two feeds reporting the same trades have their `volume` and `tick_count`
 **added** and `src` names whichever process wrote last. The row then describes
@@ -2849,10 +2855,11 @@ one surface whose job is to display it. Asserted live rather than argued -- clea
 `seen_at`, and the first load carries the fallback sentence on every card while the
 second carries none.
 
-The write is allowed to fail without failing the page, and it is the only call in this
-frontend where that is true. The degradation points the safe way: a preference
-displayed but not recorded as displayed stays in the forbidden tier, so the assistant
-keeps declining to cite it.
+`markSeen` and `markProposalSeen` are allowed to fail without failing the page;
+`decideProposal` is not, because somebody pressed a button. The seen write is the
+only call in this frontend where that is true. The degradation points the safe
+way: a preference displayed but not recorded as displayed stays in the forbidden
+tier, so the assistant keeps declining to cite it.
 
 **A prefetch must not count as a viewing.** Rendering this page writes, which makes it
 the only route in the product where a link's prefetch would record evidence about
@@ -3319,6 +3326,28 @@ cap twice in one day. And `acknowledge_alert` still computes its own
 `datetime.now(UTC).date()` -- annotated rather than changed, because that branch
 runs only where no state row exists, so the value is never persisted and has
 nothing to disagree with. Making it a second real producer is the thing not to do
+
+## System prompt or skill
+
+Evaluations must re-run, and the bump goes on **the one that changed**. There are
+four version numbers -- `prompt_version`, `toolset_version`, `skillset_version`,
+`facts_version` -- and `prompt_version` itself has three namespaces, `chat@`,
+`report@` and `alert_enrich@`, which also move independently.
+
+They are separate so that a result can be attributed to what moved. That is the
+whole value, and it is destroyed in **both** directions. Bumping nothing after an
+edit makes two different prompts share a version, and every eval result recorded
+under it becomes uninterpretable. Bumping something that did not change is the
+mirror fault and is easier to commit, because it feels like the cautious choice:
+it claims an edit that did not occur, and the next reader attributes a movement in
+the numbers to a prompt that is byte-for-byte the one before it.
+
+Unit 31 is the recorded case of the second, and of declining it. Filling segments
+[2] and [3] changes the *assembled* system prompt and asks for a `skillset_version`
+bump, which it got. `chat@3` was deliberately left alone: `CHAT_SYSTEM_PROMPT` is
+byte-identical, so a bump there would have claimed a prompt edit that did not
+happen. The reason is written into `chat.py` beside the fields, because a version
+that was deliberately *not* moved leaves no trace anywhere else.
 
 ## A new tool, or a renamed tool
 

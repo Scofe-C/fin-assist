@@ -7,6 +7,7 @@ status; this is the record behind it. Newest first, in the order the units ran.
 Nothing here is a rule. The rules live in `ARCHITECTURE.md` section 6, and the
 per-change checks in its section 8; this file is why they say what they say.
 
+- [Unit 41: a resident file that grew back to the size its split was for, and a backup whose check was the broken half](#unit-41-a-resident-file-that-grew-back-to-the-size-its-split-was-for-and-a-backup-whose-check-was-the-broken-half)
 - [Unit 40: an instrument the seed never had, and a closed set of exchanges that was two sets that disagree](#unit-40-an-instrument-the-seed-never-had-and-a-closed-set-of-exchanges-that-was-two-sets-that-disagree)
 - [Unit 39: a hand-written transaction, and a subtraction the frontend is not allowed to do](#unit-39-a-hand-written-transaction-and-a-subtraction-the-frontend-is-not-allowed-to-do)
 - [Unit 38: an axis that was the point index, a fill that measured nothing, and a control that could not succeed](#unit-38-an-axis-that-was-the-point-index-a-fill-that-measured-nothing-and-a-control-that-could-not-succeed)
@@ -52,6 +53,122 @@ per-change checks in its section 8; this file is why they say what they say.
 - [Unit 7a: the surface, and what a real client changed](#unit-7a-the-surface-and-what-a-real-client-changed)
 - [Unit 6e: the provider, and what only running it could tell us](#unit-6e-the-provider-and-what-only-running-it-could-tell-us)
 - [Unit 6d: the seam that keeps reappearing](#unit-6d-the-seam-that-keeps-reappearing)
+
+Ten units ran before this file existed and have no section here. They are listed
+so the record is complete; what they built is in `ARCHITECTURE.md` sections 1
+and 4, and why is in `docs/LESSONS.md`.
+
+- Unit 1 -- repo skeleton + compose + all migrations
+- Unit 1.5 -- English-only source, private docs, schema fixes, gates
+- Unit 2 -- job queue runtime + worker scheduling + /metrics
+- Unit 3 -- streamer tick pipeline + Redis Lua CAS + minute bars
+- Unit 4 -- QuoteProvider + two real WS clients + captured fixtures
+- Unit 5 -- alert FSM + outbox + MailHog, and the walking-skeleton acceptance
+- Unit 6a -- tool loop + budget + context + replay regime A
+- Unit 6b -- numeric_verify L1-L3, pure; no caller yet
+- Unit 6c -- verify() in run_turn, the first real TurnStore, and the chat system
+  prompt that asks for annotations
+- Unit 11 -- daily bars, FX, and a bigger simulated portfolio
+
+## Unit 41: a resident file that grew back to the size its split was for, and a backup whose check was the broken half
+
+Two halves that share one shape: a document and a dump both looked fine, and in
+both cases the thing that would have told you otherwise did not exist.
+
+`CLAUDE.md` imports `ARCHITECTURE.md` and nothing else, so that file is the whole
+per-session cost. It had reached 160KB -- about 40k tokens, which is what
+`CLAUDE.md:12` says splitting `UNITS.md` and `DEPENDENCIES.md` out was for. The
+split worked and then the file grew back into the space.
+
+The rule applied throughout: **`ARCHITECTURE.md` states what is true now;
+`UNITS.md` states how it got that way.** Every sentence beginning "since Unit N"
+is a relocation candidate -- move the narrative, leave the invariant.
+
+### Built
+
+- **`scripts/check_doc_links.py`**, a gate over the documents themselves, in
+  `check_all.py` and in `ci.yml`. 154 internal anchors across seven tracked
+  markdown files, and before this nothing checked one of them. Anchors resolve by
+  GitHub's own slug rule; fenced regions are skipped on both sides; repeated
+  headings take the `-1`, `-2` suffixes, which is how the forty-odd `### Done`
+  sections in this file are reachable at all.
+- **`ARCHITECTURE.md` 160,442 -> 98,307 bytes, 1515 -> 989 lines.** Section 8's
+  check column keeps symbols and paths only; section 4's 622-line fence is
+  rendered from one formatter rather than aligned by hand; sections 1 and 5 use
+  the three-token status vocabulary the file header already defines; section 7's
+  unit ledger became a pointer here. **Section 6, the invariants, is unchanged to
+  the byte** -- it is what the shrink was for, not what it cut.
+- **`scripts/backup_db.py`.** The ledger is hand-entered, append-only and
+  unrecoverable from any provider, and there was no backup tooling in the
+  repository at all while `compose.dev.yml`'s header recommended `down -v` two
+  lines under `up`. Dumps land outside the volume they back up, and every dump is
+  verified with no flag to skip it.
+- **`compose.dev.yml` hardened.** `restart: unless-stopped` on postgres, redis
+  and mailhog -- the five application services already had it, so a host reboot
+  brought the stack back with no database underneath. 5432, 6379, 1025 and 8025
+  bound to `127.0.0.1`, the treatment pgweb already had.
+
+### What only running the checks could find
+
+**A dead link that had already shipped.** The doc-links gate found it on its
+first execution, before it was wired into `check_all.py`: `ARCHITECTURE.md`
+pointed at `#anything-a-process-does-before-_runloop-run` while the heading
+`` `_runloop.run` `` slugs to `..._runlooprun`. GitHub *drops* a dot; it does not
+turn it into a hyphen. The link rendered, was clickable, and dropped the reader
+at the top of a 3,547-line file.
+
+**Ten units nearly deleted.** Section 7's ledger had 51 entries; this file has 45
+sections. The relocation check caught it: Units 1, 1.5, 2, 3, 4, 5, 6a, 6b, 6c
+and 11 existed **only** in that ledger. They are in the index above now.
+
+**A formatter that silently renamed symbols.** `textwrap` breaks on hyphens by
+default, so the rendered section 4 contained `holding-` / `view` and `compare-` /
+`and-set` across a line break -- meaning those symbol names were not in the
+document at all. The path check reported it; reading it did not.
+
+**A backup whose dump was fine and whose check was broken.**
+`pg_restore --list /dev/stdin` looks like the obvious form and fails with
+`did not find magic string in file header`: a custom-format archive must be
+seekable and the stdin `docker compose exec -T` provides is not. Exactly the
+shape this script exists to catch, met on its first run.
+
+**A loopback binding that took the contract suite down, introduced by this unit.**
+`0.0.0.0` implicitly binds `[::]` as well; `127.0.0.1` alone does not. On Windows
+`getaddrinfo("localhost")` returns `::1` **first**, so after the hardening every
+host-side client resolving `localhost` met a refused v6 attempt before the v4
+one. `check_all.py` went from 70 seconds to a ten-minute timeout, hanging on the
+first contract test. A plain IPv4 socket check said the port was fine, which is
+why the symptom pointed nowhere: the probe and the client did not resolve the
+same way. Both families are bound now. The security change was right and its
+first form was wrong, and only running the suite said so.
+
+**Two stale CI claims in `README.md`**, both saying CI did not run what Unit 33
+had already fixed. Replaced with the measured gap: four rows `check_all.py` has
+that `ci.yml` does not.
+
+### The relocation check, which is the transferable part
+
+Every symbol removed from the resident file had to be greppable somewhere else
+before the deletion stood. Run three times, it failed three times -- four symbols
+in section 8, ten in section 4, and `TickPipeline` in section 5, which carried
+the only record of *which three things were already multi-writer-safe*. Each was
+moved rather than dropped. A cut nobody verified is a cut that loses something.
+
+### Deliberately not built
+
+- **`web-ui` on `0.0.0.0:3100` and `web-api` on `8000` are unchanged.** The API
+  has the internal token; the UI has nothing, so anyone on the network can read
+  the whole portfolio. Binding it to loopback is a visible change to how a person
+  reaches it, and that is theirs to make.
+- **`docs/LESSONS.md`'s structure.** Its numbering drift was fixed (`B6f`/`B6g`
+  sat after `B7`; `T3d` after `T4`) with every block byte-identical and only the
+  order changed. Its real problem is larger and left alone: 8 taxonomy sections,
+  and 29 top-level headings outside them, 25 of which are bare one-liners tagged
+  `(Unit N)`. The taxonomy stopped being used around Unit 25.
+- **A restore performed by the script.** It prints the command. A restore is
+  destructive and belongs to a person who has decided to do it. The dump was
+  proven by restoring into a scratch database and comparing the ledger row for
+  row, including a hash over every transaction's id, kind, quantity and price.
 
 ## Unit 40: an instrument the seed never had, and a closed set of exchanges that was two sets that disagree
 

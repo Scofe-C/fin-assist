@@ -223,6 +223,13 @@ def main() -> int:
             [uv, "run", "python", "scripts/check_message_catalogues.py"],
         )
     )
+    # Same shape as the catalogue gate above and placed beside it: two small files
+    # read from disk, no services, and a failure that renders as success. A dead
+    # anchor still looks like a link, and section 8 of ARCHITECTURE.md is ninety-nine
+    # of them pointing into DEPENDENCIES.md.
+    results.append(
+        run("doc links", [uv, "run", "python", "scripts/check_doc_links.py"])
+    )
     presupplied = decide_skills_gate(REPO_ROOT)
     if presupplied is not None:
         results.append(presupplied)

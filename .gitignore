@@ -52,3 +52,7 @@ Thumbs.db
 # Local artifacts
 *.log
 scratch/
+
+# Database dumps. The ledger is hand-entered and append-only, so these are
+# its only copy -- and they are not this repository's business.
+backups/

@@ -16,9 +16,9 @@
 # which rows run here and which do not.
 #
 #   Runs here:  ruff, no-float-money, ascii source, import-linter, openapi
-#               drift, frontend token, the parseFloat grep, skill format,
-#               eslint + next build, unit (Linux + Windows), contract (with
-#               Postgres AND Redis), regime A eval.
+#               drift, doc links, frontend token, the parseFloat grep, skill
+#               format, eslint + next build, unit (Linux + Windows), contract
+#               (with Postgres AND Redis), regime A eval.
 #   Does NOT:   scripts/check_message_catalogues.py, vitest, api-types drift,
 #               tests/e2e. Four rows scripts/check_all.py has and this file
 #               does not, which is why that script is still what guards a
@@ -83,6 +83,12 @@ jobs:
         run: uv run lint-imports
       - name: openapi.json has not drifted
         run: uv run python scripts/check_openapi_drift.py
+      # Cheap and it belongs here rather than only in check_all.py: section 8 of
+      # ARCHITECTURE.md is ninety-nine links into DEPENDENCIES.md, and a dead
+      # anchor renders exactly like a live one. It found a shipped one on its
+      # first run.
+      - name: internal doc links resolve
+        run: uv run python scripts/check_doc_links.py
       # check_skills.py exits 0 while skills/ does not exist -- legal before
       # Block 05, and it prints SKIP to say so. A green step in the Actions UI
       # cannot show the difference between "checked and passed" and "had nothing
