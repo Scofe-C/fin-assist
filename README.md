@@ -73,7 +73,7 @@ Everything below has been run, not just designed.
   digest, not tag. Comes up on Windows and Linux from one command -- healthy in
   full if `FINNHUB_API_KEY` is set, and see Configuration below for what happens
   when it is not.
-- **27 Alembic migrations**: 26 tables, 5 `DOMAIN` types, range partitioning and
+- **28 Alembic migrations**: 26 tables, 5 `DOMAIN` types, range partitioning and
   every index, verified `up` / `down` / `up`. Postgres doubles as the job queue
   and the transactional outbox -- no Celery, no separate broker.
 - **Liveness and readiness are distinct.** `/healthz` reports only that the
@@ -493,13 +493,16 @@ Designed in full, not yet implemented:
   the instrument exists with no history and nothing queued, and there is no way to ask for
   another from inside the product. The `dead` job carries the instrument id in its payload;
   recovery today is an `INSERT INTO job` by hand.
-- **Multi-turn chat.** One question, one answer, one `conversation` row. The
-  frozen preference snapshot landed without it in Unit 30a -- written to
-  `conversation.preference_snapshot` and read **back** from the row, so the freeze
-  survives a second turn served by another process. What a single-turn thread
-  cannot do is *observe* that it is frozen, and one consequence is already
-  recorded: the per-conversation cap on proposed preferences is correct code with
-  nothing to limit, because `api/v1/chat.py` opens a thread per request.
+- **A chat surface that shows the conversation.** The *backend* takes more than one
+  turn since Unit 45: `POST /v1/chat` accepts the thread it continues, loads the
+  earlier turns into the prompt, and answers under the preferences turn one froze. A
+  thread holds twenty turns and then refuses, because compaction layer 1 cannot shrink
+  loaded history and layer 2 does not exist -- and it refuses a turn at all if the tool
+  list or skill index has moved since it was opened, which is the invariant's first
+  enforcer rather than a new rule. What the page does **not** do yet is render the
+  conversation: it shows the latest answer, so the model remembers more than the reader
+  can see. `docs/blocks-frontend/page-ask.md` specifies the card stack that fixes it and
+  it is unbuilt.
 - **The rest of the agent.** Four tools over data that already exists, plus
   `context_retrieve` and `load_skill`. `numeric_verify`'s L4 async judge waits on
   Block 08's mode B, and so does the rubric judge. Of the three compaction layers, 1 and 3 are in;
@@ -977,7 +980,7 @@ app/
   providers/   external market data adapters, both the websocket and the REST half
   services/    streamer, worker, job runtime, ingestion, alerts, outbox, DTOs
   store/       Postgres and Redis access
-migrations/    27 Alembic migrations
+migrations/    28 Alembic migrations
 schemas/       JSON Schema for alert rules
 scripts/       CI gates, the local check runner, and the developer tools that are
                deliberately not gates: the fixture captures, the portfolio seeder,

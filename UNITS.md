@@ -7,6 +7,7 @@ status; this is the record behind it. Newest first, in the order the units ran.
 Nothing here is a rule. The rules live in `ARCHITECTURE.md` section 6, and the
 per-change checks in its section 8; this file is why they say what they say.
 
+- [Unit 45: a second turn on one thread, and three tests that proved nothing until they did](#unit-45-a-second-turn-on-one-thread-and-three-tests-that-proved-nothing-until-they-did)
 - [Unit 44: two folding rules, and the fallthrough that folded a transfer as income](#unit-44-two-folding-rules-and-the-fallthrough-that-folded-a-transfer-as-income)
 - [Unit 43: the account dimension's first writer, and a parameter that shared a name with the scope](#unit-43-the-account-dimensions-first-writer-and-a-parameter-that-shared-a-name-with-the-scope)
 - [Unit 42: the correction the fold refused, and two defects only a running series could show](#unit-42-the-correction-the-fold-refused-and-two-defects-only-a-running-series-could-show)
@@ -72,6 +73,166 @@ and 4, and why is in `docs/LESSONS.md`.
 - Unit 6c -- verify() in run_turn, the first real TurnStore, and the chat system
   prompt that asks for annotations
 - Unit 11 -- daily bars, FX, and a bigger simulated portfolio
+
+## Unit 45: a second turn on one thread, and three tests that proved nothing until they did
+
+`POST /v1/chat` was strictly single-turn: `ChatRequest` carried one field, every request
+ran an unconditional `INSERT INTO conversation`, and messages landed at a hard-coded
+`seq=1` and `seq=2`. So a reader could ask a question and could not ask a second one
+about the answer.
+
+Almost none of the work was new machinery. It had been built and had nothing to act on:
+`ThreadContext.history` was a field nothing filled and `build_context` already placed it
+in `messages`; `preferences_of` existed for a caller that did not yet exist, with
+`DEPENDENCIES.md` predicting in as many words that "multi-turn adds a caller and no
+path"; `store/preferences.propose`'s `conversation_capped` branch described itself as
+"inert in this build"; `conversation.skillset_version` had existed since migration 007
+with **no writer at all**. What this unit added is the turn, and the things that only
+become wrong once there is one. `DEPENDENCIES.md`'s **A second turn on one thread**
+carries the reasoning; what follows is what building it found.
+
+### Three tests I wrote that did not test what they said
+
+This is the part worth keeping, because all three passed on the first run and two of
+them would have passed with the thing they name deleted.
+
+**The proposal cap.** `conversation_capped` was written for exactly this unit and had
+never fired. The test put two `[pref:...]` markers in two turns of one thread and
+asserted one proposal landed -- and it passed with the cap's `return` deleted, because
+`ON CONFLICT (user_id, pref_key) WHERE status = 'proposed'` already permits one
+unresolved proposal **per key**, so the second came back `locked` and the count was
+still one. Two mechanisms, one observable. Rewritten with two different keys, it failed
+with the cap deleted and passes with it -- and the rewrite needed two more facts to be
+true at all: `goals+=` is a grammar refusal because that key's kind is not `list`, and a
+value the seeded user already holds is `no_change`, so an earlier draft proposed nothing
+and asserted nothing.
+
+**History as a verification whitelist.** The claim is that a figure stated on turn one
+does not license repeating it on turn five, because that number has no `as_of` any more
+-- the failure "summaries never restate specific numbers" is about, arriving through
+history rather than through a summary. The test makes turn two call no tool and repeat
+turn one's price. Two attempts at breaking it deliberately did not: a receipt whose
+value was the whole prose string changed nothing, because L1 reads JSON leaves. Only a
+receipt carrying the **number itself** as a leaf reproduced the failure -- and then the
+answer published, `verification: passed`. So the test does discriminate, and it took
+three tries to know that rather than assume it.
+
+**The cap being "measured".** `domain/threads.py`'s first comment claimed `MAX_TURNS`
+was measured, in the way `tokens.css`'s eight categorical slots are. The measurement
+says otherwise: twenty deliberately wordy turns assemble to about 8,350 tokens against
+a 30,000 threshold, 2,980 of which is the prefix before any history at all. The ceiling
+is past a hundred. So twenty is a **product** judgement and the comment was overstating
+its own evidence. The test now pins the *relationship* -- a full thread fits with a
+stated share to spare -- which fails on a prefix growing into the budget and stays quiet
+about a number somebody chose. Verified by raising `MAX_TURNS` to 100: 29,830 tokens,
+and the margin assertion fires.
+
+### Why the cap exists at all, which is not caution
+
+`compaction.refs_from` enumerates **this turn's** tool calls, so layer 1 can never
+shrink loaded history -- prior turns are structurally untouchable and
+`tests/unit/test_compaction.py` asserts it in both directions. Layer 2, the reversible
+summary, is the absent layer.
+
+So an oversized thread reaches `run_turn`'s first checkpoint with an empty transcript,
+finds nothing to clear, and ends `budget_exceeded` with the reason "this context holds
+no tool results, so clearing them cannot make it smaller" -- before any model call, with
+no answer at all. A sentence about compaction attached to a problem compaction cannot
+solve. The cap is what lets the one sentence on this path be the true one, and the
+contract test asserts the message does **not** mention compaction.
+
+### The invariant that had never needed an enforcer
+
+Section 6 promises the tool list, the skill index and the preference snapshot are frozen
+within a thread. Only the third was enforceable, because a thread could not outlive a
+request. Migration 028 records the other two on `conversation` -- giving
+`skillset_version` its first writer since 007 -- and a moved version refuses a later
+turn.
+
+That is Block 04's own reading rather than a new rule: "a new tool takes effect for new
+Threads only", and a running process cannot hold an older registry, so the honest
+consequence is that turn seven does not happen on this thread. Deliberately not extended
+to `prompt_version`: section 6 names three things and the prompt is not one, and adding
+it would settle whether a `chat@` bump is breaking for a thread in flight.
+
+**A NULL recorded version refuses rather than matching.** Every pre-028 row has one, and
+a comparison that let NULL pass would let exactly those threads resume under any toolset
+at all. Verified live by setting the column to NULL and getting the same 409.
+
+### A gate that could only be satisfied by avoiding a word
+
+`tests/unit/test_gates.py`'s chat check sliced `class ChatRequest` up to the first blank
+triple -- **including the docstring** -- and asserted the word "user" did not appear. It
+already had to strip `user_message` out to work, and this unit is where the cost landed:
+the class gained a paragraph about continuing a thread, and any phrasing containing "the
+user" would have failed the gate with a message about a user-shaped field.
+
+The fix is not a carefully worded docstring. It reads field names off the AST now,
+through the same `_body_fields` helper the other modules' version of this gate already
+used -- whose own comment records the reason, and had named chat's weaker check as a
+known exception. Mutation-verified: adding `on_behalf_of_user` to the body fails it.
+
+### The smaller decisions
+
+**The refusal is a status, not an SSE event.** The route's own docstring says validation
+happens before the first byte because a status cannot change once `text/event-stream` is
+on the wire, so this is the one place on the API where a business-rule refusal is a 4xx
+rather than a 200 with a token -- the transport decides, not a change of mind. The check
+runs in the handler on its own connection and `_run_chat` resolves the thread again,
+which is two reads with one authority rather than a duplicate: the second needs the
+preferences and the history anyway.
+
+**Nothing is spent on a refusal.** No `agent_run` row, no `message` row. Asserted, the
+same shape `report_narrative` uses, for the reason given there: a run opened is data
+prepared to be sent.
+
+**The answer's `seq` is the question's plus one**, never a second read, because
+`history_for` finds a reply at exactly `seq + 1`. That adjacency is one decision written
+in two files, and the looser version breaks on a withheld answer in the *middle* of a
+thread: `1 user, 2 assistant, 3 user (withheld), 4 user, 5 assistant`, where "some later
+assistant row exists" keeps row 3 and hands the provider adjacent `user` roles. Caught
+while writing the SQL, which is the only place it would have shown.
+
+**`updated_at` got a writer for the mirror of `token_estimate`'s reason.** It is `NOT
+NULL DEFAULT now()` with no trigger, so on a reused conversation it would permanently
+equal `created_at` and claim, in a column named for the opposite, that nothing had
+happened. `token_estimate` stays NULL because it *can* abstain; this one cannot, so it
+has to be true.
+
+**The id travels twice, and the loop stays out of it.** `run_started` carries it after
+the commit that makes the row durable -- the only moment a client whose stream dies
+mid-turn could learn its thread -- and `ChatAnswerOut` carries it so a reconnect through
+`GET /v1/chat/runs/<built-in function id>` recovers the thread and not only the answer. It is added in
+`_progress_json` rather than on `core.Progress`, because the loop imports no driver and
+does not know what a conversation is.
+
+**The BFF rebuilds the request body**, so an unknown key is silently dropped rather than
+refused -- which is why a new field there is two edits and not zero, and why the live
+check that matters is a *malformed* id returning 422: had the field been dropped,
+upstream would have seen only `question` and answered 200.
+
+### What it deliberately did not build
+
+**The card stack**, which is Unit 46 and is a spec debt rather than a design question:
+`docs/blocks-frontend/page-ask.md` already specifies cards carrying an id, a timestamp
+and the scope they ran against, explicitly as the shape that "upgrades to multi-turn
+without a redesign". The client keeps the thread id and posts it, so multi-turn is
+reachable in the product -- but the page still renders one answer, which means **the
+model remembers more than the reader can see**. That is the honest state to stop at and
+the reason the thread id lives in React state rather than `sessionStorage`: a thread
+surviving a reload would be a memory with no way to look at it.
+
+**Compaction layer 2.** The cap is its placeholder and `MAX_TURNS` is the line to
+revisit when it lands.
+
+**A thread list endpoint.** `page-ask.md`'s dependency table already marks run history
+as v2; a client holds its own id for the session.
+
+**A multi-turn eval.** `evals/harness.py` sets neither `history` nor `preferences`, and
+no eval exercises compaction at all. Recorded as a known gap belonging to Block 08
+rather than fixed here.
+
+---
 
 ## Unit 44: two folding rules, and the fallthrough that folded a transfer as income
 

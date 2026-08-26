@@ -37,7 +37,7 @@ storing it: two fields that can disagree eventually do.
 | `postgres` | System of record, job queue, transactional outbox | built |
 | `redis` | Last price and rate-limit token bucket only; `--save ""`, no persistence | built |
 | `migrate` | One-shot `alembic upgrade head`, runs before anything else | built |
-| `web-api` | FastAPI. REST plus chat SSE. Runs no scheduled work | partial (health, metrics, chat SSE, fourteen read-only resources and ten writes. Watchlist and rule creation remain. Three answers to what a resource's identity is now coexist -- the natural key, a caller-supplied surrogate id, and a row id -- and `user_preference` answers to two of them) |
+| `web-api` | FastAPI. REST plus chat SSE. Runs no scheduled work | partial (health, metrics, chat SSE -- which continues a thread since Unit 45 -- fourteen read-only resources and ten writes. Watchlist and rule creation remain. Three answers to what a resource's identity is now coexist -- the natural key, a caller-supplied surrogate id, and a row id -- and `user_preference` answers to two of them) |
 | `web-ui` | Next.js App Router. Thin BFF, no business logic | built (all six surfaces of section 7's list, plus `/settings`, which is **not** one of that six: the brief never covered it and `docs/blocks/06-frontend.md` names a different six that includes it. Seven routes, no client JavaScript outside the named islands) |
 | `streamer-crypto` | WebSocket ingestion for the four crypto instruments, via Binance. Keyless | partial (proven live: 23k trades accepted, four minute bars a minute. `expects_continuous_ticks=True`, so its probe judges tick age and not just the heartbeat, at any hour. No reconnect proven against a real drop) |
 | `streamer-equities` | WebSocket ingestion for the eleven US equities, via Finnhub. Needs `FINNHUB_API_KEY` | partial (proven live inside a session, which is the only time it can be: `expects_continuous_ticks=False`, so the heartbeat is the whole of its health. The `market_clock` input `stream_status` wants is still missing -- one connection covers XNAS, XNYS and ARCX and the record names none of them. One connection per key, so `capture_ws_fixture.py` cannot run beside it) |
@@ -137,7 +137,8 @@ app/
                        instances come from a declared list                 built
     deps.py            the internal-token check and the model client seam  built
     sse.py             SSE framing. Pure, hand-written, no new dependency  built
-    v1/chat.py         POST /v1/chat and GET /v1/chat/runs/{id}            built
+    v1/chat.py         POST /v1/chat, which continues a thread, and
+                       GET /v1/chat/runs/{id}                              built
     v1/positions.py    /v1/positions, /v1/accounts and /v1/accounts/all, /v1/pnl,
                        /v1/holdings/{symbol}, /v1/txn, the correction
                        /v1/txn/reverse, and the two account writes         built
@@ -158,6 +159,8 @@ app/
     accounts.py        the name, kind and currency rules a hand-created account
                        satisfies; the display bound is here and not in the
                        schema                                              built
+    threads.py         whether a thread may take another turn: the cap, the three
+                       refusals, and why a NULL version is one                built
     preferences.py     the five tiers a stored preference renders as,
                        `normalise`, and the three closed vocabularies      built
     money.py           the one Decimal -> string entry point               built
@@ -302,8 +305,9 @@ app/
     agent_runs.py      open a run, append tool calls, settle it            built
     report.py          freeze, read back, append a narrative version, publish.
                        Both write-once rules live here                     built
-    conversations.py   conversation + message, reading one run back, and
-                       user_message_quoting                                built
+    conversations.py   conversation + message, reading one run back,
+                       user_message_quoting, and the four reads a second turn
+                       needs -- thread_for, next_seq, history_for, touch    built
     users.py           base_currency, timezone and email                   built
     preferences.py     the active read, the startup defaults, seen_at,
                        set_from_form, and the proposal statements          built
@@ -317,9 +321,10 @@ app/
                        public_base_url, empty meaning derive it from
                        web_ui_port                                         built
 
-migrations/versions/   001-027: 26 tables, 5 DOMAIN types, partitions, the seed,
-                       the account dimension, the trend rule at version 2, and
-                       one correction per row                              built
+migrations/versions/   001-028: 26 tables, 5 DOMAIN types, partitions, the seed,
+                       the account dimension, the trend rule at version 2, one
+                       correction per row, and what a thread was opened under
+                                                                           built
 schemas/               alert_rule.v1.json                                partial
                        (one of four types consumed)
 scripts/               eight gates + check_all.py, and nine developer tools
@@ -441,7 +446,7 @@ One line of responsibility each.
 | `outbox` | Transactional outbox; exactly-once-observable notification | built (two channels and two windows, sized independently. A narrative arriving after its mail is dropped and logged rather than forced -- the design's one otherwise-silent failure mode) |
 | `report` | Deterministic facts plus regenerable narrative | partial (facts, narrative, surface, delivery, preferences and backfill all built; five facts carry a reason token because this build has no producer for them. Block 07 section 2 is closed) |
 | `agent_tools` | Validate, call, serialize. No calculation | partial (four tools over data that exists, plus `context_retrieve` and `load_skill`, the two written-down exceptions to the result envelope. `get_instrument_history`, `get_news`, `get_user_preferences` and `search_instruments` remain) |
-| `agent_runtime` | Tool loop, budget, context assembly, compaction, replay, and the nine prompt segments | partial (loop, budget, context, replay regime A, verification, run persistence, compaction layers 1 and 3, three-tier skill loading with tier 3 refused by the design, and two provider clients behind one unchanged seam, chosen per `trigger`. Layer 2, the reversible summary, is the one absent layer, and its hard part is that a summary must restate no number) |
+| `agent_runtime` | Tool loop, budget, context assembly, compaction, replay, and the nine prompt segments | partial (loop, budget, context, replay regime A, verification, run persistence, compaction layers 1 and 3, three-tier skill loading with tier 3 refused by the design, and two provider clients behind one unchanged seam, chosen per `trigger`. Segment [8] has a producer since Unit 45, so a thread takes more than one turn -- capped at `threads.MAX_TURNS`, because layer 2, the reversible summary, is the one absent layer and layer 1 structurally cannot shrink loaded history. Its hard part is that a summary must restate no number) |
 | `numeric_verify` | Check every number in model output against the tool transcript | partial (L1-L3, the tolerance model, a `channel` on the boundary finding, and both halves of the failure path; L4's async judge waits on Block 08. Two entry points, and `verify_within` is stricter than `verify` rather than a reuse of it) |
 | `evals` | Frozen, versioned evaluation across three regimes | partial (Regime 3 mode A built: a frozen world, a loader that refuses an unknown assertion key, three golden cases and seven tests about the harness itself. Regime 1 is mostly built under other names. Regime 2 is blocked on the `arch` decision rather than on work; mode B, the rubric judge and the release pipeline are unbuilt) |
 | `web_api` | REST plus chat SSE; runs no scheduled work | partial (fourteen read-only resources and ten writes -- the correction, and the account create and close. Watchlist and rule creation remain. There is still no edit and no delete on `txn`, and there will not be: on an append-only table a correction is a row. `account` is **not** append-only, which is why closing one is an `UPDATE` and why the two tables answer that question differently) |
@@ -587,7 +592,13 @@ hue is the direction of money.
 - **Summaries never restate specific numbers**, or they become permanent "facts"
   with no `as_of`.
 - **Within one thread the tool list, the skill index and the preference snapshot are frozen** --
-  prefix cache reuse, and zero instruction conflict. Freezing them is necessary
+  prefix cache reuse, and zero instruction conflict. Unit 45 gave the first two an
+  enforcer, which they had never needed: a thread could not outlive a request, so there
+  was no second turn for a moved toolset to be observed by. `conversation` records what
+  a thread was opened under and `domain/threads.resumable` **refuses** a later turn if
+  either has moved -- Block 04's own reading of the rule, since a running process cannot
+  hold an older registry. A NULL recorded version refuses rather than matching, because
+  every row written before migration 028 has one. Freezing them is necessary
   and not sufficient: the provider renders `tools` ahead of `system` and
   `messages`, so tool definitions sit at the very front of the cached prefix and
   are emitted in sorted order. A registry iterating a dict in insertion order
@@ -933,6 +944,7 @@ section instead.
 | **A model call outside a user's own request** | Whose data it sends: `llm/factory.MODEL_SAFE_USER` and `may_reach_model`, refused **before** the client is built, at every driver. Every driver that answers a request pins `DEMO_USER = 1` off it. Also `_append_repair`'s closing sentence and `verify_within`'s `source_name` -- both named a channel the new pipeline does not have | [why](DEPENDENCIES.md#a-model-call-outside-a-users-own-request) |
 | Adding an LLM provider | `KNOWN_MODELS` and `DEFAULT_MODELS`, checked against `budget.PRICING` by `tests/unit/test_llm_factory.py`; a `PROVIDERS` entry naming its credential field; its data terms in writing in `.env.example`; and the per-round question answered by a **captured pair** | [why](DEPENDENCIES.md#adding-an-llm-provider) |
 | A provider's request or response shape | Capture before decoding, and capture the shape you are about to rely on rather than the one that is easy to get; `fixtures/providers/` | [why](DEPENDENCIES.md#a-providers-request-or-response-shape) |
+| **A second turn on one thread** | `domain/threads.MAX_TURNS` and the three `RESUME_REFUSALS`; a **NULL** recorded version refuses rather than matching. `services/preferences.resume_thread` is a sibling of `open_thread` and calls `preferences_of` **unchanged**. The refusal is a **4xx before the first byte**, not an SSE event, and it opens **no** `agent_run` row. `next_seq` derives the question's seq and the answer's is that **plus one** -- `history_for` finds a reply at exactly `seq + 1`. History is **raw** content, carries only answered turns, and is **not** a whitelist for `numeric_verify`. `_progress_json` owns the id, not `core.Progress` | [why](DEPENDENCIES.md#a-second-turn-on-one-thread) |
 | **A preference reaching a prompt** | Two channels: `context.CHANNELS` and `_CHANNEL_COPY`, whose key sets must match, and chat's two sentences are the **byte-identical default**. A report has no `conversation` row, so its snapshot is frozen in `facts` and read back from there, never live. `domain/preferences.ATTRIBUTABLE` and the five `TIERS`, whose key set must equal `context._TIER_PHRASE`'s. `proposed` is **not** a tier: it is excluded in `store/preferences.active_for`'s `WHERE`, and `tier_of` raises. The classification is `domain/` and the wording is `agent/`, so rewording is a `prompt_version` bump | [why](DEPENDENCIES.md#a-preference-reaching-a-prompt) |
 | **A preference a model proposes** | `domain/pref_annotation` owns the marker's body and its seven grammar refusals; `numeric_verify` owns its **outer** shape and must. `pref` is excluded from `_attach` and **not** from `verify_within`. `store/conversations.user_message_quoting`: verbatim, in a `user` message, or nothing is written -- and it is where `evidence_message_id` comes from. Three closed sets, three owners: grammar refusals, `PROPOSAL_OUTCOMES`, `DECISION_OUTCOMES`, and none of them is `WRITE_OUTCOMES`. `no_change` compares the merged value **and** whether the active row is already attributable | [why](DEPENDENCIES.md#a-preference-a-model-proposes) |
 | **A preference a person can write** | `domain/preferences.VALUE_KINDS` and `VALUE_CHOICES`, whose key sets must cover `PREF_KEYS` and the choice-kind keys **exactly**. `normalise` is `domain/`. `store.set_from_form` is four statements in one transaction -- the partial unique index means the old row leaves `status='active'` before the new one enters it. `WRITE_OUTCOMES` is a closed four, **not** extended by the proposal path's three vocabularies, and `unchanged` writes **nothing** -- but it compares the value **and the channel**. A label per vocabulary member in **both** catalogues | [why](DEPENDENCIES.md#a-preference-a-person-can-write) |

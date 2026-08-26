@@ -3240,6 +3240,144 @@ anyway ("nothing was changed"), which is why the branch is a copy problem before
 code one, and `lib/server/preferences.ts` already names `status: 0` as the case where the
 API said nothing rather than the case where it refused.
 
+## A second turn on one thread
+
+Chat was single-turn until Unit 45 and the machinery for more had been built twice
+over: `ThreadContext.history` was a field nothing filled, `preferences_of` was written
+for a caller that did not exist, and `store/preferences.propose`'s
+`conversation_capped` branch described itself as inert. What was missing was the second
+turn, and what it brought with it is a set of things that are each individually small
+and wrong in a different way if skipped.
+
+### The cap is what makes the one sentence on this path true
+
+`compaction.refs_from` enumerates **this turn's** tool calls, so layer 1 can never
+shrink loaded history: prior turns are structurally untouchable and
+`tests/unit/test_compaction.py` asserts it in both directions. Layer 2, the reversible
+summary, is the absent layer.
+
+So without a cap a long thread reaches `core.run_turn`'s first checkpoint with an empty
+transcript, finds nothing to clear, and ends `budget_exceeded` with the reason "this
+context holds no tool results, so clearing them cannot make it smaller" -- before any
+model call, with no answer at all. A sentence about compaction attached to a problem
+compaction cannot solve. `threads.MAX_TURNS` refuses at the door instead, and the
+refusal names the thread.
+
+**The number is a product judgement under a measured ceiling, not a measurement.** A
+full twenty-turn thread of deliberately wordy turns assembles to about 8,350 tokens
+against a 30,000 threshold, of which 2,980 is the prefix before any history. The
+ceiling is past a hundred. `tests/unit/test_threads.py` therefore pins the
+**relationship** -- a full thread fits with a stated share to spare -- which fails on a
+prefix growing into the budget and stays quiet about a figure somebody chose.
+
+### The two frozen versions, and why NULL refuses
+
+Section 6 promises the tool list and the skill index are frozen within a thread, and
+before multi-turn that promise had nothing to hold: a thread could not outlive a
+request. `conversation.skillset_version` had existed since migration 007 with **no
+writer at all** -- the entire codebase issued two statements against that table -- and
+`toolset_version` had no column.
+
+Block 04 states the rule as "a new tool takes effect for new Threads only". A running
+process cannot hold an older registry, so the honest reading is not "serve turn seven
+the old tools", it is "turn seven does not happen on this thread". `resumable` refuses,
+and the token is one for both versions because the fix for both is the same; the
+`problem+json` detail names which moved.
+
+**A NULL recorded version refuses rather than matching.** Every row written before
+migration 028 carries one, and a comparison that let NULL pass would let exactly those
+threads -- the ones whose build nobody recorded -- resume under any toolset at all.
+Missing is not zero, applied to a resume check instead of to a figure.
+
+Deliberately **not** extended to `prompt_version`. Segment [1] is inside the prefix too,
+so a moved prompt has the same cache consequence, and it is not here because section 6
+names three things and the prompt is not one of them. Adding it would settle whether a
+`chat@` bump is breaking for a thread in flight, which nobody has asked.
+
+### The refusal is a status, and it opens no run
+
+`POST /v1/chat` answers with a stream and its own docstring says why validation happens
+before the first byte: once a 200 and `text/event-stream` are on the wire the status can
+no longer change. So a thread refusal is a **4xx**, not a 200 with a token -- the one
+place this API departs from the 200-with-a-token habit, and the reason is the transport
+rather than a change of mind. `unknown_thread` is a **404**, matching what
+`GET /v1/chat/runs/{run_id}` already answers for an id that names nothing readable; the
+other two are **409**, because the request is well formed and the thread's own state is
+what refuses it.
+
+The check therefore runs in the route handler on its own short-lived connection, and
+`_run_chat` resolves the thread again because it needs the preferences and the history
+anyway. Two reads with one authority, which is `services/preferences.propose`'s shape
+stated in its own words: the earlier one is arithmetic, the later one is the decision
+about a row.
+
+**Nothing is spent on a refusal** -- no `agent_run` row, no `message` row -- and it is
+asserted rather than assumed, the same way `report_narrative` refusing ahead of
+`build_client` is, for the reason given there: a run opened is data prepared to be sent.
+
+### `seq` and the adjacency two files depend on
+
+`next_seq` is `coalesce(max(seq),0)+1`. The race it leaves is closed elsewhere:
+`MAX_CONCURRENT_TURNS` is 1, in-process, on one replica, and that guard is load-bearing
+rather than defensive -- a chat turn holds its connection for up to `max_wall_ms`, so
+concurrent turns would starve `/readyz`. `UNIQUE (conversation_id, seq)` stays the
+backstop for the day that changes, and its violation is the right failure then.
+
+The answer's seq is the question's **plus one**, never a second `next_seq` read. That is
+not an optimisation: `history_for` finds a turn's reply at exactly `seq + 1`, so the two
+are one decision written in two files. Anything looser breaks on a withheld answer in
+the *middle* of a thread -- `1 user, 2 assistant, 3 user (withheld), 4 user, 5
+assistant`, where "some later assistant row exists" keeps row 3 and hands the provider
+adjacent `user` roles.
+
+### What history is
+
+**Raw content, markers and all.** `message` is the conversation as it actually happened
+and `build_context()` re-deriving from it is the stated contract, so `[t1:...]` goes
+back in as written -- stripping would make the prompt and `context_retrieve` disagree
+about the bytes of one message, and the display path already strips once in
+`services/chat.display_text`.
+
+**Answered turns only.** A question whose turn published nothing is left out of the
+prompt and stays in the table, and it still counts toward the cap. Two reasons pointing
+one way: nothing was said back for the model to continue from, and two adjacent `user`
+roles is a shape some providers reject.
+
+**Not a whitelist.** `verify_answer` builds receipts from this turn's transcript, and
+that must not change. A figure the assistant stated on turn one does not license
+repeating it on turn five: the number has no `as_of` any more, which is the failure
+"summaries never restate specific numbers" is about, arriving through history instead of
+through a summary. It holds by construction and a contract test makes it a property --
+mutation-checked, because only a receipt carrying the *number as a leaf* reproduces the
+failure at all.
+
+### The id travels twice, and the loop stays out of it
+
+`run_started` carries it after the commit that makes the row durable, which is the only
+moment a client whose stream dies mid-turn could learn its thread. `ChatAnswerOut`
+carries it because `GET /v1/chat/runs/{id}` returns that object, so a reconnect recovers
+the thread and not only the answer -- without it the next question opens a new
+conversation and only the reader knows the two were related.
+
+It is added in `api/v1/chat._progress_json` and **not** on `core.Progress`. The loop
+imports no driver and no database and does not know what a conversation is; a field on
+that dataclass which only one of the three pipelines could fill would be the first thing
+in it that is not about a turn. On the frontend the type is hand-written
+(`ProgressTrail.TurnProgress`), and the BFF **rebuilds** the request body from named
+fields, so an unknown key is silently dropped there -- which is why a new field is two
+edits and not zero.
+
+### Two things this unit made live rather than built
+
+`store/preferences.propose`'s `conversation_capped` fires for the first time, and
+`user_message_quoting` can now match a message from an earlier turn -- which is what it
+was written for and could only ever match `seq = 1` before. Neither needed a line
+changed. The test that covers the cap had to be rewritten twice to actually observe it:
+two markers on one `pref_key` are refused by the partial unique index, and `goals+=` is
+a grammar refusal, so both earlier drafts passed with the cap deleted.
+
+---
+
 ## A thread's preference snapshot
 
 **Frozen on `conversation.preference_snapshot`, and read back from it.**
@@ -3255,10 +3393,11 @@ property of the data.
 
 Two consequences worth keeping:
 
-- **Multi-turn adds a caller and no path.** `preferences_of` is the only read of a
-  frozen snapshot there is, and turn one already goes through it, so turn seven is
-  answered under what turn one froze because it calls the same function -- not
-  because somebody remembered to.
+- **Multi-turn adds a caller and no path**, and Unit 45 is where that stopped being
+  a prediction. `preferences_of` is the only read of a frozen snapshot there is, turn
+  one already went through it, and `resume_thread` calls it unchanged -- so turn seven
+  is answered under what turn one froze because it calls the same function, not because
+  somebody remembered to.
 - **Segment [5] is inside the cached prefix**, so a snapshot that moves mid-thread
   costs everything after it. The failure is not a wrong answer; it is a **cache miss
   with nothing in the diff to explain it**, which is the same reason the tool
