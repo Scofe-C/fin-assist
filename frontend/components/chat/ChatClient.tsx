@@ -305,7 +305,6 @@ export function ChatClient({ messages, locale }: { messages: Messages; locale: s
   }
 
   const busy = phase === "posting" || phase === "streaming" || phase === "recovering";
-  const active = stack.cards.find((card) => card.card_id === activeId) ?? null;
   const breaks = threadBreaks(stack.cards);
   const running = pendingCard(stack);
 
@@ -384,8 +383,10 @@ export function ChatClient({ messages, locale }: { messages: Messages; locale: s
             active={card.card_id === activeId}
             // `settled` rather than letting the trail infer it: the last event before an
             // answer is `verifying`, so a turn stuck there is indistinguishable from one
-            // that finished. Only the card knows, because only it holds the answer.
-            settled={active !== null && active.answer !== null}
+            // that finished. Read off **this** card rather than off the active one -- the
+            // trail only renders for the active card, so the two agree wherever the value
+            // is read, and one of them is right by construction.
+            settled={card.answer !== null}
             newThread={breaks.has(card.card_id)}
             locale={locale}
             t={t}
