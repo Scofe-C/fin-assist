@@ -14,13 +14,14 @@ gets cheaper when it goes wrong is a run nobody can reason about.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any
 
 from app.agent.budget import Budget, Usage, preset_for
 from app.agent.compaction import KEEP_LAST_ROUNDS
-from app.agent.context import EnvironmentContext, ThreadContext
+from app.agent.context import EnvironmentContext, ThreadContext, build_context, for_provider
 from app.agent.core import TurnContext
 from app.agent.llm.base import Completion, ModelError, ToolCall
 from app.agent.prompts import SUMMARY_BLOCK_HEADER
@@ -226,6 +227,31 @@ async def test_an_accepted_summary_replaces_the_turns_and_charges_the_run():
     # The cost comes back on the pass, because the `Budget` lives in `run_turn`.
     assert result.usage == llm.usage
     assert result.usage_model == llm.model
+
+
+async def test_the_assembled_prompt_carries_the_summary_and_not_the_turns():
+    """The claim the whole layer rests on, checked where it actually lands.
+
+    Every other test here stops at `thread.compaction_summary`. What matters is the
+    prompt: the summary has to appear as a system block, the replaced turns have to be
+    gone from `messages`, and the kept ones have to still be there. A field set correctly
+    and rendered nowhere would pass everything else in this file.
+    """
+    llm = ScriptedLLM(CLEAN_SUMMARY)
+    thread = thread_of(history_of(6))
+    before = build_context(thread)
+    result = await summarize_history(context_with(llm), thread, [])
+
+    after = build_context(result.thread)
+    rendered = json.dumps(for_provider(after), ensure_ascii=False)
+    assert CLEAN_SUMMARY in rendered
+    assert SUMMARY_BLOCK_HEADER.strip() in rendered
+    # The first four turns are gone from the message list; the last two are not.
+    assert len(after.messages) == len(before.messages) - (6 - KEEP_LAST_TURNS) * 2
+    assert f"({6 - KEEP_LAST_TURNS - 1})" not in json.dumps(list(after.messages))
+    assert f"({6 - 1})" in json.dumps(list(after.messages))
+    # And it is a system block rather than a message, which is where segment [6] lives.
+    assert any(CLEAN_SUMMARY in block.get("text", "") for block in after.system)
 
 
 async def test_the_summarizer_is_given_no_tools():

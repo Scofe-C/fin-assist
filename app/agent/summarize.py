@@ -33,6 +33,22 @@ attempt, then the pass reports no progress and the turn ends honestly -- rather
 than a summary edited into compliance, which would be this codebase's oldest rule
 broken in a new place: a check that mutates output is not a check.
 
+## One pass over the whole span, whatever the span is
+
+A pass summarizes **every** eligible turn in one call -- fifty-eight of them at the
+cap -- rather than compressing the oldest few and leaving the rest. That is a chosen
+limit and not an oversight, and it is worth naming because the size guard cannot see
+it: `_usable` refuses a summary longer than what it replaces, which bites on a short
+span and is trivially satisfied on a long one.
+
+The reason to keep it is that granularity costs model calls. Summarizing in slices
+would mean several calls per turn, each with its own gate and its own repair path, to
+save context that one call already saves -- and with `max_compactions` at two, the loop
+would run out of passes before it ran out of history. The reason it might not survive is
+persistence: once a summary is stored, an *incremental* summary that folds new turns
+into an old one is the shape that stops re-reading the whole thread, and that is where
+this decision should be revisited rather than here.
+
 ## What "reversible" means here, and what it does not
 
 The `message` table is untouched -- compaction never writes to it -- and

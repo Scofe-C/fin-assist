@@ -164,6 +164,12 @@ Against the running stack and the real provider, with a thread of eight syntheti
 and the threshold lowered so the first checkpoint trips -- which is the structural case
 `MAX_TURNS` used to prevent, reproduced deliberately.
 
+**Driven through `run_turn` rather than through `POST /v1/chat`**, and that qualification
+is the honest one: arranging a real thread that trips the real 30,000 threshold means
+sixty real turns, and what the endpoint adds to this path is an import and one argument.
+So the hook, the gate, the charge and the loop are exercised live; the HTTP driver's own
+use of them is not.
+
 A context of 15,697 tokens over a 10,000 threshold, an empty transcript, layer 1 with
 nothing to clear. Layer 2 summarized six turns, history went from 16 messages to 4, and
 the summary passed the gate on the first attempt while carrying the one thing that
@@ -184,6 +190,14 @@ client would bill a different chain and would send the same conversation to a pr
 chosen by nothing -- but it means a compaction pass can change which model answers.
 
 ### What is deliberately not here
+
+**Granularity.** A pass summarizes the whole eligible span in one call -- fifty-eight
+turns at the cap -- rather than compressing the oldest few. A chosen limit, and named
+because the size guard cannot see it: refusing a summary longer than what it replaces
+bites on a short span and is trivially satisfied on a long one. Slicing would cost a
+model call per slice, each with its own gate and repair path, and `max_compactions` is
+two. The shape that changes this is an *incremental* summary folding new turns into a
+stored one, which is persistence's decision rather than this unit's.
 
 **Persistence.** Nothing writes `conversation.summary`, `summary_upto_message_id` or
 `summarizer_version`, which have had no writer since migration 007. The summary lives for
