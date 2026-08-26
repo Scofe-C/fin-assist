@@ -45,7 +45,7 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
-from app.agent.llm import deepseek, gemini
+from app.agent.llm import deepseek, gemini, ollama
 from app.agent.llm.base import LLMClient
 from app.settings import Settings, get_settings
 
@@ -57,12 +57,27 @@ class Provider:
     A record rather than four parallel dicts, so a provider added with a missing
     piece fails to construct here instead of at the one call site that reads that
     piece.
+
+    `key_field` is optional since Unit 48, and `None` is a real answer rather than
+    a gap: a model running on this machine has no credential to check. It is not
+    an empty string, because `require_secret` exists precisely to refuse one -- so
+    a keyless provider written that way would fail at startup naming a variable
+    nobody is meant to set.
+
+    `settings_field` is how a provider says which setting stands in for the key.
+    Ollama needs an address rather than a secret, and putting it here keeps
+    `build_client` a single expression instead of a branch per provider.
     """
 
     build: Callable[..., LLMClient]
-    key_field: str
     known_models: frozenset[str]
     default_models: tuple[str, ...]
+    key_field: str | None = None
+    settings_field: str | None = None
+    # Anything else this provider's constructor needs, read off `Settings`. Empty
+    # for the two that need nothing, which is why it is a mapping of names rather
+    # than a second positional argument nobody else has.
+    options: tuple[tuple[str, str], ...] = ()
 
 
 PROVIDERS: dict[str, Provider] = {
@@ -77,6 +92,17 @@ PROVIDERS: dict[str, Provider] = {
         key_field="deepseek_llm_api_key",
         known_models=deepseek.KNOWN_MODELS,
         default_models=deepseek.DEFAULT_MODELS,
+    ),
+    # The local one. No `key_field`: the model runs on this machine, so there is
+    # no credential to require and nothing to leak. What it needs instead is an
+    # address and a context window, both of which vary per machine rather than per
+    # account.
+    "ollama": Provider(
+        build=ollama.OllamaClient,
+        settings_field="ollama_base_url",
+        options=(("num_ctx", "ollama_num_ctx"),),
+        known_models=ollama.KNOWN_MODELS,
+        default_models=ollama.DEFAULT_MODELS,
     ),
 }
 
@@ -239,4 +265,15 @@ def build_client(settings: Settings | None = None, *, trigger: str) -> LLMClient
     settings = settings or get_settings()
     provider, models = resolve(trigger, settings)
     spec = PROVIDERS[provider]
-    return spec.build(settings.require_secret(spec.key_field), models=models)
+    if spec.key_field is not None:
+        first = settings.require_secret(spec.key_field)
+    elif spec.settings_field is not None:
+        # Not `require_secret`: this is an address, it has a working default, and
+        # an empty one is refused by the client's own constructor naming the
+        # variable. Routing it through the secret gate would report a missing
+        # secret for a provider that has none.
+        first = str(getattr(settings, spec.settings_field))
+    else:
+        raise ValueError(f"provider {provider!r} declares neither a key nor a setting")
+    extra = {name: getattr(settings, field) for name, field in spec.options}
+    return spec.build(first, models=models, **extra)

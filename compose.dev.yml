@@ -41,6 +41,17 @@ x-backend-env: &backend-env
     # absence, which is why this line no longer repeats a provider name. Repeating
     # one is how the settings default and this file drifted apart before.
     LLM_PROVIDER: ${LLM_PROVIDER:-}
+    # Where a container reaches a local Ollama, which is NOT where a shell reaches
+    # it. The server listens on the host; `localhost` inside a container is the
+    # container. So the `.env` default that is right for a developer's shell is the
+    # one value that cannot work here, and this line is the whole of the difference.
+    #
+    # `host.docker.internal` is Docker Desktop's name for the host and is what this
+    # project's platforms (Windows and Mac) provide; on plain Linux docker it needs
+    # `extra_hosts` or the host's LAN address, which is a deployment question rather
+    # than a code one. Overridable from the shell like LLM_PROVIDER, for the same
+    # reason: pointing a container at another machine's GPU should not need an edit.
+    OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
 
 # Bounded logs, applied to every service including the infrastructure ones.
 #

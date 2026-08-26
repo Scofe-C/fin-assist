@@ -131,6 +131,33 @@ PRICING: dict[str, Pricing] = {
         Decimal("1"),
         cache_read_per_mtok=Decimal("0.044"),
     ),
+    # The local models, and these really are zero.
+    #
+    # That looks like the mistake the Gemini comment above refuses, and it is the
+    # opposite of it. A free *tier* is a discount on a priced service: the work has
+    # a list price, somebody may start paying it next month, and writing zero would
+    # leave that month with no graph to explain it. A model running on this machine
+    # has no list price at all. There is no bill that can arrive, no tier to be
+    # promoted out of, and no published figure to be an upper bound on -- the real
+    # cost is electricity and a card that is already bought, and neither is a
+    # per-token number this table could carry honestly. An imputed one would be a
+    # number on no price list in the one table whose job is to be reviewable.
+    #
+    # **The consequence has to be said out loud: for this provider `max_cost_usd`
+    # is not a limit.** `violated()` compares a cost that is always zero against a
+    # ceiling, so it can never trip, and the other four in `BudgetSpec` carry the
+    # whole budget. On a local model the binding one is `max_wall_ms` -- a cold
+    # model load measured at 12.6s (8B) and 33.5s (7B) against chat's 45,000ms --
+    # and `max_tokens_total` is the one that still bounds context growth, which is
+    # what it was for anyway.
+    #
+    # Priced entries rather than no entries, because `cost_of` raises
+    # `UnknownModelError` on a model it cannot price and `Budget` prices the whole
+    # fallback chain before the run opens. A missing row here is a provider that
+    # cannot start.
+    "qwen2.5:7b": Pricing(Decimal("0"), Decimal("0"), Decimal("0"), Decimal("0")),
+    "qwen3:8b": Pricing(Decimal("0"), Decimal("0"), Decimal("0"), Decimal("0")),
+    "qwen3:14b": Pricing(Decimal("0"), Decimal("0"), Decimal("0"), Decimal("0")),
 }
 
 _PER_MTOK = Decimal(1_000_000)

@@ -1,0 +1,88 @@
+{
+  "_fixture": "Captured from a local Ollama /api/chat by scripts/capture_ollama_fixture.py. Do not hand-edit: the point of the file is that a real endpoint produced it.",
+  "_note": "The result carried back. The assistant message goes back verbatim, including its `tool_calls`, and the result is a `role: tool` message identified by `tool_name` rather than by a call id -- the correspondence is positional.",
+  "captured_at": "2026-08-26T23:17:19.874378+00:00",
+  "provider": "ollama",
+  "endpoint": "http://localhost:11434/api/chat",
+  "http_status": 200,
+  "request": {
+    "model": "qwen2.5:7b",
+    "messages": [
+      {
+        "role": "system",
+        "content": "You are a personal finance assistant. Every number you write must come from a tool result in this conversation. If you need a figure, call a tool."
+      },
+      {
+        "role": "user",
+        "content": "What is BTCUSDT trading at?"
+      },
+      {
+        "role": "assistant",
+        "content": "",
+        "tool_calls": [
+          {
+            "id": "call_orxjpv6o",
+            "function": {
+              "index": 0,
+              "name": "get_quotes",
+              "arguments": {
+                "symbols": [
+                  "BTCUSDT"
+                ]
+              }
+            }
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "tool_name": "get_quotes",
+        "content": "{\"as_of\": \"2026-08-26T22:00:00Z\", \"quotes\": [{\"symbol\": \"BTCUSDT\", \"price\": \"78606.00\", \"source\": \"last_trade\"}], \"data_quality\": {\"coverage\": \"1/1\", \"stale\": []}}"
+      }
+    ],
+    "tools": [
+      {
+        "type": "function",
+        "function": {
+          "name": "get_quotes",
+          "description": "Current prices for instruments the user holds.",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "symbols": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": [
+              "symbols"
+            ],
+            "additionalProperties": false
+          }
+        }
+      }
+    ],
+    "stream": false,
+    "options": {
+      "num_ctx": 32768
+    }
+  },
+  "response": {
+    "model": "qwen2.5:7b",
+    "created_at": "2026-08-26T23:17:19.8727258Z",
+    "message": {
+      "role": "assistant",
+      "content": "As of 2026-08-26 at 22:00 UTC, BTCUSDT is trading at $78,606.00 per token."
+    },
+    "done": true,
+    "done_reason": "stop",
+    "total_duration": 1960041800,
+    "load_duration": 54590800,
+    "prompt_eval_count": 290,
+    "prompt_eval_duration": 158193100,
+    "eval_count": 42,
+    "eval_duration": 1690519700
+  }
+}

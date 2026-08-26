@@ -1,0 +1,113 @@
+{
+  "_fixture": "Captured from a local Ollama /api/chat by scripts/capture_ollama_fixture.py. Do not hand-edit: the point of the file is that a real endpoint produced it.",
+  "_note": "One `role: tool` message per call, in call order, answered in a single round.",
+  "captured_at": "2026-08-26T23:17:32.102296+00:00",
+  "provider": "ollama",
+  "endpoint": "http://localhost:11434/api/chat",
+  "http_status": 200,
+  "request": {
+    "model": "qwen2.5:7b",
+    "messages": [
+      {
+        "role": "system",
+        "content": "You are a personal finance assistant. Every number you write must come from a tool result in this conversation. If you need a figure, call a tool."
+      },
+      {
+        "role": "user",
+        "content": "What is BTCUSDT trading at, and is any alert close to firing?"
+      },
+      {
+        "role": "assistant",
+        "content": "",
+        "tool_calls": [
+          {
+            "id": "call_3ag4p8px",
+            "function": {
+              "index": 0,
+              "name": "get_quotes",
+              "arguments": {
+                "symbols": [
+                  "BTCUSDT"
+                ]
+              }
+            }
+          },
+          {
+            "id": "call_1upjtyyw",
+            "function": {
+              "index": 1,
+              "name": "get_alert_status",
+              "arguments": {}
+            }
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "tool_name": "get_quotes",
+        "content": "{\"as_of\": \"2026-08-26T22:00:00Z\", \"quotes\": [{\"symbol\": \"BTCUSDT\", \"price\": \"78606.00\", \"source\": \"last_trade\"}], \"data_quality\": {\"coverage\": \"1/1\", \"stale\": []}}"
+      },
+      {
+        "role": "tool",
+        "tool_name": "get_alert_status",
+        "content": "{\"as_of\": \"2026-08-26T22:00:00Z\", \"alerts\": [{\"rule\": \"drawdown_from_ref\", \"symbol\": \"NVDA\", \"state\": \"OK\"}], \"data_quality\": {\"coverage\": \"1/1\", \"stale\": []}}"
+      }
+    ],
+    "tools": [
+      {
+        "type": "function",
+        "function": {
+          "name": "get_quotes",
+          "description": "Current prices for instruments the user holds.",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "symbols": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": [
+              "symbols"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "get_alert_status",
+          "description": "Which alert rules are armed, and how close each is to firing.",
+          "parameters": {
+            "type": "object",
+            "properties": {},
+            "additionalProperties": false
+          }
+        }
+      }
+    ],
+    "stream": false,
+    "options": {
+      "num_ctx": 32768
+    }
+  },
+  "response": {
+    "model": "qwen2.5:7b",
+    "created_at": "2026-08-26T23:17:32.1006935Z",
+    "message": {
+      "role": "assistant",
+      "content": "Currently, BTCUSDT is trading at $78,606.00 as of 2026-08-26T22:00:00Z. There are no alerts close to firing based on the data available."
+    },
+    "done": true,
+    "done_reason": "stop",
+    "total_duration": 2600923200,
+    "load_duration": 56763500,
+    "prompt_eval_count": 433,
+    "prompt_eval_duration": 214401600,
+    "eval_count": 56,
+    "eval_duration": 2281846800
+  }
+}

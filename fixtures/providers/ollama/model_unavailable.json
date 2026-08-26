@@ -1,0 +1,24 @@
+{
+  "_fixture": "Captured from a local Ollama /api/chat by scripts/capture_ollama_fixture.py. Do not hand-edit: the point of the file is that a real endpoint produced it.",
+  "_note": "A model that does not fit beside what is already resident. HTTP 500 with an `error` string and no other structure -- the shape the client maps to ModelUnavailable so the chain degrades to a smaller model.",
+  "captured_at": "2026-08-26T23:48:28.597023+00:00",
+  "provider": "ollama",
+  "endpoint": "http://localhost:11434/api/chat",
+  "http_status": 500,
+  "request": {
+    "model": "qwen3:14b",
+    "messages": [
+      {
+        "role": "user",
+        "content": "hello"
+      }
+    ],
+    "stream": false,
+    "options": {
+      "num_ctx": 32768
+    }
+  },
+  "response": {
+    "error": "model failed to load, this may be due to resource limitations or an internal error, check ollama server logs for details"
+  }
+}

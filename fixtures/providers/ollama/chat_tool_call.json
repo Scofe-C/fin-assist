@@ -1,0 +1,79 @@
+{
+  "_fixture": "Captured from a local Ollama /api/chat by scripts/capture_ollama_fixture.py. Do not hand-edit: the point of the file is that a real endpoint produced it.",
+  "_note": "The round that asks for a tool. `arguments` is a JSON object, not a string; `done_reason` is 'stop' even here, so there is no tool-call stop reason to branch on; usage is prompt_eval_count / eval_count with no cache fields; and load_duration is most of total_duration on a cold model.",
+  "captured_at": "2026-08-26T23:17:17.643717+00:00",
+  "provider": "ollama",
+  "endpoint": "http://localhost:11434/api/chat",
+  "http_status": 200,
+  "request": {
+    "model": "qwen2.5:7b",
+    "messages": [
+      {
+        "role": "system",
+        "content": "You are a personal finance assistant. Every number you write must come from a tool result in this conversation. If you need a figure, call a tool."
+      },
+      {
+        "role": "user",
+        "content": "What is BTCUSDT trading at?"
+      }
+    ],
+    "tools": [
+      {
+        "type": "function",
+        "function": {
+          "name": "get_quotes",
+          "description": "Current prices for instruments the user holds.",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "symbols": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": [
+              "symbols"
+            ],
+            "additionalProperties": false
+          }
+        }
+      }
+    ],
+    "stream": false,
+    "options": {
+      "num_ctx": 32768
+    }
+  },
+  "response": {
+    "model": "qwen2.5:7b",
+    "created_at": "2026-08-26T23:17:17.6423174Z",
+    "message": {
+      "role": "assistant",
+      "content": "",
+      "tool_calls": [
+        {
+          "id": "call_orxjpv6o",
+          "function": {
+            "index": 0,
+            "name": "get_quotes",
+            "arguments": {
+              "symbols": [
+                "BTCUSDT"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "done": true,
+    "done_reason": "stop",
+    "total_duration": 1434782500,
+    "load_duration": 60247500,
+    "prompt_eval_count": 175,
+    "prompt_eval_duration": 398037400,
+    "eval_count": 23,
+    "eval_duration": 906225500
+  }
+}

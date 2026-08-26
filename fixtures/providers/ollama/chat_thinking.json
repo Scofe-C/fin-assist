@@ -1,0 +1,87 @@
+{
+  "_fixture": "Captured from a local Ollama /api/chat by scripts/capture_ollama_fixture.py. Do not hand-edit: the point of the file is that a real endpoint produced it.",
+  "_note": "qwen3 answers with `message.thinking` beside `message.content`. The reasoning quotes the price, so a decoder that concatenated the two would hand numeric_verify figures the answer never claimed.",
+  "captured_at": "2026-08-26T23:48:22.143059+00:00",
+  "provider": "ollama",
+  "endpoint": "http://localhost:11434/api/chat",
+  "http_status": 200,
+  "request": {
+    "model": "qwen3:8b",
+    "messages": [
+      {
+        "role": "system",
+        "content": "You are a personal finance assistant. Every number you write must come from a tool result in this conversation. If you need a figure, call a tool."
+      },
+      {
+        "role": "user",
+        "content": "What is BTCUSDT trading at?"
+      },
+      {
+        "role": "assistant",
+        "content": "",
+        "tool_calls": [
+          {
+            "function": {
+              "name": "get_quotes",
+              "arguments": {
+                "symbols": [
+                  "BTCUSDT"
+                ]
+              }
+            }
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "tool_name": "get_quotes",
+        "content": "{\"as_of\": \"2026-08-26T22:00:00Z\", \"quotes\": [{\"symbol\": \"BTCUSDT\", \"price\": \"78606.00\", \"source\": \"last_trade\"}], \"data_quality\": {\"coverage\": \"1/1\", \"stale\": []}}"
+      }
+    ],
+    "tools": [
+      {
+        "type": "function",
+        "function": {
+          "name": "get_quotes",
+          "description": "Current prices for instruments the user holds.",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "symbols": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": [
+              "symbols"
+            ],
+            "additionalProperties": false
+          }
+        }
+      }
+    ],
+    "stream": false,
+    "options": {
+      "num_ctx": 32768
+    }
+  },
+  "response": {
+    "model": "qwen3:8b",
+    "created_at": "2026-08-26T23:48:22.1404314Z",
+    "message": {
+      "role": "assistant",
+      "content": "The current price of BTCUSDT is **$78,606.00**, as per the last trade.",
+      "thinking": "Okay, the user asked, \"What is BTCUSDT trading at?\" I need to check the current price. Let me call the get_quotes function with the symbol BTCUSDT. The tool response came back with a price of 78606.00. The data is from the last trade, so it's up-to-date. I should present this clearly. Let me confirm the symbol is correct and the price is formatted properly. Everything looks good. Time to tell the user the current price.\n"
+    },
+    "done": true,
+    "done_reason": "stop",
+    "total_duration": 1429981958200,
+    "load_duration": 1423248507600,
+    "prompt_eval_count": 288,
+    "prompt_eval_duration": 293331500,
+    "eval_count": 135,
+    "eval_duration": 6369886500
+  }
+}

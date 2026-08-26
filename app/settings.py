@@ -104,7 +104,7 @@ class Settings(BaseSettings):
     # both stay usable. Both remain development and demo surfaces only -- see
     # ARCHITECTURE.md, product boundaries, where paying is shown not to be the
     # axis.
-    llm_provider: Literal["", "gemini", "deepseek"] = ""
+    llm_provider: Literal["", "gemini", "deepseek", "ollama"] = ""
     # Empty means "whatever this provider ships as its default chain", which is
     # what makes switching provider one variable instead of three. A named model
     # here is honoured and checked against the provider, so a chain left pointing
@@ -120,6 +120,30 @@ class Settings(BaseSettings):
     # complex type, and `LLM_FALLBACK_MODELS=["a","b"]` in a .env file is a
     # thing people get wrong once each.
     llm_fallback_models: str = ""
+
+    # Where a local Ollama is listening, and how much context to ask it for.
+    #
+    # Not a secret and therefore not behind `require_secret`: a local model has no
+    # credential, which is the whole of what makes it the third provider rather
+    # than a third key. It still gets a setting rather than a constant, because the
+    # address genuinely differs per process -- from a developer's shell the server
+    # is on `localhost`, and from inside a container it is on the host, which on
+    # Docker Desktop is `host.docker.internal`. `compose.dev.yml` sets that; this
+    # default is the one a shell wants.
+    ollama_base_url: str = "http://localhost:11434"
+    # The context window every request asks for, and the ceiling the client refuses
+    # a truncated answer against.
+    #
+    # A setting rather than a constant, unlike `max_output_tokens`, because it is
+    # the one knob a different card really does change: the KV cache is VRAM, and
+    # `app/agent/llm/ollama.py` carries the measured table -- 16,384 is the largest
+    # window that keeps a 7B model wholly in VRAM on 8GB, and 32,768 spills a fifth
+    # of it onto the CPU. A larger card raises this; a smaller one lowers it.
+    #
+    # That module also explains why leaving it to the server's own default is the
+    # failure this provider is most likely to have: measured at 8,192 here, which
+    # silently cuts a prompt this build considers well within budget.
+    ollama_num_ctx: int = 16_384
 
     # -- optional --
     marketaux_api_key: str = ""

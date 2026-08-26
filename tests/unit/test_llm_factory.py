@@ -105,8 +105,18 @@ def test_a_fallback_from_the_wrong_provider_is_refused_even_with_a_valid_primary
 
 
 def test_an_unknown_provider_names_the_ones_that_exist():
-    with pytest.raises(ValueError, match=r"not one of \['deepseek', 'gemini'\]"):
+    """Every registered provider, derived rather than listed.
+
+    The refusal's whole value is that it tells a reader what to type instead, so the
+    assertion is that it names them **all** -- which stays true as providers are added
+    and fails if one is ever registered without reaching the message. Spelling the list
+    out here made adding the third provider edit a test that was not about it.
+    """
+    with pytest.raises(ValueError) as refused:
         models_for("openai")
+    for name in PROVIDERS:
+        assert name in str(refused.value)
+    assert str(sorted(PROVIDERS)) in str(refused.value)
 
 
 # -- building the client --------------------------------------------------------

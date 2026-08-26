@@ -1,0 +1,99 @@
+{
+  "_fixture": "Captured from a local Ollama /api/chat by scripts/capture_ollama_fixture.py. Do not hand-edit: the point of the file is that a real endpoint produced it.",
+  "_note": "Two calls in one round. Each carries its own id, and the order is the order the results must be sent back in.",
+  "captured_at": "2026-08-26T23:17:29.224973+00:00",
+  "provider": "ollama",
+  "endpoint": "http://localhost:11434/api/chat",
+  "http_status": 200,
+  "request": {
+    "model": "qwen2.5:7b",
+    "messages": [
+      {
+        "role": "system",
+        "content": "You are a personal finance assistant. Every number you write must come from a tool result in this conversation. If you need a figure, call a tool."
+      },
+      {
+        "role": "user",
+        "content": "What is BTCUSDT trading at, and is any alert close to firing?"
+      }
+    ],
+    "tools": [
+      {
+        "type": "function",
+        "function": {
+          "name": "get_quotes",
+          "description": "Current prices for instruments the user holds.",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "symbols": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": [
+              "symbols"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "get_alert_status",
+          "description": "Which alert rules are armed, and how close each is to firing.",
+          "parameters": {
+            "type": "object",
+            "properties": {},
+            "additionalProperties": false
+          }
+        }
+      }
+    ],
+    "stream": false,
+    "options": {
+      "num_ctx": 32768
+    }
+  },
+  "response": {
+    "model": "qwen2.5:7b",
+    "created_at": "2026-08-26T23:17:29.2234021Z",
+    "message": {
+      "role": "assistant",
+      "content": "",
+      "tool_calls": [
+        {
+          "id": "call_3ag4p8px",
+          "function": {
+            "index": 0,
+            "name": "get_quotes",
+            "arguments": {
+              "symbols": [
+                "BTCUSDT"
+              ]
+            }
+          }
+        },
+        {
+          "id": "call_1upjtyyw",
+          "function": {
+            "index": 1,
+            "name": "get_alert_status",
+            "arguments": {}
+          }
+        }
+      ]
+    },
+    "done": true,
+    "done_reason": "stop",
+    "total_duration": 2252042200,
+    "load_duration": 55112700,
+    "prompt_eval_count": 222,
+    "prompt_eval_duration": 394596000,
+    "eval_count": 44,
+    "eval_duration": 1756279000
+  }
+}
