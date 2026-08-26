@@ -63,13 +63,13 @@ from app.agent import skills  # noqa: E402
 from app.agent.budget import preset_for  # noqa: E402
 from app.agent.compaction import (  # noqa: E402
     DEFAULT_COMPACT_THRESHOLD,
-    compact_tool_results,
     estimate_tokens,
 )
 from app.agent.context import EnvironmentContext, ThreadContext  # noqa: E402
 from app.agent.core import TurnContext, run_turn  # noqa: E402
 from app.agent.llm.factory import build_client  # noqa: E402
 from app.agent.prompts import CHAT_SYSTEM_PROMPT, PROMPT_VERSION  # noqa: E402
+from app.agent.summarize import compact_context  # noqa: E402
 from app.agent.tools.impl import TOOLSET_VERSION, default_registry  # noqa: E402
 from app.agent.verification import verify_answer  # noqa: E402
 from app.services.agent_runs import PostgresTurnStore  # noqa: E402
@@ -171,7 +171,7 @@ async def one_turn(question: str, *, trigger: str) -> int:
             trigger=trigger,
             count_tokens=estimate_tokens,
             compact_threshold=DEFAULT_COMPACT_THRESHOLD,
-            compact=compact_tool_results,
+            compact=compact_context,
             verify=verify_answer,
         )
 

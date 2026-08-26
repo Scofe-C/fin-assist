@@ -57,15 +57,12 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.agent import skills
 from app.agent.budget import preset_for
-from app.agent.compaction import (
-    DEFAULT_COMPACT_THRESHOLD,
-    compact_tool_results,
-    estimate_tokens,
-)
+from app.agent.compaction import DEFAULT_COMPACT_THRESHOLD, estimate_tokens
 from app.agent.context import EnvironmentContext, ThreadContext, market_clock_status
 from app.agent.core import Progress, TurnContext, run_turn
 from app.agent.llm.base import LLMClient
 from app.agent.prompts import CHAT_SYSTEM_PROMPT, PROMPT_VERSION
+from app.agent.summarize import compact_context
 from app.agent.tools.impl import TOOLSET_VERSION, default_registry
 from app.agent.verification import verify_answer
 from app.api.deps import llm_client, require_internal_token
@@ -380,7 +377,7 @@ async def _run_chat(
                     trigger=trigger,
                     count_tokens=estimate_tokens,
                     compact_threshold=DEFAULT_COMPACT_THRESHOLD,
-                    compact=compact_tool_results,
+                    compact=compact_context,
                     verify=verify_answer,
                     progress=emit,
                 )

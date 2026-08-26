@@ -17,46 +17,64 @@ read -- `turn_count` and the two versions arrive from `store/conversations.threa
 one of them resets when the next turn opens a new `Budget`. A thread's length is the
 opposite -- it only ever grows, and nothing in the turn budget can see it.
 
-**What makes the cap necessary rather than cautious.** `compaction.refs_from` enumerates
+**What the cap was for, and what it is for now.** `compaction.refs_from` enumerates
 *this turn's* tool calls, so layer 1 can never shrink loaded history: prior turns are
 structurally untouchable and `tests/unit/test_compaction.py` asserts it in both
-directions. So a thread whose history alone exceeds the compact threshold reaches
-`core.run_turn`'s first checkpoint with an empty transcript, finds nothing to clear, and
-ends `budget_exceeded` with the reason "this context holds no tool results, so clearing
-them cannot make it smaller" -- before any model call, with no answer at all. That is a
-sentence about compaction attached to a problem compaction cannot solve. Refusing at the
-door is what lets the one sentence on this path be the true one.
+directions. Until Unit 47 that was the whole argument -- a thread whose history alone
+exceeded the compact threshold reached `core.run_turn`'s first checkpoint with an empty
+transcript, found nothing to clear, and ended `budget_exceeded` with a sentence about
+compaction, before any model call and with no answer at all.
 
-Layer 2, the reversible summary, is the absent layer. The cap is its honest placeholder:
-when a summary exists the cap can rise or go, and `MAX_TURNS` is the single line to
-revisit.
+Layer 2 is what removes that failure. `agent/summarize` replaces the earlier turns --
+exactly the ones layer 1 cannot touch -- so a long thread is now compressible rather than
+merely legal. The cap therefore stops being a wall and becomes two measured
+relationships, both pinned by `tests/unit/test_threads.py`:
+
+- **a full thread must not need a summary to ask its first question.** History alone at
+  the cap has to sit under the threshold, or every turn of a long thread opens by paying
+  for a model call before it reads the question. Nothing persists a summary yet, so that
+  cost would be paid again on every turn.
+- **layer 2 has to be reachable at the cap.** A thread at the cap plus the tool results
+  layer 1 is not allowed to clear must be able to exceed the threshold, or the summarizer
+  is a layer nothing can call -- a defence with no test, in the shape this project keeps
+  finding.
+
+The second is the one that moved the number. See `MAX_TURNS`.
 """
 
 from __future__ import annotations
 
 # How many turns one thread may hold.
 #
-# **A chosen number under a measured ceiling, and the distinction is worth keeping.**
-# The first draft of this comment claimed the figure was measured, in the way
-# `tokens.css`'s eight categorical slots and `lib/table-widths.ts`'s allowances are.
-# The measurement says otherwise: a full twenty-turn thread of deliberately wordy
-# questions and answers assembles to about 8,350 tokens against a 30,000 compact
-# threshold, of which 2,980 is the prefix -- system prompt, skills and the whole tool
-# schema set -- before any history at all. So roughly 270 tokens per turn, and the
-# ceiling is somewhere past a hundred.
+# **Sixty, and the number came from a measurement this time.** Twenty was a product
+# judgement under a measured ceiling -- Unit 45 was careful to say so after a first draft
+# claimed it was measured -- and it made compaction layer 2 unreachable. The arithmetic,
+# taken from `estimate_tokens` over a real assembled prompt with deliberately wordy turns:
 #
-# Twenty is therefore a **product** judgement: a reader with twenty questions on one
-# subject is better served by a fresh thread than by a context that keeps every one of
-# them, and Hermes' finding that stale memory is the first cause of strange agent
-# behaviour argues the same way. What the measurement is for is the *relationship* --
-# the cap has to sit under the ceiling with room for an answer several times longer
-# than the one the test uses -- and `tests/unit/test_threads.py` pins that rather than
-# the value, so it fails on the drift that matters: a prefix that grows into the
-# budget, not a number somebody chose.
+#     prefix, before any history                        2,980 tokens
+#     one turn (a long question and a long answer)        268 tokens
+#     twenty turns, history alone                       8,350   (28% of the threshold)
+#     twenty turns + the two 32KB results layer 1 keeps 24,842   (83%) -- under
+#     sixty turns, history alone                       19,090   (64%) -- door-safe
+#     sixty turns + those same two results             35,582  (119%) -- layer 2 runs
 #
-# `MAX_TURNS` is also the single line to revisit when compaction layer 2 lands, because
-# a reversible summary is what makes a longer thread cheap rather than merely legal.
-MAX_TURNS = 20
+# At twenty, the worst case a turn can construct still fits: the two rounds layer 1 is
+# forbidden to clear are the largest results the 32KB tool cap allows, and the total is
+# five thousand tokens short of the threshold. So layer 2 could never be called, and a
+# layer that cannot be called is a layer that is not there.
+#
+# Sixty is the value where both relationships hold with room: a full thread's history is
+# under two thirds of the threshold, so no turn opens by summarizing, and a full thread
+# carrying the results layer 1 must keep is over it, so the summarizer is reachable. The
+# test pins the two relationships rather than the number, which is what fails on the
+# drift that matters -- a prefix growing into the budget, or a tool result cap that
+# changes what "the results layer 1 keeps" costs.
+#
+# The product judgement behind twenty has not been abandoned, it has been outvoted by a
+# structural one: a reader with sixty questions on one subject is still better served by
+# a fresh thread, and nothing here stops them starting one. What changed is that the cap
+# is no longer the only thing standing between a long thread and an answerless turn.
+MAX_TURNS = 60
 
 # Why a thread cannot take another turn, as a closed set.
 #

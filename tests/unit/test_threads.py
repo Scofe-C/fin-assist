@@ -9,18 +9,24 @@ reader who is told "full" after two turns has been told something false, and a r
 told "the tools changed" when they have asked twenty questions has been sent to look for
 a deploy. The token is what the page renders and the tokens are not interchangeable.
 
-**The cap has a measured ceiling above it, which is a weaker claim than "measured".**
-`MAX_TURNS` exists because compaction layer 1 structurally cannot shrink loaded history
--- `refs_from` enumerates this turn's tool calls, so prior turns are untouchable -- and
-layer 2, the reversible summary, is not built. Without a cap, a long thread reaches
-`run_turn`'s first checkpoint, finds nothing to clear, and ends `budget_exceeded` with a
-reason about compaction, before any model call and with no answer.
+**The cap sits between two measured bounds, and Unit 47 moved it because of the second
+one.** `MAX_TURNS` was a product judgement -- twenty -- under a ceiling that made
+compaction layer 2 unreachable: even the worst context a turn can build at twenty turns
+(a full thread plus the two maximum-size tool results layer 1 is forbidden to clear)
+came to 83% of the compact threshold, so the summarizer could never be called and would
+have been a layer with nothing able to reach it.
 
-Twenty is not derived from that ceiling: it is a product judgement with a lot of room
-under it. So the test below pins the **relationship** and not the number -- a full
-thread fits, and it fits with a stated margin, so an answer several times longer than
-the one used here would still fit. That fails on the drift worth catching (a prefix
-growing into the budget) and stays quiet about a figure somebody chose on purpose.
+So the two tests below pin two **relationships** and not the number:
+
+- a full thread's history alone stays under the threshold, so no turn of a long thread
+  opens by paying for a summary before it has read the question. Nothing persists a
+  summary yet, so that cost would recur every turn.
+- a full thread plus the results layer 1 must keep goes **over** it, so layer 2 is
+  reachable at the cap.
+
+Both fail on the drift worth catching -- a prefix growing into the budget, a toolset
+gaining definitions, a tool-result cap that changes what layer 1 has to keep -- and both
+stay quiet about a figure somebody chose on purpose.
 """
 
 from __future__ import annotations
@@ -29,6 +35,7 @@ from datetime import UTC, datetime
 
 import pytest
 
+from app.agent import compaction
 from app.agent.compaction import DEFAULT_COMPACT_THRESHOLD, estimate_tokens
 from app.agent.context import EnvironmentContext, ThreadContext, build_context
 from app.agent.prompts import CHAT_SYSTEM_PROMPT
@@ -181,66 +188,135 @@ LONG_QUESTION = (
 )
 
 
-# How much of the threshold a full thread may use. Measured at roughly 28% when this
-# was written (8,350 of 30,000, with 2,980 of that the prefix), so a third is a bound
-# that holds today and would fail on a real regression rather than on a rounding.
+# How much of the threshold a full thread's history may use. Measured at 64% for sixty
+# turns (19,090 of 30,000, with 2,980 of that the prefix), so two thirds is a bound that
+# holds today and would fail on a real regression rather than on a rounding.
 #
-# A fraction rather than an absolute, because what matters is the ratio: a real answer
-# can be several times longer than `LONG_ANSWER`, so a full thread has to fit with
-# multiples to spare rather than merely fit.
-MAX_SHARE_OF_THRESHOLD = 1 / 3
+# A fraction rather than an absolute, because what matters is the ratio. It is looser
+# than the third this was before Unit 47, and that is the cost of the cap tripling: what
+# it still guarantees is that a full thread can open a turn without summarizing, which is
+# the claim that matters now that a summary costs a model call every time.
+MAX_SHARE_OF_THRESHOLD = 2 / 3
+
+# The largest a single tool result may be, from `tools/registry`'s 32KB cap, and how many
+# of them layer 1 is forbidden to clear (`compaction.KEEP_LAST_ROUNDS`). Their product is
+# the context a turn is stuck with however hard layer 1 works, and it is what layer 2 has
+# to be reachable *over*.
+KEPT_RESULT_BYTES = 32 * 1024
 
 
-def test_a_full_thread_fits_the_threshold_with_room_to_spare():
-    """The relationship the cap depends on, pinned in both directions.
+def _assembled(history: list[dict[str, object]]) -> int:
+    """`estimate_tokens` over a full assembled prompt, history included.
 
-    `estimate_tokens` counts the **whole** assembled prompt -- system blocks, the full
-    tool schema set, and every message -- as UTF-8 bytes over four. So a large part of
-    the 30,000 is spent before the first history message, and the margin this test
-    reports is the real margin.
-
-    Two assertions rather than one. That a full thread fits is the requirement; that it
-    fits with a stated multiple to spare is what makes the test useful, because a real
-    answer can be far longer than the one used here and the failure it prevents arrives
-    as `budget_exceeded` with a sentence about compaction and no answer at all.
-
-    It fails in three useful directions: `MAX_TURNS` raised far past what the ceiling
-    supports, the system prompt grown into the budget, or the toolset gaining
-    definitions. All three look identical to a reader, and this is the only place any
-    of them is visible before it happens.
+    The **whole** prompt -- system blocks, the entire tool schema set and every message
+    -- as UTF-8 bytes over four, which is what the loop measures at its checkpoint. A
+    large part of the 30,000 is spent before the first history message, so the margins
+    these tests report are the real ones.
     """
     registry = default_registry(None, None, 1, None)  # type: ignore[arg-type]
-    history: list[dict[str, str]] = []
-    for _ in range(threads.MAX_TURNS):
-        history.append({"role": "user", "content": LONG_QUESTION})
-        history.append({"role": "assistant", "content": LONG_ANSWER})
-
-    prompt = build_context(
-        ThreadContext(
-            system_prompt=CHAT_SYSTEM_PROMPT,
-            prompt_version="chat@3",
-            toolset_version=TOOLSET_VERSION,
-            tool_definitions=registry.definitions(),
-            environment=EnvironmentContext(
-                now=datetime(2026, 8, 26, 20, 0, tzinfo=UTC),
-                base_currency="USD",
-                timezone="UTC",
-            ),
-            history=tuple(history),
-            user_message=LONG_QUESTION,
+    return estimate_tokens(
+        build_context(
+            ThreadContext(
+                system_prompt=CHAT_SYSTEM_PROMPT,
+                prompt_version="chat@3",
+                toolset_version=TOOLSET_VERSION,
+                tool_definitions=registry.definitions(),
+                environment=EnvironmentContext(
+                    now=datetime(2026, 8, 26, 20, 0, tzinfo=UTC),
+                    base_currency="USD",
+                    timezone="UTC",
+                ),
+                history=tuple(history),
+                user_message=LONG_QUESTION,
+            )
         )
     )
 
-    size = estimate_tokens(prompt)
+
+def _full_thread() -> list[dict[str, object]]:
+    history: list[dict[str, object]] = []
+    for _ in range(threads.MAX_TURNS):
+        history.append({"role": "user", "content": LONG_QUESTION})
+        history.append({"role": "assistant", "content": LONG_ANSWER})
+    return history
+
+
+def test_a_full_thread_opens_a_turn_without_summarizing():
+    """The first bound: history alone fits, with a stated share to spare.
+
+    What it protects is not the fit but the cost. A thread whose history alone exceeds
+    the threshold reaches `run_turn`'s first checkpoint before any tool has run, so layer
+    1 has nothing to clear and layer 2 answers -- correctly, and by calling a model. Since
+    nothing persists a summary, that call is paid again on the next turn and the one after
+    it. A cap that keeps history under the threshold is what makes the summarizer a
+    fallback rather than a toll.
+
+    It fails in three useful directions: `MAX_TURNS` raised past what the ceiling
+    supports, the system prompt grown into the budget, or the toolset gaining
+    definitions. All three look identical to a reader, and this is the only place any of
+    them is visible before it happens.
+    """
+    size = _assembled(_full_thread())
     assert size < DEFAULT_COMPACT_THRESHOLD, (
         f"a full thread of {threads.MAX_TURNS} long turns assembles to {size} tokens, "
-        f"over the {DEFAULT_COMPACT_THRESHOLD} compact threshold. Layer 1 cannot shrink "
-        "loaded history, so this thread would end `budget_exceeded` with a reason about "
-        "compaction and no answer at all. Lower MAX_TURNS, or land compaction layer 2"
+        f"over the {DEFAULT_COMPACT_THRESHOLD} compact threshold, so every turn on a "
+        "full thread would open by summarizing -- before reading the question, and again "
+        "on the next turn. Lower MAX_TURNS, or persist the summary"
     )
     assert size < DEFAULT_COMPACT_THRESHOLD * MAX_SHARE_OF_THRESHOLD, (
         f"a full thread uses {size} of {DEFAULT_COMPACT_THRESHOLD} tokens, past the "
         f"{MAX_SHARE_OF_THRESHOLD:.0%} share this cap is sized to leave. It still fits, "
         "which is the point: a real answer is longer than the one this test uses, so "
         "the margin is the thing being kept and not the fit"
+    )
+
+
+def test_layer_2_is_reachable_at_the_cap():
+    """The second bound, and the one that moved the number in Unit 47.
+
+    Layer 1 keeps the last `KEEP_LAST_ROUNDS` rounds whatever happens, and a tool result
+    may be up to the registry's 32KB cap. So the smallest context a turn can be stuck
+    with after layer 1 has done everything it can is a full thread plus those two
+    results -- and if *that* is under the threshold, the compaction hook never reaches
+    layer 2 and the summarizer is unreachable code.
+
+    At the old cap of twenty it was 83% of the threshold, which is how a layer with a
+    prompt, a gate and a repair path could have shipped without ever being called on a
+    real turn. The assertion is the inequality, not the number.
+    """
+    history = _full_thread()
+    for index in range(compaction.KEEP_LAST_ROUNDS):
+        history.append(
+            {
+                "role": "assistant",
+                "content": [
+                    {
+                        "type": "tool_use",
+                        "id": f"call_{index}",
+                        "name": "get_positions",
+                        "input": {},
+                    }
+                ],
+            }
+        )
+        history.append(
+            {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "tool_result",
+                        "tool_use_id": f"call_{index}",
+                        "content": "x" * KEPT_RESULT_BYTES,
+                    }
+                ],
+            }
+        )
+
+    size = _assembled(history)
+    assert size > DEFAULT_COMPACT_THRESHOLD, (
+        f"a full thread carrying the {compaction.KEEP_LAST_ROUNDS} maximum-size tool "
+        f"results layer 1 may never clear assembles to {size} tokens, still under the "
+        f"{DEFAULT_COMPACT_THRESHOLD} threshold. Nothing can then reach compaction layer "
+        "2: every context that gets there is one layer 1 could have handled. Raise "
+        "MAX_TURNS, or lower the threshold"
     )

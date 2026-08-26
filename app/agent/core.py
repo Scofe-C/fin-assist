@@ -71,10 +71,12 @@ at all.
 
 ## What is not here yet
 
-Layers 2 and 3 of compaction -- a reversible summary and content-addressed refs
-across turns. Layer 1 is wired: `context_retrieve` is what makes a cleared result
-still readable, and `numeric_verify` is the hard gate before chat reaches a UI,
-with its repair pass hooked in where `ctx.verify` is called.
+The half of layer 3 that would name a `message` row: `context_retrieve` reads
+`agent_tool_call`, so a turn replaced by a summary is not fetchable back inside
+the turn that replaced it. Layers 1 and 2 are both wired through `ctx.compact` --
+one hook, composed in `agent/summarize.compact_context` -- and this module knows
+about neither, which is why the compaction branch above reads `Compaction` and
+not a layer.
 """
 
 from __future__ import annotations
@@ -339,7 +341,30 @@ async def run_turn(ctx: TurnContext) -> TurnResult:
                         partial=True,
                     )
                 await _emit(ctx, Progress(kind="compacting", run_id=run_id))
-                pass_ = await ctx.compact(ctx, thread, transcript)
+                # Inside the wall deadline, for the reason the model call below is:
+                # the limit has to be enforced where the time is spent. Layer 2
+                # calls a model, so a compaction pass is now a place a turn can
+                # wait -- and a pass that ran past the deadline would report a
+                # provider problem, or none at all, where the budget had run out.
+                try:
+                    async with asyncio.timeout(budget.remaining_ms / 1000):
+                        pass_ = await ctx.compact(ctx, thread, transcript)
+                except TimeoutError:
+                    return await _finish(
+                        ctx, run_id, budget, "budget_exceeded", last_text, transcript,
+                        reason=(
+                            f"wall clock reached the {budget.spec.max_wall_ms}ms limit "
+                            f"after {budget.elapsed_ms}ms while compacting a context of "
+                            f"{size} tokens"
+                        ),
+                        partial=bool(last_text),
+                    )
+                # Charged before the outcome is read, and charged on every path.
+                # Layer 2 spends tokens whether or not the summary was usable, and
+                # the refused case is exactly the one where under-reporting would
+                # matter: a run that got cheaper when it went wrong.
+                if pass_.usage is not None:
+                    budget.add(pass_.usage, pass_.usage_model)
                 if not pass_.made_progress:
                     # Compacting again would produce the same nothing, and would
                     # spend a slot doing it -- so the turn would end reporting

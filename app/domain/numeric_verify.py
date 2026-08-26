@@ -510,9 +510,25 @@ _CJK_NUMBER_RE = re.compile(
 )
 
 
-def extract_numbers(text: str) -> list[TextNumber]:
-    """Every quantity the prose claims, with the precision it claimed it to."""
-    masked = mask_non_financial(text)
+def extract_numbers(text: str, *, mask: bool = True) -> list[TextNumber]:
+    """Every quantity the prose claims, with the precision it claimed it to.
+
+    `mask=False` is the stricter reading, and it exists for one caller with the
+    opposite bias. `mask_non_financial` is deliberately permissive -- the comments
+    on `_NON_FINANCIAL` argue for "a missed hallucination, never a blocked correct
+    answer", because an answer is checked against a transcript and a date that
+    looks like a quantity would withhold a correct sentence.
+
+    A compaction summary has no transcript. It carries no receipts and can carry
+    none, so **every** digit in one is unsourced by construction and the masking
+    that protects an answer is a hole in a summary: "the value on 2026-08-26" is
+    exactly as unanchored as "the value of $412,880.14", and the first is what a
+    model writes when told not to write the second. So `domain/summary` asks for
+    the unmasked reading and this stays one scanner rather than two -- the sign,
+    currency and scale handling here was hardened by four recorded
+    misattributions and a second copy would not have any of it.
+    """
+    masked = mask_non_financial(text) if mask else text
     found: list[TextNumber] = []
 
     for match in _NUMBER_RE.finditer(masked):

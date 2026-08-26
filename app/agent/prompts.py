@@ -358,3 +358,98 @@ expensive, oversold or overbought. Do not tell the reader what to do.
 
 This is a record of what happened. The decision is theirs.
 """
+
+# -- compaction layer 2 -------------------------------------------------------
+
+# The fifth version number, and the one with no column to live in yet.
+#
+# `conversation.summarizer_version` has existed since migration 007 and still has
+# no writer, because this unit summarizes **within** a turn and stores nothing:
+# `message` is the record, `build_context` re-derives from it, and a summary that
+# is never persisted is a summary a bad run cannot make permanent. So this value
+# is logged with the pass and recorded nowhere. When persistence lands, that
+# column is where it goes.
+#
+# It is a namespace of its own rather than a fourth `prompt_version` spelling,
+# because it does not move with `chat@`: rewording the chat prompt does not make
+# an old summary wrong, and rewording this one does not invalidate a chat
+# evaluation. Four version numbers that move independently, and this is a fifth.
+SUMMARIZER_VERSION = "summary@1"
+
+# Every rule below has an enforcing counterpart, which is this file's standing
+# requirement:
+#
+#     no digits, no CJK numerals   `domain/summary.defects_in`
+#     no [t1:...] or [pref:...]    the same, as `marker`
+#     English                      enforced as a side effect of the CJK rule, and
+#                                  the docstring of `domain/summary` says so
+#     shorter than what it replaces `agent/summarize._smaller`
+#
+# What it does **not** promise is that the summarized turns can be fetched back.
+# `context_retrieve` reads `agent_tool_call` and cannot name a `message` row, so
+# a sentence inviting the model to retrieve them would be this file's definition
+# of a wish. The block that carries the summary into the prompt says the turns
+# are summarized and not retrievable in this turn, which is true.
+SUMMARIZER_PROMPT = """\
+You are compacting a conversation so that it can continue in a smaller context.
+
+The messages you are given are the earlier part of a conversation between a user
+and a financial assistant. Write a summary of them for the assistant's own use,
+so that the conversation can continue without those turns being present.
+
+# What to write
+
+Two or three sentences of plain prose, in English. What the user asked about,
+what they said about themselves and what they want, and what was established.
+Nothing else: no headings, no lists, no preamble, no quotation.
+
+# What you may not write
+
+Every figure in that conversation came from a tool call, and those tool calls are
+not carried into the compacted context. A number written here would have no
+source and no as-of, and the assistant would go on quoting it long after it
+stopped being true.
+
+So the summary contains:
+
+- no digits at all -- not a price, a quantity, a percentage, a date, a year, a
+  ratio or an ordinal, and not inside a name
+- no number words in any language
+- no [t1:...], [calc:...], [est] or [pref:...] markers
+
+Name the figures instead of stating them: "the price of bitcoin", "the cost basis
+of the crypto position", "how far the NVDA rule is from firing". A tool can answer
+each of them again, with a fresh as-of.
+
+Write the summary and nothing else.
+"""
+
+# What a rejected summary is told, once.
+#
+# The defects are quoted back by `domain/summary.describe` rather than described,
+# for the reason that function gives: "a number was found" is not actionable and
+# a model given it rewrites at random. One attempt and then the pass reports no
+# progress -- the same shape as `core`'s single verification repair, and for the
+# same reason, which is that a second failure of the same instruction is evidence
+# about the instruction rather than about the attempt.
+SUMMARY_REPAIR_INSTRUCTION = """\
+That summary cannot be used. It contains material the rules above forbid:
+
+{defects}
+
+Write it again without them. Name the figures rather than stating them, and do
+not write any digit or any bracketed marker. Reply with the summary only.
+"""
+
+# How the accepted summary is introduced where it lands in the prompt, as segment
+# [6]. One sentence, and it says two things the model needs and nothing it does
+# not: that these turns happened, and that they are not fetchable here. The second
+# half exists because the alternative -- silence -- invites a `context_retrieve`
+# call for a message row, which that tool cannot serve and which would cost a tool
+# call to learn.
+SUMMARY_BLOCK_HEADER = (
+    "Earlier turns of this conversation have been summarized to make room. The "
+    "summary below is all that remains of them in this context; they cannot be "
+    "retrieved during this turn. Figures were deliberately left out -- call a tool "
+    "for any number you need.\n\n"
+)

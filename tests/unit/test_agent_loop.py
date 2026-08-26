@@ -518,6 +518,94 @@ async def test_the_compactor_is_handed_the_thread_as_it_now_stands():
     assert seen == [3]  # the question, the assistant round, the results
 
 
+async def test_a_compaction_pass_that_spent_tokens_is_charged_to_the_run():
+    """Layer 2 calls a model, and the `Budget` is a local in `run_turn`.
+
+    So a pass returns its `Usage` and the loop adds it. Without this the summary's cost
+    lands nowhere -- not on `agent_run.cost_usd`, not against `max_tokens_total` -- and
+    Block 04's first constraint on summarizing ("the summary call is billed to the same
+    run") would hold in the design and nowhere else.
+    """
+    spent = Usage(input_tokens=4_000, output_tokens=250)
+
+    async def summarizing(ctx, thread, transcript):
+        return Compaction(
+            thread, cleared=0, summarized=2, usage=spent, usage_model="gemini-3.5-flash"
+        )
+
+    turns = [RecordedTurn(text="done", usage=Usage(input_tokens=10, output_tokens=5))]
+    sizes = iter([500_000, 10, 10])
+    result = await run_turn(
+        context(
+            turns,
+            count_tokens=lambda _p: next(sizes),
+            compact_threshold=100_000,
+            compact=summarizing,
+        )
+    )
+
+    assert result.completed
+    assert result.budget["tokens_in"] == 4_010
+    assert result.budget["tokens_out"] == 255
+
+
+async def test_a_refused_compaction_is_charged_before_the_turn_ends():
+    """The path where under-reporting would matter most: spent the most, produced nothing.
+
+    A summary that fails its gate twice costs two round trips and makes no progress, so
+    the turn ends -- and the tokens still have to be on the run. A run that gets cheaper
+    when it goes wrong cannot be reasoned about.
+    """
+    spent = Usage(input_tokens=8_000, output_tokens=400)
+
+    async def refusing(ctx, thread, transcript):
+        return Compaction(
+            thread, cleared=0, reason="the summary still contained a number", usage=spent
+        )
+
+    sizes = iter([500_000, 10])
+    result = await run_turn(
+        context(
+            [RecordedTurn(text="done")],
+            count_tokens=lambda _p: next(sizes),
+            compact_threshold=100_000,
+            compact=refusing,
+        )
+    )
+
+    assert result.outcome == "budget_exceeded"
+    assert "still contained a number" in (result.reason or "")
+    assert result.budget["tokens_in"] == 8_000
+
+
+async def test_a_compaction_that_outlasts_the_wall_budget_is_not_a_model_error():
+    """The deadline has to be enforced where the time is spent.
+
+    Layer 1 could not wait -- it is pure -- so the hook was outside the timeout that
+    wraps the model call. Layer 2 waits on a provider, which makes the compaction hook a
+    second place a turn can hang. Unwrapped, that hang ends the turn through whatever the
+    driver's own HTTP timeout is, reported as somebody else's fault.
+    """
+
+    async def hanging(ctx, thread, transcript):
+        await asyncio.sleep(5)
+        return Compaction(thread, cleared=1)
+
+    sizes = iter([500_000, 10])
+    result = await run_turn(
+        context(
+            [RecordedTurn(text="done")],
+            spec=scaled(preset_for("chat"), max_wall_ms=200),
+            count_tokens=lambda _p: next(sizes),
+            compact_threshold=100_000,
+            compact=hanging,
+        )
+    )
+
+    assert result.outcome == "budget_exceeded"
+    assert "while compacting" in (result.reason or "")
+
+
 async def test_the_transcript_survives_a_compaction_intact():
     """Compaction rewrites what the model can see. It must not touch what the
     verifier treats as sourced, or a figure quoted from a cleared result becomes

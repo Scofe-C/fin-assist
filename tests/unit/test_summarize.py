@@ -1,0 +1,405 @@
+"""Compaction layer 2: which turns it may replace, what it refuses, and what it charges.
+
+Layer 1 clears tool results and structurally cannot touch an earlier turn --
+`refs_from` enumerates *this* turn's calls. Layer 2 is the other half, and the boundary
+between them is the same map read the opposite way, which is what these tests pin
+first: not "layer 2 leaves this turn alone" as a rule somebody wrote down, but that the
+two functions partition the history between them.
+
+The rest is about the paths that cost money. A summary is a model call, so every one of
+its outcomes -- accepted, repaired, refused twice, empty, larger than what it replaced,
+provider error -- has to end with the tokens charged to the same run, because a run that
+gets cheaper when it goes wrong is a run nobody can reason about.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from datetime import UTC, datetime
+from typing import Any
+
+from app.agent.budget import Budget, Usage, preset_for
+from app.agent.compaction import KEEP_LAST_ROUNDS
+from app.agent.context import EnvironmentContext, ThreadContext
+from app.agent.core import TurnContext
+from app.agent.llm.base import Completion, ModelError, ToolCall
+from app.agent.prompts import SUMMARY_BLOCK_HEADER
+from app.agent.results import MemoryTurnStore
+from app.agent.summarize import (
+    KEEP_LAST_TURNS,
+    compact_context,
+    eligible_turns,
+    summarize_history,
+)
+from app.agent.tools.registry import Registry, ToolOutcome
+
+# No module-level `asyncio` mark: `asyncio_mode = "auto"` handles the async tests, and
+# the eligibility half of this file is synchronous because `eligible_turns` is pure.
+NOW = datetime(2026, 8, 26, 20, 0, tzinfo=UTC)
+
+# Long enough that a summary can be smaller than it. The size guard is real -- a summary
+# no shorter than the turns it replaces would grow the context -- so a test using
+# one-word turns would exercise the refusal rather than the success.
+QUESTION = "What is the portfolio worth, and which holdings moved it most this month? " * 3
+ANSWER = "It is worth a good deal more than last month, and the memory names led. " * 3
+
+CLEAN_SUMMARY = (
+    "The user asked what the portfolio is worth and which holdings moved it, and said "
+    "they care about the US equities rather than the crypto side."
+)
+
+
+class ScriptedLLM:
+    """A client that answers with the texts it was given, in order.
+
+    `ReplayLLMClient` is the shared one and is not used here: it asserts on the *turn*
+    shape and raises when a recording is exhausted, which is exactly right for the loop
+    and wrong for a summarizer that may legitimately be called once or twice. What these
+    tests need is control over the second answer and a record of what was sent.
+    """
+
+    model = "gemini-3.5-flash"
+    model_params: Mapping[str, Any] = {}
+    fallbacks: Sequence[str] = ()
+
+    def __init__(self, *texts: str, usage: Usage | None = None, error: Exception | None = None):
+        self.texts = list(texts)
+        self.usage = usage or Usage(input_tokens=100, output_tokens=20)
+        self.error = error
+        self.calls: list[dict[str, Any]] = []
+
+    async def complete(
+        self,
+        *,
+        system: Sequence[Mapping[str, Any]],
+        messages: Sequence[Mapping[str, Any]],
+        tools: Sequence[Mapping[str, Any]],
+    ) -> Completion:
+        self.calls.append(
+            {"system": list(system), "messages": list(messages), "tools": list(tools)}
+        )
+        if self.error is not None:
+            raise self.error
+        text = self.texts.pop(0) if self.texts else ""
+        return Completion(
+            text=text, stop_reason="end_turn", usage=self.usage, model=self.model
+        )
+
+
+def history_of(turns: int) -> list[dict[str, Any]]:
+    messages: list[dict[str, Any]] = []
+    for index in range(turns):
+        messages.append({"role": "user", "content": f"{QUESTION} ({index})"})
+        messages.append({"role": "assistant", "content": f"{ANSWER} ({index})"})
+    return messages
+
+
+def round_of(call_id: str) -> list[dict[str, Any]]:
+    """One tool-call round as `core._append_round` writes it."""
+    return [
+        {
+            "role": "assistant",
+            "content": [
+                {"type": "tool_use", "id": call_id, "name": "get_positions", "input": {}}
+            ],
+        },
+        {
+            "role": "user",
+            "content": [
+                {"type": "tool_result", "tool_use_id": call_id, "content": "{}"}
+            ],
+        },
+    ]
+
+
+def thread_of(history: Sequence[Mapping[str, Any]], **over: Any) -> ThreadContext:
+    base: dict[str, Any] = {
+        "system_prompt": "You are a portfolio assistant.",
+        "prompt_version": "chat@3",
+        "toolset_version": "1",
+        "tool_definitions": [],
+        "environment": EnvironmentContext(now=NOW, base_currency="USD", timezone="UTC"),
+        "history": tuple(history),
+        "user_message": "and what did I pay for it?",
+    }
+    base.update(over)
+    return ThreadContext(**base)
+
+
+def transcript_of(*call_ids: str) -> list[tuple[ToolCall, ToolOutcome]]:
+    return [
+        (
+            ToolCall(id=call_id, name="get_positions", args={}),
+            ToolOutcome(payload={"ok": True}, is_error=False, stored={}, stored_bytes=2),
+        )
+        for call_id in call_ids
+    ]
+
+
+def context_with(llm: ScriptedLLM) -> TurnContext:
+    return TurnContext(
+        thread=thread_of([]),
+        llm=llm,  # type: ignore[arg-type]
+        tools=Registry([]),
+        store=MemoryTurnStore(),
+        budget_spec=preset_for("chat"),
+        trigger="chat",
+    )
+
+
+# -- which turns are eligible ------------------------------------------------
+
+
+def test_the_two_layers_partition_the_history():
+    """The boundary is `refs`, read the opposite way, and nothing else.
+
+    Layer 1 rewrites a message iff its tool blocks are in this turn's transcript; layer 2
+    may replace a message iff they are not. Asserting the partition rather than each half
+    separately is what makes it impossible for a later change to leave a message that
+    both layers claim, or one that neither does.
+    """
+    history = [*history_of(5), *round_of("call_a"), *round_of("call_b")]
+    thread = thread_of(history)
+    split = eligible_turns(thread, transcript_of("call_a", "call_b"))
+
+    assert len(split.summarize) == (5 - KEEP_LAST_TURNS) * 2
+    # Everything layer 2 took is a plain conversation message; everything it left
+    # includes both rounds of this turn.
+    assert all(isinstance(message["content"], str) for message in split.summarize)
+    assert list(split.summarize) + list(split.kept) == history
+
+
+def test_this_turns_rounds_are_never_eligible_even_with_no_prior_history():
+    split = eligible_turns(thread_of(round_of("call_a")), transcript_of("call_a"))
+    assert split.summarize == ()
+    assert "only 0" in (split.reason or "")
+
+
+def test_the_last_turns_are_kept_because_a_follow_up_refers_to_them():
+    """`KEEP_LAST_TURNS` is not symmetry with layer 1's window -- see the constant.
+
+    "And what did I pay for it?" resolves against the turn before it. Summarizing that
+    turn removes the antecedent of the question being asked, which is the capability
+    multi-turn was added for.
+    """
+    split = eligible_turns(thread_of(history_of(KEEP_LAST_TURNS)), [])
+    assert split.summarize == ()
+
+    split = eligible_turns(thread_of(history_of(KEEP_LAST_TURNS + 1)), [])
+    assert len(split.summarize) == 2
+    assert len(split.kept) == KEEP_LAST_TURNS * 2
+
+
+def test_a_history_that_is_not_clean_pairs_is_refused_rather_than_cut():
+    """A provider rejects two adjacent `user` roles, with nothing local to explain it.
+
+    `history_for` guarantees adjacent pairs. If it ever stops, this refuses to guess.
+    """
+    odd = [{"role": "user", "content": QUESTION}, *history_of(3)]
+    split = eligible_turns(thread_of(odd), [])
+    assert split.summarize == ()
+    assert "alternating" in (split.reason or "")
+
+    leading_assistant = [{"role": "assistant", "content": ANSWER}, *history_of(3)[1:]]
+    assert eligible_turns(thread_of(leading_assistant), []).summarize == ()
+
+
+def test_what_is_kept_still_begins_a_turn():
+    """The half of the pair rule that a provider would notice."""
+    split = eligible_turns(thread_of(history_of(6)), [])
+    assert split.kept[0]["role"] == "user"
+    assert len(split.kept) % 2 == 0
+
+
+# -- the summary itself ------------------------------------------------------
+
+
+async def test_an_accepted_summary_replaces_the_turns_and_charges_the_run():
+    llm = ScriptedLLM(CLEAN_SUMMARY)
+    thread = thread_of(history_of(6))
+    result = await summarize_history(context_with(llm), thread, [])
+
+    assert result.made_progress and result.summarized == 6 - KEEP_LAST_TURNS
+    assert result.cleared == 0
+    assert len(result.thread.history) == KEEP_LAST_TURNS * 2
+    assert result.thread.compaction_summary == SUMMARY_BLOCK_HEADER + CLEAN_SUMMARY
+    # The cost comes back on the pass, because the `Budget` lives in `run_turn`.
+    assert result.usage == llm.usage
+    assert result.usage_model == llm.model
+
+
+async def test_the_summarizer_is_given_no_tools():
+    """Not tidiness. A tool call here writes to no transcript.
+
+    `record_tool_call` numbers against the turn, and a figure fetched by the summarizer
+    could reach the summary with no receipt anywhere -- the exact failure the whole layer
+    is built to avoid, arriving through the side door.
+    """
+    llm = ScriptedLLM(CLEAN_SUMMARY)
+    await summarize_history(context_with(llm), thread_of(history_of(4)), [])
+    assert llm.calls[0]["tools"] == []
+
+
+async def test_a_summary_with_a_number_is_repaired_once_and_then_refused():
+    """Two attempts, both charged, and the prose is never edited into compliance.
+
+    A check that mutates output is not a check. So the failing summary is not stripped of
+    its digits and used; the pass reports no progress and names what it saw.
+    """
+    llm = ScriptedLLM(
+        "They asked about the portfolio, worth $412,880.14.",
+        "They asked about the portfolio, up 5% on the month.",
+        usage=Usage(input_tokens=100, output_tokens=20),
+    )
+    result = await summarize_history(context_with(llm), thread_of(history_of(6)), [])
+
+    assert not result.made_progress
+    assert "after one repair" in (result.reason or "")
+    assert "5%" in (result.reason or "")
+    assert len(llm.calls) == 2
+    # Both round trips are charged. This is the path where under-reporting would matter
+    # most: the run that spent the most and produced nothing.
+    assert result.usage == Usage(input_tokens=200, output_tokens=40)
+    # And the repair instruction quoted the first attempt's defect back.
+    assert "$412,880.14" in str(llm.calls[1]["messages"][-1]["content"])
+
+
+async def test_a_repaired_summary_is_used():
+    llm = ScriptedLLM("worth $412,880.14 today", CLEAN_SUMMARY)
+    result = await summarize_history(context_with(llm), thread_of(history_of(6)), [])
+    assert result.made_progress
+    assert result.thread.compaction_summary == SUMMARY_BLOCK_HEADER + CLEAN_SUMMARY
+    assert result.usage == Usage(input_tokens=200, output_tokens=40)
+
+
+async def test_an_empty_answer_is_not_repaired():
+    """There is nothing to quote back, so a second call would be bought on hope."""
+    llm = ScriptedLLM("", CLEAN_SUMMARY)
+    result = await summarize_history(context_with(llm), thread_of(history_of(6)), [])
+    assert not result.made_progress
+    assert "returned nothing" in (result.reason or "")
+    assert len(llm.calls) == 1
+
+
+async def test_a_summary_no_smaller_than_the_turns_is_refused():
+    """Growing the context is the direction that ends in the loop `max_compactions` bounds.
+
+    The header ships with the summary and is counted, which is what makes this a real
+    bound rather than one a long preamble walks past.
+    """
+    bulky = "The user asked a series of questions about their holdings. " * 40
+    llm = ScriptedLLM(bulky)
+    result = await summarize_history(context_with(llm), thread_of(history_of(3)), [])
+    assert not result.made_progress
+    assert "grow the context" in (result.reason or "")
+    assert result.usage is not None
+
+
+async def test_a_provider_error_is_the_passs_failure_and_not_the_turns():
+    llm = ScriptedLLM(error=ModelError("upstream is down"))
+    result = await summarize_history(context_with(llm), thread_of(history_of(6)), [])
+    assert not result.made_progress
+    assert "summarizer call failed" in (result.reason or "")
+
+
+async def test_a_thread_that_already_carries_a_summary_is_not_summarized_again():
+    """One summary per turn: the only new material would be the turns kept on purpose."""
+    llm = ScriptedLLM(CLEAN_SUMMARY)
+    thread = thread_of(history_of(6), compaction_summary="already summarized")
+    result = await summarize_history(context_with(llm), thread, [])
+    assert not result.made_progress
+    assert "already summarized" in (result.reason or "")
+    assert llm.calls == []
+
+
+# -- the composed hook -------------------------------------------------------
+
+
+async def test_layer_1_runs_first_and_layer_2_is_not_called_when_it_worked():
+    """The free, lossless layer always goes first, and a pass does one thing.
+
+    A pass that cleared something returns immediately: `run_turn` re-measures and calls
+    back if the context is still too big. Doing both here would spend a model call the
+    free layer might have made unnecessary.
+    """
+    llm = ScriptedLLM(CLEAN_SUMMARY)
+    history = [
+        *history_of(6),
+        *round_of("call_a"),
+        *round_of("call_b"),
+        *round_of("call_c"),
+    ]
+    # A body long enough that the stub is an improvement, or layer 1 declines it.
+    history[-1] = {
+        "role": "user",
+        "content": [
+            {"type": "tool_result", "tool_use_id": "call_c", "content": "x" * 4000}
+        ],
+    }
+    history[-3] = {
+        "role": "user",
+        "content": [
+            {"type": "tool_result", "tool_use_id": "call_b", "content": "y" * 4000}
+        ],
+    }
+    history[-5] = {
+        "role": "user",
+        "content": [
+            {"type": "tool_result", "tool_use_id": "call_a", "content": "z" * 4000}
+        ],
+    }
+    result = await compact_context(
+        context_with(llm),
+        thread_of(history),
+        transcript_of("call_a", "call_b", "call_c"),
+    )
+
+    assert result.cleared == 1 and result.summarized == 0
+    assert llm.calls == []
+    assert result.thread.compaction_summary is None
+
+
+async def test_layer_2_runs_when_layer_1_has_nothing_to_clear():
+    """The case `MAX_TURNS` used to have to prevent: history and nothing else."""
+    llm = ScriptedLLM(CLEAN_SUMMARY)
+    result = await compact_context(context_with(llm), thread_of(history_of(6)), [])
+    assert result.summarized == 6 - KEEP_LAST_TURNS
+    assert len(llm.calls) == 1
+
+
+async def test_both_layers_declining_reports_both_reasons():
+    """One sentence per layer, because they send a reader to different places.
+
+    "Compaction made no progress" carrying only the conversation half sends somebody to
+    look at a thread when the answer may be one enormous tool result in a round layer 1
+    is not allowed to touch.
+    """
+    llm = ScriptedLLM(CLEAN_SUMMARY)
+    history = [*history_of(KEEP_LAST_TURNS), *round_of("call_a")]
+    result = await compact_context(
+        context_with(llm), thread_of(history), transcript_of("call_a")
+    )
+    assert not result.made_progress
+    reason = result.reason or ""
+    assert "old enough to clear" in reason
+    assert "old enough to summarize" in reason
+    assert KEEP_LAST_ROUNDS >= 1
+
+
+async def test_the_charge_reaches_a_budget_the_way_run_turn_makes_it():
+    """The seam, exercised end to end without the loop.
+
+    `Compaction.usage` exists because the `Budget` is a local in `run_turn` and the hook
+    cannot reach it. This asserts the arithmetic that closes the gap: the same numbers,
+    added to a real `Budget`, move `cost_usd`.
+    """
+    llm = ScriptedLLM(CLEAN_SUMMARY, usage=Usage(input_tokens=4000, output_tokens=200))
+    result = await summarize_history(context_with(llm), thread_of(history_of(6)), [])
+
+    budget = Budget(preset_for("chat"), llm.model)
+    before = budget.snapshot()["cost_usd"]
+    assert result.usage is not None
+    budget.add(result.usage, result.usage_model)
+    assert budget.snapshot()["cost_usd"] != before
+    assert budget.snapshot()["tokens_in"] == result.usage.input_tokens
+    assert budget.snapshot()["tokens_out"] == result.usage.output_tokens

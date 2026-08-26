@@ -6,12 +6,12 @@ replaced by a stub naming the call. Zero model cost, and no information is lost
 -- the result is still in `agent_tool_call`, still in the turn's transcript, and
 `context_retrieve` hands it back on request.
 
-Layer 2 is a reversible summary and is deliberately not here. That is the layer
-the design's sharpest warning is about: a holding's value that lands in a summary
-becomes a fact with no `as_of` and no tool call to explain where it came from,
-which walks straight past every staleness check in the system. Clearing has no
-such failure mode, because it writes no prose at all -- so this module produces
-no summary and leaves `ThreadContext.compaction_summary` alone.
+Layer 2, the reversible summary, is `agent/summarize.py` and is deliberately not
+here: it calls a model, and this module is pure. The two are composed by
+`summarize.compact_context`, which runs this first and summarizes only when this
+found nothing -- clearing costs nothing and invents nothing, so it is never worth
+spending a model call to skip it. Nothing in this module writes
+`ThreadContext.compaction_summary`.
 
 ## What compaction may and may not touch
 
@@ -59,6 +59,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
+from app.agent.budget import Usage
 from app.agent.context import AssembledPrompt, ThreadContext, for_provider
 from app.agent.llm.base import ToolCall
 from app.agent.results import format_ref
@@ -112,15 +113,35 @@ class CallRef:
 
 @dataclass(frozen=True, slots=True)
 class Compaction:
-    """One pass. `cleared` is how many tool results this pass removed."""
+    """One pass, whichever layer ran.
+
+    `cleared` counts tool results layer 1 removed; `summarized` counts earlier
+    conversation turns layer 2 replaced. Two counters rather than one total,
+    because they are two different events with two different costs and a caller
+    reading "3" would not know whether a model was called.
+
+    `usage` is why this type exists in this shape at all. Layer 2 spends tokens
+    and the `Budget` lives in `run_turn`, not in the hook -- so a pass that
+    charged nowhere would take the summary's cost out of `agent_run.cost_usd`,
+    which is Block 04's first constraint on summarizing and one of the few
+    numbers this project sells. It is returned on the **failure** paths too: two
+    refused attempts cost what they cost, and a run that gets cheaper when it goes
+    wrong cannot be reasoned about. This is the same seam lesson as Unit 6c's
+    verify hook, which returned `str | None` and threw the verdict away.
+    """
 
     thread: ThreadContext
     cleared: int
     reason: str | None = None
+    summarized: int = 0
+    usage: Usage | None = None
+    # Whoever answered, which is not necessarily `ctx.llm.model`: a client with a
+    # fallback chain can degrade, and `Budget.add` prices against the responder.
+    usage_model: str | None = None
 
     @property
     def made_progress(self) -> bool:
-        return self.cleared > 0
+        return self.cleared > 0 or self.summarized > 0
 
 
 def estimate_tokens(prompt: AssembledPrompt) -> int:
