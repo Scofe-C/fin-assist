@@ -6,7 +6,7 @@ import { redirect } from "next/navigation";
 
 import { postAck } from "../lib/server/alerts";
 import { postInstrument } from "../lib/server/instruments";
-import { postTxn } from "../lib/server/ledger";
+import { postReversal, postTxn } from "../lib/server/ledger";
 import { decideProposal, putPreference } from "../lib/server/preferences";
 
 import { LOCALE_COOKIE } from "../lib/locale";
@@ -24,6 +24,10 @@ import {
   createdRow,
 } from "../lib/instrument-form";
 import { UNREACHABLE as PROPOSAL_UNREACHABLE } from "../lib/proposals-view";
+import {
+  REVERSED_PARAM,
+  UNREACHABLE as REVERSE_UNREACHABLE,
+} from "../lib/reverse-form";
 import { UNREACHABLE } from "../lib/settings-view";
 import { THEME_COOKIE, THEME_FIELD } from "../lib/theme";
 import {
@@ -512,4 +516,56 @@ export async function addInstrument(formData: FormData): Promise<void> {
 
   refresh();
   redirect(`/holdings?${query.toString()}`);
+}
+/**
+ * Correct one transaction, then land back on the holding page with what happened.
+ *
+ * ## One hidden field is the whole body, and the second one is the scope
+ *
+ * `txn_id` is what is being corrected; `symbol` and `account` exist only so the redirect can
+ * rebuild the page the reader was on. The scope has to travel or the round trip silently
+ * changes what every figure above the table is about -- the rule `board.scopeHref` exists
+ * for and the same reason `acknowledgeAlert` carries it.
+ *
+ * The destination is **rebuilt from the symbol**, not posted as a path. A redirect target
+ * taken from form data is a redirect somebody else can choose, which is the rule
+ * `decideProposalAction` follows in rebuilding its target from a surface token.
+ *
+ * ## No idempotency key, and pressing twice is safe anyway
+ *
+ * `addTransaction` needs an `external_id` rendered with its form, because two identical
+ * trades are two legitimate rows. A correction's identity is the row it corrects, so the API
+ * derives `reverse:{txn_id}` and the second press comes back `already_reversed` -- an answer
+ * rather than a second row. Nothing here has to survive the redirect for that to hold.
+ *
+ * ## The outcome travels in the URL, and a transport failure is not one of them
+ *
+ * "That would leave you short ten shares" is an answer the API gave; "the API did not reply"
+ * is not, and only one of them tells a reader whether the ledger changed. Same split
+ * `addTransaction` makes with `TXN_UNREACHABLE`.
+ */
+export async function reverseTransaction(formData: FormData): Promise<void> {
+  const one = (name: string): string | null => {
+    const value = formData.get(name);
+    return typeof value === "string" && value.length > 0 ? value : null;
+  };
+
+  const txnId = one("txn_id");
+  const symbol = one("symbol");
+  // A submission missing either is a truncated post rather than a choice, and changing
+  // nothing is the outcome that cannot write a row nobody meant -- the rule
+  // `acknowledgeAlert`, `addTransaction` and `togglePanel` all follow. The id is checked as
+  // digits and never parsed: an id is opaque, and `Number()` is a restricted global here.
+  if (txnId === null || symbol === null) return;
+  if (!/^[0-9]+$/.test(txnId)) return;
+
+  const result = await postReversal({ txn_id: txnId, note: one("note") });
+
+  const query = new URLSearchParams();
+  const account = one("account");
+  if (account !== null) query.set("account", account);
+  query.set(REVERSED_PARAM, result.ok ? result.data.outcome : REVERSE_UNREACHABLE);
+
+  refresh();
+  redirect(`/holdings/${encodeURIComponent(symbol)}?${query.toString()}`);
 }

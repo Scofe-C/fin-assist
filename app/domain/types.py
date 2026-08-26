@@ -122,10 +122,24 @@ class Txn:
     `need_px` requires a price only for `buy`/`sell`, and `need_ratio` requires a
     ratio only for `split`.
 
-    `is_reversal` is `reverses_txn_id IS NOT NULL` reduced to what a pure
-    function can use. The id itself is provenance for a human reading the table;
-    what a fold needs to know is only that this row corrects another one, and
-    `ledger.py` explains at length why that means it refuses to fold it.
+    ## Both ids travel, and one of them is not optional in spirit
+
+    `txn_id` is this row's own primary key and `reverses_txn_id` is the row it
+    corrects. This type used to carry neither -- only `is_reversal`, a boolean --
+    on the argument that "what a fold needs to know is only that this row corrects
+    another one". That was true for as long as the fold's answer to a correction was
+    to refuse. It is not true now that the answer is to **remove the pair**: undoing
+    a correction means finding the row it points at, and a boolean cannot name it.
+
+    So `is_reversal` is a property rather than a field, and there is exactly one
+    place the question is answered from. A row that carries `reverses_txn_id` and
+    whose target is not in the ledger being folded is an *unmatched* reversal, which
+    is a different verdict from a matched one -- see `ledger.reversal_pairs`.
+
+    Both are optional because a caller constructing one by hand -- a test, a
+    fixture, an eval world -- has no ids to give. A `Txn` with no `txn_id` can never
+    be the target of a pairing, which is the conservative direction: it stays in the
+    fold rather than being silently removed by a reversal that named some other row.
     """
 
     instrument_id: int
@@ -136,7 +150,13 @@ class Txn:
     fee: Decimal
     currency: str
     split_ratio: Decimal | None = None
-    is_reversal: bool = False
+    txn_id: int | None = None
+    reverses_txn_id: int | None = None
+
+    @property
+    def is_reversal(self) -> bool:
+        """Whether this row corrects another one, whatever the fold then does about it."""
+        return self.reverses_txn_id is not None
 
     def __post_init__(self) -> None:
         if self.kind not in TXN_KINDS:

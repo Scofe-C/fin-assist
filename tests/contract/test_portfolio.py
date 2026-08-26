@@ -306,20 +306,55 @@ async def test_the_tool_turns_that_refusal_into_something_the_model_can_relay(
     assert "transfer_out" in json.dumps(outcome.payload)
 
 
-async def test_a_reversing_row_is_refused_rather_than_folded_as_a_sale(
+async def test_a_matched_correction_removes_the_pair_rather_than_folding_either(
     conn: psycopg.AsyncConnection, redis_client: Redis, user: int
 ):
     """`reverses_txn_id` is a real self-referencing FK and this uses it.
 
-    Folded as an ordinary sell, a reversing buy would report realized P&L for a
-    data-entry correction. The store deliberately does not filter these out, so the
-    refusal is reachable.
+    Folded as an ordinary sell, a correcting row would report realized P&L for a
+    data-entry fix. So both rows are removed and the instrument is absent from the
+    portfolio entirely -- which is not the same thing as a closed position, and the second
+    assertion is what distinguishes them: a real sale leaves a row with a realized result,
+    and a correction leaves nothing at all.
     """
     coin = await instrument(conn, "PORTE")
     original = await txn(conn, coin, "buy", "1", price="100")
     await txn(conn, coin, "sell", "-1", price="100", day=date(2026, 2, 5), reverses=original)
 
-    with pytest.raises(UnfoldableTxnError, match="reverses another row"):
+    payload = (await portfolio.get_portfolio(conn, redis_client, user_id=user)).as_json()
+
+    assert [row for row in payload["positions"] if row["symbol"] == "PORTE"] == []
+
+
+async def test_a_correction_pointing_outside_this_ledger_is_still_refused(
+    conn: psycopg.AsyncConnection, redis_client: Redis, user: int
+):
+    """The narrowed refusal, and the store still does not filter it out.
+
+    A correction naming a row in another account cannot be paired, so nothing removes it
+    and folding it would be the manufactured-P&L failure the refusal exists for. The read
+    returns it deliberately -- a store that dropped it would turn a loud refusal into a
+    silently smaller position.
+    """
+    coin = await instrument(conn, "PORTG")
+    # Both accounts explicit. `txn`'s default is "the user's first account, made if absent",
+    # which is the account created here -- so leaving the correction's account implicit would
+    # put the pair in one group and pair it, which is the opposite of what this is about.
+    holdings = await account(conn, name="held here")
+    other = await account(conn, name="held elsewhere")
+    elsewhere = await txn(conn, coin, "buy", "1", price="100", account_id=other)
+    await txn(
+        conn,
+        coin,
+        "sell",
+        "-1",
+        price="100",
+        day=date(2026, 2, 5),
+        account_id=holdings,
+        reverses=elsewhere,
+    )
+
+    with pytest.raises(UnfoldableTxnError, match="not in this ledger"):
         await portfolio.get_portfolio(conn, redis_client, user_id=user)
 
 

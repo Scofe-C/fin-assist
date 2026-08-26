@@ -45,12 +45,32 @@ A transaction this module cannot fold raises. It does not skip. Skipping a
 zero" in the one place where it directly falsifies what the user owns -- and it
 would do so in a number the model is then asked to reason about.
 
-The same applies to a **reversing** transaction. A correction is not a sale, so
-folding a reversing buy as a sell would manufacture realized P&L out of a
-data-entry fix -- a plausible-looking number with no economic event behind it.
-Undoing a reversal properly means finding the row it reverses and un-applying it,
-which is order-dependent in a way the four rules are not; it is a real design
-question and this module does not pretend to answer it.
+## Corrections, and why removal is the rule rather than a fifth rule
+
+A correction is not a sale. Folding a reversing buy as a sell would manufacture
+realized P&L out of a data-entry fix -- a plausible-looking number with no
+economic event behind it -- so for a long time this module refused a reversing
+row outright, on the grounds that un-applying one is order-dependent in a way
+the four rules are not.
+
+`reversal_pairs` is the answer to that, and it is not a fifth rule: **the
+reversing row and the row it names are both removed, and what is left is
+folded.** Neither row's arithmetic is ever applied, which is why the mirrored
+row's `price` and `quantity` exist only to satisfy `need_px`, `sign_in` and
+`sign_out`. Order-independence comes for free -- a set of ids to drop does not
+care what sequence they arrived in.
+
+The removal is **retroactive**: the pair is absent at *every* `as_of`, not from
+the correction's own date onwards. A transaction entered by mistake did not
+happen, so a historical series must not show its phantom holding either. That is
+implemented by pairing **before** `_in_scope` filters, and it is a decision
+rather than a detail: the alternative -- a reversal that takes effect on its own
+date -- would make the position between the two rows real, and it is not.
+
+What still refuses is an **unmatched** reversal: a row naming a target that is
+not in the ledger being folded. That is a different verdict from a matched one
+and it keeps its own token, because folding it as an ordinary sale is exactly
+the manufactured-P&L failure above.
 
 ## The one field overload, and what guards it
 
@@ -70,6 +90,7 @@ and a dividend with no price is refused rather than read as zero income.
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import date
 from decimal import ROUND_HALF_EVEN, Decimal, localcontext
 
@@ -85,23 +106,41 @@ FOLDABLE_KINDS = frozenset({"buy", "sell", "split", "dividend"})
 # that table is the explanation for the fold-failure state elsewhere and hiding the cause
 # while showing the symptom is the worst available outcome.
 #
-# It is a set of six and not a boolean, because **two independent things stop the fold and
-# they need two different sentences**: a `fee` has no rule anybody has written, while a
-# reversing `buy` has a perfectly good rule that must not be applied. One says "this kind is
-# undecided", the other says "this row corrects another one". Collapsing them is the
-# missing-versus-zero mistake applied to a refusal, which this project has now paid for on
-# the two P&L ranges as well.
+# It is a set of eight and not a boolean, because the things that can happen to one row are
+# genuinely that many, and two of them **stop the fold for two different reasons**: a `fee`
+# has no rule anybody has written, while an unmatched reversing row has a perfectly good rule
+# that must not be applied. One says "this kind is undecided", the other says "this row
+# corrects another one and I cannot find it". Collapsing them is the missing-versus-zero
+# mistake applied to a refusal, which this project has now paid for on the two P&L ranges as
+# well.
 #
 # `INCOME_ONLY` earns its own member for the hazard `_dividend` documents: a dividend row
 # carries a non-zero `quantity` that is not a position delta, so an Effect column reading
 # "increases the position" for it would state the exact defect the fold is written to avoid.
+#
+# `REVERSAL` and `REVERSED` are the two halves of one matched pair and both are needed. The
+# correcting row is not the interesting one; the row that **was** corrected is, because
+# without its own member a reader sees a `buy` labelled "adds to the position" that the fold
+# did not add. An Effect column exists to say what happened to the row it sits on, and for
+# half of every pair the answer is "nothing, it was undone".
 INCREASES = "increases_position"
 REDUCES = "reduces_position"
 RESCALES = "rescales_position"
 INCOME_ONLY = "income_only"
 NO_RULE = "no_rule"
 REVERSAL = "reversal"
-FOLD_EFFECTS = (INCREASES, REDUCES, RESCALES, INCOME_ONLY, NO_RULE, REVERSAL)
+REVERSED = "reversed"
+UNMATCHED_REVERSAL = "unmatched_reversal"
+FOLD_EFFECTS = (
+    INCREASES,
+    REDUCES,
+    RESCALES,
+    INCOME_ONLY,
+    NO_RULE,
+    REVERSAL,
+    REVERSED,
+    UNMATCHED_REVERSAL,
+)
 
 _EFFECT_BY_KIND = {
     "buy": INCREASES,
@@ -111,24 +150,121 @@ _EFFECT_BY_KIND = {
 }
 
 
-def fold_effect(txn: Txn) -> str:
+@dataclass(frozen=True, slots=True)
+class Pairing:
+    """Which rows a set of corrections takes out of the fold, over one ledger.
+
+    `removed` holds **both** halves of every matched pair -- the reversing row's own
+    `txn_id` and the `txn_id` it names -- because the fold drops them together. A caller
+    asking "is this row still in play" therefore asks one question of one set, rather
+    than asking whether it is a reversal and then whether something reverses it.
+
+    `unmatched` holds every reversing row this function **declined to pair**, which is a
+    wider set than "the target is missing" and deliberately so. Five things produce one: a
+    target in another account, a target that was never written, a hand-built `Txn` whose
+    target carries no `txn_id` to match, a target that is itself a correction, and a
+    target that two rows both claim to correct. It is a tuple rather than part of
+    `removed` because those rows are **not** removed -- they still stop the fold, and they
+    need their own sentence.
+
+    The last two are the ambiguous ones and they are the reason this collection is not
+    just about absence. Both are refused at the write door and both are storable by hand,
+    and in each case there is a plausible-looking net answer that is wrong: removing all
+    three rows of a chain deletes a purchase that the last correction re-instated, and
+    removing a target twice-claimed leaves the position short by whatever the second claim
+    said. A wrong number with a `frozenset` behind it is worse than a refusal, so this
+    refuses.
+    """
+
+    removed: frozenset[int]
+    unmatched: tuple[int, ...]
+
+
+def reversal_pairs(txns: Sequence[Txn]) -> Pairing:
+    """Pair every correction in this ledger with the row it corrects.
+
+    One pass to collect the ids present, one to resolve each reversal, and the result is
+    a set of ids. **Order-independent by construction**, which is the whole reason
+    corrections are handled by removal rather than by a fifth folding rule: the module
+    docstring's old objection -- that un-applying a reversal is order-dependent in a way
+    the four rules are not -- was an objection to un-applying, not to removing.
+
+    A row with no `txn_id` can never be a target. That is the conservative direction: an
+    unidentified row stays in the fold rather than being dropped by a reversal that named
+    some other row, and the reversal that named it comes back as `unmatched`.
+
+    Chains are **not** walked, and the pointer that would have to be followed is refused
+    instead. `services/ledger.reverse_transaction` will not correct a correction, so a
+    chain can only be hand-written; walking one would be the graph traversal over a
+    self-referencing FK with no cycle guard that removal was chosen to avoid, and *not*
+    walking one while still pairing the outer row would delete the purchase the last
+    correction put back. Refusing is the only one of the three that cannot be quietly
+    wrong.
+
+    A target claimed by two corrections is refused for the same reason and has a
+    structural guard as well -- migration 027's partial unique index -- so reaching it
+    means a row written before that index existed or written around it.
+    """
+    by_id = {txn.txn_id: txn for txn in txns if txn.txn_id is not None}
+    claims: dict[int, int] = {}
+    for txn in txns:
+        if txn.reverses_txn_id is not None:
+            claims[txn.reverses_txn_id] = claims.get(txn.reverses_txn_id, 0) + 1
+
+    removed: set[int] = set()
+    unmatched: list[int] = []
+
+    for txn in txns:
+        target_id = txn.reverses_txn_id
+        if target_id is None:
+            continue
+        target = by_id.get(target_id)
+        pairable = (
+            target is not None
+            and target.reverses_txn_id is None
+            and claims[target_id] == 1
+        )
+        if pairable:
+            removed.add(target_id)
+            if txn.txn_id is not None:
+                removed.add(txn.txn_id)
+        elif txn.txn_id is not None:
+            unmatched.append(txn.txn_id)
+        # A reversing row with no id of its own cannot be named in either collection.
+        # `fold_effect` still reports it as an unmatched reversal, because `_is_removed`
+        # answers False for an unidentified row, so the fold refuses it anyway.
+
+    return Pairing(removed=frozenset(removed), unmatched=tuple(sorted(unmatched)))
+
+
+def fold_effect(txn: Txn, *, pairing: Pairing) -> str:
     """Which member of `FOLD_EFFECTS` describes what the fold does with this row.
 
-    **The reversal test comes first, and the order is the whole correctness of this
-    function.** A reversing row carries an ordinary kind -- a correction to a purchase is
-    itself a `buy` -- so asking about the kind first would report `increases_position` for a
-    row `fold_positions` refuses outright, and the transaction table would then contradict
-    the fold-failure page above it.
+    **The correction tests come first, and the order is the whole correctness of this
+    function.** A reversing row carries an ordinary kind -- undoing a purchase is itself a
+    `sell`, because `sign_out` leaves no other way to write it -- so asking about the kind
+    first would report `reduces_position` for a row the fold never applies, and the
+    transaction table would then contradict the page above it.
 
-    This is the one producer: `_refuse_unfoldable` reads it rather than repeating the two
-    tests, so a wire field saying a row is foldable and a fold that raises on it cannot
-    disagree. That shape -- two definitions of one predicate drifting apart -- is tracked
-    four times in ARCHITECTURE's cross-block table, and it is cheaper to route through one
-    function than to add a fifth row.
+    **`pairing` is a required argument and cannot be defaulted.** Under pair removal a
+    single row does not carry the answer: the same `buy` is `increases_position` in a
+    ledger nothing corrects and `reversed` in one where a later row names it. A signature
+    that let a caller omit the ledger would let it get the safe-looking wrong answer.
+
+    This is still the one producer. `_refuse_unfoldable` reads it rather than repeating
+    the tests, so a wire field saying a row is foldable and a fold that raises on it
+    cannot disagree -- the shape ARCHITECTURE's cross-block table tracks four times, and
+    cheaper to route through one function than to add a fifth row.
     """
-    if txn.is_reversal:
-        return REVERSAL
+    if txn.reverses_txn_id is not None:
+        return REVERSAL if _is_removed(txn, pairing) else UNMATCHED_REVERSAL
+    if _is_removed(txn, pairing):
+        return REVERSED
     return _EFFECT_BY_KIND.get(txn.kind, NO_RULE)
+
+
+def _is_removed(txn: Txn, pairing: Pairing) -> bool:
+    return txn.txn_id is not None and txn.txn_id in pairing.removed
 
 
 def stops_the_fold(effect: str) -> bool:
@@ -136,10 +272,17 @@ def stops_the_fold(effect: str) -> bool:
 
     Derived rather than stored beside the effect, so the two cannot disagree, and named
     after `page-holding-detail.md`'s own wording for the column it fills.
+
+    `REVERSAL` answers **false** now and used to answer true. That flip is the whole of
+    this change as a reader of the page experiences it: a matched correction no longer
+    takes the portfolio down, and `UNMATCHED_REVERSAL` is what carries the refusal
+    `REVERSAL` used to. A change that moved the flip without splitting the token would
+    have folded an unmatched reversal as an ordinary sale, which is the manufactured-P&L
+    failure the refusal was written for.
     """
     if effect not in FOLD_EFFECTS:  # pragma: no cover - a programming error
         raise ValueError(f"unknown fold effect {effect!r}; expected one of {FOLD_EFFECTS}")
-    return effect in (NO_RULE, REVERSAL)
+    return effect in (NO_RULE, UNMATCHED_REVERSAL)
 
 
 # Why one hand-written entry cannot be folded, as a closed set.
@@ -255,6 +398,177 @@ def signed_quantity(kind: str, magnitude: Decimal) -> Decimal:
     return -magnitude if kind == "sell" else magnitude
 
 
+# Which rows a person may correct, and it is `FOLDABLE_KINDS` for the reason
+# `ENTERABLE_KINDS` is: only the four kinds a form can write are the four a form can
+# undo. Pair removal would in fact work on the other three -- a `transfer_in` sitting in
+# the ledger puts every page into its refusal state, and removing it in a pair is the one
+# available way out -- but the mirrored row's kind mapping would have to grow from four
+# entries to seven, and each of the three is a separate judgement nobody has made.
+REVERSIBLE_KINDS = FOLDABLE_KINDS
+
+# Why one correction cannot be written, as a closed set, in the same shape and for the
+# same reasons as `ENTRY_REFUSALS`: a bilingual page needs a token, and a caller needs to
+# switch on them exhaustively.
+#
+# These three are the ones `domain/` can answer. `services/ledger.REVERSE_OUTCOMES`
+# splices them in beside the ones that need a database, so a rule added here cannot arrive
+# there as an outcome nothing has a sentence for.
+REVERSES_A_REVERSAL = "reverses_a_reversal"
+UNSUPPORTED_TARGET_KIND = "unsupported_target_kind"
+OVERSELLS_POSITION = "oversells_position"
+REVERSAL_REFUSALS = (
+    REVERSES_A_REVERSAL,
+    UNSUPPORTED_TARGET_KIND,
+    OVERSELLS_POSITION,
+)
+
+# The mirrored row's kind, per reversible kind.
+#
+# `buy` -> `sell` and not `buy` with a negative quantity, and the schema is what forces
+# it: `sign_in` requires `quantity > 0` for a `buy`, so undoing a purchase cannot be
+# written as a purchase of minus one share. `tests/contract/test_holding.py` asserts this
+# shape against real DDL.
+#
+# `dividend` and `split` mirror onto themselves because neither carries a sign CHECK.
+_MIRROR_KIND = {"buy": "sell", "sell": "buy", "dividend": "dividend", "split": "split"}
+
+
+@dataclass(frozen=True, slots=True)
+class MirrorRow:
+    """The fields of the row that undoes another one.
+
+    ## None of this arithmetic is ever applied
+
+    `reversal_pairs` removes both halves of the pair, so the fold reads neither this
+    row's quantity nor its price. They exist to satisfy `sign_in`, `sign_out` and
+    `need_px`, and to make the ledger table read honestly -- a reader looking at a
+    correction should see what was undone, in the columns it was entered in.
+
+    That is worth stating because it is the thing a later change would get wrong: a
+    "tidy-up" that gave the mirrored row a zero fee, or the same sign as its target,
+    would pass every test in this module and would be visible only on the page.
+
+    ## Every column is negated, including the fee
+
+    A mirror negates. `quantity` flips, and so does `fee` -- a correction that left the
+    commission positive would show the same cost twice in a column a reader can add up.
+    `price` and `split_ratio` are carried across unchanged: they are rates rather than
+    amounts, and a reciprocal ratio would introduce rounding into `numeric(12,8)` for a
+    figure nothing computes with.
+    """
+
+    kind: str
+    quantity: Decimal
+    price: Decimal | None
+    fee: Decimal
+    split_ratio: Decimal | None
+
+
+def mirror_of(target: Txn) -> MirrorRow:
+    """The row that undoes `target`, derived from it and never submitted.
+
+    Raises outside `REVERSIBLE_KINDS`, the same attitude `signed_quantity` takes: a
+    correction whose kind was guessed at is worse than a refusal. Callers on the write
+    path ask first and return `UNSUPPORTED_TARGET_KIND`; reaching the raise means a
+    programming error rather than a form somebody filled in.
+
+    Note what this does **not** call: `check_entry` and `signed_quantity` are both about
+    a form, and a mirror is not one. The quantity here is already signed, because the
+    sign it needs is the opposite of one that is already on a stored row rather than one
+    a person left off.
+    """
+    if target.kind not in REVERSIBLE_KINDS:
+        raise UnfoldableTxnError(
+            f"no mirror for txn kind {target.kind!r}; reversible kinds are "
+            f"{sorted(REVERSIBLE_KINDS)}"
+        )
+    return MirrorRow(
+        kind=_MIRROR_KIND[target.kind],
+        quantity=-target.quantity,
+        price=target.price,
+        fee=-target.fee,
+        split_ratio=target.split_ratio,
+    )
+
+
+# Which kinds move a share count, for the solvency scan below and for nothing else.
+#
+# Deliberately **not** `FOLDABLE_KINDS`: this scan has to answer over a ledger the fold
+# would refuse, because "can I undo this row" is a question somebody asks precisely when
+# a page has stopped working. `transfer_in` and `transfer_out` carry signed quantities
+# that the schema's own CHECKs pin, so their effect on a share count is knowable even
+# though their effect on a **cost basis** is not -- which is the whole of why the fold
+# refuses them and this does not.
+_QUANTITY_KINDS = frozenset({"buy", "sell", "transfer_in", "transfer_out"})
+
+
+def _quantity_troughs(txns: Iterable[Txn]) -> dict[int, Decimal]:
+    """The lowest share count each instrument passes through, in recorded order.
+
+    A share count only, not a fold: no cost basis, no realized result, no refusals. The
+    lowest point rather than the final one, because a ledger can end square having been
+    short in the middle -- buy, sell, buy again -- and it is the middle that would be
+    reported against an average cost of zero.
+    """
+    running: dict[int, Decimal] = {}
+    trough: dict[int, Decimal] = {}
+
+    for txn in sorted(txns, key=lambda t: (t.trade_date, t.txn_id or 0)):
+        quantity = running.get(txn.instrument_id, Decimal(0))
+        if txn.kind in _QUANTITY_KINDS:
+            quantity += txn.quantity
+        elif txn.kind == "split" and txn.split_ratio is not None and txn.split_ratio > 0:
+            quantity *= txn.split_ratio
+        running[txn.instrument_id] = quantity
+        previous = trough.get(txn.instrument_id)
+        trough[txn.instrument_id] = quantity if previous is None else min(previous, quantity)
+
+    return trough
+
+
+def oversold_after_removal(txns: Sequence[Txn], candidates: frozenset[int]) -> tuple[int, ...]:
+    """Instrument ids that removing `candidates` would drive short, and were not short before.
+
+    The refusal the write path needs. Removing a purchase whose shares a later sale
+    consumed leaves the sale folding against an `avg_cost` of zero, which reports the
+    entire proceeds as profit -- a large, plausible, silently wrong number. Catching it at
+    the write door is the difference between a sentence and a corrupted figure.
+
+    Three properties, and all three are load-bearing:
+
+    - **The trough, not the final quantity.** `_quantity_troughs` says why.
+    - **A difference, not a test.** An instrument already short before the removal stays
+      allowed. Nothing in this module refuses a sale larger than the holding today, and
+      turning a correction into the first place that does would refuse a fix over a
+      pre-existing state the fix did not cause.
+    - **The corrections already in the ledger are applied to both sides.** This is the
+      one that was wrong first, and only a live check found it: a ledger holding a buy, a
+      sell, and a correction of that sell was refusing the buy's own correction, because
+      the baseline scan still counted the sale that had already been undone. The question
+      is what the *fold* would do afterwards, and the fold removes every matched pair --
+      so this has to as well, on both scans, or the answer is about a ledger nobody has.
+
+    `candidates` is the row a caller is proposing to correct, as a set, and the pair it
+    would form is covered by construction: the correcting row does not exist yet, and
+    once it does `reversal_pairs` removes it along with its target.
+
+    Per instrument rather than per account, so an unrelated short elsewhere in the same
+    account cannot veto the correction.
+    """
+    already = reversal_pairs(txns).removed
+    before = _quantity_troughs(txn for txn in txns if txn.txn_id not in already)
+    after = _quantity_troughs(
+        txn for txn in txns if txn.txn_id not in already and txn.txn_id not in candidates
+    )
+    return tuple(
+        sorted(
+            instrument_id
+            for instrument_id, trough in after.items()
+            if trough < 0 <= before.get(instrument_id, Decimal(0))
+        )
+    )
+
+
 # Quantities and prices are `numeric(38,18)` in Postgres, so eighteen places is
 # the scale the rest of the system already works in.
 _SCALE = Decimal("1E-18")
@@ -354,11 +668,21 @@ def fold_positions(txns: Sequence[Txn], as_of: date) -> dict[int, Position]:
     A position whose quantity has reached zero is **kept**. It still has a
     realized result and a first-acquired date, and dropping it would make a
     closed position indistinguishable from one that never existed.
+
+    ## Corrections are removed before `as_of` is applied, and the order is the semantics
+
+    `reversal_pairs` runs over the **whole** sequence, not over the part `as_of` keeps.
+    That is what makes the removal retroactive: a purchase entered by mistake is absent
+    from every historical date, not only from the day the correction was typed. Pairing
+    after the scope filter would leave the phantom holding standing on every day between
+    the two rows, and `series.positions_on` calls this once per day -- so the mistake
+    would be invisible at the endpoints and wrong in the middle.
     """
+    pairing = reversal_pairs(txns)
     running: dict[int, _Running] = {}
 
-    for txn in _in_scope(txns, as_of):
-        _refuse_unfoldable(txn)
+    for txn in _in_scope(_uncorrected(txns, pairing), as_of):
+        _refuse_unfoldable(txn, pairing)
         state = running.setdefault(txn.instrument_id, _Running())
         _apply(state, txn)
         state.last_txn_date = txn.trade_date
@@ -366,23 +690,33 @@ def fold_positions(txns: Sequence[Txn], as_of: date) -> dict[int, Position]:
     return {instrument_id: state.frozen(instrument_id) for instrument_id, state in running.items()}
 
 
-def _in_scope(txns: Sequence[Txn], as_of: date) -> Iterable[Txn]:
+def _uncorrected(txns: Iterable[Txn], pairing: Pairing) -> Iterable[Txn]:
+    """Drop both halves of every matched pair. Neither row's arithmetic is applied."""
+    return (txn for txn in txns if not _is_removed(txn, pairing))
+
+
+def _in_scope(txns: Iterable[Txn], as_of: date) -> Iterable[Txn]:
     return (txn for txn in txns if txn.trade_date <= as_of)
 
 
-def _refuse_unfoldable(txn: Txn) -> None:
+def _refuse_unfoldable(txn: Txn, pairing: Pairing) -> None:
     """Raise unless the row has a rule, reading `fold_effect` for the verdict.
 
-    Routed through that function rather than repeating its two tests, so the effect a
-    reader is shown on `/holdings/[symbol]` and the refusal the fold makes are one
-    decision. The two sentences stay separate because the two causes are.
+    Routed through that function rather than repeating its tests, so the effect a reader
+    is shown on `/holdings/[symbol]` and the refusal the fold makes are one decision. The
+    two sentences stay separate because the two causes are.
+
+    A **matched** reversal never reaches here: `_uncorrected` has already dropped it, and
+    so has the row it corrects. This is the backstop for the two that survive -- a kind
+    nobody has written a rule for, and a correction whose target is not in this ledger.
     """
-    effect = fold_effect(txn)
-    if effect == REVERSAL:
+    effect = fold_effect(txn, pairing=pairing)
+    if effect == UNMATCHED_REVERSAL:
         raise UnfoldableTxnError(
-            f"txn for instrument {txn.instrument_id} on {txn.trade_date} reverses another "
-            "row, and undoing a reversal has no rule yet. Folding it as an ordinary "
-            f"{txn.kind} would report realized P&L for a correction"
+            f"txn for instrument {txn.instrument_id} on {txn.trade_date} reverses row "
+            f"{txn.reverses_txn_id}, which is not in this ledger, so there is nothing to "
+            f"remove it against. Folding it as an ordinary {txn.kind} would report "
+            "realized P&L for a correction"
         )
     if effect == NO_RULE:
         raise UnfoldableTxnError(

@@ -139,8 +139,8 @@ app/
     sse.py             SSE framing. Pure, hand-written, no new dependency  built
     v1/chat.py         POST /v1/chat and GET /v1/chat/runs/{id}            built
     v1/positions.py    /v1/positions, /v1/accounts, /v1/pnl,
-                       /v1/holdings/{symbol} and /v1/txn -- one resource read
-                       five ways                                           built
+                       /v1/holdings/{symbol}, /v1/txn and the correction
+                       /v1/txn/reverse                                     built
     v1/alerts.py       /v1/alerts, one alert's detail, and the ack         built
     v1/reports.py      the archive, one report, and the same report as a
                        file                                                built
@@ -163,8 +163,9 @@ app/
                        age rule the callers parameterise                   built
     types.py           frozen dataclasses: Txn, Position, InstrumentRef,
                        PricePoint                                          built
-    ledger.py          `fold_positions` over four kinds, `fold_effect`, and the
-                       write half -- `check_entry` and `signed_quantity`   built
+    ledger.py          `fold_positions` over four kinds, `reversal_pairs` and the
+                       eight `fold_effect`s, and the write half -- `check_entry`,
+                       `signed_quantity`, `mirror_of`                      built
     valuation.py       value_positions, StalePolicy, coverage_by_cost    partial
                        (current valuation; period P&L is in series.py)
     series.py          unrealised P&L per day and per minute, each holding's
@@ -215,8 +216,8 @@ app/
                        three /settings operations                          built
     instruments.py     creating an instrument the seed never had: three gates at
                        the write door, and the backfill enqueue            built
-    ledger.py          the write path and the catalogue a form is drawn from;
-                       owns only what needs I/O                            built
+    ledger.py          the write path, the correction path, and the catalogue a
+                       form is drawn from; owns only what needs I/O        built
     chat.py            one answer DTO, serialized by the stream and by the
                        run-fetch endpoint                                  built
     agent_runs.py      the TurnStore Protocol over Postgres                built
@@ -279,8 +280,8 @@ app/
                        active_instruments, and the writers insert_instrument,
                        insert_alias, alias_count                           built
     ledger.py          txns_for, txns_by_account, accounts_for,
-                       entries_for_instrument, first_trade_date,
-                       insert_txn                                          built
+                       entries_for_instrument, first_trade_date, insert_txn
+                       and txn_for_reversal                                built
     fx.py              upsert_rates, latest, on_date                       built
     portfolio_metric.py
                        upsert_metrics, and three reads that are not
@@ -308,9 +309,9 @@ app/
                        public_base_url, empty meaning derive it from
                        web_ui_port                                         built
 
-migrations/versions/   001-026: 26 tables, 5 DOMAIN types, partitions, the seed,
-                       the account dimension, and the trend rule at version
-                       2                                                   built
+migrations/versions/   001-027: 26 tables, 5 DOMAIN types, partitions, the seed,
+                       the account dimension, the trend rule at version 2, and
+                       one correction per row                              built
 schemas/               alert_rule.v1.json                                partial
                        (one of four types consumed)
 scripts/               eight gates + check_all.py, and nine developer tools
@@ -359,8 +360,8 @@ frontend/
                        in                                                  built
   app/globals.css      the dark: variant and the six shared utilities      built
   app/fonts.ts         IBM Plex Sans and Mono through next/font/local      built
-  app/actions.ts       the theme and locale cookie writers, and the two form
-                       posts                                               built
+  app/actions.ts       the theme and locale cookie writers, the two form posts,
+                       and the correction                                  built
   app/layout.tsx       the top bar, and the tri-state data-theme
                        attribute                                           built
   app/page.tsx         the portfolio overview: KPIs and both banners. No
@@ -384,8 +385,8 @@ frontend/
                        Button, Chip, SegmentedControl, StatusToken, Card -- the
                        closed token set is a union type                    built
   components/board/    the two display rules in all five renderings,
-                       AsOfEnvelope, and TxnForm and InstrumentForm each beside
-                       its own outcome                                     built
+                       AsOfEnvelope, TxnForm and InstrumentForm each beside its
+                       own outcome, and ReverseButton                      built
   components/alerts/   the eight chip treatments, the rule list, the detail
                        panel, the ack form, one client island              built
   components/chat/     the answer, the progress trail, the client          built
@@ -408,7 +409,8 @@ frontend/
   lib/*-view.ts        every decision a page makes, moved out of JSX so it can
                        be tested at all: alerts-view, holdings-view,
                        holding-view, pnl-view, reports-view, settings-view,
-                       proposals-view, txn-form, instrument-form           built
+                       proposals-view, txn-form, instrument-form,
+                       reverse-form                                        built
   lib/server/*.ts      the reads and the writes each page issues: portfolio,
                        alerts, holding, reports, preferences, ledger,
                        instruments                                         built
@@ -424,7 +426,7 @@ One line of responsibility each.
 | `providers/*` | Adapt each external feed to one internal shape; the only abstraction point in the codebase | partial (two websocket feeds, running at once in separate processes since Unit 35, and three REST sources; still no BarProvider protocol. The venue -> sources map is `domain/venues`) |
 | `ingest_stream` | WebSocket ticks to last price and minute bars | built (two concurrent instances, and its correctness rests on one feed per instrument -- a property of `instrument_alias`, asserted by `tests/contract/test_instrument_aliases.py` rather than trusted) |
 | `ingest_poll` | REST polling with an explicit fallback chain | partial (crypto dailies, US equity dailies in both adjustments, and FX; three sources that each own their instruments is not a fallback chain) |
-| `ledger` | Fold transactions into positions; average-cost method | partial (four of seven `txn` kinds; the other three and a reversal raise. The form's vocabulary is `ENTERABLE_KINDS` = `FOLDABLE_KINDS`, not the column's CHECK. Correction is a domain gap before a UI one) |
+| `ledger` | Fold transactions into positions; average-cost method | partial (four of seven `txn` kinds; the other three raise. A **matched** correction no longer does -- `reversal_pairs` removes the pair, retroactively at every `as_of` -- and an unmatched one keeps the refusal. The form's vocabulary is `ENTERABLE_KINDS` = `FOLDABLE_KINDS` = `REVERSIBLE_KINDS`, not the column's CHECK. Chains and a second correction of one row are refused, not resolved) |
 | `valuation` | Value positions, period P&L, FX conversion at historical rates | partial (current valuation with an explicit refusal where no rate exists, and period P&L in `domain/series.py`, each day converted at that day's rate. Realized P&L at each transaction's own rate remains) |
 | `risk_model` | Volatility, drawdown, anomaly scoring. Three components, zero prediction | partial (EWMA volatility, the anomaly score, and six of eight portfolio metrics, persisted daily. No GARCH and no drawdown; `beta_vs_benchmark` and `benchmark_sigma_percentile` are unconditional refusals whose data has existed since Unit 34) |
 | `alert_engine` | The alert state machine, its rule evaluation, and what this build can evaluate at all | partial (the machine is complete and `ACKED` has a producer; one of four rule types is evaluated, on two of its four references, and `capability` says which of three reasons refuses the rest) |
@@ -434,7 +436,7 @@ One line of responsibility each.
 | `agent_runtime` | Tool loop, budget, context assembly, compaction, replay, and the nine prompt segments | partial (loop, budget, context, replay regime A, verification, run persistence, compaction layers 1 and 3, three-tier skill loading with tier 3 refused by the design, and two provider clients behind one unchanged seam, chosen per `trigger`. Layer 2, the reversible summary, is the one absent layer, and its hard part is that a summary must restate no number) |
 | `numeric_verify` | Check every number in model output against the tool transcript | partial (L1-L3, the tolerance model, a `channel` on the boundary finding, and both halves of the failure path; L4's async judge waits on Block 08. Two entry points, and `verify_within` is stricter than `verify` rather than a reuse of it) |
 | `evals` | Frozen, versioned evaluation across three regimes | partial (Regime 3 mode A built: a frozen world, a loader that refuses an unknown assertion key, three golden cases and seven tests about the harness itself. Regime 1 is mostly built under other names. Regime 2 is blocked on the `arch` decision rather than on work; mode B, the rubric judge and the release pipeline are unbuilt) |
-| `web_api` | REST plus chat SSE; runs no scheduled work | partial (thirteen read-only resources and seven writes. Watchlist and rule creation remain, and so does every form of correction -- `fold_positions` refuses a reversing row, so an edit or a delete is a domain gap before it is a UI one) |
+| `web_api` | REST plus chat SSE; runs no scheduled work | partial (thirteen read-only resources and eight writes, the eighth being the correction. Watchlist and rule creation remain. There is still no edit and no delete, and there will not be: on an append-only table a correction is a row, which is what `/v1/txn/reverse` writes) |
 | `ui` | The pages, the two display rules, bilingual copy | partial (seven routes -- every page either of the project's two six-page lists names, and those two lists are different sets -- all inside section 7's three-column shell, with both display rules exercised in all five renderings and no client JavaScript outside the named islands. Absent: the rail's status block, alert rule creation and deletion, and watchlist tier management, each blocked on an endpoint or a decision) |
 
 ## 6. Invariants
@@ -507,7 +509,14 @@ hue is the direction of money.
 
 - **Append-only tables**: `txn`, `alert_event`, `user_preference`,
   `report_narrative`, `agent_run`, `agent_tool_call`. Corrections are written as
-  reversing records; never `UPDATE` or `DELETE`.
+  reversing records; never `UPDATE` or `DELETE`. On `txn` that is now a product
+  feature rather than only a convention, and the rule the fold applies is
+  **removal in pairs**: the correcting row and the row it names are both dropped
+  and neither one's arithmetic is read, retroactively at every `as_of`, because a
+  transaction entered by mistake did not happen on any date. What is *not*
+  resolved is ambiguity -- a chain of corrections, or two rows correcting one --
+  because both have a plausible net answer that is wrong, and a wrong number with
+  a `frozenset` behind it is worse than a refusal.
 - **A new `DOMAIN` must not collide with a `pg_catalog` type name.** On
   collision `CREATE DOMAIN` still succeeds, but `pg_catalog` sits first in
   `search_path` and every referencing column silently gets the built-in type.
@@ -874,6 +883,7 @@ section instead.
 | **A live figure on a page that otherwise ships no client JavaScript** | Decide it knowingly; the island owns the clock and nothing else. The arithmetic takes `now` in `lib/alerts-view.ts`; instant parsing is `money.secondsUntil` / `secondsSince` | [why](DEPENDENCIES.md#a-live-figure-on-a-page-that-otherwise-ships-no-client-javascript) |
 | **A write on this API, or a form in the frontend** | A server action in `app/actions.ts`, not a second BFF route; idempotency belongs in `domain/`; verify by posting the form's own action id with **no** `Next-Action` header; the redirect carries the scope | [why](DEPENDENCIES.md#a-write-on-this-api-or-a-form-in-the-frontend) |
 | **A transaction somebody typed in** | `domain/ledger.check_entry` and `signed_quantity`. The form's vocabulary is `ENTERABLE_KINDS` (= `FOLDABLE_KINDS`) and **not** `txn.kind`'s CHECK. `currency` comes off the instrument and is not a field. `insert_txn` returns the id or **None** and the caller acts on it. `external_id` is generated when the form is **rendered**. Every amount and both ids cross the wire as **strings**. A split writes one row for one account | [why](DEPENDENCIES.md#a-transaction-somebody-typed-in) |
+| **A transaction somebody corrected** | `domain/ledger.reversal_pairs` -- the pair is removed and the removal is **retroactive**, so it runs **before** `_in_scope`. `fold_effect` takes the `pairing` and cannot default it; `FOLD_EFFECTS` is **eight** and `stops_the_fold` is now false for `reversal`, true for `unmatched_reversal`. A chain and a second correction of one row are **refused**, not netted -- plus migration 027's partial unique index. `daily_flows` and `intraday_series` read rows without folding, so each pairs **per account** and never over the window. `trade_date` is the **target's**, because every windowed read filters it in SQL. `external_id` is `reverse:{id}`. `mirror_of` derives every field and the body is one id. `REVERSE_OUTCOMES` is its own closed set | [why](DEPENDENCIES.md#a-transaction-somebody-corrected) |
 | **An instrument somebody added** | `domain/venues.VENUES`, narrower than **both** staleness tables and than `calendar_data.VALID_THROUGH`. Three gates at the write door: the venue; the feed's symbol cap, counted with the *same* `is_active` filter `aliases_for` uses; and one tick feed per instrument, a **second** check beside `test_instrument_aliases`. Aliases are **derived** from the venue and the body has no `src`. Currency is a closed set per venue. `AliasConflict` **raises**, so the transaction rolls back. No `watchlist` row, ever. `backfill_instrument` is enqueued in the create's own transaction, `trading_day` NULL, keyed on the instrument, and **not** on `already_exists` | [why](DEPENDENCIES.md#an-instrument-somebody-added) |
 | **An alert's identity, in a URL or anywhere else** | The (rule, instrument) **pair**, never a surrogate id; `frontend/lib/alerts-view.parseSelection`; `events_for` matches the NULL instrument with `IS NOT DISTINCT FROM` | [why](DEPENDENCIES.md#an-alerts-identity-in-a-url-or-anywhere-else) |
 | **Which rules a user has, and what state they are in** | One producer: `services/alerts.get_alerts` is rule-first and `services/market.get_alert_status` narrows it. Changing the tool's shape bumps `TOOLSET_VERSION` | [why](DEPENDENCIES.md#which-rules-a-user-has-and-what-state-they-are-in) |

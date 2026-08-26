@@ -1,11 +1,12 @@
 import "server-only";
 
+import type { ReverseResult } from "../reverse-form";
 import type { Catalogue, WriteResult } from "../txn-form";
 import { type ApiResult, apiUrl, fetchJson, internalHeaders } from "./api";
 
 /**
- * One read and one write: the instrument catalogue a form is drawn from, and the
- * transaction it posts.
+ * One read and two writes: the instrument catalogue a form is drawn from, the transaction it
+ * posts, and the correction that takes one back.
  *
  * ## The read is issued beside the portfolio read, not instead of it
  *
@@ -81,4 +82,57 @@ export async function postTxn(input: TxnInput): Promise<ApiResult<WriteResult>> 
     return { ok: false, status: response.status, detail: response.statusText };
   }
   return { ok: true, data: (await response.json()) as WriteResult };
+}
+/**
+ * Correct one transaction, by id.
+ *
+ * ## The body is an id and nothing else, and that is deliberate at this layer too
+ *
+ * A caller here *could* assemble a mirrored row -- the target's fields are on the wire, in
+ * `TxnRow` -- and it must not. Every field of the correction is derived by
+ * `domain/ledger.mirror_of` from the stored row, so a client cannot write a correction that
+ * disagrees with what it claims to correct. `ReverseBody` is `extra="forbid"`, so an attempt
+ * is a 422 rather than a silently ignored claim; this function is simply the shape that
+ * cannot make the attempt.
+ *
+ * ## No idempotency key, unlike `postTxn`
+ *
+ * A transaction needs a rendered `external_id` because two identical trades are two
+ * legitimate rows. A correction's identity **is** the row it corrects -- the API derives
+ * `reverse:{txn_id}` -- so a second press cannot write a second correction, and there is no
+ * token that has to survive the round trip for that to hold. That asymmetry is the same one
+ * `addInstrument` has against `addTransaction`, and for the same reason: the deduplication
+ * lives in the data rather than in a key somebody generated.
+ */
+export async function postReversal(input: {
+  txn_id: string;
+  note: string | null;
+}): Promise<ApiResult<ReverseResult>> {
+  let response: Response;
+  try {
+    response = await fetch(apiUrl("/v1/txn/reverse"), {
+      method: "POST",
+      headers: internalHeaders({
+        Accept: "application/json",
+        "Content-Type": "application/json",
+      }),
+      body: JSON.stringify(input),
+      // A cached write is a write that did not happen the second time somebody pressed the
+      // button, and here the second press is the one that reports `already_reversed` --
+      // which is the answer a reader needs rather than a stale copy of the first.
+      cache: "no-store",
+    });
+  } catch (cause) {
+    // 0 rather than a made-up 5xx: the request never got a status. Retrying is safe on this
+    // endpoint by construction, which is what the page's own sentence says.
+    return {
+      ok: false,
+      status: 0,
+      detail: cause instanceof Error ? cause.message : String(cause),
+    };
+  }
+  if (!response.ok) {
+    return { ok: false, status: response.status, detail: response.statusText };
+  }
+  return { ok: true, data: (await response.json()) as ReverseResult };
 }

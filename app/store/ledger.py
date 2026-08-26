@@ -40,7 +40,7 @@ async def txns_by_account(
     """
     cur = await conn.execute(
         """
-        SELECT account_id, instrument_id, kind, trade_date, quantity, price, fee,
+        SELECT id, account_id, instrument_id, kind, trade_date, quantity, price, fee,
                currency, split_ratio, reverses_txn_id
         FROM txn
         WHERE user_id = %s AND trade_date <= %s
@@ -61,7 +61,8 @@ async def txns_by_account(
                 fee=row["fee"],
                 currency=row["currency"],
                 split_ratio=row["split_ratio"],
-                is_reversal=row["reverses_txn_id"] is not None,
+                txn_id=row["id"],
+                reverses_txn_id=row["reverses_txn_id"],
             )
         )
     return grouped
@@ -94,17 +95,25 @@ async def txns_for(conn: AsyncConnection, *, user_id: int, as_of: date) -> list[
     pure function answerable without trusting its caller. Neither can be removed
     without the other losing something.
 
-    ## The rows that are refused are still returned
+    ## The rows that are refused are still returned, and so are the corrected ones
 
-    `fee`, `transfer_in`, `transfer_out` and reversing rows have no folding rule
-    and `fold_positions` raises on them. This function does not filter them out,
-    and that is the point: a store that quietly dropped them would turn a loud
-    "there is no rule for this" into a silently smaller position, which is the
-    failure the refusal exists to prevent, reintroduced one layer down.
+    `fee`, `transfer_in` and `transfer_out` have no folding rule and `fold_positions`
+    raises on them. This function does not filter them out, and that is the point: a
+    store that quietly dropped them would turn a loud "there is no rule for this" into a
+    silently smaller position, which is the failure the refusal exists to prevent,
+    reintroduced one layer down.
+
+    A **correction** now has a rule, and the rule is that the reversing row and the row
+    it names are both removed. That removal still does not belong here. It is
+    `domain/ledger.reversal_pairs`' job, for two reasons: it has to run over the whole
+    sequence *before* `as_of` is applied, which is what makes it retroactive, and doing
+    it here would put the same decision in this function, in `txns_by_account`, and in
+    nothing that a pure test can reach. So both halves of every pair travel, carrying
+    their ids, and the fold drops them.
     """
     cur = await conn.execute(
         """
-        SELECT instrument_id, kind, trade_date, quantity, price, fee, currency,
+        SELECT id, instrument_id, kind, trade_date, quantity, price, fee, currency,
                split_ratio, reverses_txn_id
         FROM txn
         WHERE user_id = %s AND trade_date <= %s
@@ -122,7 +131,8 @@ async def txns_for(conn: AsyncConnection, *, user_id: int, as_of: date) -> list[
             fee=row["fee"],
             currency=row["currency"],
             split_ratio=row["split_ratio"],
-            is_reversal=row["reverses_txn_id"] is not None,
+            txn_id=row["id"],
+            reverses_txn_id=row["reverses_txn_id"],
         )
         for row in await cur.fetchall()
     ]
@@ -175,8 +185,17 @@ async def first_trade_date(
     refusal. Deriving it from the path that failed would leave the explanation
     unavailable exactly when it is wanted.
 
-    Reversals are included. A reversal has a `trade_date` and it corrects a row
-    that had one; neither changes when this user's history begins.
+    Reversals are included, and since corrections are removed in pairs that claim is
+    narrower than it looks. This answers **when this user's recorded history begins**,
+    which a fully corrected first purchase does not move: the row was written, on that
+    date, and `report`'s `period.partial` is asking whether the period starts before
+    there was anything at all.
+
+    The consequence is a state worth knowing about rather than a defect: a user whose
+    only purchase has been reversed has a `first_trade_date` and no positions. That is
+    the honest pair of answers -- there is history, and it nets to nothing held -- and
+    deriving this from a fold instead would report no history for a ledger that has two
+    rows in it.
     """
     cur = await conn.execute(
         """
@@ -295,6 +314,7 @@ async def insert_txn(
     currency: str,
     split_ratio: Decimal | None,
     external_id: str,
+    reverses_txn_id: int | None = None,
     note: str | None = None,
 ) -> int | None:
     """Append one hand-entered transaction. Returns its id, or **None if it was already there**.
@@ -311,6 +331,16 @@ async def insert_txn(
 
     Returning a bare `bool` would have done as much and is worse for one reason: the id
     is what a later reversal has to point `reverses_txn_id` at.
+
+    ## `reverses_txn_id` is a parameter here and is validated nowhere near here
+
+    The column is a self-referencing FK and that is all the database checks: it says the
+    row exists, not that it is this user's, not that it is not itself a correction, and
+    not that nothing already corrects it. Those three are `services/ledger` questions
+    because two of them need a second read, and putting a partial version of them here
+    would leave two places answering one question. What the schema does carry, since
+    migration 027, is that **at most one row may name any given target** -- the backstop
+    for two presses arriving at once, which no pre-check can win against.
 
     ## `source` is `'manual'`, and the collision was designed away in 2026
 
@@ -333,8 +363,8 @@ async def insert_txn(
         """
         INSERT INTO txn (user_id, account_id, instrument_id, kind, trade_date,
                          quantity, price, fee, currency, split_ratio,
-                         source, external_id, note)
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 'manual', %s, %s)
+                         source, external_id, reverses_txn_id, note)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 'manual', %s, %s, %s)
         ON CONFLICT (user_id, source, external_id) DO NOTHING
         RETURNING id
         """,
@@ -350,8 +380,79 @@ async def insert_txn(
             currency,
             split_ratio,
             external_id,
+            reverses_txn_id,
             note,
         ),
     )
     row = await cur.fetchone()
     return None if row is None else row["id"]
+@dataclass(frozen=True, slots=True)
+class ReversalTarget:
+    """The row a correction is about, and the two facts about it a rule needs.
+
+    `txn` is the target itself, as `domain/ledger.mirror_of` consumes it. `account_id`
+    travels beside rather than inside it, for the reason `domain.Txn` carries no account
+    at all: the fold runs per account and is handed one account's rows, so the column is
+    the caller's business and not the arithmetic's.
+
+    `already_reversed` is the answer to a question no FK asks. `reverses_txn_id`
+    references `txn(id)` and nothing more -- a second correction naming the same row was
+    accepted until migration 027 -- and even with the index in place the pre-check has to
+    exist: `reverse_transaction` answers refusals with a **token**, and a
+    `UniqueViolation` raised mid-transaction poisons the transaction rather than returning
+    one.
+    """
+
+    txn: Txn
+    account_id: int
+    already_reversed: bool
+
+
+async def txn_for_reversal(
+    conn: AsyncConnection, *, user_id: int, txn_id: int
+) -> ReversalTarget | None:
+    """One row by id, scoped to its owner, with whether anything already corrects it.
+
+    Scoped by `user_id` in the statement rather than checked afterwards, which is the rule
+    `services/ledger` follows for accounts and `api/v1/reports` for reports: a surrogate
+    id in a request body is a number a caller chose, and the only safe read of one is a
+    read that cannot return somebody else's row. `None` therefore means both "no such
+    row" and "not yours", and the caller says `unknown_txn` to either -- distinguishing
+    them would confirm the existence of a row the caller may not see.
+
+    One statement rather than two. The `EXISTS` could be a second round trip and there is
+    no reason for it to be: the two facts are read under one snapshot, so a correction
+    landing between them cannot make the answer self-inconsistent.
+    """
+    cur = await conn.execute(
+        """
+        SELECT t.id, t.account_id, t.instrument_id, t.kind, t.trade_date, t.quantity,
+               t.price, t.fee, t.currency, t.split_ratio, t.reverses_txn_id,
+               EXISTS (
+                 SELECT 1 FROM txn r
+                 WHERE r.reverses_txn_id = t.id AND r.user_id = t.user_id
+               ) AS already_reversed
+        FROM txn t
+        WHERE t.user_id = %s AND t.id = %s
+        """,
+        (user_id, txn_id),
+    )
+    row = await cur.fetchone()
+    if row is None:
+        return None
+    return ReversalTarget(
+        txn=Txn(
+            instrument_id=row["instrument_id"],
+            kind=row["kind"],
+            trade_date=row["trade_date"],
+            quantity=row["quantity"],
+            price=row["price"],
+            fee=row["fee"],
+            currency=row["currency"],
+            split_ratio=row["split_ratio"],
+            txn_id=row["id"],
+            reverses_txn_id=row["reverses_txn_id"],
+        ),
+        account_id=row["account_id"],
+        already_reversed=row["already_reversed"],
+    )

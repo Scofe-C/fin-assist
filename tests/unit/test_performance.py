@@ -262,8 +262,20 @@ def test_a_day_with_nothing_on_it_still_gets_a_record():
     assert all(item.net == 0 for item in flows)
 
 
-def test_a_reversal_carries_no_flow():
-    reversal = Txn(
+def test_a_matched_correction_removes_both_flows_and_not_just_its_own():
+    """The bug this replaced a test for, rather than a rename of it.
+
+    The old version skipped any row with `is_reversal` set and asserted the correction
+    carried no flow. That was right while the fold refused corrections outright, and it
+    became a new way to be wrong the moment the fold started removing them in pairs: the
+    correction was ignored and **the purchase it corrects was still counted**, so a period
+    return kept the capital of a trade that never happened.
+
+    So the assertion is about the pair. Both flows go, and the day nets to zero -- and the
+    purchase alone is asserted to net to something, or this would pass with the flow
+    calculation deleted.
+    """
+    original = Txn(
         instrument_id=1,
         kind="buy",
         trade_date=D1,
@@ -271,9 +283,61 @@ def test_a_reversal_carries_no_flow():
         price=Decimal("10"),
         fee=Decimal(0),
         currency="USD",
-        is_reversal=True,
+        txn_id=1,
     )
-    flows, _ = daily_flows({1: [reversal]}, {}, "USD", [D1])
+    correction = Txn(
+        instrument_id=1,
+        kind="sell",
+        trade_date=D1,
+        quantity=Decimal("-10"),
+        price=Decimal("10"),
+        fee=Decimal(0),
+        currency="USD",
+        txn_id=2,
+        reverses_txn_id=1,
+    )
+
+    flows, _ = daily_flows({1: [original, correction]}, {"USD": {D1: Decimal(1)}}, "USD", [D1])
+    assert flows[0].net == Decimal(0)
+    assert flows[0].gross_in == Decimal(0)
+
+    alone, _ = daily_flows({1: [original]}, {"USD": {D1: Decimal(1)}}, "USD", [D1])
+    assert alone[0].net == Decimal("100")
+
+
+def test_a_correction_outside_the_window_still_removes_the_flow_inside_it():
+    """`days` is a window, not a prefix, and the pairing must not be computed from it.
+
+    A purchase on the first day of the window, corrected a week after the window closes.
+    Pairing over only the rows this window visits would find no correction and keep the
+    flow -- which is the same window-versus-prefix mistake in a second place, and the
+    reason `reversal_pairs` runs over the whole account.
+    """
+    original = Txn(
+        instrument_id=1,
+        kind="buy",
+        trade_date=D1,
+        quantity=Decimal("10"),
+        price=Decimal("10"),
+        fee=Decimal(0),
+        currency="USD",
+        txn_id=1,
+    )
+    correction = Txn(
+        instrument_id=1,
+        kind="sell",
+        trade_date=D3,
+        quantity=Decimal("-10"),
+        price=Decimal("10"),
+        fee=Decimal(0),
+        currency="USD",
+        txn_id=2,
+        reverses_txn_id=1,
+    )
+
+    flows, _ = daily_flows(
+        {1: [original, correction]}, {"USD": {D1: Decimal(1)}}, "USD", [D1]
+    )
     assert flows[0].net == Decimal(0)
 
 

@@ -66,6 +66,7 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import Decimal, localcontext
 
+from app.domain.ledger import reversal_pairs
 from app.domain.series import (
     DayValuation,
     SeriesPoint,
@@ -107,8 +108,14 @@ TWR_UNAVAILABLE_KINDS: tuple[str, ...] = (
 )
 
 # The kinds `fold_positions` accepts, which is therefore the set that can reach a
-# flow calculation at all. `fee`, `transfer_in`, `transfer_out` and any reversal
-# raise in `domain/ledger.py` long before this module sees them.
+# flow calculation at all. `fee`, `transfer_in` and `transfer_out` raise in
+# `domain/ledger.py` long before this module sees them.
+#
+# A **reversal** used to raise there too and no longer does. A matched pair is removed
+# from the fold, which means both halves are removed from the flows as well -- and that
+# removal is this module's own job, because `daily_flows` reads the ledger directly
+# rather than through `fold_positions`. An *unmatched* reversal still raises, so it still
+# cannot reach here.
 _FLOW_KINDS = frozenset({"buy", "sell", "dividend", "split"})
 
 
@@ -227,6 +234,19 @@ def daily_flows(
     A currency with no usable rate is **named and the day is still emitted**,
     because the caller decides what an unconvertible flow means: it is fatal to a
     return and merely a footnote to a memo line.
+
+    ## Corrected rows are removed in pairs, and the pairing runs over the whole account
+
+    This used to skip any row with `is_reversal` set, which was correct while the fold
+    refused corrections outright and became a new way to be wrong the moment it stopped:
+    the reversing row was ignored and **the row it corrects was still counted**, so a
+    period return kept a flow for a purchase that never happened.
+
+    `reversal_pairs` runs per account over that account's entire sequence, not over the
+    days in `wanted`. That is not a micro-optimisation avoided -- `days` is a **window**
+    rather than a prefix, so a purchase inside the window whose correction was typed
+    after it would keep its flow if the pairing were computed from the rows this loop
+    happens to visit.
     """
     wanted = set(days)
     net: dict[date, Decimal] = {day: Decimal(0) for day in days}
@@ -236,8 +256,9 @@ def daily_flows(
     missing: set[str] = set()
 
     for txns in txns_by_account.values():
+        corrected = reversal_pairs(txns).removed
         for txn in txns:
-            if txn.is_reversal or txn.trade_date not in wanted:
+            if txn.txn_id in corrected or txn.trade_date not in wanted:
                 continue
             if txn.kind not in _FLOW_KINDS:
                 continue

@@ -307,7 +307,21 @@ USER_SCOPED_ENDPOINTS = {
     # state machine has been told. Read deliberately, which is what this map is for: it
     # takes a request body, which every other module here refuses to, so the body's own
     # field names are checked below rather than the class being banned outright.
-    "positions.py": {"positions", "accounts", "pnl", "holding", "txns", "add_txn"},
+    # Unit 42 added `reverse_txn`, the seventh handler and the second write. Read
+    # deliberately: it takes a **surrogate id** in its body, which no other route in this
+    # module does, and a surrogate id in a body is the one thing that can point at another
+    # user's row while looking perfectly ordinary. What keeps it inside the boundary is not
+    # this line but `store/ledger.txn_for_reversal`, whose `WHERE` carries the user -- and
+    # a scoped read is why "no such row" and "not yours" are one answer here.
+    "positions.py": {
+        "positions",
+        "accounts",
+        "pnl",
+        "holding",
+        "txns",
+        "add_txn",
+        "reverse_txn",
+    },
     # Unit 39. The instrument catalogue is the least sensitive resource on this API -- a
     # table of symbols, owned by nobody -- and it is here anyway, because it answers one
     # per-user question: what "today" is, in `app_user.timezone`. The moment a route

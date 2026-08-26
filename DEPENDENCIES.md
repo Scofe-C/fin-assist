@@ -720,13 +720,163 @@ and a harmless field is how that arrives.
 
 ### What is still not here
 
-Editing and deleting. Both are the same thing in an append-only ledger -- a reversing row --
-and `fold_positions` refuses to fold one: a correction is not a sale, so folding a reversing buy
-as a sell would manufacture realised P&L out of a data-entry fix. Undoing a reversal properly
-means finding the row it reverses and un-applying it, which is order-dependent in a way the four
-rules are not. So it is a **domain** gap before it is a UI one, the reversal test comes first,
-and it moves `FOLD_EFFECTS` and both catalogues. `seed_demo_portfolio.py`'s own docstring gives
-the same reason for offering no `--reverse`.
+Editing and deleting, and they never will be: on an append-only ledger both are the same thing,
+a correcting row, and that is what Unit 42 built. See **A transaction somebody corrected**
+below. `seed_demo_portfolio.py` still offers no `--reverse`, and that is now a choice about a
+development script rather than a consequence of the fold.
+
+---
+
+## A transaction somebody corrected
+
+`reverses_txn_id` has been a column since migration 002 and had no writer and no reader that
+did anything with it: `store/ledger` selected it and reduced it to `is_reversal`, a bool, and
+`fold_positions` **refused** any row carrying one. So the product's answer to "I typed that
+wrong" was nothing at all, and a hand-written correction would have put every page into its
+whole-page refusal state. Unit 42 is the writer, the reader and the folding rule.
+
+### The rule is removal in pairs, and it is retroactive
+
+A correction is not a sale. Folding a reversing sell as an ordinary sale would report realised
+P&L for a data-entry fix, which is why the fold refused for so long. `reversal_pairs` is the
+answer and it is not a fifth folding rule: **the correcting row and the row it names are both
+dropped, and what is left is folded.** Neither row's arithmetic is ever applied, which is why
+the mirrored row's `price` and `quantity` exist only to satisfy `need_px`, `sign_in` and
+`sign_out`, and why a later "tidy-up" that zeroed the fee or matched the target's sign would
+pass every test in `domain/ledger` and be visible only on the page.
+
+Order-independence is what removal buys, and it is the objection the old refusal was built on
+-- "un-applying a reversal is order-dependent in a way the four rules are not". A set of ids to
+drop is not.
+
+The removal is **retroactive**: the pair is absent at every `as_of`, not from the correction's
+own date onwards. A transaction entered by mistake did not happen, so no historical day may
+show its phantom holding. That is implemented by pairing **before** `_in_scope` filters, and it
+is a decision rather than a detail -- the alternative would make the position between the two
+rows real, and it is not.
+
+### Ambiguity is refused, not netted
+
+Two states have a plausible net answer that is wrong, and both are storable by hand:
+
+- **A chain.** Pairing every reversal independently -- which the first version of
+  `reversal_pairs` did -- puts all three ids in `removed` and **deletes a purchase the last
+  correction put back**. Walking the pointers instead is a graph traversal over a
+  self-referencing FK with no cycle guard, which is what order-independence was bought to
+  avoid.
+- **Two corrections naming one row.** Removing the target once and both claimants leaves the
+  position short by whatever the second claim said it was undoing.
+
+So both go to `Pairing.unmatched`, the fold raises, and the page names the row. A wrong number
+with a `frozenset` behind it is worse than a refusal. `reverse_transaction` refuses to write
+either, and **migration 027** makes the second unwritable: a partial unique index on
+`reverses_txn_id`. The pre-check stays beside it and is not redundant -- that function answers
+refusals with a token, and a `UniqueViolation` raised mid-transaction poisons the transaction
+instead of returning one. The index is for the race; the pre-check is for the sentence.
+
+### `fold_effect` stopped being a function of one row
+
+This is the change that ripples furthest. Under pair removal the same `buy` is
+`increases_position` in a ledger nothing corrects and `reversed` in one where a later row names
+it, so `fold_effect(txn, *, pairing)` takes the ledger and **cannot default it**. `FOLD_EFFECTS`
+goes from six members to eight:
+
+- `reversal` -- matched; **`stops_the_fold` flipped to false**, which is the whole of this unit
+  as a reader of the page experiences it.
+- `reversed` -- the row that was corrected. Without its own member a reader sees a `buy`
+  labelled "adds to the position" in a table whose figures do not include it.
+- `unmatched_reversal` -- carries the refusal `reversal` used to. A change that moved the flip
+  without splitting the token would fold an unmatched correction as an ordinary sale, which is
+  precisely the manufactured-P&L failure the refusal was written for.
+
+Everything mirroring that set moves with it: `frontend/lib/holding-view.FOLD_EFFECTS`, the two
+message catalogues, `txnFlagKey`'s branches, and `TxnRowOut`'s docstring. `txn.flag.reversal`
+was **deleted** -- a matched correction stops nothing, so flagging it would mark a working
+mechanism as a problem.
+
+### `daily_flows` and `intraday_series` read the ledger without folding it
+
+Both iterate rows directly, so neither gets the pairing free, and both had a version of the same
+bug. `daily_flows` skipped `is_reversal` rows, which was right while the fold refused and became
+a *new* way to be wrong the moment it stopped: the correction was ignored and **the row it
+corrects was still counted**, so a period return kept the capital of a trade that never happened.
+
+The pairing must run over the **whole account**, not over the rows the loop visits. `days` is a
+*window*, not a prefix -- a purchase inside it whose correction was typed after it would keep
+its flow. `intraday_series` has the same shape: it scans for a transaction dated in the session
+before any fold sees the rows, and a corrected pair must not make the session unstatable.
+
+### `trade_date` is the target's, because it decides visibility and not only display
+
+This was today's date first, on the reasoning that removal is retroactive so the date changes no
+figure -- which would leave it free to record when the fix was made. **That reasoning is wrong
+and only a live check found it.** Every windowed read filters `trade_date` in SQL, and
+`services/portfolio`'s series reads end at `settled_utc_day()`, which is yesterday. A correction
+dated today was absent from the rows the series folded: the pair never formed, and the mistaken
+holding stood on **every intermediate day** of a chart whose endpoints were both correct.
+
+So the pair carries one date and travels as a unit through every filter, SQL or pure. Nothing is
+lost -- `txn.created_at` defaults to `now()` and is the honest record of when the correction was
+typed -- and the ledger reads better for it, since the display sort is `(trade_date DESC, id
+DESC)` and a correction now sits immediately above the row it corrects.
+
+### The oversell refusal, and the second thing the live check found
+
+Removing a purchase whose shares a later sale consumed leaves that sale folding against an
+`avg_cost` of **zero**, which reports the entire proceeds as profit: large, plausible, and
+wrong with nothing raising anywhere. `oversold_after_removal` refuses it at the write door with
+its own token, and three properties are load-bearing:
+
+- **The trough, not the final quantity.** Buy, sell, buy again ends square having been short in
+  the middle, and it is the middle that books against nothing.
+- **A difference, not a test.** Nothing in `domain/ledger` refuses a sale larger than the
+  holding today, so a correction must not become the first thing that does -- it would refuse a
+  fix over a state the fix did not cause. Per instrument, too, so an unrelated short elsewhere
+  in the same account cannot veto it.
+- **The corrections already in the ledger apply to both scans.** This was wrong first, and the
+  unit suite could not see it because every case there held at most one pair: a ledger holding a
+  buy, a sell, and a correction *of that sale* refused the buy's own correction, because the
+  baseline still counted a sale that had already been undone. The question is what the fold
+  would do afterwards, and the fold removes every matched pair.
+
+### The write path derives everything, and the body is one id
+
+`POST /v1/txn/reverse` takes a `txn_id` and a note. Kind, quantity, price, fee and ratio all
+come from `domain/ledger.mirror_of` applied to the stored row, so a caller cannot claim to undo
+a purchase of ten shares while writing a row that undoes one -- accepted by every CHECK,
+invisible in every figure, because pair removal never reads either row's arithmetic. Same rule
+as `POST /v1/instruments` refusing a `src` on the body, and `extra="forbid"` makes the attempt a
+422.
+
+`buy` mirrors to `sell` and not to a `buy` of minus ten, and the schema is what forces it:
+`sign_in` requires `quantity > 0` for a `buy`. `REVERSIBLE_KINDS` equals `ENTERABLE_KINDS`
+equals `FOLDABLE_KINDS` -- only the four kinds a form can write are the four it can undo. Pair
+removal would work on the other three, and that extension is deliberately not taken, because
+the mirror table would grow from four entries to seven and each is a separate judgement.
+
+`external_id` is **deterministic**: `reverse:{txn_id}`. A correction's identity *is* the row it
+corrects, which is the argument the report mail's dedup key already makes for the period's
+natural identity over a surrogate. So re-rendering the page and pressing again cannot write a
+second row, and the idempotency does not depend on a token surviving a redirect -- the
+asymmetry with `addTransaction`'s rendered key, and the same one `addInstrument` has.
+
+`REVERSE_OUTCOMES` is its **own** closed set, not an extension of `WRITE_OUTCOMES`. They share
+`written` and `already_written` and nothing else: `unsupported_kind` refuses a kind somebody
+chose from a list of four, `unsupported_target_kind` refuses the kind of a row already in the
+ledger and not choosable at all, and one sentence cannot say both. `future_trade_date` cannot
+occur here -- the date is not submitted. `unknown_txn` is deliberately one answer to two
+situations, because `txn_for_reversal` is scoped by `user_id` and distinguishing "no such row"
+from "not yours" would confirm the existence of a row the caller may not see.
+
+### And the page finally has the affordance it used to explain the absence of
+
+`page-holding-detail.md` asked the UI to say there is no pencil rather than offer one that
+cannot work, and `POST /v1/txn`'s docstring said why: a control whose successful use blanks the
+portfolio is worse than no control. The fold understands corrections now, so `ReverseButton`
+exists -- `ghost`, because that variant is for table row actions and this is the product's
+first one; not `danger`, because the ledger is not losing anything. The note under the table
+stays and says what it can now say: nothing is edited and nothing is deleted, both rows remain,
+and each names the other.
 
 ---
 

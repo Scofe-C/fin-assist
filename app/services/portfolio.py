@@ -1301,11 +1301,17 @@ class TxnRowOut(TypedDict):
 
     `fold_effect` is a member of `domain/ledger.FOLD_EFFECTS` and `stops_the_fold` is
     derived from it by the same module. Both are on the wire rather than derived in the
-    frontend, because `FOLDABLE_KINDS` is a backend fact and because **two independent
-    things stop the fold**: a kind nobody has written a rule for, and a reversing row whose
-    kind has a perfectly good rule that must not be applied. A boolean would collapse those
-    into one sentence, and `reverses_txn_id` beside it is what lets the second one say which
-    row it corrects.
+    frontend, because `FOLDABLE_KINDS` is a backend fact and because the effect is **not a
+    property of the row**: whether a `buy` was applied depends on whether a later row
+    corrects it, so a frontend deriving it from `kind` and `reverses_txn_id` would be
+    computing the answer from the wrong two fields.
+
+    Eight effects and a boolean, rather than one or the other. Two of the eight stop the
+    fold and they need two sentences: a kind nobody has written a rule for, and a
+    correction whose target is not in this ledger. A matched correction stops nothing --
+    it and the row it names are simply gone from the figures, which is what `reversal` and
+    `reversed` say -- and `reverses_txn_id` beside them is what lets each one name the
+    other.
 
     `price` is null for the kinds the schema does not require it on -- `need_px` demands one
     only for `buy` and `sell` -- and `split_ratio` is null for everything but a `split`. A
@@ -1515,6 +1521,20 @@ async def get_holding_txns(
     An instrument that exists and has no rows under this scope refuses rather than
     answering an empty list, and the two are genuinely different: an empty list says "this
     holding's ledger is empty", which for a symbol held in another account is false.
+
+    ## The pairing is computed here, over the rows this page is showing
+
+    `fold_effect` needs the ledger and not just the row: the same `buy` reads as
+    `increases_position` where nothing corrects it and `reversed` where a later row names
+    it. The pairing is taken over the rows just read, which is the correct scope because a
+    correction is written into its target's own account and instrument -- enforced by
+    `services/ledger.reverse_transaction` deriving both from the target rather than
+    accepting them. So narrowing to one account or reading every account gives the same
+    verdict for every row either read returns.
+
+    A hand-written row that broke that rule -- a correction pointing across instruments,
+    which only the seed can produce -- reads here as `unmatched_reversal`. That is the
+    honest answer for this page: the row it names is not in front of the reader.
     """
     instrument = await _resolve_scope_symbol(conn, symbol)
     if instrument is None:
@@ -1546,35 +1566,45 @@ async def get_holding_txns(
             txns=(),
         )
 
+    rows = [_as_txn(entry) for entry in entries]
+    pairing = ledger.reversal_pairs(rows)
     return TxnListResult(
         symbol=instrument.display_symbol,
         available=True,
         unavailable_kind=None,
         unavailable_reason=None,
-        txns=tuple(_txn_row(entry) for entry in entries),
+        txns=tuple(_txn_row(entry, row, pairing) for entry, row in zip(entries, rows, strict=True)),
     )
 
 
-def _txn_row(entry: ledger_store.LedgerEntry) -> TxnRowOut:
-    """Serialize one ledger row, reading the fold's own verdict for the effect.
+def _as_txn(entry: ledger_store.LedgerEntry) -> Txn:
+    """One display row as the type the fold takes.
 
-    The `Txn` is rebuilt rather than the effect being decided from `entry.kind` here,
-    because `fold_effect` takes the type the fold takes and there is then exactly one
-    place that knows a reversal outranks its kind.
+    Rebuilt rather than having the effect decided from `entry.kind` here, because
+    `fold_effect` takes a `Txn` and there is then exactly one place that knows a
+    correction outranks its kind. `LedgerEntry` stays a separate type for the reason its
+    own docstring gives -- it is ordered for display and must never be folded -- and this
+    conversion is deliberately not the identity that would erase the distinction.
     """
-    effect = ledger.fold_effect(
-        Txn(
-            instrument_id=entry.instrument_id,
-            kind=entry.kind,
-            trade_date=entry.trade_date,
-            quantity=entry.quantity,
-            price=entry.price,
-            fee=entry.fee,
-            currency=entry.currency,
-            split_ratio=entry.split_ratio,
-            is_reversal=entry.is_reversal,
-        )
+    return Txn(
+        instrument_id=entry.instrument_id,
+        kind=entry.kind,
+        trade_date=entry.trade_date,
+        quantity=entry.quantity,
+        price=entry.price,
+        fee=entry.fee,
+        currency=entry.currency,
+        split_ratio=entry.split_ratio,
+        txn_id=entry.txn_id,
+        reverses_txn_id=entry.reverses_txn_id,
     )
+
+
+def _txn_row(
+    entry: ledger_store.LedgerEntry, row: Txn, pairing: ledger.Pairing
+) -> TxnRowOut:
+    """Serialize one ledger row, reading the fold's own verdict for the effect."""
+    effect = ledger.fold_effect(row, pairing=pairing)
     return {
         "txn_id": entry.txn_id,
         "account_id": entry.account_id,

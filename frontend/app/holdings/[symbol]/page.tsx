@@ -25,6 +25,11 @@ import {
   offendingRows,
   type TxnList,
 } from "../../../lib/holding-view";
+import {
+  outcomeKey,
+  parseOutcome,
+  wroteCorrection,
+} from "../../../lib/reverse-form";
 import { translator } from "../../../lib/i18n";
 import { currentLocale } from "../../../lib/locale";
 import { collapsedPanels } from "../../../lib/panels-server";
@@ -93,6 +98,9 @@ export default async function HoldingDetail({
   const { accounts, scope, holding, txns } = await readHolding(symbol, query.account);
   const range = parseRange(query);
   const path = `${HOLDINGS_PATH}/${encodeURIComponent(symbol)}`;
+  // What the last correction did, if the reader has just made one. In the URL rather than
+  // in state, so it survives the server action's redirect and needs no client JavaScript.
+  const corrected = parseOutcome(query);
 
   const switcher = <ScopeSwitcher accounts={accounts} current={scope} t={t} basePath={path} />;
   const shell = (content: React.ReactNode) => (
@@ -122,6 +130,7 @@ export default async function HoldingDetail({
           txns={txns}
           accounts={accounts}
           scope={scope}
+          outcome={corrected}
           t={t}
           blaming
         />
@@ -238,6 +247,7 @@ export default async function HoldingDetail({
         txns={txns}
         accounts={accounts}
         scope={scope}
+        outcome={corrected}
         t={t}
         blaming={false}
       />
@@ -259,6 +269,7 @@ function LedgerPanel({
   txns,
   accounts,
   scope,
+  outcome,
   t,
   blaming,
 }: {
@@ -266,6 +277,8 @@ function LedgerPanel({
   txns: Awaited<ReturnType<typeof readHolding>>["txns"];
   accounts: Awaited<ReturnType<typeof readHolding>>["accounts"];
   scope: number | null;
+  /** What the last correction did, from the URL, or `null` if there has not been one. */
+  outcome: string | null;
   t: ReturnType<typeof translator>;
   blaming: boolean;
 }) {
@@ -304,7 +317,23 @@ function LedgerPanel({
           {t("txn.blame", { symbol })}
         </p>
       ) : null}
-      <TxnTable txns={list.txns} accounts={accounts} scope={scope} t={t} />
+      {outcome === null ? null : (
+        /* Above the table, because the table is what the sentence is about, and the
+           figures it refers to are further up still. Weight rather than hue: a correction
+           is not a gain or a loss, and the red/green pair means only that. */
+        <p
+          className={`mb-2 text-sm ${wroteCorrection(outcome) ? "text-fg" : "text-fg-muted"}`}
+        >
+          {t(outcomeKey(outcome))}
+        </p>
+      )}
+      <TxnTable
+        txns={list.txns}
+        accounts={accounts}
+        scope={scope}
+        symbol={symbol}
+        t={t}
+      />
     </Panel>
   );
 }

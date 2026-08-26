@@ -379,18 +379,21 @@ async def test_the_ledger_answers_while_the_fold_refuses(conn, redis_client, two
     assert any(row["stops_the_fold"] is False for row in result.txns)
 
 
-async def test_a_reversing_row_stops_the_fold_for_its_own_reason(conn, redis_client, two_holdings):
-    """The second, independent cause -- and it must not share the first one's token.
-
-    A reader sent to write a folding rule for `sell` would find one already there. What this
-    row needs is a decision about corrections, which is a different piece of work.
+async def test_a_matched_correction_names_its_target_and_stops_nothing(
+    conn, redis_client, two_holdings
+):
+    """The pair, read out of real DDL, with both effects and neither refusal.
 
     **The kind is `sell`, and the schema is what forces that.** `txn`'s `sign_in` CHECK ties
     the sign to the kind, so undoing a purchase cannot be recorded as a `buy` of minus one
-    share -- it is a negative `sell` carrying `reverses_txn_id`. Which is precisely the row
-    `_refuse_unfoldable`'s message is about: folded as an ordinary sale it would report
-    realized P&L for a data-entry fix. The refusal was written against this shape and this is
-    the first test to build it out of real DDL rather than a literal.
+    share -- it is a negative `sell` carrying `reverses_txn_id`. `domain/ledger.mirror_of`
+    encodes that mapping and this is the test that builds it out of the real constraint
+    rather than out of a literal.
+
+    This assertion used to be that such a row **stopped the fold**, and its flipping is Unit
+    42. What still stops the fold is a correction whose target is not in the ledger, which is
+    the test below -- so the two causes still have two tokens, and a reader sent to write a
+    folding rule for `sell` would still find one already there.
     """
     original = await txn(
         conn, two_holdings["HOLDA"], two_holdings["first"], "buy", quantity="1", price="100"
@@ -406,11 +409,72 @@ async def test_a_reversing_row_stops_the_fold_for_its_own_reason(conn, redis_cli
     )
 
     result = await portfolio.get_holding_txns(conn, user_id=TEST_USER, symbol="HOLDA")
-    reversal = [row for row in result.txns if row["reverses_txn_id"] is not None]
-    assert len(reversal) == 1
-    assert reversal[0]["fold_effect"] == ledger.REVERSAL
-    assert reversal[0]["fold_effect"] != ledger.NO_RULE
-    assert reversal[0]["reverses_txn_id"] == original
+    correction = [row for row in result.txns if row["reverses_txn_id"] == original]
+    undone = [row for row in result.txns if row["txn_id"] == original]
+    assert len(correction) == 1
+    assert len(undone) == 1
+    assert correction[0]["fold_effect"] == ledger.REVERSAL
+    assert undone[0]["fold_effect"] == ledger.REVERSED
+    assert correction[0]["stops_the_fold"] is False
+    assert undone[0]["stops_the_fold"] is False
+
+    # And the fold that used to refuse now answers, with the corrected purchase absent: the
+    # fixture's own 10 shares remain and the 1 that was undone does not.
+    holding = await portfolio.get_holding(conn, redis_client, user_id=TEST_USER, symbol="HOLDA")
+    assert holding.position is not None
+    # A string, because every amount crosses this boundary serialized -- `PositionRow` is a
+    # wire row and `Decimal` never reaches it.
+    assert holding.position.quantity == "10"
+
+
+async def test_a_correction_whose_target_is_absent_still_stops_the_fold(
+    conn, redis_client, two_holdings
+):
+    """The refusal did not go away; it narrowed to the row that cannot be paired.
+
+    Nothing removes this row, so folding it as an ordinary sale would report realized P&L
+    for a correction -- which is what the refusal was written for. It keeps its own token,
+    distinct from `no_rule`, because the two send a reader to different work: one needs a
+    folding rule written, the other needs the row this points at found.
+
+    The FK makes an unresolvable pointer awkward to build on purpose, so this uses the one
+    shape the schema permits: a correction naming a row in **another account**, which the
+    scoped read does not return.
+    """
+    elsewhere = await txn(
+        conn, two_holdings["HOLDA"], two_holdings["second"], "buy", quantity="1", price="100"
+    )
+    await txn(
+        conn,
+        two_holdings["HOLDA"],
+        two_holdings["first"],
+        "sell",
+        quantity="-1",
+        price="100",
+        reverses=elsewhere,
+    )
+
+    scoped = await portfolio.get_holding_txns(
+        conn, user_id=TEST_USER, symbol="HOLDA", account_id=two_holdings["first"]
+    )
+    orphan = [row for row in scoped.txns if row["reverses_txn_id"] == elsewhere]
+    assert len(orphan) == 1
+    assert orphan[0]["fold_effect"] == ledger.UNMATCHED_REVERSAL
+    assert orphan[0]["fold_effect"] != ledger.NO_RULE
+    assert orphan[0]["stops_the_fold"] is True
+
+    with pytest.raises(ledger.UnfoldableTxnError, match="not in this ledger"):
+        await portfolio.get_holding(
+            conn,
+            redis_client,
+            user_id=TEST_USER,
+            symbol="HOLDA",
+            account_id=two_holdings["first"],
+        )
+
+    # And the ledger read still answers, which is acceptance criterion 2 all over again:
+    # the row that caused the refusal is visible on the page reporting it.
+    assert scoped.available
 
 
 async def test_the_ledger_read_is_scoped_to_the_account_asked_about(
@@ -576,11 +640,19 @@ async def test_the_market_figures_are_in_the_base_currency(conn, redis_client, f
     )
     # The rate has to be published on or before the close's date, or `latest` has nothing to
     # apply and the row comes back refused for the *other* reason.
+    #
+    # **And this pair has to be the fixture's alone.** `value_positions` reads the *latest*
+    # EUR/USD rate, not the one dated with the close -- so once `daily_fx` had run against the
+    # real Frankfurter endpoint, today's published rate outranked the 1.25 inserted here and
+    # this test failed reporting a perfectly correct 2567.18. That is the shape Unit 8's demo
+    # data caused six times over: a test reading state another process writes depends on
+    # something it cannot see. The delete is inside the rolled-back transaction, so it owns the
+    # pair for the length of this test and gives it straight back.
+    await conn.execute("DELETE FROM fx_rate WHERE base = 'EUR' AND quote = 'USD'")
     await conn.execute(
         """
         INSERT INTO fx_rate (base, quote, rate_date, rate, src, as_of)
         VALUES ('EUR', 'USD', %s, 1.25, 'frankfurter', now())
-        ON CONFLICT (base, quote, rate_date) DO UPDATE SET rate = EXCLUDED.rate
         """,
         (recent,),
     )

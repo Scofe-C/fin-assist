@@ -73,7 +73,7 @@ Everything below has been run, not just designed.
   digest, not tag. Comes up on Windows and Linux from one command -- healthy in
   full if `FINNHUB_API_KEY` is set, and see Configuration below for what happens
   when it is not.
-- **17 Alembic migrations**: 26 tables, 5 `DOMAIN` types, range partitioning and
+- **27 Alembic migrations**: 26 tables, 5 `DOMAIN` types, range partitioning and
   every index, verified `up` / `down` / `up`. Postgres doubles as the job queue
   and the transactional outbox -- no Celery, no separate broker.
 - **Liveness and readiness are distinct.** `/healthz` reports only that the
@@ -218,11 +218,20 @@ the internal token never leaves the server either way.
   capitalized into the cost basis and a sale deliberately leaving the average
   alone, which is the whole difference between average-cost and FIFO.
 - **A transaction the fold has no rule for stops the read.** Four of the seven
-  `txn` kinds have a rule; `fee`, `transfer_in`, `transfer_out` and any reversing
-  row raise and name themselves. Skipping one would report a smaller holding than
-  the ledger describes, and `transfer_in` cannot be given a rule by guessing --
-  the schema does not require a price for it, so its cost basis is genuinely
-  unknown.
+  `txn` kinds have a rule; `fee`, `transfer_in` and `transfer_out` raise and name
+  themselves. Skipping one would report a smaller holding than the ledger
+  describes, and `transfer_in` cannot be given a rule by guessing -- the schema
+  does not require a price for it, so its cost basis is genuinely unknown.
+- **A correction removes a pair, retroactively.** A row that corrects another one
+  used to stop the read as well, on the grounds that folding it as a sale would
+  manufacture realised P&L out of a data-entry fix. It does not now: the
+  correcting row and the row it names are **both dropped** and neither one's
+  arithmetic is applied, at every historical date rather than from the correction
+  forward, because a transaction entered by mistake did not happen on any day.
+  What still stops the read is a correction whose target is not in the ledger --
+  nothing removes it, so applying it would be exactly the failure the refusal was
+  written for. A chain of corrections, and two rows correcting one, are refused
+  rather than netted: both have a plausible answer that is wrong.
 - **A price that cannot be had is never a zero.** `market_value` is null with a
   reason, `total_value` is null while *any* held position is unpriced rather than
   being a partial sum, and `freshness` distinguishes four states -- `fresh`,
@@ -449,13 +458,14 @@ Designed in full, not yet implemented:
   whole connection with it; and one tick feed per instrument. It also schedules three
   years of daily history in the create's own transaction.
 
-  **Correcting a transaction is not**, and that is a domain gap rather than a missing
-  endpoint: in an append-only ledger a correction is a reversing row, and
-  `fold_positions` refuses to fold one, because folding a reversing buy as a sell would
-  manufacture realised P&L out of a data-entry fix. The reversal test comes first and it
-  moves `FOLD_EFFECTS` and both message catalogues;
-  `scripts/seed_demo_portfolio.py`'s own docstring gives the same reason for offering no
-  `--reverse`. **Deactivating an instrument** is unbuilt for a different reason -- it
+  **Correcting a transaction** is built too, and it is the eighth write: a button on each
+  row of the holding-detail ledger, posting one id. Everything else about the row it
+  appends is derived from the row being corrected, so a client cannot claim to undo ten
+  shares while writing a row that undoes one. There is still no edit and no delete, and
+  there will not be -- on an append-only ledger a correction *is* a row, and both rows stay
+  in the table naming each other. `scripts/seed_demo_portfolio.py` still offers no
+  `--reverse`, which is now a choice about a development script rather than a consequence
+  of the fold. **Deactivating an instrument** is unbuilt for a different reason -- it
   changes what the streamer subscribes to and what the nightly poller fetches, so it is a
   write with three consequences. Creating an **account** is still migration-only.
 
@@ -706,8 +716,8 @@ uv run python scripts/check_api_types_drift.py --write
 
 The ledger is the only thing in here that cannot be re-fetched. Bars, FX rates
 and ticks all rebuild from a provider; `txn` is hand-entered, append-only, and a
-correction is a reversing row rather than an edit -- so there is no copy of it
-anywhere else.
+correction appends a second row rather than editing the first -- so there is no
+copy of it anywhere else, and nothing in the product removes a row either.
 
 ```bash
 python scripts/backup_db.py           # -> backups/fin-<utc-stamp>.dump, verified
@@ -943,14 +953,14 @@ app/
   api/         FastAPI app, health endpoints, /metrics, /v1/chat and its SSE
                framing, thirteen read-only resources -- positions, accounts,
                pnl, holdings, txn, alerts, reports, preferences, instruments
-               and venues -- and seven writes
+               and venues -- and eight writes
   domain/      pure functions, zero I/O, import-linter enforced -- the ledger fold,
                valuation, the alert machine, both staleness tables
   health/      liveness, readiness, heartbeat, exec probes
   providers/   external market data adapters, both the websocket and the REST half
   services/    streamer, worker, job runtime, ingestion, alerts, outbox, DTOs
   store/       Postgres and Redis access
-migrations/    26 Alembic migrations
+migrations/    27 Alembic migrations
 schemas/       JSON Schema for alert rules
 scripts/       CI gates, the local check runner, and the developer tools that are
                deliberately not gates: the fixture captures, the portfolio seeder,

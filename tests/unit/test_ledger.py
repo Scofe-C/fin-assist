@@ -251,18 +251,62 @@ def test_a_kind_with_no_rule_refuses_and_names_itself(kind: str):
         fold_positions([txn], LATER)
 
 
-def test_a_reversing_transaction_refuses_rather_than_inventing_realized_pnl():
-    """A correction is not a sale.
+def test_a_matched_correction_removes_both_rows_rather_than_folding_either():
+    """A correction is not a sale, and the fold's answer is removal.
 
-    Folding a reversing buy as an ordinary sell would report realized P&L for a
-    data-entry fix -- a number that looks like a trading result and has no
-    economic event behind it. Undoing a reversal properly means un-applying the
-    row it points at, which is order-dependent in a way the four rules are not.
+    Folding a reversing sell as an ordinary sale would report realized P&L for a
+    data-entry fix -- a number that looks like a trading result with no economic
+    event behind it. So both rows go, and what is left is folded. The instrument
+    disappears entirely, which is right: a corrected purchase is not a closed
+    position, and a closed position is the thing this module keeps.
     """
-    txn = Txn(AAPL, "buy", DAY, Decimal("5"), Decimal("100"), Decimal(0), "USD", is_reversal=True)
+    original = Txn(AAPL, "buy", DAY, Decimal("5"), Decimal("100"), Decimal(0), "USD", txn_id=1)
+    correction = Txn(
+        AAPL, "sell", LATER, Decimal("-5"), Decimal("100"), Decimal(0), "USD",
+        txn_id=2, reverses_txn_id=1,
+    )
 
-    with pytest.raises(UnfoldableTxnError, match="reverses another row"):
-        fold_positions([txn], LATER)
+    assert fold_positions([original, correction], LATER) == {}
+    # And the pair is absent at every earlier date too, not only from the correction's
+    # own. A purchase entered by mistake did not happen, so no historical day may show
+    # its phantom holding -- which is what folding at `DAY` asserts.
+    assert fold_positions([original, correction], DAY) == {}
+    # The original alone still folds, or the assertion above would be vacuous.
+    assert fold_positions([original], DAY)[AAPL].quantity == Decimal("5")
+
+
+def test_a_correction_is_removed_whatever_order_it_arrives_in():
+    """Order-independence is the property that made removal the rule.
+
+    The module docstring's old objection to un-applying a correction was that it is
+    order-dependent in a way the four rules are not. A set of ids to drop is not, and a
+    ledger read back in a different sequence must fold to the same thing.
+    """
+    original = Txn(AAPL, "buy", DAY, Decimal("5"), Decimal("100"), Decimal(0), "USD", txn_id=1)
+    correction = Txn(
+        AAPL, "sell", LATER, Decimal("-5"), Decimal("100"), Decimal(0), "USD",
+        txn_id=2, reverses_txn_id=1,
+    )
+
+    assert fold_positions([correction, original], LATER) == fold_positions(
+        [original, correction], LATER
+    )
+
+
+def test_a_correction_whose_target_is_missing_still_refuses():
+    """The refusal did not go away; it narrowed to the case that cannot be paired.
+
+    Nothing removes this row, so folding it would apply the very arithmetic the old
+    refusal existed to prevent. The message names the id it could not find, because that
+    is the only thing anybody can act on.
+    """
+    orphan = Txn(
+        AAPL, "sell", DAY, Decimal("-5"), Decimal("100"), Decimal(0), "USD",
+        txn_id=7, reverses_txn_id=404,
+    )
+
+    with pytest.raises(UnfoldableTxnError, match="not in this ledger"):
+        fold_positions([orphan], LATER)
 
 
 def test_a_dividend_with_no_price_refuses_rather_than_reading_as_no_income():

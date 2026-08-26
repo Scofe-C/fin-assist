@@ -719,12 +719,43 @@ export interface paths {
          *     ## What is not here
          *
          *     No `user_id`, ever -- `DEMO_USER`, like every other route in this module, and the
-         *     temptation is stronger on a write than on a read. No reversal and no delete: `txn`
-         *     is append-only and a correction is a reversing row, which `fold_positions` currently
-         *     refuses to fold at all. Offering the write before the fold understands it would put
-         *     a control on the page whose successful use blanks the portfolio.
+         *     temptation is stronger on a write than on a read. No delete, and no correction:
+         *     `txn` is append-only, so a correction is a row of its own and it has its own route,
+         *     `POST /v1/txn/reverse`. It is not a mode of this one, because none of the fields
+         *     below are its caller's to supply -- every one of them is derived from the row being
+         *     corrected.
          */
         post: operations["add_txn_v1_txn_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/txn/reverse": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Append the row that corrects another one
+         * @description The ninth write on this API, and the first one that takes something back.
+         *
+         *     Seven outcomes, all of them a 200 with a token, and they are a **different closed
+         *     set** from `POST /v1/txn`'s ten -- `services/ledger.REVERSE_OUTCOMES`. Two members
+         *     overlap and the rest do not: refusing the kind somebody chose in a form and refusing
+         *     the kind of a row already in the ledger are two sentences, and a shared set would make
+         *     the frontend pick between them.
+         *
+         *     The response type is `TxnWriteOut`, shared deliberately. "What happened, and the id if
+         *     a row was written" is the same question here, and `txn_id` carries the **new** row --
+         *     the correction -- rather than the one it corrects, which the caller already had.
+         */
+        post: operations["reverse_txn_v1_txn_reverse_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1752,6 +1783,36 @@ export interface components {
             /** Twr */
             twr: string | components["schemas"]["Unavailable"];
         };
+        /**
+         * ReverseBody
+         * @description One correction, which is one id.
+         *
+         *     ## Every other field is derived, and that is the security property
+         *
+         *     A correction's kind, quantity, price, fee and ratio all come from
+         *     `domain/ledger.mirror_of`, applied to the row being corrected. None of them is on this
+         *     body, and adding one would let a caller claim to undo a purchase of ten shares while
+         *     writing a row that undoes one -- accepted by every CHECK, invisible in every figure,
+         *     because pair removal never reads either row's arithmetic. It is the same rule
+         *     `POST /v1/instruments` follows in refusing a `src` on the body: a field the server can
+         *     derive is a field a client can contradict.
+         *
+         *     `txn_id` is digits in a string, like every other id on this API: the frontend may not
+         *     call `Number()` outside `lib/money.ts`, and an id is opaque rather than arithmetic.
+         *
+         *     `extra="forbid"`, so a body carrying `quantity` is a 422 rather than a silently
+         *     ignored claim. That distinction is the whole of the paragraph above, and there is an
+         *     adversarial test for it.
+         */
+        ReverseBody: {
+            /** Note */
+            note?: string | null;
+            /**
+             * Txn Id
+             * @description The row to correct, by id from GET /v1/txn.
+             */
+            txn_id: string;
+        };
         /** RiskFacts */
         RiskFacts: {
             /** Avg Pairwise Corr */
@@ -1905,11 +1966,17 @@ export interface components {
          *
          *     `fold_effect` is a member of `domain/ledger.FOLD_EFFECTS` and `stops_the_fold` is
          *     derived from it by the same module. Both are on the wire rather than derived in the
-         *     frontend, because `FOLDABLE_KINDS` is a backend fact and because **two independent
-         *     things stop the fold**: a kind nobody has written a rule for, and a reversing row whose
-         *     kind has a perfectly good rule that must not be applied. A boolean would collapse those
-         *     into one sentence, and `reverses_txn_id` beside it is what lets the second one say which
-         *     row it corrects.
+         *     frontend, because `FOLDABLE_KINDS` is a backend fact and because the effect is **not a
+         *     property of the row**: whether a `buy` was applied depends on whether a later row
+         *     corrects it, so a frontend deriving it from `kind` and `reverses_txn_id` would be
+         *     computing the answer from the wrong two fields.
+         *
+         *     Eight effects and a boolean, rather than one or the other. Two of the eight stop the
+         *     fold and they need two sentences: a kind nobody has written a rule for, and a
+         *     correction whose target is not in this ledger. A matched correction stops nothing --
+         *     it and the row it names are simply gone from the figures, which is what `reversal` and
+         *     `reversed` say -- and `reverses_txn_id` beside them is what lets each one name the
+         *     other.
          *
          *     `price` is null for the kinds the schema does not require it on -- `need_px` demands one
          *     only for `buy` and `sell` -- and `split_ratio` is null for everything but a `split`. A
@@ -2877,6 +2944,41 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["TxnBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TxnWriteOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    reverse_txn_v1_txn_reverse_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Internal-Token"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReverseBody"];
             };
         };
         responses: {

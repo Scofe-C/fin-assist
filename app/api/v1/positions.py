@@ -55,7 +55,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.api.deps import require_internal_token
 from app.domain.ledger import UnfoldableTxnError
-from app.services.ledger import TxnWriteOut, add_transaction
+from app.services.ledger import TxnWriteOut, add_transaction, reverse_transaction
 from app.services.portfolio import (
     RANGES,
     SCOPE_UNAVAILABLE_KINDS,
@@ -456,10 +456,11 @@ async def add_txn(body: TxnBody) -> TxnWriteOut:
     ## What is not here
 
     No `user_id`, ever -- `DEMO_USER`, like every other route in this module, and the
-    temptation is stronger on a write than on a read. No reversal and no delete: `txn`
-    is append-only and a correction is a reversing row, which `fold_positions` currently
-    refuses to fold at all. Offering the write before the fold understands it would put
-    a control on the page whose successful use blanks the portfolio.
+    temptation is stronger on a write than on a read. No delete, and no correction:
+    `txn` is append-only, so a correction is a row of its own and it has its own route,
+    `POST /v1/txn/reverse`. It is not a mode of this one, because none of the fields
+    below are its caller's to supply -- every one of them is derived from the row being
+    corrected.
     """
     async with get_pool().connection() as conn:
         return await add_transaction(
@@ -475,6 +476,55 @@ async def add_txn(body: TxnBody) -> TxnWriteOut:
             split_ratio=None if body.split_ratio is None else Decimal(body.split_ratio),
             external_id=body.external_id,
             note=body.note,
+        )
+
+
+class ReverseBody(BaseModel):
+    """One correction, which is one id.
+
+    ## Every other field is derived, and that is the security property
+
+    A correction's kind, quantity, price, fee and ratio all come from
+    `domain/ledger.mirror_of`, applied to the row being corrected. None of them is on this
+    body, and adding one would let a caller claim to undo a purchase of ten shares while
+    writing a row that undoes one -- accepted by every CHECK, invisible in every figure,
+    because pair removal never reads either row's arithmetic. It is the same rule
+    `POST /v1/instruments` follows in refusing a `src` on the body: a field the server can
+    derive is a field a client can contradict.
+
+    `txn_id` is digits in a string, like every other id on this API: the frontend may not
+    call `Number()` outside `lib/money.ts`, and an id is opaque rather than arithmetic.
+
+    `extra="forbid"`, so a body carrying `quantity` is a 422 rather than a silently
+    ignored claim. That distinction is the whole of the paragraph above, and there is an
+    adversarial test for it.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    txn_id: str = Field(
+        pattern=_ID, description="The row to correct, by id from GET /v1/txn."
+    )
+    note: str | None = Field(default=None, max_length=500)
+
+
+@router.post("/txn/reverse", summary="Append the row that corrects another one")
+async def reverse_txn(body: ReverseBody) -> TxnWriteOut:
+    """The ninth write on this API, and the first one that takes something back.
+
+    Seven outcomes, all of them a 200 with a token, and they are a **different closed
+    set** from `POST /v1/txn`'s ten -- `services/ledger.REVERSE_OUTCOMES`. Two members
+    overlap and the rest do not: refusing the kind somebody chose in a form and refusing
+    the kind of a row already in the ledger are two sentences, and a shared set would make
+    the frontend pick between them.
+
+    The response type is `TxnWriteOut`, shared deliberately. "What happened, and the id if
+    a row was written" is the same question here, and `txn_id` carries the **new** row --
+    the correction -- rather than the one it corrects, which the caller already had.
+    """
+    async with get_pool().connection() as conn:
+        return await reverse_transaction(
+            conn, user_id=DEMO_USER, txn_id=int(body.txn_id), note=body.note
         )
 
 

@@ -115,10 +115,20 @@ export function holdingUnavailableKey(kind: string | null): string {
 /**
  * `domain/ledger.FOLD_EFFECTS`, mirrored, in the order the fold considers them.
  *
- * On the wire rather than derived here, because `FOLDABLE_KINDS` is a backend fact -- so
- * this list exists only to give the catalogue assertion something to iterate and to make the
- * type a union. A component reading `txn.fold_effect` straight into a template string would
- * be one typo away from a missing sentence nobody notices.
+ * On the wire rather than derived here, and the reason is stronger than it was. It used to
+ * be that `FOLDABLE_KINDS` is a backend fact; it is now that the effect is **not a property
+ * of the row at all**. The same `buy` is `increases_position` in a ledger nothing corrects
+ * and `reversed` in one where a later row names it, so a frontend deriving the effect from
+ * `kind` and `reverses_txn_id` would be computing it from the wrong two fields.
+ *
+ * This list therefore exists only to give the catalogue assertion something to iterate and
+ * to make the type a union. A component reading `txn.fold_effect` straight into a template
+ * string would be one typo away from a missing sentence nobody notices.
+ *
+ * Eight rather than six since Unit 42. `reversed` is the row that was corrected -- without
+ * it a reader sees a `buy` labelled "adds to the position" in a table whose figures do not
+ * include it -- and `unmatched_reversal` is a correction whose target is not in this
+ * ledger, which is the only reversal-shaped row that still stops the fold.
  */
 export const FOLD_EFFECTS = [
   "increases_position",
@@ -127,9 +137,39 @@ export const FOLD_EFFECTS = [
   "income_only",
   "no_rule",
   "reversal",
+  "reversed",
+  "unmatched_reversal",
 ] as const;
 
 export type FoldEffect = (typeof FOLD_EFFECTS)[number];
+
+/**
+ * The four effects a row can have and still be correctable, mirroring
+ * `domain/ledger.REVERSIBLE_KINDS`.
+ *
+ * Mirrored as **effects** rather than as kinds, because the effect answers all three
+ * questions at once and the kind answers one. A row is correctable when the fold applied
+ * it: that rules out `no_rule` (the backend refuses those kinds), `reversed` (already
+ * corrected, and migration 027 makes a second one unwritable), `reversal` (correcting a
+ * correction is refused), and `unmatched_reversal`. A predicate written over `kind` would
+ * offer the button on a row that has already been undone.
+ *
+ * This is the same one-directional mirror `txn-form.fieldsFor` is: it decides what to
+ * *draw*, and `services/ledger.reverse_transaction` decides what to *accept*. Drawing a
+ * button the backend refuses is a wasted press with a sentence at the end of it; hiding one
+ * it would accept leaves somebody with no way to fix a mistake.
+ */
+export const REVERSIBLE_EFFECTS = [
+  "increases_position",
+  "reduces_position",
+  "rescales_position",
+  "income_only",
+] as const;
+
+/** Whether this row is one a reader may correct. */
+export function canReverse(row: TxnRow): boolean {
+  return (REVERSIBLE_EFFECTS as readonly string[]).includes(row.fold_effect);
+}
 
 /** The Effect column's sentence for one row. */
 export function foldEffectKey(row: TxnRow): string {
@@ -142,10 +182,15 @@ export function foldEffectKey(row: TxnRow): string {
  * The inline flag beside a row's kind, or `null` for a row the fold applies.
  *
  * **Two flags, not one, because two independent things stop the fold.** A kind nobody has
- * written a rule for needs a rule written; a reversing row has a rule that must not be
- * applied and needs a decision about corrections instead. `page-holding-detail.md` names the
- * first `no rule`; a reader sent to write a folding rule for `sell` because of the second
- * would find one already there.
+ * written a rule for needs a rule written; a correction whose target is not in this ledger
+ * needs somebody to find the row it points at. `page-holding-detail.md` names the first
+ * `no rule`; a reader sent to write a folding rule for `sell` because of the second would
+ * find one already there.
+ *
+ * A **matched** correction gets no flag at all now, and that is the visible half of Unit 42.
+ * It stops nothing, so flagging it would mark a row as a problem when the mechanism worked
+ * exactly as intended -- and the Effect column plus the id it names already say what
+ * happened. The flag is for rows that need something done about them.
  *
  * `stops_the_fold` is read rather than recomputed from the effect, so the flag and the
  * backend's own verdict cannot disagree -- and `domain/ledger` derives that field from the
@@ -153,7 +198,9 @@ export function foldEffectKey(row: TxnRow): string {
  */
 export function txnFlagKey(row: TxnRow): string | null {
   if (!row.stops_the_fold) return null;
-  return row.fold_effect === "reversal" ? "txn.flag.reversal" : "txn.flag.no_rule";
+  return row.fold_effect === "unmatched_reversal"
+    ? "txn.flag.unmatched_reversal"
+    : "txn.flag.no_rule";
 }
 
 /**

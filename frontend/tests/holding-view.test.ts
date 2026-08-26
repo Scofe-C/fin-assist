@@ -6,6 +6,8 @@ import { describe, expect, it } from "vitest";
 import type { components } from "../lib/api-types";
 import {
   FOLD_EFFECTS,
+  REVERSIBLE_EFFECTS,
+  canReverse,
   HOLDINGS_PATH,
   ROW_STATE_KEYS,
   SCOPE_REFUSALS,
@@ -163,9 +165,10 @@ describe("SCOPE_REFUSALS", () => {
 });
 
 describe("foldEffectKey and txnFlagKey", () => {
-  it("gives each of the six effects its own sentence", () => {
+  it("gives each of the eight effects its own sentence", () => {
     const keys = FOLD_EFFECTS.map((effect) => foldEffectKey(txn({ fold_effect: effect })));
     expect(new Set(keys).size).toBe(FOLD_EFFECTS.length);
+    expect(FOLD_EFFECTS.length).toBe(8);
   });
 
   it("flags nothing on a row the fold applies", () => {
@@ -176,16 +179,26 @@ describe("foldEffectKey and txnFlagKey", () => {
   });
 
   it("uses two different flags for the two reasons a row stops the fold", () => {
-    // A kind nobody has written a rule for needs a rule written. A reversing row has a rule
-    // that must not be applied and needs a decision about corrections instead -- a reader
-    // sent to write a folding rule for `sell` would find one already there.
+    // A kind nobody has written a rule for needs a rule written. A correction whose target
+    // is not in this ledger needs somebody to find the row it points at -- a reader sent to
+    // write a folding rule for `sell` would find one already there.
     const noRule = txnFlagKey(txn({ fold_effect: "no_rule", stops_the_fold: true }));
-    const reversal = txnFlagKey(
-      txn({ fold_effect: "reversal", stops_the_fold: true, reverses_txn_id: 3 }),
+    const unmatched = txnFlagKey(
+      txn({ fold_effect: "unmatched_reversal", stops_the_fold: true, reverses_txn_id: 404 }),
     );
     expect(noRule).toBe("txn.flag.no_rule");
-    expect(reversal).toBe("txn.flag.reversal");
-    expect(noRule).not.toBe(reversal);
+    expect(unmatched).toBe("txn.flag.unmatched_reversal");
+    expect(noRule).not.toBe(unmatched);
+  });
+
+  it("flags neither half of a matched correction", () => {
+    // The visible half of Unit 42. Both rows are gone from the figures and nothing about
+    // either needs dealing with, so a flag would mark a row as a problem when the mechanism
+    // worked -- and the Effect column plus the id it names already say what happened.
+    expect(
+      txnFlagKey(txn({ fold_effect: "reversal", stops_the_fold: false, reverses_txn_id: 3 })),
+    ).toBeNull();
+    expect(txnFlagKey(txn({ fold_effect: "reversed", stops_the_fold: false }))).toBeNull();
   });
 
   it("reads the backend's verdict rather than deriving it from the effect", () => {
@@ -193,6 +206,53 @@ describe("foldEffectKey and txnFlagKey", () => {
     // across both languages. A frontend that recomputed it from a list of effects would be
     // the fifth instance of the shape ARCHITECTURE's cross-block table tracks.
     expect(txnFlagKey(txn({ fold_effect: "no_rule", stops_the_fold: false }))).toBeNull();
+  });
+});
+
+describe("canReverse", () => {
+  it("offers a correction on each of the four effects the fold applies", () => {
+    for (const effect of REVERSIBLE_EFFECTS) {
+      expect(canReverse(txn({ fold_effect: effect })), effect).toBe(true);
+    }
+    expect(REVERSIBLE_EFFECTS.length).toBe(4);
+  });
+
+  it("offers nothing on a row that has already been corrected", () => {
+    // Migration 027 makes a second correction unwritable, so a button here would be a
+    // press with a refusal at the end of it -- and worse, it would suggest the first
+    // correction had not taken.
+    expect(canReverse(txn({ fold_effect: "reversed", stops_the_fold: false }))).toBe(false);
+  });
+
+  it("offers nothing on a correction, matched or not", () => {
+    // Correcting a correction is refused at the write door: chains turn pair removal from
+    // one scan into a graph walk, and order-independence is the whole benefit removal
+    // bought. An unmatched one is a problem to investigate rather than one to undo.
+    expect(
+      canReverse(txn({ fold_effect: "reversal", stops_the_fold: false, reverses_txn_id: 3 })),
+    ).toBe(false);
+    expect(
+      canReverse(
+        txn({ fold_effect: "unmatched_reversal", stops_the_fold: true, reverses_txn_id: 404 }),
+      ),
+    ).toBe(false);
+  });
+
+  it("offers nothing on a kind the fold has no rule for", () => {
+    // `mirror_of` raises outside `REVERSIBLE_KINDS`, so the backend would answer
+    // `unsupported_target_kind`. Pair removal would in fact work on these and that
+    // extension is deliberately not taken -- so the button must not claim it was.
+    expect(
+      canReverse(txn({ kind: "transfer_in", fold_effect: "no_rule", stops_the_fold: true })),
+    ).toBe(false);
+  });
+
+  it("covers every effect exactly once between correctable and not", () => {
+    // The closed-set assertion. A ninth effect added to `FOLD_EFFECTS` without a decision
+    // about whether it is correctable would silently fall to `false`, which is the safe
+    // answer and still an undecided one -- this is where that gets noticed.
+    const correctable = FOLD_EFFECTS.filter((effect) => canReverse(txn({ fold_effect: effect })));
+    expect(correctable).toEqual([...REVERSIBLE_EFFECTS]);
   });
 });
 
@@ -234,7 +294,13 @@ describe("the catalogues", () => {
       for (const key of Object.values(ROW_STATE_KEYS)) {
         expect(messages[key], `${locale} ${key}`).toBeTruthy();
       }
-      for (const key of ["txn.flag.no_rule", "txn.flag.reversal", "holdings.row.label"]) {
+      for (const key of [
+        "txn.flag.no_rule",
+        "txn.flag.unmatched_reversal",
+        "txn.reverse.action",
+        "txn.reverse.title",
+        "holdings.row.label",
+      ]) {
         expect(messages[key], `${locale} ${key}`).toBeTruthy();
       }
     }

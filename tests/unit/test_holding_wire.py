@@ -20,6 +20,7 @@ from typing import get_type_hints
 
 import pytest
 
+from app.domain import ledger as domain_ledger
 from app.services.market import DataQuality, DataQualityOut
 from app.services.portfolio import (
     SCOPE_UNAVAILABLE_KINDS,
@@ -30,6 +31,7 @@ from app.services.portfolio import (
     TxnListOut,
     TxnListResult,
     TxnRowOut,
+    _as_txn,
     _scope_refusal,
     _txn_row,
 )
@@ -68,6 +70,22 @@ def entry(kind: str, **over) -> LedgerEntry:
     }
     fields.update(over)
     return LedgerEntry(**fields)
+
+
+def wire(target: LedgerEntry, *, ledger: list[LedgerEntry] | None = None) -> TxnRowOut:
+    """`_txn_row` over a ledger, defaulting to the one that holds only this row.
+
+    The pairing is an argument because the effect is not a property of the row: the same
+    `buy` serializes as `increases_position` where nothing corrects it and `reversed`
+    where a later row names it. A helper that computed the pairing from the single row
+    would make every assertion below about a ledger with no corrections in it, which is
+    the half of the behaviour that already worked.
+    """
+    entries = [target] if ledger is None else ledger
+    rows = [_as_txn(item) for item in entries]
+    pairing = domain_ledger.reversal_pairs(rows)
+    index = entries.index(target)
+    return _txn_row(target, rows[index], pairing)
 
 
 def test_the_holding_wire_type_declares_exactly_what_as_json_produces():
@@ -116,7 +134,7 @@ def test_the_txn_list_wire_type_declares_exactly_what_as_json_produces():
         available=True,
         unavailable_kind=None,
         unavailable_reason=None,
-        txns=(_txn_row(entry("buy")),),
+        txns=(wire(entry("buy")),),
     ).as_json()
     assert set(payload) == set(get_type_hints(TxnListOut))
     assert set(payload["txns"][0]) == set(get_type_hints(TxnRowOut))
@@ -131,15 +149,22 @@ def test_every_txn_kind_serializes_the_same_key_set():
     object.
     """
     declared = set(get_type_hints(TxnRowOut))
+    original = entry("buy", txn_id=3)
+    correction = entry("sell", txn_id=4, quantity=Decimal("-10"), reverses_txn_id=3)
     rows = [
-        _txn_row(entry("buy")),
-        _txn_row(entry("sell", quantity=Decimal("-4"))),
-        _txn_row(entry("split", price=None, split_ratio=Decimal("10"))),
-        _txn_row(entry("dividend")),
-        _txn_row(entry("fee", price=None, quantity=Decimal(0))),
-        _txn_row(entry("transfer_in", price=None)),
-        _txn_row(entry("transfer_out", price=None, quantity=Decimal("-4"))),
-        _txn_row(entry("buy", reverses_txn_id=3)),
+        wire(entry("buy")),
+        wire(entry("sell", quantity=Decimal("-4"))),
+        wire(entry("split", price=None, split_ratio=Decimal("10"))),
+        wire(entry("dividend")),
+        wire(entry("fee", price=None, quantity=Decimal(0))),
+        wire(entry("transfer_in", price=None)),
+        wire(entry("transfer_out", price=None, quantity=Decimal("-4"))),
+        # Both halves of a matched pair, and an unmatched correction. Three of the four
+        # correction-shaped rows there are, and the fourth -- an unidentified row -- has no
+        # `LedgerEntry` form, because a stored row always has an id.
+        wire(original, ledger=[original, correction]),
+        wire(correction, ledger=[original, correction]),
+        wire(entry("sell", quantity=Decimal("-4"), reverses_txn_id=404)),
     ]
     for row in rows:
         assert set(row) == declared, row["kind"]
@@ -151,29 +176,55 @@ def test_a_row_with_no_price_serializes_null_and_not_zero():
     A `split` has no price by schema design (`need_px` demands one only for buy and sell),
     and a zero there would be read as a share having traded at nothing.
     """
-    row = _txn_row(entry("split", price=None, split_ratio=Decimal("10")))
+    row = wire(entry("split", price=None, split_ratio=Decimal("10")))
     assert row["price"] is None
     assert row["split_ratio"] == "10"
     # The mirror image: a `buy` has no ratio, and that null must not become a 1 -- a
     # ratio of 1 is a real split that changed nothing.
-    buy = _txn_row(entry("buy"))
+    buy = wire(entry("buy"))
     assert buy["split_ratio"] is None
     assert buy["price"] == "100"
 
 
-def test_a_reversing_row_says_which_row_it_reverses():
+def test_both_halves_of_a_matched_pair_name_each_other_and_stop_nothing():
     """A correction that admits only to being one sends a reader nowhere.
 
-    `domain.Txn` reduces this to a bool on purpose -- a fold needs no more -- and
-    `LedgerEntry` keeps the id because the page's whole job is to be read by a person.
+    The pointer is what makes the mechanism visible on the page: one row says which row it
+    corrects, and the other says it was corrected. Neither stops the fold -- that is the
+    flip this unit is, and asserting it here rather than only in `domain/` is what keeps
+    the wire and the fold from disagreeing.
     """
-    row = _txn_row(entry("buy", reverses_txn_id=3))
-    assert row["reverses_txn_id"] == 3
+    original = entry("buy", txn_id=3)
+    correction = entry("sell", txn_id=4, quantity=Decimal("-10"), reverses_txn_id=3)
+    pair = [original, correction]
+
+    undone = wire(original, ledger=pair)
+    undoing = wire(correction, ledger=pair)
+
+    assert undoing["reverses_txn_id"] == 3
+    assert undoing["fold_effect"] == "reversal"
+    assert undone["reverses_txn_id"] is None
+    assert undone["fold_effect"] == "reversed"
+    assert undoing["stops_the_fold"] is False
+    assert undone["stops_the_fold"] is False
+    # And each kind is still reported truthfully. The rows *are* a buy and a sell; what
+    # they are not is a buy and a sell the fold applies.
+    assert (undone["kind"], undoing["kind"]) == ("buy", "sell")
+
+
+def test_a_correction_with_no_target_in_this_ledger_stops_the_fold():
+    """The one reversal-shaped row that still refuses, and it must say so on the wire.
+
+    This is the row the page's fold-failure state is now about. If it serialized as
+    `reversal` with `stops_the_fold` false, the table would report a correction that had
+    been applied while the figures above it were missing -- the exact contradiction two
+    tokens exist to prevent.
+    """
+    row = wire(entry("sell", quantity=Decimal("-4"), reverses_txn_id=404))
+
+    assert row["fold_effect"] == "unmatched_reversal"
     assert row["stops_the_fold"] is True
-    assert row["fold_effect"] == "reversal"
-    # And the kind is still reported truthfully. The row *is* a buy; what it is not is a
-    # buy the fold may apply.
-    assert row["kind"] == "buy"
+    assert row["reverses_txn_id"] == 404
 
 
 def test_the_two_scope_refusals_are_spelled_once_for_the_whole_service():

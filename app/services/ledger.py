@@ -30,9 +30,13 @@ nothing to convert". A form field able to contradict the assumption the fold run
 is a defect waiting for its first multi-currency portfolio, so the currency is read off
 the instrument and never submitted.
 
-## "Today" is the user's today
+## "Today" is the user's today, and only an *entry* asks
 
-A future `trade_date` is refused, and whose calendar decides is a real choice. It is not
+A future `trade_date` is refused, and whose calendar decides is a real choice. A
+**correction** does not ask at all: it takes the date of the row it corrects, so that the
+pair travels as a unit through every windowed read. `reverse_transaction` says why at
+length, and the short version is that `trade_date` is not only a label -- it is what every
+`as_of` filter in the system tests. It is not
 `settled_utc_day()`, which is yesterday and would refuse a trade somebody made this
 morning. It is not UTC, which refuses a trade made this evening in Shanghai. It is today
 in `app_user.timezone` -- the column has existed since 002 and this is a hand-typed date,
@@ -42,6 +46,20 @@ Note this is deliberately **not** a market-calendar question. `market_clock` can
 whether XNAS was open on a date, and refusing a trade on a closed day would be refusing a
 correction somebody is entitled to make; the only thing knowable enough to refuse is a
 date that has not happened.
+
+## Correcting one, and why it is a second function rather than a mode
+
+`reverse_transaction` writes the other half of the append-only story. It takes an **id**
+and nothing else that matters: every field of the row it writes is derived by
+`domain/ledger.mirror_of` from the row being corrected, so a caller cannot submit a
+correction that disagrees with what it claims to correct. That is the same reasoning the
+currency follows above -- a field able to contradict the assumption the fold runs under is
+a defect waiting for its first user -- applied to five fields instead of one.
+
+Its refusals are a **separate closed set** from `WRITE_OUTCOMES`. Three of them come from
+`domain/ledger.REVERSAL_REFUSALS` and three need a database. Merging the two sets would
+let the entry form render a sentence that only a correction can produce, which is the
+shape the preferences work already split three ways.
 """
 
 from __future__ import annotations
@@ -81,6 +99,27 @@ WRITE_OUTCOMES = (
     UNKNOWN_INSTRUMENT,
     UNKNOWN_ACCOUNT,
     FUTURE_TRADE_DATE,
+)
+
+# Every way a correction can end, as its own closed set.
+#
+# **Not an extension of `WRITE_OUTCOMES`.** They share two members and nothing else:
+# `unsupported_kind` refuses a kind somebody chose in a form, `unsupported_target_kind`
+# refuses the kind of a row that is already in the ledger, and one sentence cannot say
+# both. `future_trade_date` cannot occur here at all -- the date is not submitted.
+#
+# `UNKNOWN_TXN` is deliberately one answer to two situations, and `txn_for_reversal` says
+# why: a scoped read cannot tell "no such row" from "not yours" without confirming the
+# existence of a row the caller may not see.
+UNKNOWN_TXN = "unknown_txn"
+ALREADY_REVERSED = "already_reversed"
+
+REVERSE_OUTCOMES = (
+    WRITTEN,
+    ALREADY_WRITTEN,
+    UNKNOWN_TXN,
+    ALREADY_REVERSED,
+    *ledger_domain.REVERSAL_REFUSALS,
 )
 
 
@@ -258,3 +297,110 @@ async def add_transaction(
     if txn_id is None:
         return {"outcome": ALREADY_WRITTEN, "txn_id": None}
     return {"outcome": WRITTEN, "txn_id": txn_id}
+async def reverse_transaction(
+    conn: AsyncConnection,
+    *,
+    user_id: int,
+    txn_id: int,
+    note: str | None = None,
+) -> TxnWriteOut:
+    """Undo one transaction by appending the row that cancels it, or say why not.
+
+    The product's first correction. `txn` is append-only, so this writes rather than
+    edits, and `domain/ledger.reversal_pairs` is what makes the pair disappear from every
+    figure while both rows stay in the table for somebody to read.
+
+    ## The order of the checks, and why the cheapest is not first here
+
+    `add_transaction` runs its pure checks first because they need no database. This
+    function has nothing pure to run until it knows what it is correcting -- every rule
+    below is about the *target*. So the read comes first, and then the three questions the
+    schema does not answer, in the order a reader would ask them.
+
+    `reverses_a_reversal` is refused rather than resolved. Chains would turn pair removal
+    from one scan into a graph walk over a self-referencing FK with no cycle guard, and
+    order-independence is the whole benefit that removal bought. Re-instating a row
+    corrected by mistake is already expressible: enter the original again.
+
+    ## The dry run is the only check that needs the rest of the ledger
+
+    Removing a purchase whose shares a later sale consumed leaves that sale folding
+    against an average cost of zero, which reports the whole proceeds as profit. So the
+    fold is simulated before the write, over the target's **own account** -- the fold runs
+    per account, so no other account can change the answer -- and `oversold_after_removal`
+    is asked. Its result is filtered to the target's instrument: an unrelated short
+    elsewhere in the same account is not this correction's fault and must not veto it.
+
+    `date.max` rather than today, because solvency is a question about the whole ledger
+    and not about a window. A future-dated row cannot be entered through this API, but the
+    seed can write one and a windowed read would silently exclude it.
+
+    ## Two things that are derived, and one that is not stored
+
+    `external_id` is **deterministic**: `reverse:{txn_id}`. A correction's identity *is*
+    the row it corrects, which is the same argument the report mail's dedup key makes for
+    using the period's natural identity rather than a surrogate. The consequence is worth
+    having: re-rendering the page and pressing again cannot write a second row, so the
+    idempotency does not depend on a token surviving a redirect.
+
+    `trade_date` is the **target's own date**, and it very nearly was not.
+
+    The argument for today's date was that removal is retroactive, so the date changes no
+    figure -- which would leave it free to record when the fix was made. That argument is
+    wrong, and a live check is what showed it: `trade_date` also decides **visibility**.
+    Every windowed read filters on it in SQL, and `services/portfolio`'s series reads end
+    at `settled_utc_day()`, which is yesterday. A correction dated today was therefore
+    absent from the rows the series folded, the pair never formed, and the mistaken
+    holding stood on every intermediate day of a chart whose endpoints were both correct.
+
+    So the pair carries one date and travels as a unit through every filter, SQL or pure.
+    Nothing is lost by it: `txn.created_at` defaults to `now()` and is the honest record
+    of when the correction was typed. And the ledger reads better for it -- the display
+    sort is `(trade_date DESC, id DESC)`, so a correction sits immediately above the row
+    it corrects instead of at the top of the table away from it.
+
+    A consequence worth naming: `future_trade_date` cannot occur on this path. The date
+    is not submitted, and a stored row's date has already been through that check.
+    """
+    target = await ledger_store.txn_for_reversal(conn, user_id=user_id, txn_id=txn_id)
+    if target is None:
+        return {"outcome": UNKNOWN_TXN, "txn_id": None}
+    if target.txn.reverses_txn_id is not None:
+        return {"outcome": ledger_domain.REVERSES_A_REVERSAL, "txn_id": None}
+    if target.already_reversed:
+        return {"outcome": ALREADY_REVERSED, "txn_id": None}
+    if target.txn.kind not in ledger_domain.REVERSIBLE_KINDS:
+        return {"outcome": ledger_domain.UNSUPPORTED_TARGET_KIND, "txn_id": None}
+
+    by_account = await ledger_store.txns_by_account(
+        conn, user_id=user_id, as_of=date.max, account_id=target.account_id
+    )
+    oversold = ledger_domain.oversold_after_removal(
+        by_account.get(target.account_id, []), frozenset({txn_id})
+    )
+    if target.txn.instrument_id in oversold:
+        return {"outcome": ledger_domain.OVERSELLS_POSITION, "txn_id": None}
+
+    mirror = ledger_domain.mirror_of(target.txn)
+    new_id = await ledger_store.insert_txn(
+        conn,
+        user_id=user_id,
+        account_id=target.account_id,
+        instrument_id=target.txn.instrument_id,
+        kind=mirror.kind,
+        # The target's own date, so the pair survives every windowed read as a unit. See
+        # the docstring: this was today's date until a live series check found the phantom
+        # holding it left on the days between.
+        trade_date=target.txn.trade_date,
+        quantity=mirror.quantity,
+        price=mirror.price,
+        fee=mirror.fee,
+        currency=target.txn.currency,
+        split_ratio=mirror.split_ratio,
+        external_id=f"reverse:{txn_id}",
+        reverses_txn_id=txn_id,
+        note=note,
+    )
+    if new_id is None:
+        return {"outcome": ALREADY_WRITTEN, "txn_id": None}
+    return {"outcome": WRITTEN, "txn_id": new_id}

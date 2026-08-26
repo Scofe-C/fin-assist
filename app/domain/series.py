@@ -67,7 +67,7 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 
-from app.domain.ledger import fold_positions, merge_positions
+from app.domain.ledger import fold_positions, merge_positions, reversal_pairs
 from app.domain.types import InstrumentRef, Position, Txn
 
 # How far a close or a rate may be carried forward before the day is withheld instead.
@@ -421,9 +421,17 @@ def intraday_series(
 
     Raises `UnfoldableTxnError` through `fold_positions` for a kind with no rule, same as the
     daily path -- a portfolio that cannot be folded has no series at either resolution.
+
+    A row removed as half of a matched correction does not count as a transaction dated in
+    the session. It did not happen, so it cannot make the session unstatable -- and the
+    pairing has to be done here rather than left to `positions_on`, because this scan
+    reads the rows itself before any fold sees them.
     """
     for txns in txns_by_account.values():
+        corrected = reversal_pairs(txns).removed
         for txn in txns:
+            if txn.txn_id in corrected:
+                continue
             if txn.trade_date == session:
                 # Not a conservatism. `txn` has no time of day, so the quantity held at
                 # 10:00 is unknowable; the honest answer is that this session has no

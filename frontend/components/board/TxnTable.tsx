@@ -1,7 +1,8 @@
 import { scopeName, type Account } from "../../lib/board";
-import { foldEffectKey, txnFlagKey, type TxnRow } from "../../lib/holding-view";
+import { canReverse, foldEffectKey, txnFlagKey, type TxnRow } from "../../lib/holding-view";
 import type { Translate } from "../../lib/i18n";
 import { MISSING, fmtMoney, fmtQty } from "../../lib/money";
+import { ReverseButton } from "./ReverseButton";
 
 /**
  * The append-only ledger for one instrument, reverse chronological.
@@ -19,18 +20,27 @@ import { MISSING, fmtMoney, fmtQty } from "../../lib/money";
  * token; it is not sorted to the top and not filtered out.
  *
  * **Two flags rather than one**, because two independent things stop the fold. `no rule` means
- * nobody has decided what this kind means, which is work somebody has to do. `reversal` means
- * the kind has a perfectly good rule that must not be applied to a correction, which is a
- * different decision entirely -- and a reader sent to write a folding rule for `sell` would
- * find one already there. `lib/holding-view.txnFlagKey` owns the choice, reading the
+ * nobody has decided what this kind means, which is work somebody has to do.
+ * `unmatched reversal` means a correction points at a row that is not in this ledger, which
+ * is a different problem entirely -- and a reader sent to write a folding rule for `sell`
+ * would find one already there. `lib/holding-view.txnFlagKey` owns the choice, reading the
  * backend's `stops_the_fold` rather than recomputing it.
  *
- * ## There is no edit, delete or pencil anywhere on this table
+ * A **matched** correction carries no flag. It stops nothing: it and the row it names are
+ * gone from the figures, which is the Effect column's job to say and not a problem to mark.
  *
- * The ledger is append-only and a correction is a new reversing transaction. The spec asks the
- * UI to say so rather than offering an affordance that cannot exist, which is what the note
- * under the table is -- and it is why a reversing row shows the id it reverses: that is the
- * whole mechanism, made visible.
+ * ## There is still no edit, no delete and no pencil -- and there is now a correction
+ *
+ * The ledger is append-only and that has not changed. What Unit 42 changed is that the fold
+ * knows what a correction means, so `ReverseButton` can exist: pressing it **appends** the
+ * row that cancels another one, and both stay in this table afterwards. Before the fold
+ * understood them, a control whose successful use blanked the portfolio would have been
+ * worse than no control at all.
+ *
+ * So the note under the table stays and says what it can now say: nothing here is edited and
+ * nothing is deleted. A corrected row shows what corrected it and a correction shows what it
+ * corrected -- the whole mechanism, made visible, which is what the spec asked for when it
+ * asked the UI to explain the absence of a pencil.
  *
  * ## Not `table-fixed`, unlike `HoldingsTable`
  *
@@ -45,12 +55,15 @@ export function TxnTable({
   txns,
   accounts,
   scope,
+  symbol,
   t,
 }: {
   txns: readonly TxnRow[];
   accounts: readonly Account[];
   /** The `?account=` in force. Non-null means every row is that account's, so the column goes. */
   scope: number | null;
+  /** The instrument this ledger is about, so a correction can redirect back to its page. */
+  symbol: string;
   t: Translate;
 }) {
   // The account column exists only in the combined view, and only when it discriminates.
@@ -70,6 +83,11 @@ export function TxnTable({
             <Th labelKey="txn.col.price" t={t} align="right" />
             <Th labelKey="txn.col.fee" t={t} align="right" />
             <Th labelKey="txn.col.effect" t={t} />
+            {/* No label. The column holds one control per correctable row and a heading
+                would name an action rather than a quantity -- and `page-holding-detail.md`
+                budgets six columns of content, which this is not one of. The header cell
+                still exists, because a `<th>`-less column shifts every row's cells. */}
+            <th className="py-1.5 pl-3" />
           </tr>
         </thead>
         <tbody>
@@ -122,6 +140,17 @@ export function TxnTable({
                       {t("txn.reverses", { id: String(row.reverses_txn_id) })}
                     </span>
                   )}
+                </td>
+                <td className="py-1.5 pl-3 text-right">
+                  {/* `canReverse` and not a condition written here. Which rows are
+                      correctable is a decision, it mirrors `REVERSIBLE_KINDS`, and a
+                      chain of `&&` in this cell is a decision no test can reach -- the
+                      rule this whole `lib/` directory exists under. An already-corrected
+                      row gets nothing rather than a disabled button: a control that
+                      cannot be pressed is a question about why. */}
+                  {canReverse(row) ? (
+                    <ReverseButton row={row} symbol={symbol} accountId={scope} t={t} />
+                  ) : null}
                 </td>
               </tr>
             );
