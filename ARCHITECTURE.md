@@ -159,8 +159,10 @@ app/
     accounts.py        the name, kind and currency rules a hand-created account
                        satisfies; the display bound is here and not in the
                        schema                                              built
-    threads.py         whether a thread may take another turn: the cap, the three
-                       refusals, and why a NULL version is one                built
+    threads.py         whether a thread may take another turn: the cap, measured
+                       either side of layer 2, and the three refusals        built
+    summary.py         what a compaction summary may not carry: no digit, no CJK
+                       numeral, no marker -- the strict reading              built
     preferences.py     the five tiers a stored preference renders as,
                        `normalise`, and the three closed vocabularies      built
     money.py           the one Decimal -> string entry point               built
@@ -271,8 +273,11 @@ app/
     tools/impl.py      the tools themselves, and default_registry which
                        assembles them; six so far                        partial
     verification.py    numeric_verify adapted to the loop's hook           built
-    prompts.py         all three prompts and all three version namespaces  built
+    prompts.py         all four prompts, three `prompt_version` namespaces
+                       and `summary@`, which is not one of them              built
     compaction.py      layer 1, tool-result clearing. Pure                 built
+    summarize.py       layer 2, the reversible summary, and the hook that
+                       composes the two -- layer 1 first, always             built
     results.py         the ResultSource seam context_retrieve reads
                        through                                             built
     skills/            the loader, VERSION, and two of the four skills; under
@@ -451,7 +456,7 @@ One line of responsibility each.
 | `outbox` | Transactional outbox; exactly-once-observable notification | built (two channels and two windows, sized independently. A narrative arriving after its mail is dropped and logged rather than forced -- the design's one otherwise-silent failure mode) |
 | `report` | Deterministic facts plus regenerable narrative | partial (facts, narrative, surface, delivery, preferences and backfill all built; five facts carry a reason token because this build has no producer for them. Block 07 section 2 is closed) |
 | `agent_tools` | Validate, call, serialize. No calculation | partial (four tools over data that exists, plus `context_retrieve` and `load_skill`, the two written-down exceptions to the result envelope. `get_instrument_history`, `get_news`, `get_user_preferences` and `search_instruments` remain) |
-| `agent_runtime` | Tool loop, budget, context assembly, compaction, replay, and the nine prompt segments | partial (loop, budget, context, replay regime A, verification, run persistence, compaction layers 1 and 3, three-tier skill loading with tier 3 refused by the design, and two provider clients behind one unchanged seam, chosen per `trigger`. Segment [8] has a producer since Unit 45, so a thread takes more than one turn -- capped at `threads.MAX_TURNS`, because layer 2, the reversible summary, is the one absent layer and layer 1 structurally cannot shrink loaded history. Its hard part is that a summary must restate no number) |
+| `agent_runtime` | Tool loop, budget, context assembly, compaction, replay, and the nine prompt segments | partial (loop, budget, context, replay regime A, verification, run persistence, all three compaction layers, three-tier skill loading with tier 3 refused by the design, and two provider clients behind one unchanged seam, chosen per `trigger`. Segment [8] has a producer since Unit 45, so a thread takes more than one turn; layer 2 replaces the earlier ones since Unit 47, billed to the same run and refused outright if the summary carries a number. What is absent is **persistence** -- the summary lives for one turn, so a long thread is compressible rather than cheap -- and the half of layer 3 that would let `context_retrieve` name a `message` row) |
 | `numeric_verify` | Check every number in model output against the tool transcript | partial (L1-L3, the tolerance model, a `channel` on the boundary finding, and both halves of the failure path; L4's async judge waits on Block 08. Two entry points, and `verify_within` is stricter than `verify` rather than a reuse of it) |
 | `evals` | Frozen, versioned evaluation across three regimes | partial (Regime 3 mode A built: a frozen world, a loader that refuses an unknown assertion key, three golden cases and seven tests about the harness itself. Regime 1 is mostly built under other names. Regime 2 is blocked on the `arch` decision rather than on work; mode B, the rubric judge and the release pipeline are unbuilt) |
 | `web_api` | REST plus chat SSE; runs no scheduled work | partial (fourteen read-only resources and ten writes -- the correction, and the account create and close. Watchlist and rule creation remain. There is still no edit and no delete on `txn`, and there will not be: on an append-only table a correction is a row. `account` is **not** append-only, which is why closing one is an `UPDATE` and why the two tables answer that question differently) |
@@ -595,7 +600,17 @@ hue is the direction of money.
   conversation that actually happened; `build_context()` re-derives from it each
   time.
 - **Summaries never restate specific numbers**, or they become permanent "facts"
-  with no `as_of`.
+  with no `as_of`. Unit 47 gave that line its enforcer, and the enforcer is
+  deliberately stricter than the one over answers: `domain/summary.defects_in`
+  refuses **any** digit, any Chinese numeral and any bracketed marker, reading
+  `extract_numbers` with `mask=False`. The masking that protects an answer --
+  `mask_non_financial`, which exists so a correct sentence is never withheld over a
+  timestamp -- is a hole in a summary, because a summary has no transcript to be
+  checked against and every number in one is unsourced by construction. A marker is
+  refused for a sharper reason than being noise: history returns to the prompt raw,
+  so a copied `[t1:...]` does not dangle in the next turn, it resolves to that
+  turn's first tool call. A summary that breaks the rule is **refused, never
+  edited** -- one repair attempt, then the compaction pass reports no progress.
 - **Within one thread the tool list, the skill index and the preference snapshot are frozen** --
   prefix cache reuse, and zero instruction conflict. Unit 45 gave the first two an
   enforcer, which they had never needed: a thread could not outlive a request, so there
@@ -649,6 +664,11 @@ hue is the direction of money.
 - **Four version numbers move independently**: `prompt_version`,
   `toolset_version`, `skillset_version`, `facts_version`. `prompt_version` has
   three namespaces that evolve separately: `chat@`, `report@`, `alert_enrich@`.
+  Since Unit 47 there is a fifth, `SUMMARIZER_VERSION` (`summary@`), and it is
+  deliberately not a `prompt_version` namespace: rewording the summarizer does not
+  invalidate a chat evaluation and rewording chat does not make an old summary
+  wrong. It has no column yet -- `conversation.summarizer_version` is where it goes
+  when a summary is first persisted -- so today it is logged with the pass.
 
 ### Product boundaries
 
@@ -942,13 +962,14 @@ section instead.
 | Evaluation rhythm | **Nothing** in the state machine -- it uses timestamps, not counters. But a **rule's own durations** are wall-clock, so an exact multiple of the cadence loses to jitter: `cooldown_minutes: 1440` on a daily rule silently skips a day, and `max_per_trading_day` is already that control | [why](DEPENDENCIES.md#evaluation-rhythm) |
 | Adding or removing a provider | The `instrument_alias.src`, `daily_bar.src` and `minute_bar.src` value sets; the fallback chain; and `domain/types.MARKET_SOURCES`, which is an **allowlist** on purpose | [why](DEPENDENCIES.md#adding-or-removing-a-provider) |
 | **Aliasing one instrument to a second live feed** | Two writers then share a `minute_bar` row, and `src`, `tick_count` and `volume` stop describing one feed. `tests/contract/test_instrument_aliases.test_no_instrument_is_streamed_by_two_feeds`, read from the **seed migrations** and not from the database. `fixtures/ticks/dev.jsonl` covers every instrument both live feeds cover, which is why `streamer-replay` is profiled rather than default | [why](DEPENDENCIES.md#aliasing-one-instrument-to-a-second-live-feed) |
-| **Anything a turn waits on** | The limit has to be enforced where the time is spent, not only between rounds: `core` wraps the model call in `asyncio.timeout(budget.remaining_ms / 1000)`, and a deadline reached mid-request is `budget_exceeded` and never `model_error` | [why](DEPENDENCIES.md#anything-a-turn-waits-on) |
+| **Anything a turn waits on** | The limit has to be enforced where the time is spent, not only between rounds: `core` wraps the model call **and the compaction hook** in `asyncio.timeout(budget.remaining_ms / 1000)`, and a deadline reached mid-request is `budget_exceeded` and never `model_error` | [why](DEPENDENCIES.md#anything-a-turn-waits-on) |
 | **A response the provider cut short** | `Completion.truncated` -- `max_tokens` is `budget_exceeded` and never an answer, its reason names the ceiling, and a fragment's tool calls are **not** invoked. Both clients already normalise onto that one value | [why](DEPENDENCIES.md#a-response-the-provider-cut-short) |
 | **Anything that publishes a turn's prose** | The gate lives in `core._finish`, so every exit passes it, not in the one branch where the model stopped asking for tools. One `_withhold`; the stop reason is **composed, never replaced** | [why](DEPENDENCIES.md#anything-that-publishes-a-turns-prose) |
 | The model or its fallback chain | `budget.PRICING` must hold every entry; `LLMClient.fallbacks` puts the rest of the chain on the seam so `Budget` prices it before the run opens; and whatever the client keeps **per round** has to survive the switch | [why](DEPENDENCIES.md#the-model-or-its-fallback-chain) |
 | **A model call outside a user's own request** | Whose data it sends: `llm/factory.MODEL_SAFE_USER` and `may_reach_model`, refused **before** the client is built, at every driver. Every driver that answers a request pins `DEMO_USER = 1` off it. Also `_append_repair`'s closing sentence and `verify_within`'s `source_name` -- both named a channel the new pipeline does not have | [why](DEPENDENCIES.md#a-model-call-outside-a-users-own-request) |
 | Adding an LLM provider | `KNOWN_MODELS` and `DEFAULT_MODELS`, checked against `budget.PRICING` by `tests/unit/test_llm_factory.py`; a `PROVIDERS` entry naming its credential field; its data terms in writing in `.env.example`; and the per-round question answered by a **captured pair** | [why](DEPENDENCIES.md#adding-an-llm-provider) |
 | A provider's request or response shape | Capture before decoding, and capture the shape you are about to rely on rather than the one that is easy to get; `fixtures/providers/` | [why](DEPENDENCIES.md#a-providers-request-or-response-shape) |
+| **A compaction pass that costs anything** | `agent/summarize.py`: layer 1 **first** and a pass does one thing, so the loop re-measures between them. `Compaction.usage` and `usage_model` travel back and `run_turn` charges them **before** reading `made_progress` -- the refused paths spend real tokens. The hook is inside the wall deadline. `domain/summary` is the gate and is stricter than `numeric_verify` on purpose; a failing summary is **refused, never edited**, after one repair. `KEEP_LAST_TURNS` protects the antecedent of a follow-up, and whole pairs only. `SUMMARIZER_VERSION` is a fifth version number with no column yet | [why](DEPENDENCIES.md#a-compaction-pass-that-costs-anything) |
 | **A second turn on one thread** | `domain/threads.MAX_TURNS` and the three `RESUME_REFUSALS`; a **NULL** recorded version refuses rather than matching. `services/preferences.resume_thread` is a sibling of `open_thread` and calls `preferences_of` **unchanged**. The refusal is a **4xx before the first byte**, not an SSE event, and it opens **no** `agent_run` row. `next_seq` derives the question's seq and the answer's is that **plus one** -- `history_for` finds a reply at exactly `seq + 1`. History is **raw** content, carries only answered turns, and is **not** a whitelist for `numeric_verify`. `_progress_json` owns the id, not `core.Progress` | [why](DEPENDENCIES.md#a-second-turn-on-one-thread) |
 | **A card the chat surface keeps** | `frontend/lib/chat-stack.ts`: the thread lives **in** the stored blob and `ChatClient.commit` is its only writer -- there is no second key. `cardState` is three answers and `cardStatus` is a **separate** question, because what to print depends on whether a trail is moving and on whether this page is the one that asked. Every refusal **drops its card and hands the question back**. A foreign `STACK_VERSION` is dropped **whole**. The card is the persisted form and therefore carries **no account scope** | [why](DEPENDENCIES.md#a-card-the-chat-surface-keeps) |
 | **A preference reaching a prompt** | Two channels: `context.CHANNELS` and `_CHANNEL_COPY`, whose key sets must match, and chat's two sentences are the **byte-identical default**. A report has no `conversation` row, so its snapshot is frozen in `facts` and read back from there, never live. `domain/preferences.ATTRIBUTABLE` and the five `TIERS`, whose key set must equal `context._TIER_PHRASE`'s. `proposed` is **not** a tier: it is excluded in `store/preferences.active_for`'s `WHERE`, and `tier_of` raises. The classification is `domain/` and the wording is `agent/`, so rewording is a `prompt_version` bump | [why](DEPENDENCIES.md#a-preference-reaching-a-prompt) |

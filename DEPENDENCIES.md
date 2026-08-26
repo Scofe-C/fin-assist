@@ -1829,6 +1829,132 @@ ever had one process; the only window is a partial rollout, bounded by one `up`
 and by a 30s TTL, and it was observed -- a container running old code beside a
 healthcheck reading new code reports unhealthy until it is restarted.
 
+## A compaction pass that costs anything
+
+Layer 1 costs nothing. It is pure, it invents nothing, and everything it removes is
+still in `agent_tool_call` and still fetchable with `context_retrieve`. Every property
+the compaction hook had until Unit 47 came from that, and layer 2 has none of them: it
+calls a model, it spends tokens, it waits on a provider, and it replaces prose with
+prose. So four things that were true by construction now have to be arranged.
+
+**The order is not a preference.** `compact_context` runs layer 1 and, if it cleared
+anything, returns. The loop re-measures and calls back if the context is still too big.
+Doing both in one pass would spend a model call the free layer might have made
+unnecessary, and the free layer is also the reversible one. Layer 2 runs only where
+layer 1 is structurally unable to help -- a context whose bulk is conversation rather
+than tool results, which is exactly the case `refs_from` puts out of layer 1's reach.
+
+**A pass that spent tokens has to say so, because the `Budget` is a local in
+`run_turn`.** `Compaction` carries `usage` and `usage_model` back and the loop calls
+`budget.add` **before** it reads `made_progress`. Two consequences, both deliberate: a
+refused summary is charged, because two round trips that produced nothing cost what they
+cost and a run that gets cheaper when it goes wrong cannot be reasoned about; and the
+model priced is whoever answered, not `ctx.llm.model`, because a client with a fallback
+chain can degrade mid-turn. Block 04 names the billing as the first of the summary's
+three constraints, and this is the seam that makes it true rather than intended. It is
+the same lesson as Unit 6c's verify hook, which returned `str | None` and dropped the
+verdict, the findings and the annotation coverage at the seam.
+
+**The hook is inside the wall deadline.** `core` wraps `ctx.compact` in the same
+`asyncio.timeout(budget.remaining_ms / 1000)` as the model call, and a compaction that
+outlasts it is `budget_exceeded` with a reason naming the compaction -- never
+`model_error`, and never the driver's own HTTP timeout deciding. Layer 1 could not wait,
+so the hook did not need this; layer 2 makes the compaction hook the second place a turn
+can hang, which is the row above this one applied to a new caller.
+
+**A model call inside a compaction pass shares the turn's client, and that has a visible
+consequence.** A summary call that meets a rate limit advances the client's fallback
+index, which is sticky for the rest of the turn -- so a compaction pass can change which
+model writes the answer. Observed in live verification rather than reasoned about. It is
+still the right arrangement: a second client would bill a different chain, would need its
+own `TRIGGER_PROVIDERS` entry, and would send the same conversation to a provider chosen
+by nothing.
+
+### What the summary may contain, and why the rule is stricter than the answer's
+
+`domain/summary.defects_in` refuses any digit, any Chinese numeral and any bracketed
+marker, and it reads `numeric_verify.extract_numbers` with `mask=False`. One scanner,
+two entry points, opposite biases -- the shape `verify` and `verify_within` already
+have.
+
+The asymmetry is the whole point. `mask_non_financial` is permissive on purpose: an
+answer is checked against a transcript, so a date read as a quantity would withhold a
+correct sentence, and the comments on `_NON_FINANCIAL` argue explicitly for "a missed
+hallucination, never a blocked correct answer". A summary has no transcript and never
+will -- the tool results it might cite were cleared rounds ago and the turns it stands
+in for are the ones being removed. So *every* number in a summary is unsourced, and the
+masking that protects an answer is the hole. "The value on 2026-08-26" is exactly as
+unanchored as "$412,880.14", and it is what a model writes when told not to write the
+second.
+
+A marker is refused for a sharper reason than tidiness. `history_for` returns raw
+content, markers and all, so the turns being summarized are full of
+`[t1:quotes.0.price]`. In the turn that reads the summary, `t1` names *that* turn's first
+tool call -- so a copied ref does not dangle, it resolves to something plausible and
+wrong. Any bracketed span is refused rather than only a well-formed annotation, because
+a malformed `[t9:` is not an improvement and a summary has no other use for a bracket.
+
+The prompt asks for English and the CJK rule is what makes that enforceable rather than
+hopeful: the ordinary Chinese words for "some" and "together" begin with the character
+for one, so a Chinese summary is almost certain to be refused. That is the intended
+outcome for a prompt that asked for English, and it is written down in
+`domain/summary`'s docstring because it is the wrong thing to meet as a mystery.
+
+**A failing summary is refused, never repaired into compliance.** One feedback attempt
+quoting the offending fragments -- `describe` quotes them because "a number was found" is
+not actionable -- and then the pass reports no progress and the turn ends with an honest
+sentence. Editing the digits out would be this codebase's oldest rule broken in a new
+place: a check that mutates output is not a check.
+
+### Which turns may go, and what must not
+
+`KEEP_LAST_TURNS` is two, and it is **not** symmetry with layer 1's `KEEP_LAST_ROUNDS`.
+Unit 45's whole point was that "and what did I pay for it?" resolves against the turn
+before it; summarizing that turn removes the antecedent of the question being asked.
+
+Whole pairs only, and the shape is asserted rather than trusted. `history_for` returns
+adjacent `user`/`assistant` pairs and drops any question whose turn published nothing,
+precisely so the provider never sees two `user` roles in a row. Layer 2 removes a prefix
+of that list, so an odd count, a leading `assistant` or content that is not a plain
+string means it summarizes nothing rather than handing the provider a conversation that
+begins mid-exchange -- a failure that arrives as a provider rejection with nothing local
+to explain it.
+
+One summary per turn. A second pass would be summarizing a summary, and the only new
+material it could fold in is the turns that were deliberately kept.
+
+### The cap either side of it
+
+`domain/threads.MAX_TURNS` used to be a wall: without it a long thread reached the first
+checkpoint, found nothing to clear, and ended `budget_exceeded` before any model call.
+With layer 2 it is two measured relationships, and both are in
+`tests/unit/test_threads.py`:
+
+- history alone at the cap stays **under** the compact threshold, so no turn opens by
+  paying for a summary before it has read the question. That matters because nothing
+  persists a summary, so the cost would recur every turn.
+- history at the cap **plus** the tool results layer 1 may never clear goes **over** it,
+  so layer 2 is reachable at all. At the old cap of twenty it did not: the worst context
+  a turn could build came to 83% of the threshold, which would have made the summarizer
+  unreachable code with a prompt, a gate and a repair path.
+
+### What is not built, and why the absence is safe
+
+Nothing persists a summary. `conversation.summary`, `summary_upto_message_id` and
+`summarizer_version` have had no writer since migration 007 and still do. The
+consequence is a cost -- a long thread re-summarizes on each turn that needs it -- and a
+guarantee: `message` remains the record, `build_context` re-derives, and a bad summary
+lives for one turn instead of becoming a fact about the thread. When persistence lands,
+`SUMMARIZER_VERSION` gets its column and the first bound on the cap can relax.
+
+`context_retrieve` reads `agent_tool_call` and cannot name a `message` row, so a
+summarized turn is not fetchable inside the turn that summarized it. The block that
+carries the summary into the prompt says so rather than inviting a call that cannot be
+served -- `prompts.py`'s rule is that an instruction nothing enforces is a wish, and the
+same applies to a promise.
+
+---
+
 ## Anything a turn waits on
 
 A limit checked only *between* rounds cannot stop the round it is inside. That is

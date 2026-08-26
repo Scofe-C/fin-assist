@@ -7,6 +7,7 @@ status; this is the record behind it. Newest first, in the order the units ran.
 Nothing here is a rule. The rules live in `ARCHITECTURE.md` section 6, and the
 per-change checks in its section 8; this file is why they say what they say.
 
+- [Unit 47: compaction layer 2, and the cap that made it unreachable](#unit-47-compaction-layer-2-and-the-cap-that-made-it-unreachable)
 - [Unit 46: the card stack, and a button behind a condition that could never be true](#unit-46-the-card-stack-and-a-button-behind-a-condition-that-could-never-be-true)
 - [Unit 45: a second turn on one thread, and three tests that proved nothing until they did](#unit-45-a-second-turn-on-one-thread-and-three-tests-that-proved-nothing-until-they-did)
 - [Unit 44: two folding rules, and the fallthrough that folded a transfer as income](#unit-44-two-folding-rules-and-the-fallthrough-that-folded-a-transfer-as-income)
@@ -74,6 +75,132 @@ and 4, and why is in `docs/LESSONS.md`.
 - Unit 6c -- verify() in run_turn, the first real TurnStore, and the chat system
   prompt that asks for annotations
 - Unit 11 -- daily bars, FX, and a bigger simulated portfolio
+
+## Unit 47: compaction layer 2, and the cap that made it unreachable
+
+Block 04 designs three compaction layers. Layer 1 -- clearing old tool results -- shipped
+in Unit 6c and is free, lossless and pure. Layer 2, the reversible summary, was the one
+absent layer, and `domain/threads.MAX_TURNS` existed as its placeholder: its own comment
+said so, and said it was the single line to revisit when the summary landed.
+
+**What layer 1 structurally cannot do is exactly what layer 2 does.** `refs_from`
+enumerates *this turn's* tool calls, so a message whose `tool_use_id` this turn did not
+produce is not in the map and is never rewritten. `summarize.eligible_turns` reads the
+same map the opposite way: everything before the first message this turn appended is
+prior conversation, and that is what it replaces. The boundary is not a convention that
+could be relaxed, and the test asserts the **partition** rather than each half.
+
+### Two things measured before anything was written
+
+**Can a real model satisfy "no digits at all"?** The rule is only worth having if a
+summary can pass it; a gate nothing can satisfy is a layer that always reports no
+progress. Measured first, against the live provider with a four-turn conversation full of
+prices and two candidate prompts: the strict one came back at 249 characters with no
+digit and no marker in them, the looser one at 387. So the strict rule was frozen and the
+loose one thrown away.
+
+**Could layer 2 ever be called at `MAX_TURNS = 20`?** No, and this is the finding that
+shaped the unit. Chat's `max_compactions` is 2, and layer 2 only runs on a pass where
+layer 1 found nothing -- which means the context is over the threshold with nothing
+clearable. `estimate_tokens` over a real assembled prompt:
+
+    prefix, before any history                        2,980
+    one long turn                                       268
+    twenty turns, history alone                       8,350   (28%)
+    twenty turns + the two 32KB results layer 1 keeps 24,842   (83%)
+    sixty turns, history alone                       19,090   (64%)
+    sixty turns + those same two results             35,582  (119%)
+
+At twenty, the worst context a turn can build is five thousand tokens short of the
+threshold. So the summarizer, its prompt, its gate and its repair path would all have
+shipped with no path able to reach any of them.
+
+`MAX_TURNS` is therefore 60, and the two tests now pin **two** relationships rather than
+one: history alone stays under the threshold, so no turn opens by paying for a summary
+before it has read the question; and history plus the results layer 1 may never clear
+goes over it, so layer 2 is reachable. Mutating the constant fails one test in each
+direction.
+
+### The gate is the mirror of `numeric_verify`, deliberately
+
+`domain/summary` refuses any digit, any Chinese numeral and any bracketed marker.
+`extract_numbers` grew a `mask=False` reading rather than a second scanner, and the
+argument for the strictness is that the two entry points face opposite risks:
+`mask_non_financial` exists so a correct **answer** is never withheld over a timestamp,
+and a summary has no transcript, so the same masking is a hole. "The value on 2026-08-26"
+is exactly as unanchored as "$412,880.14", and it is what a model writes when told not to
+write the second.
+
+The marker rule is a different failure with the same cause. History goes back into the
+prompt raw, so the turns being summarized are full of `[t1:quotes.0.price]` -- and in the
+turn that reads the summary, `t1` names *that* turn's first tool call. A copied ref does
+not dangle; it resolves to the wrong thing.
+
+One repair attempt, then the pass reports no progress. The summary is never edited into
+compliance, because a check that mutates output is not a check.
+
+### Three seams that had to move
+
+- **`Compaction` carries `Usage` back.** The `Budget` is a local in `run_turn`, so a hook
+  that spends tokens had no way to say so -- and Block 04's first constraint on
+  summarizing is that the call is billed to the same `agent_run`. It is returned on the
+  refused paths too and charged **before** the progress check: a run that gets cheaper
+  when it goes wrong cannot be reasoned about. The same seam lesson as Unit 6c's verify
+  hook, which returned `str | None` and threw the verdict away.
+- **The compaction hook is now inside the wall deadline.** Layer 1 could not wait, so the
+  hook sat outside the `asyncio.timeout` that wraps the model call. Layer 2 waits on a
+  provider, and an unwrapped hang would have ended the turn through the driver's own HTTP
+  timeout and been reported as the provider's fault -- the defect Unit 24 already fixed
+  once, in the other place a turn waits.
+- **A pass does one thing.** `compact_context` runs layer 1 and returns if it cleared
+  anything; the loop re-measures and calls back. Doing both would spend a model call the
+  free layer might have made unnecessary. When both decline, the reason is **composed**,
+  because "compaction made no progress" carrying only the conversation half sends a
+  reader to look at a thread when the answer may be one enormous tool result.
+
+### Live verification
+
+Against the running stack and the real provider, with a thread of eight synthetic turns
+and the threshold lowered so the first checkpoint trips -- which is the structural case
+`MAX_TURNS` used to prevent, reproduced deliberately.
+
+A context of 15,697 tokens over a 10,000 threshold, an empty transcript, layer 1 with
+nothing to clear. Layer 2 summarized six turns, history went from 16 messages to 4, and
+the summary passed the gate on the first attempt while carrying the one thing that
+mattered from those turns -- that the user cares about US equities and not the crypto
+side -- with no digit in it. The turn then made three tool calls, verified, and
+**completed**. The stored row reads `cost_usd 0.007321` and `tokens_in 15,544`, and the
+summarizer's 386 input tokens are inside that figure.
+
+Two earlier runs at tighter thresholds are worth keeping as well: both ended
+`budget_exceeded` with the composed reason naming *both* layers, which is what that
+sentence is for -- and one of them showed the second pass declining rather than
+summarizing a summary.
+
+One observed property that is not a defect but is worth writing down: the summarizer
+shares the turn's client, so a summary call that meets a rate limit **degrades the chain
+for the rest of the turn**, the answer included. That is the right trade -- a second
+client would bill a different chain and would send the same conversation to a provider
+chosen by nothing -- but it means a compaction pass can change which model answers.
+
+### What is deliberately not here
+
+**Persistence.** Nothing writes `conversation.summary`, `summary_upto_message_id` or
+`summarizer_version`, which have had no writer since migration 007. The summary lives for
+one turn: `message` stays the record, `build_context` re-derives, and a bad summary can
+never become a fact about the thread. That is a stronger guarantee than the design asked
+for, and it is why the cap's first bound matters -- without persistence, a thread whose
+history alone exceeded the threshold would pay for a summary on every turn.
+
+**Retrieval of a summarized turn.** `context_retrieve` reads `agent_tool_call` and cannot
+name a `message` row, so the summary block says the turns are not retrievable in this
+turn rather than inviting a call that cannot be served. That is the remaining half of
+layer 3.
+
+**A fifth version number with nowhere to live.** `SUMMARIZER_VERSION` is `summary@1`, its
+own namespace rather than a fourth `prompt_version` spelling -- rewording the chat prompt
+does not make an old summary wrong, and rewording this one does not invalidate a chat
+evaluation. It is logged with the pass and stored nowhere until persistence lands.
 
 ## Unit 46: the card stack, and a button behind a condition that could never be true
 

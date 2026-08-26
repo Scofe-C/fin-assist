@@ -496,8 +496,9 @@ Designed in full, not yet implemented:
 - **Chat history that outlives the session.** The *backend* takes more than one turn
   since Unit 45: `POST /v1/chat` accepts the thread it continues, loads the earlier
   turns into the prompt, and answers under the preferences turn one froze. A thread
-  holds twenty turns and then refuses, because compaction layer 1 cannot shrink loaded
-  history and layer 2 does not exist -- and it refuses a turn at all if the tool list or
+  holds sixty turns and then refuses -- a cap that used to be the only thing standing
+  between a long thread and an answerless turn, and is now a measured bound either side
+  of compaction layer 2 -- and it refuses a turn at all if the tool list or
   skill index has moved since it was opened, which is the invariant's first enforcer
   rather than a new rule. Since Unit 46 the page renders the conversation as a stack of
   question-and-answer cards, each with its own timestamp and run id, surviving a reload
@@ -513,9 +514,13 @@ Designed in full, not yet implemented:
   as a preference, because there is no such preference and the cost is already shown.
 - **The rest of the agent.** Four tools over data that already exists, plus
   `context_retrieve` and `load_skill`. `numeric_verify`'s L4 async judge waits on
-  Block 08's mode B, and so does the rubric judge. Of the three compaction layers, 1 and 3 are in;
-  the absent one is 2, the reversible summary, whose hard part is that a summary
-  must restate no number. **Both providers are
+  Block 08's mode B, and so does the rubric judge. All three compaction layers are in as
+  of Unit 47: the summary is written by the same client the turn uses, billed to the same
+  run, and refused outright if it carries a digit, a Chinese numeral or a receipt marker
+  -- a summary has no transcript to be checked against, so every number in one is
+  unsourced by construction. What is not in is persistence: the summary lives for one
+  turn, `message` stays the record, and `conversation.summary` still has no writer. So a
+  long thread is compressible but not yet cheap. **Both providers are
   demo surfaces only**, for unrelated reasons and neither of them the price:
   Google's terms say unpaid content is used to improve its products and may be
   read by human reviewers, and DeepSeek -- which has no free tier at all -- says
