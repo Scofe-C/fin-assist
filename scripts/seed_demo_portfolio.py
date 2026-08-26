@@ -2,6 +2,7 @@
 
     uv run python scripts/seed_demo_portfolio.py
     uv run python scripts/seed_demo_portfolio.py --show      # read it back, write nothing
+    uv run python scripts/seed_demo_portfolio.py --file mine.jsonl   # a different ledger
 
 THIS IS NOT A GATE. It writes to the database and needs Postgres up, so it is
 never added to check_all.py or to CI.
@@ -32,11 +33,20 @@ insert is `ON CONFLICT DO NOTHING` and running this twice is a no-op that delete
 nothing and duplicates nothing. `source='csv'` is not a fudge: this is a file being
 loaded, and `'manual'` would claim someone typed them in.
 
-There is deliberately no `--reset` and no `--reverse`. Retracting demo data the
-invariant-respecting way means writing reversing transactions, and `fold_positions`
-refuses to fold those -- undoing a reversal has no rule yet. Offering a flag whose
-output the reader cannot process would be worse than offering nothing. To start
-over, `docker compose down -v`.
+There is deliberately no `--reset` and no `--reverse`, and since Unit 42 that is a
+choice about a development script rather than a consequence of the fold. It used to
+be the latter: retracting demo data the invariant-respecting way means writing
+reversing transactions, `fold_positions` refused to fold those, and offering a flag
+whose output the reader could not process would have been worse than offering
+nothing. Corrections fold now -- the pair is removed -- so the flag would work. It
+is still not here, because `POST /v1/txn/reverse` is the thing a person should reach
+for and a bulk retraction from a script is how a demo ledger gets half-retracted at
+2am. To start over, `docker compose down -v`.
+
+`--file` takes a different ledger, defaulting to the fixture below. The loader's
+own idempotency is `UNIQUE (user_id, source, external_id)`, so two files sharing an
+`external_id` collide by design -- which is the right answer, since the id is the
+claim that these are the same entry.
 
 ## It deliberately does not touch the watchlist, and that was learned the hard way
 
@@ -89,6 +99,9 @@ from app.store import ledger as ledger_store  # noqa: E402
 # an unpaid model tier, so there is one user and it is not configurable.
 DEMO_USER = 1
 
+# The default, not the only one: `--file` overrides it. A module-level constant
+# rather than an argparse default so that `seed()` can be called from a test without
+# going through the parser.
 DATA_FILE = REPO_ROOT / "fixtures" / "portfolio" / "demo_txns.jsonl"
 
 # The loader writes `csv`, because that is what this is. `manual` would assert
@@ -281,7 +294,7 @@ async def report(conn: AsyncConnection) -> None:
     print("\nNo prices here: valuing this needs Redis and is what get_positions does.")
 
 
-async def seed(*, show_only: bool) -> int:
+async def seed(*, show_only: bool, data_file: Path = DATA_FILE) -> int:
     settings = get_settings()
     conn = await AsyncConnection.connect(
         _host_url(
@@ -295,13 +308,19 @@ async def seed(*, show_only: bool) -> int:
             await report(conn)
             return 0
 
-        rows = load_rows(DATA_FILE)
+        if not data_file.exists():
+            # Loudly, and naming the path as given rather than as resolved: a typo in a
+            # `--file` argument is the likeliest way to reach this, and the resolved
+            # absolute path is the one thing that does not help find it.
+            raise SystemExit(f"no such ledger file: {data_file}")
+
+        rows = load_rows(data_file)
         ids = await resolve_instruments(conn, {r["instrument"] for r in rows})
         accounts = await resolve_accounts(conn, {r["account"] for r in rows})
         inserted = await insert_txns(conn, rows, ids, accounts)
         await conn.commit()
 
-        print(f"{len(rows)} row(s) in {DATA_FILE.name}: {inserted} inserted, "
+        print(f"{len(rows)} row(s) in {data_file.name}: {inserted} inserted, "
               f"{len(rows) - inserted} already present")
         await report(conn)
         return 0
@@ -316,12 +335,19 @@ def main(argv: list[str]) -> int:
         action="store_true",
         help="fold and print what is already in the ledger, writing nothing",
     )
+    ap.add_argument(
+        "--file",
+        type=Path,
+        default=DATA_FILE,
+        metavar="PATH",
+        help=f"the JSONL ledger to load (default: {DATA_FILE.name})",
+    )
     args = ap.parse_args(argv)
 
     if sys.platform == "win32":
         # psycopg3's async path cannot run on the Proactor loop.
         asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
-    return asyncio.run(seed(show_only=args.show))
+    return asyncio.run(seed(show_only=args.show, data_file=args.file))
 
 
 if __name__ == "__main__":
