@@ -7,6 +7,7 @@ status; this is the record behind it. Newest first, in the order the units ran.
 Nothing here is a rule. The rules live in `ARCHITECTURE.md` section 6, and the
 per-change checks in its section 8; this file is why they say what they say.
 
+- [Unit 46: the card stack, and a button behind a condition that could never be true](#unit-46-the-card-stack-and-a-button-behind-a-condition-that-could-never-be-true)
 - [Unit 45: a second turn on one thread, and three tests that proved nothing until they did](#unit-45-a-second-turn-on-one-thread-and-three-tests-that-proved-nothing-until-they-did)
 - [Unit 44: two folding rules, and the fallthrough that folded a transfer as income](#unit-44-two-folding-rules-and-the-fallthrough-that-folded-a-transfer-as-income)
 - [Unit 43: the account dimension's first writer, and a parameter that shared a name with the scope](#unit-43-the-account-dimensions-first-writer-and-a-parameter-that-shared-a-name-with-the-scope)
@@ -73,6 +74,116 @@ and 4, and why is in `docs/LESSONS.md`.
 - Unit 6c -- verify() in run_turn, the first real TurnStore, and the chat system
   prompt that asks for annotations
 - Unit 11 -- daily bars, FX, and a bigger simulated portfolio
+
+## Unit 46: the card stack, and a button behind a condition that could never be true
+
+Unit 45 gave a thread a second turn. The page still rendered one `AnswerPanel` and threw
+the previous answer away, so **the model remembered more than the reader could see**: a
+follow-up like "and what did I pay for it?" was answered from a question no longer on
+screen. The thread id was deliberately held in React state and kept out of
+`sessionStorage` for that exact reason -- a thread surviving a reload with nothing
+rendered is a memory nobody can look at.
+
+This is not new design. `docs/blocks-frontend/page-ask.md`'s "Runs" section specified the
+stack before chat was multi-turn, said in as many words that it "upgrades to multi-turn
+without a redesign", and its acceptance 8 is this. What was owed was the debt, not a
+decision.
+
+**What it is.** `frontend/lib/chat-stack.ts`, pure and tested, owns what a card is:
+`openCard`, `dropCard`, `noteIds`, `settleCard`, `endThread`, `cardState`, `cardStatus`,
+`pendingCard`, `threadBreaks`, `readStack`/`writeStack`, `clockLabel`. `AnswerCard`
+renders one; `ChatClient` owns the clock, the ids and the network. The stack and the
+thread it continues are one blob under one `sessionStorage` key, written by one
+function -- a stack without its thread would continue a conversation the cards do not
+show, and a thread without its stack is the invisible memory again.
+
+`fin-assist.chat.run_id` is **gone**, not kept beside it. The run in flight is the newest
+card with an id and no answer, which is the same fact the separate key held; two places
+holding one fact is the shape this codebase has paid for repeatedly.
+
+### A recovery button behind a condition that could never be true
+
+`ChatClient`'s 429 branch offered "show the running turn" under `phase === "busy" &&
+runId !== null`, and `ask` set `runId` to `null` four lines earlier, before the request
+that could be refused. So the offer was unreachable on every path that could produce it,
+and had been since Unit 7b-1. With a stack there is something to point at: the refusal
+drops its own card and the button reads `pendingCard`, which is a *different* turn's run
+by construction.
+
+The same reset is why the four refusal branches now drop the card they opened. A card
+with no run id that nothing is driving can never settle and can never be recovered, and
+leaving one behind would have been the first way to make the stack lie.
+
+### The card the trail was speaking for, while the trail said nothing
+
+Found by driving the real page, and not findable any other way. A stack restored from
+storage with a turn still in flight puts that card into recovery, which makes it the
+*active* card, which suppressed its status sentence in favour of the progress trail --
+and `ProgressTrail` renders `null` when it has no events, which a restored card never
+has. So a card being polled for up to a minute rendered an empty body.
+
+The fix is a second function rather than a branch: `cardState` answers what a card **is**
+(`settled` / `pending` / `orphaned`), `cardStatus` answers what to **say** about it, and
+they are different because the second depends on what else is on screen. Its branch order
+is the rule, and branches four and five are the pair worth naming -- the same idless card
+is silent while this page is posting it (the button already reads "Asking") and orphaned
+when nobody is driving it.
+
+### Two claims the mutations refused to support
+
+Fifteen mutants, each applied to `lib/chat-stack.ts` from a scratchpad copy -- never
+`git checkout`, which is Unit 45's lesson. Thirteen died immediately. The two survivors
+were both **my own claims**, not weak assertions:
+
+- `threadBreaks`'s skip over a card with no thread id survived, because the case I had
+  written -- the same thread on both sides of an orphaned card -- is already handled by
+  the `previous !== null` guard. The test now also carries *different* threads on both
+  sides, which is the case only the skip answers, and the mutant dies.
+- `hourCycle: "h23"` versus `hour12: false` survived, and the docstring claiming `h23`
+  is the one that avoids "24:05" was asserting a difference this Node does not have. Both
+  render `00:05`. The comment now says what **is** observable: with no hour-cycle option
+  at all, `en` renders "12:05 AM" and `zh` renders "00:05", so the clock on a card would
+  change shape with the language. Measured, and the test claims nothing further.
+
+### Two specified fields that are deliberately absent, with the reason
+
+- **The account scope on a card.** Nothing scopes a turn: `POST /v1/chat` carries no
+  account and the holdings tools declare no arguments at all, which `ChatRail` and
+  `ChatHeader` already say out loud. And the *persisted form* has no source for one --
+  `conversation`, `message` and `agent_run` carry no account column. A field that would
+  be null in every row a future list endpoint could return is not the persisted form.
+- **Cost per run "only when Settings -> cost visibility is on".** There is no such
+  preference; `PREF_KEYS` is five and none of them is this, and `AnswerPanel`'s footer
+  prints cost unconditionally today. Inventing a sixth preference to gate a figure that
+  is already shown was not this unit's work.
+
+Also absent, and both blocked on the same missing endpoint: persisted history across
+sessions, and `/chat`'s "full run history with search". The card is shaped as the
+persisted form precisely so that arrives as a data source rather than as a rewrite.
+
+### Live verification
+
+Against the running stack, over CDP, at 1440px.
+
+A synthetic blob covering all three card states plus a thread boundary rendered
+correctly, newest first: the boundary sentence above the card that opened a new
+conversation, the orphaned card carrying the unrecoverable sentence, the settled card
+carrying "finished while you were away" above its answer and footer. That run is what
+exposed the empty pending card described above; after the fix it reads "This turn is
+still running."
+
+Then two real turns. Run 11539 answered "what is BTCUSDT trading at?" -- card, clock,
+run id, three steps, verified answer, cost. **A reload kept the card, the answer and the
+thread** (6129) and dropped only the trail, which is what a settled card should not
+carry. Run 11540 then answered "And what did I pay for it?" -- a sentence with no subject
+in it -- with BTCUSDT's average cost, from a stack showing two cards, one thread, no
+boundary. `message` holds four rows under 6129.
+
+One tooling note worth keeping: the first driver script typed into
+`document.querySelector('input')`, which is not the chat box -- the shell renders inputs
+before it -- and the symptom was a form that submitted with nothing happening at all,
+because a controlled input whose React state never changed hands `ask()` an empty string.
+Select the control, not the first one of its kind.
 
 ## Unit 45: a second turn on one thread, and three tests that proved nothing until they did
 

@@ -2,86 +2,120 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 
+import {
+  type Stack,
+  STACK_KEY,
+  dropCard,
+  emptyStack,
+  endThread,
+  noteIds,
+  openCard,
+  pendingCard,
+  readStack,
+  settleCard,
+  threadBreaks,
+  writeStack,
+} from "../../lib/chat-stack";
 import { type Messages, makeTranslate } from "../../lib/i18n";
 import { readFrames } from "../../lib/sse";
 import { Panel } from "../ui/Panel";
-import { type ChatAnswer, AnswerPanel } from "./AnswerPanel";
-import { type TurnProgress, ProgressTrail } from "./ProgressTrail";
+import { type ChatAnswer } from "./AnswerPanel";
+import { AnswerCard } from "./AnswerCard";
+import { type TurnProgress } from "./ProgressTrail";
 
 /**
- * The chat surface, and the recovery logic that makes a dropped connection cheap.
+ * The chat surface: a stack of question-and-answer cards, and the recovery logic that
+ * makes a dropped connection cheap.
  *
  * ```
- * idle -> posting -> streaming --answer|error--> answered | withheld | failed
+ * idle -> posting -> streaming --answer|error--> the card settles
  *                       |
  *              the stream ends with no terminal frame
  *                       v
  *              recovering: poll the run by id until it settles
  * ```
  *
- * Three things here are not incidental.
+ * ## The stack, and why the thread is stored with it
  *
- * **The run id is stashed the instant it arrives.** It comes only in the first
- * progress event, and everything downstream -- reload recovery, the 429 branch --
- * needs it. A stream that dies before that event is genuinely unrecoverable: there
- * is no endpoint that lists runs, and inventing one would be an audit surface
- * rather than a fix. So that case says so instead of guessing.
+ * Unit 45 gave a thread a second turn; until this unit the reader saw one answer at a
+ * time, so the model remembered more than the page showed. The thread id was kept in
+ * React state and deliberately out of `sessionStorage` for that reason -- a thread
+ * that survived a reload with nothing rendered is a memory nobody can see. The card
+ * stack is what makes it legible, so the two are now stored as one value under one
+ * key: `lib/chat-stack.ts` owns the shape, this owns the clock, the ids and the
+ * network.
+ *
+ * `fin-assist.chat.run_id` is gone with it. The run in flight is the newest card with
+ * an id and no answer, which is the same fact the separate key held -- and two places
+ * holding one fact is the shape this codebase keeps paying for elsewhere.
+ *
+ * ## Three things that are not incidental
+ *
+ * **The run id is stashed the instant it arrives**, onto its card. It comes only in a
+ * progress event, and everything downstream -- reload recovery, the busy branch --
+ * needs it. A stream that dies before that event is genuinely unrecoverable: there is
+ * no endpoint that lists runs, and inventing one would be an audit surface rather than
+ * a fix. That card says so rather than spinning for ever or being deleted.
  *
  * **429 is the ordinary case, not a fault.** The API runs one turn at a time, so a
- * reconnect while the old turn is still going gets refused. Retrying automatically
- * would charge for the same answer twice, so the offer is to read the run that is
- * already running.
+ * second question while the first is going gets refused. Retrying automatically would
+ * charge for the same answer twice, so the offer is to read the run already running --
+ * and with a stack there is one to point at. There was not before: the old code reset
+ * the run id at the top of `ask`, so the button offering to recover it was behind a
+ * condition that could never be true.
  *
- * **Nothing is ever re-asked automatically.** Every path out of a broken stream
- * reads by id.
+ * **Nothing is ever re-asked automatically.** Every path out of a broken stream reads
+ * by id.
+ *
+ * ## What a refusal does to the question
+ *
+ * Four branches return before the stream opens -- busy, thread ended, thread gone, API
+ * unreachable. Each drops its card, because a card that can never settle and can never
+ * be recovered is worse than no card, and each puts the typed question back in the
+ * input. The copy on the thread-ended branch says the next question starts a new
+ * conversation, which reads as an instruction to retype it; handing it back is the
+ * cheaper half of that promise.
  */
 
-type Phase =
-  | "idle"
-  | "posting"
-  | "streaming"
-  | "settled"
-  | "recovering"
-  | "unrecoverable"
-  | "busy"
-  | "unavailable";
+/** What the *input* is doing. What a *turn* is doing lives on its card. */
+type Phase = "idle" | "posting" | "streaming" | "recovering" | "busy";
 
-const RUN_KEY = "fin-assist.chat.run_id";
 const POLL_INTERVAL_MS = 2000;
-// The chat wall-clock budget is 45s, so a minute of polling covers a turn that
-// ran to its limit and stopped. Past that, something else is wrong and saying so
-// beats polling forever.
+// The chat wall-clock budget is 45s, so a minute of polling covers a turn that ran to
+// its limit and stopped. Past that, something else is wrong: polling stops and the card
+// stays pending, which is true -- the run is still readable by its id.
 const POLL_ATTEMPTS = 30;
 
-export function ChatClient({ messages }: { messages: Messages }) {
+export function ChatClient({ messages, locale }: { messages: Messages; locale: string }) {
   const t = makeTranslate(messages);
 
   const [phase, setPhase] = useState<Phase>("idle");
   const [question, setQuestion] = useState("");
   const [events, setEvents] = useState<TurnProgress[]>([]);
-  const [answer, setAnswer] = useState<ChatAnswer | null>(null);
   const [detail, setDetail] = useState<string | null>(null);
-  // A string, not a number. The client only ever puts this in a URL or on screen,
-  // and parsing it would be reaching around the money rules for no reason --
-  // `window.parseInt` dodges the lint rule rather than the reasoning behind it.
-  //
-  // State rather than a ref because the panel header renders it. The async path in
-  // `ask` uses a local instead of reading this back, which is the honest fix for a
-  // stale closure: there is one value, and the code that needs it after an await
-  // already has it in hand.
-  const [runId, setRunId] = useState<string | null>(null);
-  // The thread the next question continues, or null to start one.
-  //
-  // **React state and deliberately not `sessionStorage`.** A reload starts a new
-  // conversation, which is a real limitation and the honest one to ship with: the
-  // page renders one answer at a time, so a thread that survived a reload would be
-  // a memory the reader cannot see. `page-ask.md`'s card stack is what makes a
-  // persisted thread legible, and it persists the two together.
-  //
-  // A string for `runId`'s reason -- this only ever goes into a request body or on
-  // screen, and parsing it would reach around the money rules for nothing.
-  const [threadId, setThreadId] = useState<string | null>(null);
-  const resumed = useRef(false);
+
+  // The stack is held twice on purpose and can never disagree: `commit` is the only
+  // writer of either, and it writes all three -- the ref, the render state and
+  // storage -- in one place. The ref exists because `ask` reads the thread id after
+  // several awaits, where component state is whatever it was when the closure was
+  // made. Unit 45 solved the same problem with a local; a local cannot work here
+  // because the value is also written mid-stream.
+  const stackRef = useRef<Stack>(emptyStack());
+  const [stack, setStack] = useState<Stack>(emptyStack);
+  const commit = useCallback((next: Stack) => {
+    stackRef.current = next;
+    setStack(next);
+    window.sessionStorage.setItem(STACK_KEY, writeStack(next));
+  }, []);
+  const update = useCallback(
+    (change: (current: Stack) => Stack) => commit(change(stackRef.current)),
+    [commit],
+  );
+
+  /** The card the live progress trail belongs to. */
+  const [activeId, setActiveId] = useState<string | null>(null);
+  const restored = useRef(false);
+  const cardCount = useRef(0);
 
   const fetchRun = useCallback(async (id: string): Promise<ChatAnswer | null> => {
     const response = await fetch(`/api/chat/runs/${id}`, { cache: "no-store" });
@@ -89,77 +123,94 @@ export function ChatClient({ messages }: { messages: Messages }) {
     return (await response.json()) as ChatAnswer;
   }, []);
 
-  const settle = useCallback((next: ChatAnswer) => {
-    setAnswer(next);
-    setPhase("settled");
-    if (next.status !== "running") window.sessionStorage.removeItem(RUN_KEY);
-  }, []);
-
+  /**
+   * Poll one card's run until it settles.
+   *
+   * `away` is passed in rather than worked out here, because from inside this loop a
+   * reload landing on a finished run and a dropped stream landing on one look
+   * identical. Only the first is "completed while you were away".
+   */
   const recover = useCallback(
-    async (id: string) => {
-      // Also the place the id becomes visible, so the resume-on-mount effect has
-      // no state update of its own to make.
-      setRunId(id);
+    async (cardId: string, runId: string, away: boolean) => {
+      setActiveId(cardId);
       setPhase("recovering");
       for (let attempt = 0; attempt < POLL_ATTEMPTS; attempt += 1) {
-        const found = await fetchRun(id);
+        const found = await fetchRun(runId);
         if (found !== null && found.status !== "running") {
-          settle(found);
+          update((current) => settleCard(current, cardId, found, away));
+          setPhase("idle");
           return;
         }
         await new Promise((resolve) => window.setTimeout(resolve, POLL_INTERVAL_MS));
       }
-      setPhase("unrecoverable");
+      // Stop polling, keep the card. It is still pending and that is the honest word
+      // for it: the run has an id, so the answer stays readable -- this client has
+      // simply stopped asking.
+      setActiveId(null);
+      setPhase("idle");
+      setDetail(null);
     },
-    [fetchRun, settle],
+    [fetchRun, update],
   );
 
-  // A reload during a turn lands here. The id outlives the page, so the answer is
+  // A reload lands here. The stack outlives the page, so a turn that was in flight is
   // still reachable -- which is the entire reason the backend commits the run row
   // before the id leaves the process.
   //
-  // The first read happens before any state update, deliberately: a settled run is
-  // rendered from one request instead of entering the polling loop to discover it
-  // was already finished, and an effect that updates state synchronously on mount
-  // is a double render React now warns about.
+  // Restored in an effect and not in a `useState` initializer: this component is
+  // server-rendered first, and a first client render that differs from the server's
+  // markup is a hydration error. So the server's empty stack is what hydrates, and the
+  // stored one arrives one commit later.
   useEffect(() => {
-    if (resumed.current) return;
-    resumed.current = true;
-    const stashed = window.sessionStorage.getItem(RUN_KEY);
-    if (stashed === null || !/^\d+$/.test(stashed)) return;
-
+    if (restored.current) return;
+    restored.current = true;
+    const stored = readStack(window.sessionStorage.getItem(STACK_KEY));
+    if (stored.cards.length === 0 && stored.thread_id === null) return;
+    const pending = pendingCard(stored);
+    // The state update sits inside the closure rather than in the effect body, which is
+    // what `react-hooks/set-state-in-effect` asks for and is also the honest shape: the
+    // work this effect starts is the recovery, and the restored stack is the first thing
+    // it needs. The read above is synchronous on purpose, so a stack with nothing pending
+    // costs one commit and no poll.
     void (async () => {
-      const found = await fetchRun(stashed);
-      if (found === null) {
-        // The run is gone or was never ours. Say nothing rather than resurrect a
-        // stale id on every page load.
-        window.sessionStorage.removeItem(RUN_KEY);
-        return;
-      }
-      if (found.status === "running") await recover(stashed);
-      else {
-        setRunId(stashed);
-        settle(found);
-      }
+      commit(stored);
+      if (pending === null || pending.run_id === null) return;
+      await recover(pending.card_id, pending.run_id, true);
     })();
-  }, [fetchRun, recover, settle]);
+  }, [commit, recover]);
 
   async function ask(text: string) {
     const trimmed = text.trim();
     if (trimmed === "" || phase === "posting" || phase === "streaming") return;
 
+    // Not `crypto.randomUUID()`: it is undefined outside a secure context, and the UI
+    // is served over plain HTTP on a LAN address. A stamp and a counter are unique for
+    // the same reason the stamp alone nearly is -- two questions cannot be asked in one
+    // millisecond -- and the counter covers the reload that resets it.
+    const askedAt = new Date().toISOString();
+    cardCount.current += 1;
+    const cardId = `${askedAt}#${cardCount.current}`;
+
     setPhase("posting");
     setEvents([]);
-    setAnswer(null);
     setDetail(null);
-    setRunId(null);
-    window.sessionStorage.removeItem(RUN_KEY);
-    // The ids this call learns, kept locally: after an await, component state is
-    // whatever it was when the closure was made.
-    let seen: string | null = null;
-    // Read before the request rather than after, for the same reason: the state
-    // setter below runs long after this closure was made.
-    const continuing = threadId;
+    setActiveId(cardId);
+    update((current) => openCard(current, { card_id: cardId, question: trimmed, asked_at: askedAt }));
+    // The card holds the question now, so the input is cleared -- and every refusal
+    // below hands it back.
+    setQuestion("");
+
+    /** Undo the card and return the question to the reader. */
+    const refuse = (message: string) => {
+      update((current) => dropCard(current, cardId));
+      setActiveId(null);
+      setQuestion(trimmed);
+      setDetail(message);
+    };
+
+    // Read through the ref rather than off `stack`: this closure was made before the
+    // card above was appended, and it will read again after several awaits.
+    const continuing = stackRef.current.thread_id;
 
     let response: Response;
     try {
@@ -173,55 +224,67 @@ export function ChatClient({ messages }: { messages: Messages }) {
         ),
       });
     } catch {
-      setPhase("unavailable");
-      setDetail(t("chat.unavailable"));
+      setPhase("idle");
+      refuse(t("chat.unavailable"));
       return;
     }
 
     if (response.status === 429) {
+      // `busy` rather than `idle` so the offer to read the turn already running is
+      // reachable. The stack is what makes that offer possible at all.
       setPhase("busy");
-      setDetail(t("chat.busy"));
+      refuse(t("chat.busy"));
       return;
     }
-    // The thread cannot take another turn: it is full, or the build moved under it,
-    // or it is gone. The next question has to start a new one, so the id is dropped
+    // The thread cannot take another turn: it is full, or the build moved under it, or
+    // it is gone. The next question has to start a new one, so the id is dropped
     // **here** rather than left for the reader to work around -- a second press with
     // the same id would get the same refusal, which reads as a broken button.
     //
-    // Not `unavailable`: nothing is wrong with the API and pressing again works.
+    // The cards stay. They are what the boundary is drawn between: `threadBreaks` marks
+    // the next card as the start of a conversation the ones above are not part of.
     if (response.status === 404 || response.status === 409) {
-      setThreadId(null);
+      update((current) => endThread(current));
       setPhase("idle");
-      setDetail(t("chat.thread_ended"));
+      refuse(t("chat.thread_ended"));
       return;
     }
     if (!response.ok || response.body === null) {
-      setPhase("unavailable");
-      setDetail(await problemDetail(response, t("chat.unavailable")));
+      setPhase("idle");
+      refuse(await problemDetail(response, t("chat.unavailable")));
       return;
     }
 
     setPhase("streaming");
     let terminal = false;
+    // The run id this call learns, kept locally as well as on the card: the recovery
+    // below runs after the stream, where reading it back off component state would read
+    // a value from before the stream started.
+    let seen: string | null = null;
     try {
       for await (const frame of readFrames(response.body)) {
         if (frame.event === "progress") {
           const event = JSON.parse(frame.data) as TurnProgress;
           setEvents((current) => [...current, event]);
+          const ids: { run_id?: string; conversation_id?: string } = {};
           if (event.kind === "run_started" && event.run_id !== null) {
             seen = String(event.run_id);
-            setRunId(seen);
-            window.sessionStorage.setItem(RUN_KEY, seen);
+            ids.run_id = seen;
           }
-          // Off whichever frame carries it, and set unconditionally rather than
-          // only when it is currently null: on turn one this is how the thread is
-          // learned at all, and on later turns it is the same value again.
+          // Off whichever frame carries it rather than a named kind: the thread id is
+          // on every frame, so a client reading it off the first one to arrive needs no
+          // rule about which kind carries it.
           if (event.conversation_id !== null && event.conversation_id !== undefined) {
-            setThreadId(String(event.conversation_id));
+            ids.conversation_id = String(event.conversation_id);
+          }
+          if (ids.run_id !== undefined || ids.conversation_id !== undefined) {
+            update((current) => noteIds(current, cardId, ids));
           }
         } else if (frame.event === "answer" || frame.event === "error") {
           terminal = true;
-          settle(JSON.parse(frame.data) as ChatAnswer);
+          const answer = JSON.parse(frame.data) as ChatAnswer;
+          update((current) => settleCard(current, cardId, answer));
+          setPhase("idle");
         }
       }
     } catch {
@@ -229,18 +292,22 @@ export function ChatClient({ messages }: { messages: Messages }) {
     }
 
     if (!terminal) {
-      const id = seen;
-      if (id === null) {
-        setPhase("unrecoverable");
+      if (seen === null) {
+        // Nothing to read back. The card stays and renders as such -- see `cardState`.
+        setActiveId(null);
+        setPhase("idle");
         setDetail(t("chat.unrecoverable"));
       } else {
         setDetail(t("chat.recovering"));
-        await recover(id);
+        await recover(cardId, seen, false);
       }
     }
   }
 
   const busy = phase === "posting" || phase === "streaming" || phase === "recovering";
+  const active = stack.cards.find((card) => card.card_id === activeId) ?? null;
+  const breaks = threadBreaks(stack.cards);
+  const running = pendingCard(stack);
 
   return (
     <div className="mx-auto max-w-3xl space-y-4">
@@ -288,32 +355,42 @@ export function ChatClient({ messages }: { messages: Messages }) {
         </form>
       </Panel>
 
-      {events.length > 0 || detail !== null || answer !== null ? (
-        <Panel
-          title={t("nav.chat")}
-          meta={runId !== null ? `${t("chat.footer.run")} ${runId}` : undefined}
+      {detail !== null ? <p className="text-fg-muted text-sm">{detail}</p> : null}
+
+      {phase === "busy" && running !== null && running.run_id !== null ? (
+        <button
+          type="button"
+          className="border-border label hover:text-fg border px-2 py-0.5"
+          onClick={() => {
+            setDetail(null);
+            void recover(running.card_id, running.run_id ?? "", false);
+          }}
         >
-          <div className="space-y-3">
-            {/* `settled` rather than letting the trail infer it: the last event before
-                an answer is `verifying`, so a turn stuck there is indistinguishable from
-                one that finished. The phase is the only thing that knows. */}
-            <ProgressTrail events={events} settled={phase === "settled"} t={t} />
-            {detail !== null && answer === null ? (
-              <p className="text-fg-muted text-sm">{detail}</p>
-            ) : null}
-            {phase === "busy" && runId !== null ? (
-              <button
-                type="button"
-                className="border-border label hover:text-fg border px-2 py-0.5"
-                onClick={() => void recover(runId)}
-              >
-                {t("chat.busy.recover")}
-              </button>
-            ) : null}
-            {answer !== null ? <AnswerPanel answer={answer} t={t} /> : null}
-          </div>
-        </Panel>
+          {t("chat.busy.recover")}
+        </button>
       ) : null}
+
+      {/* Newest first. The input is at the top of the panel, so the answer to the
+          question just asked belongs against it; in chronological order the newest card
+          is a screen away at page width and off screen entirely at rail width. */}
+      {stack.cards
+        .slice()
+        .reverse()
+        .map((card) => (
+          <AnswerCard
+            key={card.card_id}
+            card={card}
+            events={card.card_id === activeId ? events : []}
+            active={card.card_id === activeId}
+            // `settled` rather than letting the trail infer it: the last event before an
+            // answer is `verifying`, so a turn stuck there is indistinguishable from one
+            // that finished. Only the card knows, because only it holds the answer.
+            settled={active !== null && active.answer !== null}
+            newThread={breaks.has(card.card_id)}
+            locale={locale}
+            t={t}
+          />
+        ))}
     </div>
   );
 }

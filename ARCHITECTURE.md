@@ -385,7 +385,8 @@ frontend/
                        one holding: the facts, the always-present method note,
                        and the ledger                                    partial
                        (no price chart -- no endpoint serves one)
-  app/chat/            the chat surface                                    built
+  app/chat/            the chat surface: a stack of question-and-answer
+                       cards, newest first                                 built
   app/reports/         the archive, one report, and a printable view sharing
                        ReportBody with it                                  built
   app/settings/        the five preference cards, and any pending proposal above
@@ -402,7 +403,8 @@ frontend/
                        ReverseButton, and AccountList                      built
   components/alerts/   the eight chip treatments, the rule list, the detail
                        panel, the ack form, one client island              built
-  components/chat/     the answer, the progress trail, the client          built
+  components/chat/     the card, the answer, the progress trail, the
+                       client                                             built
   components/shell/    section 7's three-column frame at all four widths   built
   components/reports/  the figures as description lists, and what this report
                        does not say, grouped by cause                      built
@@ -417,6 +419,9 @@ frontend/
   lib/prefs.ts         the two preference cycles, pure so they are
                        testable                                            built
   lib/progress.ts      a turn's events as section 9's three fixed steps    built
+  lib/chat-stack.ts    what a card is, what to say about it, where a thread
+                       ends, and the stored shape one session survives a
+                       reload in                                          built
   lib/table-widths.ts  the holdings column budget: measured ch allowances, the
                        symbol floor, both thresholds                       built
   lib/*-view.ts        every decision a page makes, moved out of JSX so it can
@@ -450,7 +455,7 @@ One line of responsibility each.
 | `numeric_verify` | Check every number in model output against the tool transcript | partial (L1-L3, the tolerance model, a `channel` on the boundary finding, and both halves of the failure path; L4's async judge waits on Block 08. Two entry points, and `verify_within` is stricter than `verify` rather than a reuse of it) |
 | `evals` | Frozen, versioned evaluation across three regimes | partial (Regime 3 mode A built: a frozen world, a loader that refuses an unknown assertion key, three golden cases and seven tests about the harness itself. Regime 1 is mostly built under other names. Regime 2 is blocked on the `arch` decision rather than on work; mode B, the rubric judge and the release pipeline are unbuilt) |
 | `web_api` | REST plus chat SSE; runs no scheduled work | partial (fourteen read-only resources and ten writes -- the correction, and the account create and close. Watchlist and rule creation remain. There is still no edit and no delete on `txn`, and there will not be: on an append-only table a correction is a row. `account` is **not** append-only, which is why closing one is an `UPDATE` and why the two tables answer that question differently) |
-| `ui` | The pages, the two display rules, bilingual copy | partial (seven routes, and `/holdings`' disclosure now holds three forms -- the account one being the only panel that also *lists*, because a closed account has to stay visible somewhere -- every page either of the project's two six-page lists names, and those two lists are different sets -- all inside section 7's three-column shell, with both display rules exercised in all five renderings and no client JavaScript outside the named islands. Absent: the rail's status block, alert rule creation and deletion, and watchlist tier management, each blocked on an endpoint or a decision) |
+| `ui` | The pages, the two display rules, bilingual copy | partial (seven routes, and `/holdings`' disclosure now holds three forms -- the account one being the only panel that also *lists*, because a closed account has to stay visible somewhere -- every page either of the project's two six-page lists names, and those two lists are different sets -- all inside section 7's three-column shell, with both display rules exercised in all five renderings and no client JavaScript outside the named islands. Chat is a stack of question-and-answer cards since Unit 46, shaped as the persisted form a list endpoint would serve and surviving a reload with the thread it continues -- so the model no longer remembers more than the reader can see. Absent: the rail's status block, alert rule creation and deletion, watchlist tier management, and chat history beyond the session, each blocked on an endpoint or a decision) |
 
 ## 6. Invariants
 
@@ -945,6 +950,7 @@ section instead.
 | Adding an LLM provider | `KNOWN_MODELS` and `DEFAULT_MODELS`, checked against `budget.PRICING` by `tests/unit/test_llm_factory.py`; a `PROVIDERS` entry naming its credential field; its data terms in writing in `.env.example`; and the per-round question answered by a **captured pair** | [why](DEPENDENCIES.md#adding-an-llm-provider) |
 | A provider's request or response shape | Capture before decoding, and capture the shape you are about to rely on rather than the one that is easy to get; `fixtures/providers/` | [why](DEPENDENCIES.md#a-providers-request-or-response-shape) |
 | **A second turn on one thread** | `domain/threads.MAX_TURNS` and the three `RESUME_REFUSALS`; a **NULL** recorded version refuses rather than matching. `services/preferences.resume_thread` is a sibling of `open_thread` and calls `preferences_of` **unchanged**. The refusal is a **4xx before the first byte**, not an SSE event, and it opens **no** `agent_run` row. `next_seq` derives the question's seq and the answer's is that **plus one** -- `history_for` finds a reply at exactly `seq + 1`. History is **raw** content, carries only answered turns, and is **not** a whitelist for `numeric_verify`. `_progress_json` owns the id, not `core.Progress` | [why](DEPENDENCIES.md#a-second-turn-on-one-thread) |
+| **A card the chat surface keeps** | `frontend/lib/chat-stack.ts`: the thread lives **in** the stored blob and `ChatClient.commit` is its only writer -- there is no second key. `cardState` is three answers and `cardStatus` is a **separate** question, because what to print depends on whether a trail is moving and on whether this page is the one that asked. Every refusal **drops its card and hands the question back**. A foreign `STACK_VERSION` is dropped **whole**. The card is the persisted form and therefore carries **no account scope** | [why](DEPENDENCIES.md#a-card-the-chat-surface-keeps) |
 | **A preference reaching a prompt** | Two channels: `context.CHANNELS` and `_CHANNEL_COPY`, whose key sets must match, and chat's two sentences are the **byte-identical default**. A report has no `conversation` row, so its snapshot is frozen in `facts` and read back from there, never live. `domain/preferences.ATTRIBUTABLE` and the five `TIERS`, whose key set must equal `context._TIER_PHRASE`'s. `proposed` is **not** a tier: it is excluded in `store/preferences.active_for`'s `WHERE`, and `tier_of` raises. The classification is `domain/` and the wording is `agent/`, so rewording is a `prompt_version` bump | [why](DEPENDENCIES.md#a-preference-reaching-a-prompt) |
 | **A preference a model proposes** | `domain/pref_annotation` owns the marker's body and its seven grammar refusals; `numeric_verify` owns its **outer** shape and must. `pref` is excluded from `_attach` and **not** from `verify_within`. `store/conversations.user_message_quoting`: verbatim, in a `user` message, or nothing is written -- and it is where `evidence_message_id` comes from. Three closed sets, three owners: grammar refusals, `PROPOSAL_OUTCOMES`, `DECISION_OUTCOMES`, and none of them is `WRITE_OUTCOMES`. `no_change` compares the merged value **and** whether the active row is already attributable | [why](DEPENDENCIES.md#a-preference-a-model-proposes) |
 | **A preference a person can write** | `domain/preferences.VALUE_KINDS` and `VALUE_CHOICES`, whose key sets must cover `PREF_KEYS` and the choice-kind keys **exactly**. `normalise` is `domain/`. `store.set_from_form` is four statements in one transaction -- the partial unique index means the old row leaves `status='active'` before the new one enters it. `WRITE_OUTCOMES` is a closed four, **not** extended by the proposal path's three vocabularies, and `unchanged` writes **nothing** -- but it compares the value **and the channel**. A label per vocabulary member in **both** catalogues | [why](DEPENDENCIES.md#a-preference-a-person-can-write) |

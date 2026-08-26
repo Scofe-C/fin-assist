@@ -61,7 +61,7 @@ export function ChatRail({
 
       {/* The catalogue rather than a translator: this is a client component and a
           function does not cross that boundary. Same shape as the board's table. */}
-      <ChatClient messages={catalogue(locale)} />
+      <ChatClient messages={catalogue(locale)} locale={locale} />
     </div>
   );
 }

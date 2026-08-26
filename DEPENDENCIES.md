@@ -3378,6 +3378,50 @@ a grammar refusal, so both earlier drafts passed with the cap deleted.
 
 ---
 
+## A card the chat surface keeps
+
+The stack is a browser-owned copy of something the database also holds, which is the
+shape most likely to start disagreeing with it. Four rules keep it honest.
+
+**The thread lives in the blob, not beside it.** Unit 45 kept the thread id in React
+state and deliberately out of storage, and the reason was not caution: a thread that
+survives a reload while the page renders one answer is a memory the reader cannot see,
+and the model then answers a follow-up out of a question no longer on screen. The stack
+is what makes persisting it legible, so `writeStack` writes both under one key and
+`readStack` returns both. Splitting them would restore either a conversation with no
+visible history or a history that continues nothing.
+
+**One writer.** `ChatClient.commit` is the only function that touches the ref, the render
+state and `sessionStorage`, and it writes all three. The ref exists because `ask` reads
+the thread id after several awaits; the state exists because the cards render. Two copies
+that one function writes cannot drift, and the previous design's second key --
+`fin-assist.chat.run_id` -- is deleted rather than kept in step, because the newest card
+with an id and no answer is the same fact.
+
+**Three card states, and a fourth question.** `cardState` is `settled` / `pending` /
+`orphaned`: an answer, a run id that can still be read back, or neither. The last is a
+turn that very likely reached the model and was paid for, so its card is shown and is not
+a spinner and is not deleted. What to *print* is `cardStatus`, a separate function,
+because the answer depends on what else is on screen -- a moving progress trail says it
+better than a sentence, and a card this page posted a second ago is not orphaned merely
+because no id has come back yet. Driving the real page is what found that: recovery makes
+a restored card the active one, active deferred to the trail, and the trail draws nothing
+until it has events, so the card polled in silence for a minute.
+
+**A refusal drops its card, and hands the question back.** The four branches that return
+before the stream opens -- 429, 404, 409, unreachable -- leave no run behind, so a card
+from one can never settle and can never be recovered. Each drops it, and each restores the
+typed text, because the copy on the thread-ended branch tells the reader their next
+question starts a new conversation and retyping it is not part of that promise.
+
+Two shape rules that a later change will want to break. The stored blob carries a
+`STACK_VERSION` and a foreign one is **dropped whole** rather than migrated -- guessing at
+a half-understood card puts an answer on screen under a real run id. And the card is
+one-to-one with what a list endpoint would serve (`message.content`, `message.created_at`,
+the two foreign keys, `ChatAnswerOut`), which is why it carries **no account scope**:
+nothing scopes a turn, and `conversation`, `message` and `agent_run` have no account
+column for a persisted card to have carried one in.
+
 ## A thread's preference snapshot
 
 **Frozen on `conversation.preference_snapshot`, and read back from it.**

@@ -46,7 +46,9 @@ export function ProgressTrail({
   settled = false,
   t,
 }: {
-  events: TurnProgress[];
+  // `readonly` because nothing here mutates it and the caller holds it inside a
+  // card: an array a component cannot write to is one the card can keep handing over.
+  events: readonly TurnProgress[];
   /**
    * Whether the answer has arrived. The stream cannot say so on its own -- the last
    * event before an answer is `verifying`, and a turn stuck there looks identical to one

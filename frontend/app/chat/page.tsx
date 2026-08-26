@@ -48,7 +48,7 @@ export default async function ChatPage({
           present somewhere. */}
       <div className="space-y-3">
         <ChatHeader mode="expanded" scope={scope} accounts={accounts} t={t} />
-        <ChatClient messages={catalogue(locale)} />
+        <ChatClient messages={catalogue(locale)} locale={locale} />
       </div>
     </AppShell>
   );
