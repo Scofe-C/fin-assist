@@ -38,7 +38,7 @@ from typing import Any, TypedDict
 from psycopg import AsyncConnection
 
 from app.agent.context import Preferences
-from app.domain import pref_annotation
+from app.domain import pref_annotation, threads
 from app.domain import preferences as prefs
 from app.domain.numeric_verify import split_annotations
 from app.logging_setup import get_logger
@@ -49,17 +49,32 @@ from app.store import users as user_store
 log = get_logger(__name__)
 
 
-async def open_thread(conn: AsyncConnection, *, user_id: int) -> tuple[int, Preferences]:
+async def open_thread(
+    conn: AsyncConnection,
+    *,
+    user_id: int,
+    toolset_version: str | None = None,
+    skillset_version: str | None = None,
+) -> tuple[int, Preferences]:
     """Open a conversation and return it with the preferences it is frozen under.
 
     Two returns rather than one because the caller needs both and neither implies
     the other: the id is what messages are appended to, and the snapshot is what
     the prompt is built from. A caller that had only the id would have to read the
     column again, and one that had only the snapshot could not write a message.
+
+    The two versions are frozen on the row for `resume_thread` to check, not for
+    this turn to read -- `build_context` never looks at them. A caller that omits
+    them opens a thread that can take exactly one turn, because `threads.resumable`
+    refuses a NULL rather than matching it.
     """
     active = await pref_store.active_for(conn, user_id=user_id)
     conversation_id = await conversations.open_conversation(
-        conn, user_id=user_id, preference_snapshot=prefs.to_snapshot(active)
+        conn,
+        user_id=user_id,
+        preference_snapshot=prefs.to_snapshot(active),
+        toolset_version=toolset_version,
+        skillset_version=skillset_version,
     )
     # Through `preferences_of`, not from `active`. Two things follow from going the
     # long way round: the freeze stops being a property of this function's stack
@@ -69,13 +84,63 @@ async def open_thread(conn: AsyncConnection, *, user_id: int) -> tuple[int, Pref
     return conversation_id, await preferences_of(conn, conversation_id=conversation_id)
 
 
+async def resume_thread(
+    conn: AsyncConnection,
+    *,
+    user_id: int,
+    conversation_id: int,
+    toolset_version: str,
+    skillset_version: str,
+) -> tuple[conversations.ThreadRow, Preferences] | str:
+    """Continue an existing thread, or the token that refuses it.
+
+    The sibling of `open_thread` and deliberately a separate function rather than an
+    optional id on that one. They answer different questions and have disjoint
+    failure modes: opening cannot be refused, and resuming has three ways to be. One
+    function with a nullable parameter would put both sets of outcomes behind one
+    signature and make the caller ask which half it was in.
+
+    ## Returns a token, not a raise
+
+    `str` is a member of `threads.RESUME_REFUSALS`. The same shape
+    `services/accounts` and `services/ledger` use, and for the same reason -- a
+    refusal is an answer about thread rules rather than an exception -- with one
+    difference in how the caller spends it: `POST /v1/chat` answers with a stream, so
+    the route turns the token into an HTTP status *before the first byte* rather than
+    into a 200 with a body.
+
+    ## The preferences come from `preferences_of`, unchanged
+
+    That function was written for this call and has been waiting for it.
+    `DEPENDENCIES.md` says multi-turn "adds a caller and no path", and this is the
+    caller: turn seven is answered under what turn one froze because it goes through
+    the same read turn one did, not because anything here remembered to.
+    """
+    thread = await conversations.thread_for(
+        conn, conversation_id=conversation_id, user_id=user_id
+    )
+    if thread is None:
+        return threads.UNKNOWN_THREAD
+    refusal = threads.resumable(
+        turn_count=thread.turn_count,
+        stored_toolset=thread.toolset_version,
+        stored_skillset=thread.skillset_version,
+        current_toolset=toolset_version,
+        current_skillset=skillset_version,
+    )
+    if refusal is not None:
+        return refusal
+    return thread, await preferences_of(conn, conversation_id=conversation_id)
+
+
 async def preferences_of(conn: AsyncConnection, *, conversation_id: int) -> Preferences:
     """The preferences an existing thread is answered under.
 
     The only read of a frozen snapshot there is, and `open_thread` goes through it
-    on turn one rather than keeping the values it just wrote. So multi-turn adds a
-    caller and no path: turn seven is answered under what turn one froze because it
-    calls the same function turn one did, not because somebody remembered to.
+    on turn one rather than keeping the values it just wrote. So multi-turn added a
+    caller and no path -- `resume_thread`, which landed in Unit 45 and calls this
+    unchanged: turn seven is answered under what turn one froze because it calls the
+    same function turn one did, not because somebody remembered to.
     """
     stored = await conversations.snapshot_of(conn, conversation_id=conversation_id)
     return Preferences(prefs.from_snapshot(stored))

@@ -70,6 +70,17 @@ export function ChatClient({ messages }: { messages: Messages }) {
   // stale closure: there is one value, and the code that needs it after an await
   // already has it in hand.
   const [runId, setRunId] = useState<string | null>(null);
+  // The thread the next question continues, or null to start one.
+  //
+  // **React state and deliberately not `sessionStorage`.** A reload starts a new
+  // conversation, which is a real limitation and the honest one to ship with: the
+  // page renders one answer at a time, so a thread that survived a reload would be
+  // a memory the reader cannot see. `page-ask.md`'s card stack is what makes a
+  // persisted thread legible, and it persists the two together.
+  //
+  // A string for `runId`'s reason -- this only ever goes into a request body or on
+  // screen, and parsing it would reach around the money rules for nothing.
+  const [threadId, setThreadId] = useState<string | null>(null);
   const resumed = useRef(false);
 
   const fetchRun = useCallback(async (id: string): Promise<ChatAnswer | null> => {
@@ -143,16 +154,23 @@ export function ChatClient({ messages }: { messages: Messages }) {
     setDetail(null);
     setRunId(null);
     window.sessionStorage.removeItem(RUN_KEY);
-    // The id this call learns, kept locally: after an await, component state is
+    // The ids this call learns, kept locally: after an await, component state is
     // whatever it was when the closure was made.
     let seen: string | null = null;
+    // Read before the request rather than after, for the same reason: the state
+    // setter below runs long after this closure was made.
+    const continuing = threadId;
 
     let response: Response;
     try {
       response = await fetch("/api/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ question: trimmed }),
+        body: JSON.stringify(
+          continuing === null
+            ? { question: trimmed }
+            : { question: trimmed, conversation_id: continuing },
+        ),
       });
     } catch {
       setPhase("unavailable");
@@ -163,6 +181,18 @@ export function ChatClient({ messages }: { messages: Messages }) {
     if (response.status === 429) {
       setPhase("busy");
       setDetail(t("chat.busy"));
+      return;
+    }
+    // The thread cannot take another turn: it is full, or the build moved under it,
+    // or it is gone. The next question has to start a new one, so the id is dropped
+    // **here** rather than left for the reader to work around -- a second press with
+    // the same id would get the same refusal, which reads as a broken button.
+    //
+    // Not `unavailable`: nothing is wrong with the API and pressing again works.
+    if (response.status === 404 || response.status === 409) {
+      setThreadId(null);
+      setPhase("idle");
+      setDetail(t("chat.thread_ended"));
       return;
     }
     if (!response.ok || response.body === null) {
@@ -182,6 +212,12 @@ export function ChatClient({ messages }: { messages: Messages }) {
             seen = String(event.run_id);
             setRunId(seen);
             window.sessionStorage.setItem(RUN_KEY, seen);
+          }
+          // Off whichever frame carries it, and set unconditionally rather than
+          // only when it is currently null: on turn one this is how the thread is
+          // learned at all, and on later turns it is the same value again.
+          if (event.conversation_id !== null && event.conversation_id !== undefined) {
+            setThreadId(String(event.conversation_id));
           }
         } else if (frame.event === "answer" || frame.event === "error") {
           terminal = true;

@@ -6,6 +6,10 @@ import { type StepState, steps } from "../../lib/progress";
 export type TurnProgress = {
   kind: string;
   run_id: number | null;
+  // The thread, on every frame rather than only on `run_started`, because
+  // `api/v1/chat._progress_json` puts it on every frame -- a client reading it off
+  // whichever event arrives first then needs no rule about which kind carries it.
+  conversation_id: number | null;
   seq: number | null;
   tool: string | null;
   ok: boolean | null;

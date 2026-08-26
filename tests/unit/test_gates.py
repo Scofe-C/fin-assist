@@ -287,12 +287,36 @@ def test_the_chat_endpoint_cannot_be_pointed_at_another_user():
 
     assert "DEMO_USER = 1" in source
     assert "user_id=DEMO_USER" in source
-    # The request body is the likeliest place a user id would arrive.
-    body = source.split("class ChatRequest", 1)[1].split("\n\n\n", 1)[0]
-    assert "user" not in body.lower().replace("user_message", ""), (
-        "ChatRequest grew a user-shaped field; the free-tier boundary in "
-        "ARCHITECTURE.md no longer holds"
-    )
+
+    # The request body is the likeliest place a user id would arrive, and this used to
+    # be a substring test over the text of `class ChatRequest` -- which included its
+    # docstring, and could therefore be tripped by the sentence explaining the rule
+    # rather than by code breaking it. It already had to strip `user_message` out to
+    # work at all, and Unit 45 is where the cost landed: the class gained a paragraph
+    # about continuing a thread, and any phrasing containing "the user" would have
+    # failed this gate with a message about a user-shaped field. A defence that can
+    # only be satisfied by avoiding a word is a defence that gets worked around.
+    #
+    # So it reads field names off the AST, through the same `_body_fields` the other
+    # modules' gate uses -- whose own docstring records why: an assertion over source
+    # text can be satisfied, or tripped, by prose.
+    for field in _body_fields(source):
+        assert "user" not in field.lower(), (
+            f"ChatRequest grew the field {field!r}; the free-tier boundary in "
+            "ARCHITECTURE.md requires the subject to be the fixed id, not something posted"
+        )
+
+    # And every `user_id=` in the module reads the constant. `conversation_id` arrives
+    # from a body and is a surrogate id, which is the one shape that can point at
+    # another user's row while looking ordinary -- what keeps it inside the boundary is
+    # `store/conversations.thread_for` carrying the owner in its `WHERE`, which this
+    # gate cannot see. `tests/contract/test_chat_sse.py` points the route at another
+    # user's thread and asserts a refusal, because that is the half a text scan misses.
+    for call in re.findall(r"user_id=(\w+)", source):
+        assert call == "DEMO_USER", (
+            f"a handler in chat.py passes user_id={call}; the free-tier boundary "
+            "requires the constant"
+        )
 
 
 # Every `/v1` module that answers for one user, and the handlers each is allowed to have.
@@ -470,8 +494,9 @@ def test_no_v1_endpoint_can_be_pointed_at_another_user(module: str):
     #
     # Field names off the AST rather than out of the text, because a docstring explaining the
     # boundary contains the word "user" and a substring check cannot tell the explanation from
-    # the violation. `chat.py`'s own version of this check is a string test on one class and
-    # already has to strip `user_message` out of it to work.
+    # the violation. `chat.py`'s own version of this check was exactly that string test
+    # until Unit 45, when a docstring about continuing a thread would have failed it;
+    # it reads the AST through this same helper now.
     for field in _body_fields(source):
         assert "user" not in field.lower(), (
             f"a request body in {module} grew the field {field!r}; the free-tier boundary in "

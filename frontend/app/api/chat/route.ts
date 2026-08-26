@@ -28,9 +28,11 @@ const MAX_QUESTION = 2000;
 
 export async function POST(request: Request): Promise<Response> {
   let question: unknown;
+  let conversationId: unknown;
   try {
     const body: unknown = await request.json();
     question = (body as { question?: unknown } | null)?.question;
+    conversationId = (body as { conversation_id?: unknown } | null)?.conversation_id;
   } catch {
     return problem(400, "the request body is not JSON");
   }
@@ -53,7 +55,16 @@ export async function POST(request: Request): Promise<Response> {
         "Content-Type": "application/json",
         Accept: "text/event-stream",
       }),
-      body: JSON.stringify({ question }),
+      // Rebuilt rather than forwarded, which is why a new field has to be read
+      // above as well: an unknown key on the way in is **silently dropped** here,
+      // not refused, so a client that posted one would get a turn that ignored it
+      // and no way to tell. Upstream `ChatRequest` sets `extra="forbid"` for the
+      // other half of the same problem.
+      body: JSON.stringify(
+        conversationId === undefined || conversationId === null
+          ? { question }
+          : { question, conversation_id: conversationId },
+      ),
       cache: "no-store",
     });
   } catch (cause) {

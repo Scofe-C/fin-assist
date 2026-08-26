@@ -53,7 +53,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.agent import skills
 from app.agent.budget import preset_for
@@ -78,6 +78,7 @@ from app.api.sse import (
     PROGRESS,
     format_event,
 )
+from app.domain import threads
 from app.logging_setup import get_logger
 from app.services import preferences as preference_service
 from app.services.agent_runs import PostgresTurnStore
@@ -116,14 +117,34 @@ SHUTDOWN_DRAIN_SECONDS = 5
 
 
 class ChatRequest(BaseModel):
-    """One question. No conversation id, because a turn is single-turn today.
+    """One question, and optionally the thread it continues.
 
-    Multi-turn needs history loading and a frozen preference snapshot, which are
-    thread concerns and land together; accepting an id now would promise
-    continuity that nothing provides.
+    `conversation_id` is **optional** because the first question in a thread has no
+    thread yet, and because a body carrying only `question` has to keep working: it
+    is what every client and every contract test sends today.
+
+    A digit string rather than an `int`, the shape `ReverseBody.txn_id` uses -- a
+    surrogate id arriving in a body crosses the wire as text so that a client cannot
+    lose precision on it, and so the pattern is the validation.
+
+    `extra="forbid"` for the reason every other write body here has it: a field that
+    is silently dropped is a request somebody believes was honoured. It matters more
+    on this route than on most, because the one field that must never appear is a
+    reader id -- the data boundary this module's own docstring is about -- and
+    forbidding extras is what makes an attempt to add one a 422 instead of a no-op.
     """
 
+    model_config = ConfigDict(extra="forbid")
+
     question: str = Field(min_length=1, max_length=2000)
+    conversation_id: str | None = Field(
+        default=None,
+        pattern=r"^[0-9]{1,19}$",
+        description=(
+            "The thread to continue, from a previous turn's `run_started` event or "
+            "`ChatAnswerOut`. Omit it to start a new one."
+        ),
+    )
 
 
 def live_tasks(request: Request) -> set[asyncio.Task[None]]:
@@ -172,12 +193,26 @@ async def _run_chat(
     put: Callable[[str], Awaitable[None]],
     *,
     trigger: str = "chat",
+    conversation_id: int | None = None,
 ) -> None:
     """Assemble a turn, run it, persist it, and push frames as it goes.
 
     Total by construction: every exit pushes exactly one terminal frame, because a
     stream that simply stops is indistinguishable to a client from a stream still
     thinking.
+
+    ## The thread is resolved twice, and the second read is the one that counts
+
+    `chat()` has already checked this thread and answered 4xx if it could not be
+    continued -- that check has to be there, because a status cannot change once
+    `text/event-stream` is on the wire. This function reads it again, and not as a
+    belt-and-braces duplicate: it needs the frozen preferences and the history
+    anyway, and a thread that has become unusable between the two reads has to
+    produce a terminal frame rather than a status.
+
+    Two reads with one authority is `services/preferences.propose`'s shape, stated
+    there in the same words: the earlier one is arithmetic, the later one is the
+    decision about a row.
     """
     # The request's own span, so one X-Trace-Id greps out the answer as well as
     # the job chain. `or` rather than assume: a driver called outside a request
@@ -191,23 +226,70 @@ async def _run_chat(
                 if user is None:  # pragma: no cover - migration 012 seeds this row
                     raise RuntimeError(f"app_user {DEMO_USER} is missing; is the seed applied?")
 
+                catalogue = skills.catalogue()
+
                 # Opened with the preferences this thread will be answered under,
-                # frozen onto the row. `open_thread` reads them back out of the
-                # column rather than reusing what it just wrote, which is what
+                # frozen onto the row, or resumed under the ones an earlier turn
+                # froze. Either way the values come back through `preferences_of`
+                # rather than from the read that filled the column, which is what
                 # makes ARCHITECTURE section 6's "frozen within one thread" a
-                # property of the data instead of of this function's stack frame.
-                conversation_id, preferences = await preference_service.open_thread(
-                    conn, user_id=DEMO_USER
+                # property of the data instead of of this function's stack frame --
+                # and Unit 45 is the first time a second turn can observe it.
+                #
+                # The two versions go onto the row for `resume_thread` to check
+                # later. Nothing in this turn reads them: `build_context` does not
+                # look, and `agent_run` records its own copies as provenance.
+                history: list[dict[str, str]] = []
+                if conversation_id is None:
+                    conversation_id, preferences = await preference_service.open_thread(
+                        conn,
+                        user_id=DEMO_USER,
+                        toolset_version=TOOLSET_VERSION,
+                        skillset_version=catalogue.version,
+                    )
+                else:
+                    resumed = await preference_service.resume_thread(
+                        conn,
+                        user_id=DEMO_USER,
+                        conversation_id=conversation_id,
+                        toolset_version=TOOLSET_VERSION,
+                        skillset_version=catalogue.version,
+                    )
+                    if isinstance(resumed, str):
+                        # The route already answered this case with a status, so
+                        # reaching it here means the thread changed underneath us.
+                        # A terminal frame rather than a raise: this task owns the
+                        # stream and every exit owes exactly one.
+                        await put(
+                            format_event(
+                                ERROR,
+                                failed_answer(
+                                    f"this conversation cannot be continued: {resumed}",
+                                    conversation_id=conversation_id,
+                                ).as_json(),
+                            )
+                        )
+                        return
+                    _thread, preferences = resumed
+                    history = await conversations.history_for(
+                        conn, conversation_id=conversation_id
+                    )
+
+                # Derived rather than counted from one, because a withheld answer
+                # writes no `assistant` row -- so the reply's seq comes from the
+                # question's and not from a second read, and the two cannot drift.
+                user_seq = await conversations.next_seq(
+                    conn, conversation_id=conversation_id
                 )
                 await conversations.append_message(
                     conn,
                     conversation_id=conversation_id,
-                    seq=1,
+                    seq=user_seq,
                     role="user",
                     content=question,
                 )
+                await conversations.touch(conn, conversation_id=conversation_id)
 
-                catalogue = skills.catalogue()
                 store = PostgresTurnStore(
                     conn,
                     user_id=DEMO_USER,
@@ -248,7 +330,11 @@ async def _run_chat(
                         # transaction on the same connection, which still sees its
                         # own uncommitted writes.
                         await conn.commit()
-                    await put(format_event(PROGRESS, _progress_json(event)))
+                    await put(
+                        format_event(
+                            PROGRESS, _progress_json(event, conversation_id=conversation_id)
+                        )
+                    )
 
                 moment = datetime.now(UTC)
                 ctx = TurnContext(
@@ -278,6 +364,13 @@ async def _run_chat(
                             market_clock=market_clock_status(moment),
                         ),
                         preferences=preferences,
+                        # Segment [8], empty on turn one. `build_context` has had the
+                        # field since Block 04 and nothing ever filled it, which is
+                        # why multi-turn needed a driver change and not a context
+                        # change -- `tests/unit/test_agent_context.py` has asserted
+                        # since then that a second user message leaves the cached
+                        # prefix untouched.
+                        history=history,
                         user_message=question,
                     ),
                     llm=llm,
@@ -301,7 +394,7 @@ async def _run_chat(
                 if result.run_id is not None and trace:
                     await run_store.set_llm_trace(conn, run_id=result.run_id, trace=trace)
 
-                answer = answer_of(result)
+                answer = answer_of(result, conversation_id=conversation_id)
                 if answer.text is not None:
                     # Only a published answer joins the conversation. Prose that
                     # verification withheld is on the run row; a fragment from a
@@ -309,7 +402,11 @@ async def _run_chat(
                     await conversations.append_message(
                         conn,
                         conversation_id=conversation_id,
-                        seq=2,
+                        # The question's seq plus one, never a second `next_seq`.
+                        # `history_for` finds a turn's answer at exactly `seq + 1`,
+                        # so these two are one decision written in two files and the
+                        # adjacency is the contract between them.
+                        seq=user_seq + 1,
                         role="assistant",
                         content=result.text,
                         agent_run_id=result.run_id,
@@ -377,11 +474,26 @@ async def _run_chat(
         )
 
 
-def _progress_json(event: Progress) -> dict[str, object]:
-    """The loop's own vocabulary, unchanged. Wording is the client's business."""
+def _progress_json(event: Progress, *, conversation_id: int | None = None) -> dict[str, object]:
+    """The loop's own vocabulary, unchanged. Wording is the client's business.
+
+    `conversation_id` is added **here and not on `Progress`**, and the reason is the
+    one `core.py`'s docstring makes about itself: the loop imports no driver and no
+    database and does not know what a conversation is. A field on `Progress` that
+    only one of the three pipelines could ever fill would be the first thing in that
+    dataclass which is not about a turn.
+
+    On every kind rather than only on `run_started`. A client reading the field off
+    whichever frame arrives first needs no rule about which kind carries it, and a
+    key that is sometimes absent is a key every consumer has to branch on -- the
+    same argument `Progress.ok` makes in reverse, where None on the other kinds is
+    load-bearing because "said nothing" and "failed" are different claims. Here
+    there is no third state: the thread is the same for the whole stream.
+    """
     return {
         "kind": event.kind,
         "run_id": event.run_id,
+        "conversation_id": conversation_id,
         "seq": event.seq,
         "tool": event.tool,
         "ok": event.ok,
@@ -403,6 +515,22 @@ def _progress_json(event: Progress) -> dict[str, object]:
             ),
             "content": {CONTENT_TYPE: {"schema": {"type": "string"}}},
         },
+        404: {
+            "description": (
+                "`conversation_id` names no thread this caller may continue. One "
+                "answer to two situations -- no such thread, and not this caller's "
+                "-- because `store/conversations.thread_for` carries the owner in "
+                "its `WHERE` and telling them apart would confirm a row exists."
+            )
+        },
+        409: {
+            "description": (
+                "The thread exists and cannot take another turn: it is full "
+                "(`thread_full`), or the tool list or skill index has moved since it "
+                "was opened (`toolset_moved`). `domain/threads.RESUME_REFUSALS` is "
+                "the closed set and the `detail` carries the member."
+            )
+        },
         429: {"description": "A turn is already running in this process"},
     },
 )
@@ -417,6 +545,17 @@ async def chat(
     `text/event-stream` are on the wire the status can no longer change, so an error
     after that point can only be an event, and a client would have to parse a
     failure out of a successful response.
+
+    **That is why continuing a thread is checked here and not in the driver.** A
+    refusal to resume is a statement about the request, so it gets a status; an
+    `error` frame inside a 200 would make "this conversation is full" arrive as a
+    successful response a client has to parse a failure out of. The cost is one
+    extra short-lived connection per resumed turn, taken before the turn's own.
+
+    Nothing is spent on a refusal, and that is asserted rather than assumed: no
+    `agent_run` row, no `message` row, no model call. Same shape as
+    `report_narrative` refusing ahead of `build_client`, for the reason stated
+    there -- a run opened is data prepared to be sent.
     """
     tasks = live_tasks(request)
     if len(tasks) >= MAX_CONCURRENT_TURNS:
@@ -424,6 +563,10 @@ async def chat(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail="a chat turn is already running; wait for it to finish",
         )
+
+    conversation_id = None if body.conversation_id is None else int(body.conversation_id)
+    if conversation_id is not None:
+        await _refuse_unresumable(conversation_id)
 
     queue: asyncio.Queue[str | None] = asyncio.Queue()
 
@@ -435,7 +578,7 @@ async def chat(
 
     async def drive() -> None:
         try:
-            await _run_chat(body.question, llm, put)
+            await _run_chat(body.question, llm, put, conversation_id=conversation_id)
         finally:
             await finish()
 
@@ -453,6 +596,67 @@ async def chat(
             "X-Accel-Buffering": "no",
         },
     )
+
+
+async def _refuse_unresumable(conversation_id: int) -> None:
+    """Raise the status that says why this thread cannot take another turn.
+
+    Its own connection and its own transaction, held for one read. That is the price
+    of answering with a status at all: the turn's connection is opened inside the
+    streaming task, and by the time that task runs the response has begun.
+
+    The mapping from token to status is the only thing here that is a choice.
+    `unknown_thread` is a **404** because that is what `GET /v1/chat/runs/{run_id}`
+    already answers for an id that names nothing readable, and the two endpoints
+    describing the same absence two ways would be worse than either. The other two
+    are **409**: the request is well formed and the thread is real, and what refuses
+    it is the thread's own state -- which is what that status is for.
+
+    The token travels in `detail`, so a client switching on
+    `domain/threads.RESUME_REFUSALS` can render its own sentence rather than showing
+    a reader a status code. `api/main.problem` puts it in the RFC 9457 body and the
+    BFF mirrors that envelope unchanged.
+    """
+    async with get_pool().connection() as conn:
+        thread = await conversations.thread_for(
+            conn, conversation_id=conversation_id, user_id=DEMO_USER
+        )
+    if thread is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"{threads.UNKNOWN_THREAD}: no conversation {conversation_id}",
+        )
+
+    catalogue = skills.catalogue()
+    refusal = threads.resumable(
+        turn_count=thread.turn_count,
+        stored_toolset=thread.toolset_version,
+        stored_skillset=thread.skillset_version,
+        current_toolset=TOOLSET_VERSION,
+        current_skillset=catalogue.version,
+    )
+    if refusal == threads.THREAD_FULL:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                f"{threads.THREAD_FULL}: this conversation holds "
+                f"{thread.turn_count} of {threads.MAX_TURNS} turns. Start a new one"
+            ),
+        )
+    if refusal == threads.TOOLSET_MOVED:
+        moved = threads.moved_versions(
+            stored_toolset=thread.toolset_version,
+            stored_skillset=thread.skillset_version,
+            current_toolset=TOOLSET_VERSION,
+            current_skillset=catalogue.version,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                f"{threads.TOOLSET_MOVED}: the {' and '.join(moved)} this conversation "
+                "was opened under has changed. Start a new one"
+            ),
+        )
 
 
 async def _frames(queue: asyncio.Queue[str | None]) -> AsyncIterator[str]:

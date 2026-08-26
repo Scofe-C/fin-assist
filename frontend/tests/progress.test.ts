@@ -14,7 +14,19 @@ import type { TurnProgress } from "../components/chat/ProgressTrail";
 import { STEP_KEYS, steps } from "../lib/progress";
 
 function event(kind: string, overrides: Partial<TurnProgress> = {}): TurnProgress {
-  return { kind, run_id: 7, seq: 1, tool: "get_positions", ok: null, ...overrides };
+  // `conversation_id` is here because the type requires it, and it is deliberately
+  // never read by `steps`: which thread a turn belongs to says nothing about which of
+  // the three steps it is on. If a later change makes the trail depend on it, that is
+  // a decision and the factory is where it shows up.
+  return {
+    kind,
+    run_id: 7,
+    conversation_id: 3,
+    seq: 1,
+    tool: "get_positions",
+    ok: null,
+    ...overrides,
+  };
 }
 
 describe("steps", () => {

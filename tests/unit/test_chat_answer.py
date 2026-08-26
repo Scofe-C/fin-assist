@@ -278,8 +278,17 @@ def test_a_turn_that_never_opened_a_run_says_so_rather_than_naming_run_zero():
 
 
 def test_the_dto_is_frozen():
+    # `conversation_id` is required rather than defaulted, like `run_id` beside it: a
+    # fourth builder that forgot it would produce an answer no client could continue
+    # a thread from, and the omission would look like a threadless turn rather than
+    # like a bug.
     answer = ChatAnswer(
-        run_id=1, status="running", outcome=None, text=None, verification="not_checked"
+        run_id=1,
+        conversation_id=7,
+        status="running",
+        outcome=None,
+        text=None,
+        verification="not_checked",
     )
     try:
         answer.status = "answered"  # type: ignore[misc]

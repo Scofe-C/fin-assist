@@ -81,6 +81,7 @@ class ToolCallOut(TypedDict):
 
 class ChatAnswerOut(TypedDict):
     run_id: int | None
+    conversation_id: int | None
     status: Status
     outcome: str | None
     text: str | None
@@ -141,6 +142,12 @@ class ChatAnswer:
     # Zero would be an id, and a client would spend a request discovering it is
     # not one.
     run_id: int | None
+    # The thread this turn belongs to, so a client that lost the stream can ask its
+    # next question in the same conversation. Null on a run whose prose was never
+    # published, because `fetch_run` reads it off the `assistant` row -- which is
+    # why `run_started` carries it at the *top* of the stream as well: the two
+    # answer the same question at moments where only one of them can.
+    conversation_id: int | None
     status: Status
     outcome: str | None
     text: str | None
@@ -167,6 +174,7 @@ class ChatAnswer:
     def as_json(self) -> ChatAnswerOut:
         return {
             "run_id": self.run_id,
+            "conversation_id": self.conversation_id,
             "status": self.status,
             "outcome": self.outcome,
             # Null, never "". A withheld answer is a decision about prose that
@@ -204,7 +212,7 @@ def _verification(passed: bool | None) -> Verification:
     return "passed" if passed else "failed"
 
 
-def answer_of(result: TurnResult) -> ChatAnswer:
+def answer_of(result: TurnResult, *, conversation_id: int | None = None) -> ChatAnswer:
     """Build the DTO from a turn that has just finished, in memory.
 
     Prose is published only by a `completed` turn. A turn that ran out of budget or
@@ -221,6 +229,10 @@ def answer_of(result: TurnResult) -> ChatAnswer:
     text = display_text(result.text) if published else None
     return ChatAnswer(
         run_id=result.run_id,
+        # The driver's, not the loop's: `run_turn` knows nothing about conversations
+        # and adding a field to `TurnResult` for one driver's benefit would put a
+        # chat concern inside the module whose whole discipline is not importing one.
+        conversation_id=conversation_id,
         status=_status(outcome=result.outcome, has_text=bool(text), verified=passed),
         outcome=result.outcome,
         text=text,
@@ -236,7 +248,9 @@ def answer_of(result: TurnResult) -> ChatAnswer:
     )
 
 
-def failed_answer(reason: str, *, run_id: int | None = None) -> ChatAnswer:
+def failed_answer(
+    reason: str, *, run_id: int | None = None, conversation_id: int | None = None
+) -> ChatAnswer:
     """The turn could not be run at all -- in the same shape as every other answer.
 
     A driver can fail before or outside the loop: the database is unreachable, the
@@ -248,6 +262,11 @@ def failed_answer(reason: str, *, run_id: int | None = None) -> ChatAnswer:
     """
     return ChatAnswer(
         run_id=run_id,
+        # Usually None and occasionally not. A turn that failed *after* the thread
+        # was resolved can still say which thread it failed in, which is the
+        # difference between a reader retrying in the same conversation and starting
+        # over.
+        conversation_id=conversation_id,
         status="failed",
         outcome=None,
         text=None,
@@ -280,6 +299,11 @@ def answer_of_row(row: dict[str, Any]) -> ChatAnswer:
     status = _status(outcome=row.get("outcome"), has_text=bool(text), verified=passed)
     return ChatAnswer(
         run_id=row["id"],
+        # Off the same join `answer` comes from, so it is present on exactly the runs
+        # that published prose. A reconnect to a withheld turn gets the answer's
+        # absence and no thread, which is honest: nothing was said, so there is no
+        # conversation to continue from this row's point of view.
+        conversation_id=row.get("conversation_id"),
         status=status,
         outcome=row.get("outcome"),
         text=text,

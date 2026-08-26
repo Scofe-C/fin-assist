@@ -22,11 +22,27 @@ rows and needs to know what it is spending. Layer 2 is not built. Writing a numb
 now would put a value in a column nobody reads, computed by a rule layer 2 may not
 use -- and a wrong estimate is worse than an honest NULL, which is what "cannot be
 computed has its own representation" means applied to a column.
+
+`updated_at` gets the opposite treatment for the opposite reason, and Unit 45 is
+where it had to. It is `NOT NULL DEFAULT now()` and had no `UPDATE` anywhere, which
+was harmless while a conversation held one turn: created and last touched really
+were the same instant. On a thread that takes a second turn it becomes a column
+that *looks* like it means something and does not -- and unlike `token_estimate` it
+cannot say "unknown", because it cannot be NULL. A column with no way to abstain
+has to tell the truth, so `touch` writes it.
+
+## Four columns still have no writer, and they are all one thing
+
+`title`, `summary`, `summary_upto_message_id` and `summarizer_version` are
+compaction layer 2's, named in Block 04 -- the reversible summary, whose hard part
+is that a summary must restate no number. They wait together, and none of them is
+an oversight this unit left behind.
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import Any
 
 from psycopg import AsyncConnection
@@ -38,6 +54,8 @@ async def open_conversation(
     *,
     user_id: int,
     preference_snapshot: Mapping[str, Any] | None = None,
+    toolset_version: str | None = None,
+    skillset_version: str | None = None,
 ) -> int:
     """Start a thread, freezing the preferences it will be answered under.
 
@@ -61,13 +79,200 @@ async def open_conversation(
     `None` and `{}` mean the same thing to the column and different things to a
     reader, so the default is `None`: a caller that has no preferences to freeze is
     saying so, not passing an empty dict it built for the purpose.
+
+    ## The two versions are frozen here for a check, not for attribution
+
+    `agent_run` already records `toolset_version` and `skillset_version` per run, and
+    that is provenance: which build produced this answer. These two are a different
+    claim -- what the *thread* was opened under -- and they exist so
+    `domain/threads.resumable` can refuse a second turn after a deploy moved either
+    one. Section 6 freezes the tool list and the skill index within a thread, and
+    before multi-turn there was no second turn for that promise to be broken by.
+
+    Both default to `None`, which is not a convenience: `thread_for` hands NULL to
+    `resumable` and `resumable` refuses on it. So a caller that opens a thread
+    without saying what it opened it under gets a thread that takes exactly one
+    turn, which is the safe direction and the pre-migration behaviour.
     """
     cur = await conn.execute(
-        "INSERT INTO conversation (user_id, preference_snapshot) VALUES (%s, %s) RETURNING id",
-        (user_id, Jsonb(preference_snapshot or {})),
+        """
+        INSERT INTO conversation
+            (user_id, preference_snapshot, toolset_version, skillset_version)
+        VALUES (%s, %s, %s, %s)
+        RETURNING id
+        """,
+        (user_id, Jsonb(preference_snapshot or {}), toolset_version, skillset_version),
     )
     row = await cur.fetchone()
     return row["id"]
+
+
+@dataclass(frozen=True, slots=True)
+class ThreadRow:
+    """What a resume decision needs, and nothing a turn does not.
+
+    Deliberately not the whole `conversation` row. `preference_snapshot` is absent
+    because `preferences_of` is the one read of a frozen snapshot there is and this
+    must not become a second one -- the freeze being a property of the data rests on
+    there being exactly one path to it. The four layer-2 columns are absent because
+    nothing reads them.
+
+    `turn_count` is not a column. It is `count(*)` over this conversation's `user`
+    messages, computed in the same statement, because a stored counter and the rows
+    it counts are two things that can disagree and only one of them is the history
+    the prompt is built from.
+    """
+
+    conversation_id: int
+    turn_count: int
+    toolset_version: str | None
+    skillset_version: str | None
+
+
+async def thread_for(
+    conn: AsyncConnection, *, conversation_id: int, user_id: int
+) -> ThreadRow | None:
+    """One thread a caller is entitled to continue, or `None`.
+
+    **`user_id` is in the `WHERE`, not checked afterwards.** The id arrives in a
+    request body, which makes this the same shape as `txn_for_reversal` and
+    `account_by_id`, and it takes the same answer: `None` means both "no such
+    thread" and "not yours", deliberately, because telling them apart confirms the
+    existence of a row the caller may not see.
+
+    `turn_count` counts `role = 'user'` rows and not all of them. A withheld answer
+    writes no `assistant` row, so a message count is not twice a turn count -- and
+    the question the cap asks is how many questions this thread holds, every one of
+    which is in the history whether or not it was answered.
+
+    One statement rather than a read plus a count, because two statements could see
+    two different states of `message` and the cap would then be about neither.
+    """
+    cur = await conn.execute(
+        """
+        SELECT c.id,
+               c.toolset_version,
+               c.skillset_version,
+               (SELECT count(*) FROM message m
+                 WHERE m.conversation_id = c.id AND m.role = 'user') AS turn_count
+          FROM conversation c
+         WHERE c.id = %s AND c.user_id = %s
+        """,
+        (conversation_id, user_id),
+    )
+    row = await cur.fetchone()
+    if row is None:
+        return None
+    return ThreadRow(
+        conversation_id=int(row["id"]),
+        turn_count=int(row["turn_count"]),
+        toolset_version=row["toolset_version"],
+        skillset_version=row["skillset_version"],
+    )
+
+
+async def next_seq(conn: AsyncConnection, *, conversation_id: int) -> int:
+    """The `seq` the next message takes. 1 on an empty thread.
+
+    A read then an insert, and the race it leaves is closed elsewhere rather than
+    here: `api/v1/chat.MAX_CONCURRENT_TURNS` is 1, in-process, on one replica, and
+    that guard is load-bearing rather than defensive -- a chat turn holds its
+    connection for up to `max_wall_ms`, so a handful of concurrent turns would
+    starve `/readyz`. So two turns cannot interleave on this thread today.
+
+    `UNIQUE (conversation_id, seq)` stays the backstop for the day that stops being
+    true, and its violation is the right failure then: a duplicated `seq` is two
+    turns that each believe they are the next one, and an error is better than an
+    answer built on the wrong history. Saying so here is cheaper than rediscovering
+    which of the two mechanisms was the one holding.
+    """
+    cur = await conn.execute(
+        "SELECT coalesce(max(seq), 0) + 1 AS next FROM message WHERE conversation_id = %s",
+        (conversation_id,),
+    )
+    row = await cur.fetchone()
+    return int(row["next"])
+
+
+async def history_for(conn: AsyncConnection, *, conversation_id: int) -> list[dict[str, str]]:
+    """Prior turns as provider-shaped messages, oldest first. Segment [8].
+
+    ## Raw content, markers and all
+
+    `message` is the conversation as it actually happened -- migration 007's own
+    comment -- and `build_context()` re-deriving from it every time is the stated
+    contract. So `[t1:quotes.0.price]` goes back in as written. Stripping here would
+    make the prompt and `context_retrieve` disagree about the bytes of one message,
+    and the display path already strips once, in `services/chat.display_text`, which
+    is where both consumers of an answer share the grammar.
+
+    A `[pref:...]` marker travelling back is not a second chance to propose the same
+    preference: `store/preferences.propose` caps a conversation at one, a branch
+    whose own docstring called itself inert until this unit.
+
+    ## Only answered turns
+
+    A `user` row whose turn published nothing is **left out**, and it is the one
+    decision in this function. Two reasons and they point the same way. A question
+    nobody answered has no reply for the model to continue from -- what would follow
+    it is the current message, so the thread would carry two adjacent `user` roles,
+    a shape some providers reject outright. And the turn genuinely said nothing: the
+    prose was withheld or the budget ran out, and presenting the question as part of
+    a conversation would imply a reply that does not exist.
+
+    The row stays in the table, which is the point of it being append-only, and it
+    still counts toward `turn_count` -- a question that cost a turn cost a turn.
+
+    **"Answered" is an `assistant` row at `seq + 1`, and it has to be that exact.**
+    `api/v1/chat.py` writes the question at `next_seq` and the answer at that plus
+    one, so a turn's pair is always adjacent. Anything looser breaks on a withheld
+    answer in the *middle* of a thread: with `1 user, 2 assistant, 3 user (withheld),
+    4 user, 5 assistant`, a test for "some later assistant row exists" keeps row 3
+    and hands the provider adjacent `user` roles at 3 and 4 -- the shape this rule
+    exists to prevent, reintroduced by the version of it that reads more tolerantly.
+    So the predicate mirrors the writer, and if the writer ever stops pairing
+    adjacently this is the other half that has to move.
+    """
+    cur = await conn.execute(
+        """
+        SELECT role, content
+          FROM message
+         WHERE conversation_id = %s
+           AND role IN ('user', 'assistant')
+           AND (
+             role = 'assistant'
+             OR EXISTS (
+               SELECT 1 FROM message reply
+                WHERE reply.conversation_id = message.conversation_id
+                  AND reply.role = 'assistant'
+                  AND reply.seq = message.seq + 1
+             )
+           )
+         ORDER BY seq
+        """,
+        (conversation_id,),
+    )
+    rows = await cur.fetchall()
+    return [{"role": row["role"], "content": row["content"]} for row in rows]
+
+
+async def touch(conn: AsyncConnection, *, conversation_id: int) -> None:
+    """Record that this thread took a turn.
+
+    The only `UPDATE` on `conversation`, and the table is not on section 6's
+    append-only list -- `message` is, and a correction there is another message.
+    Here the claim is about the same thread in a later state, which is the
+    `account.is_active` reading rather than the `user_preference` one.
+
+    Why it exists at all when nothing reads the column: `updated_at` is `NOT NULL
+    DEFAULT now()`, so on a reused conversation it would permanently equal
+    `created_at` and say, in a column named for the opposite, that the thread was
+    last touched when it was opened. `message.token_estimate` is left NULL for the
+    mirror-image reason -- it *can* abstain, so it does.
+    """
+    await conn.execute(
+        "UPDATE conversation SET updated_at = now() WHERE id = %s", (conversation_id,)
+    )
 
 
 async def snapshot_of(conn: AsyncConnection, *, conversation_id: int) -> dict[str, Any]:
@@ -163,13 +368,24 @@ async def fetch_run(
     prose verification withheld, and one that failed -- and the caller cannot tell
     them apart from this column alone. That is `services/chat.ChatAnswer`'s job,
     which is why it reads `outcome` and `verification_passed` out of the same row.
+
+    `conversation_id` comes off the same join and is why this endpoint can serve a
+    reconnect on a *thread* rather than only on a run. Without it a client that lost
+    the stream recovers the answer and loses the thread, so its next question opens a
+    new conversation and the reader is the only one who knows the two were related.
+
+    It is NULL on exactly the runs `answer` is NULL on, and for the same reason --
+    the join is to the published `assistant` row. A turn whose prose was withheld
+    therefore cannot tell a client which thread it belonged to, which is honest
+    rather than convenient: `run_started` carried the id at the top of the stream for
+    precisely the cases the end of the stream cannot answer.
     """
     cur = await conn.execute(
         """
         SELECT r.id, r.outcome, r.error, r.cost_usd, r.tool_call_count, r.wall_ms,
                r.verification_passed, r.verification_failures, r.annotation_coverage,
                r.started_at, r.finished_at,
-               m.content AS answer
+               m.content AS answer, m.conversation_id
           FROM agent_run r
           LEFT JOIN message m
                  ON m.agent_run_id = r.id AND m.role = 'assistant'

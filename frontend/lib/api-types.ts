@@ -342,6 +342,17 @@ export interface paths {
          *     `text/event-stream` are on the wire the status can no longer change, so an error
          *     after that point can only be an event, and a client would have to parse a
          *     failure out of a successful response.
+         *
+         *     **That is why continuing a thread is checked here and not in the driver.** A
+         *     refusal to resume is a statement about the request, so it gets a status; an
+         *     `error` frame inside a 200 would make "this conversation is full" arrive as a
+         *     successful response a client has to parse a failure out of. The cost is one
+         *     extra short-lived connection per resumed turn, taken before the turn's own.
+         *
+         *     Nothing is spent on a refusal, and that is asserted rather than assumed: no
+         *     `agent_run` row, no `message` row, no model call. Same shape as
+         *     `report_narrative` refusing ahead of `build_client`, for the reason stated
+         *     there -- a run opened is data prepared to be sent.
          */
         post: operations["chat_v1_chat_post"];
         delete?: never;
@@ -1155,6 +1166,8 @@ export interface components {
         };
         /** ChatAnswerOut */
         ChatAnswerOut: {
+            /** Conversation Id */
+            conversation_id: number | null;
             /** Cost Usd */
             cost_usd: string | null;
             /** Fallback */
@@ -1184,13 +1197,28 @@ export interface components {
         };
         /**
          * ChatRequest
-         * @description One question. No conversation id, because a turn is single-turn today.
+         * @description One question, and optionally the thread it continues.
          *
-         *     Multi-turn needs history loading and a frozen preference snapshot, which are
-         *     thread concerns and land together; accepting an id now would promise
-         *     continuity that nothing provides.
+         *     `conversation_id` is **optional** because the first question in a thread has no
+         *     thread yet, and because a body carrying only `question` has to keep working: it
+         *     is what every client and every contract test sends today.
+         *
+         *     A digit string rather than an `int`, the shape `ReverseBody.txn_id` uses -- a
+         *     surrogate id arriving in a body crosses the wire as text so that a client cannot
+         *     lose precision on it, and so the pattern is the validation.
+         *
+         *     `extra="forbid"` for the reason every other write body here has it: a field that
+         *     is silently dropped is a request somebody believes was honoured. It matters more
+         *     on this route than on most, because the one field that must never appear is a
+         *     reader id -- the data boundary this module's own docstring is about -- and
+         *     forbidding extras is what makes an attempt to add one a 422 instead of a no-op.
          */
         ChatRequest: {
+            /**
+             * Conversation Id
+             * @description The thread to continue, from a previous turn's `run_started` event or `ChatAnswerOut`. Omit it to start a new one.
+             */
+            conversation_id?: string | null;
             /** Question */
             question: string;
         };
@@ -2689,6 +2717,20 @@ export interface operations {
                 content: {
                     "text/event-stream": string;
                 };
+            };
+            /** @description `conversation_id` names no thread this caller may continue. One answer to two situations -- no such thread, and not this caller's -- because `store/conversations.thread_for` carries the owner in its `WHERE` and telling them apart would confirm a row exists. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The thread exists and cannot take another turn: it is full (`thread_full`), or the tool list or skill index has moved since it was opened (`toolset_moved`). `domain/threads.RESUME_REFUSALS` is the closed set and the `detail` carries the member. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {

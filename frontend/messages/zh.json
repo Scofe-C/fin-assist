@@ -201,6 +201,7 @@
   "chat.step.state.active": "进行中",
   "chat.step.state.done": "已完成",
   "chat.step.state.pending": "未开始",
+  "chat.thread_ended": "那段对话无法继续了。下一个问题会开始新的一段。",
   "chat.unavailable": "API 连不上。",
   "chat.unrecoverable": "连接在拿到运行编号之前就断了，所以没有东西可以读回来。这一轮可能还在跑，稍后再问一次。",
   "chat.unverified": "未核对",

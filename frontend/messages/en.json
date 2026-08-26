@@ -201,6 +201,7 @@
   "chat.step.state.active": "in progress",
   "chat.step.state.done": "finished",
   "chat.step.state.pending": "not started",
+  "chat.thread_ended": "That conversation cannot be continued. Your next question starts a new one.",
   "chat.unavailable": "The API is unreachable.",
   "chat.unrecoverable": "The connection dropped before the run was identified, so there is nothing to read back. The turn may still be running; ask again in a moment.",
   "chat.unverified": "not checked",

@@ -426,8 +426,12 @@ async def test_a_driver_that_cannot_run_a_turn_emits_the_same_shape(
     body = _json.loads(frame.split("data: ", 1)[1].rstrip("\n"))
     assert body["status"] == "failed"
     assert body["run_id"] is None, "no run was opened, so there is nothing to reconnect to"
+    assert body["conversation_id"] is None, (
+        "the failure happened before a thread was resolved, so there is no conversation "
+        "to continue either -- and null says that rather than naming one"
+    )
     assert body.keys() == {
-        "run_id", "status", "outcome", "text", "verification",
+        "run_id", "conversation_id", "status", "outcome", "text", "verification",
         "fallback", "findings", "cost_usd", "tool_calls", "reason",
     }
     # The exception type, never its message: a connection string lives in there.
