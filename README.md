@@ -493,16 +493,24 @@ Designed in full, not yet implemented:
   the instrument exists with no history and nothing queued, and there is no way to ask for
   another from inside the product. The `dead` job carries the instrument id in its payload;
   recovery today is an `INSERT INTO job` by hand.
-- **A chat surface that shows the conversation.** The *backend* takes more than one
-  turn since Unit 45: `POST /v1/chat` accepts the thread it continues, loads the
-  earlier turns into the prompt, and answers under the preferences turn one froze. A
-  thread holds twenty turns and then refuses, because compaction layer 1 cannot shrink
-  loaded history and layer 2 does not exist -- and it refuses a turn at all if the tool
-  list or skill index has moved since it was opened, which is the invariant's first
-  enforcer rather than a new rule. What the page does **not** do yet is render the
-  conversation: it shows the latest answer, so the model remembers more than the reader
-  can see. `docs/blocks-frontend/page-ask.md` specifies the card stack that fixes it and
-  it is unbuilt.
+- **Chat history that outlives the session.** The *backend* takes more than one turn
+  since Unit 45: `POST /v1/chat` accepts the thread it continues, loads the earlier
+  turns into the prompt, and answers under the preferences turn one froze. A thread
+  holds twenty turns and then refuses, because compaction layer 1 cannot shrink loaded
+  history and layer 2 does not exist -- and it refuses a turn at all if the tool list or
+  skill index has moved since it was opened, which is the invariant's first enforcer
+  rather than a new rule. Since Unit 46 the page renders the conversation as a stack of
+  question-and-answer cards, each with its own timestamp and run id, surviving a reload
+  along with the thread it continues and marking where one thread ended and the next
+  began.
+
+  What is missing is the tier above that: history across sessions, and `/chat`'s
+  designed "full run history with search". Both are one absent endpoint -- nothing
+  lists a user's runs -- and the card is deliberately shaped as the row such an endpoint
+  would serve, so that arrives as a data source rather than as a rewrite. Two things
+  `page-ask.md` asks for are also absent with the reason recorded: an account scope on
+  a card, because nothing scopes a turn and no table has the column, and cost visibility
+  as a preference, because there is no such preference and the cost is already shown.
 - **The rest of the agent.** Four tools over data that already exists, plus
   `context_retrieve` and `load_skill`. `numeric_verify`'s L4 async judge waits on
   Block 08's mode B, and so does the rubric judge. Of the three compaction layers, 1 and 3 are in;
