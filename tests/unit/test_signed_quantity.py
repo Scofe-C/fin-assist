@@ -25,18 +25,21 @@ from app.domain.ledger import (
 from app.domain.types import TXN_KINDS
 
 
-def test_a_sell_is_the_only_kind_that_takes_a_sign():
-    """`sign_out` names `sell` and `transfer_out`, and only one of those is enterable.
+def test_the_two_kinds_sign_out_names_are_the_two_that_take_a_sign():
+    """`sign_out` names `sell` and `transfer_out`, and both are enterable now.
 
-    Written as "the only one" rather than as four separate assertions because the
-    mutation this guards against is a broadened rule -- negating a `dividend`, say --
-    which a per-kind test would not notice.
+    Written as "exactly these two" rather than as per-kind assertions because the
+    mutations this guards against are both broadenings -- negating a `dividend`, or
+    reverting to `== "sell"` and having the database refuse every transfer out at the
+    constraint. A per-kind test would catch neither.
     """
     magnitude = Decimal("7.5")
     signed = {kind: signed_quantity(kind, magnitude) for kind in FOLDABLE_KINDS}
 
     assert signed["sell"] == Decimal("-7.5")
-    assert [kind for kind, value in signed.items() if value < 0] == ["sell"]
+    assert signed["transfer_out"] == Decimal("-7.5")
+    assert signed["transfer_in"] == Decimal("7.5")
+    assert {kind for kind, value in signed.items() if value < 0} == {"sell", "transfer_out"}
 
 
 def test_the_sign_survives_the_scale_the_schema_uses():
@@ -56,12 +59,13 @@ def test_zero_keeps_its_sign_free_form():
 
 @pytest.mark.parametrize("kind", sorted(TXN_KINDS - FOLDABLE_KINDS))
 def test_a_kind_with_no_folding_rule_has_no_sign_either(kind: str):
-    """`fee`, `transfer_in` and `transfer_out` raise rather than defaulting to positive.
+    """`fee` raises rather than defaulting to positive, and it is the last one left.
 
-    Defaulting is the tempting bug: two of the three genuinely are positive. But
-    `transfer_out` is not, and a function that guessed right twice and wrong once would
-    understate a holding -- the exact failure `fold_positions` refuses these kinds to
-    avoid, arriving through the write path instead of the read path.
+    Defaulting was the tempting bug while this parametrize held three kinds: two of the
+    three genuinely were positive, and a function guessing right twice and wrong once
+    would have understated a holding. `fee` is the residue, and it is the one whose
+    direction nothing pins at all -- there is no `sign_fee` CHECK because a fee has no
+    side. The parametrize stays derived from the set so a seventh kind arrives here.
     """
     with pytest.raises(UnfoldableTxnError):
         signed_quantity(kind, Decimal("1"))
@@ -92,8 +96,14 @@ def test_enterable_kinds_is_exactly_what_the_fold_understands():
         ("sell", Decimal("1"), Decimal("10"), None, None),
         ("dividend", Decimal("100"), Decimal("0.24"), None, None),
         ("split", Decimal("0"), None, Decimal("4"), None),
+        ("transfer_in", Decimal("10"), Decimal("95.50"), None, None),
+        ("transfer_out", Decimal("10"), Decimal("95.50"), None, None),
         ("fee", Decimal("1"), Decimal("10"), None, "unsupported_kind"),
-        ("transfer_in", Decimal("1"), Decimal("10"), None, "unsupported_kind"),
+        # The transfers are the reason `check_entry` demands a price the schema does not:
+        # `need_px` covers only `buy` and `sell`, so a priceless transfer in would fold at
+        # an average cost of zero and report the whole position as profit.
+        ("transfer_in", Decimal("10"), None, None, "missing_price"),
+        ("transfer_out", Decimal("10"), None, None, "missing_price"),
         ("buy", Decimal("0"), Decimal("10"), None, "invalid_quantity"),
         ("sell", Decimal("-1"), Decimal("10"), None, "invalid_quantity"),
         ("buy", Decimal("1"), None, None, "missing_price"),

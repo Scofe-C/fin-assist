@@ -1306,9 +1306,12 @@ class TxnRowOut(TypedDict):
     corrects it, so a frontend deriving it from `kind` and `reverses_txn_id` would be
     computing the answer from the wrong two fields.
 
-    Eight effects and a boolean, rather than one or the other. Two of the eight stop the
+    Nine effects and a boolean, rather than one or the other. Two of the nine stop the
     fold and they need two sentences: a kind nobody has written a rule for, and a
-    correction whose target is not in this ledger. A matched correction stops nothing --
+    correction whose target is not in this ledger. `reduces_without_realizing` is not one
+    of those two -- it is a successful fold whose content is that a column did not move,
+    which is why the boolean cannot be inferred from the effect reading like bad news.
+    A matched correction stops nothing --
     it and the row it names are simply gone from the figures, which is what `reversal` and
     `reversed` say -- and `reverses_txn_id` beside them is what lets each one name the
     other.

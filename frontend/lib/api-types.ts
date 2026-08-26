@@ -772,8 +772,8 @@ export interface paths {
          *     symptom. It folds nothing and prices nothing, so there is nothing for it to refuse
          *     about except the subject.
          *
-         *     Every row is returned, including the three kinds with no folding rule and any reversing
-         *     row. Hiding them would turn a loud "there is no rule for this" into a silently shorter
+         *     Every row is returned, including a `fee` -- the one kind with no folding rule -- and any
+         *     reversing row. Hiding them would turn a loud "there is no rule for this" into a silently shorter
          *     history, and this table is the explanation the rest of the product points at.
          *
          *     `fold_effect` is a closed token from `domain/ledger.FOLD_EFFECTS` and `stops_the_fold`
@@ -2095,7 +2095,7 @@ export interface components {
             instrument_id: string;
             /**
              * Kind
-             * @description One of the kinds /v1/instruments reports as enterable. Narrower than the column's CHECK: the three kinds the fold has no rule for are refused here.
+             * @description One of the kinds /v1/instruments reports as enterable. Narrower than the column's CHECK: `fee`, the one kind the fold has no rule for, is refused here.
              */
             kind: string;
             /** Note */
@@ -2162,9 +2162,12 @@ export interface components {
          *     corrects it, so a frontend deriving it from `kind` and `reverses_txn_id` would be
          *     computing the answer from the wrong two fields.
          *
-         *     Eight effects and a boolean, rather than one or the other. Two of the eight stop the
+         *     Nine effects and a boolean, rather than one or the other. Two of the nine stop the
          *     fold and they need two sentences: a kind nobody has written a rule for, and a
-         *     correction whose target is not in this ledger. A matched correction stops nothing --
+         *     correction whose target is not in this ledger. `reduces_without_realizing` is not one
+         *     of those two -- it is a successful fold whose content is that a column did not move,
+         *     which is why the boolean cannot be inferred from the effect reading like bad news.
+         *     A matched correction stops nothing --
          *     it and the row it names are simply gone from the figures, which is what `reversal` and
          *     `reversed` say -- and `reverses_txn_id` beside them is what lets each one name the
          *     other.

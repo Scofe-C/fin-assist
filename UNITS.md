@@ -7,6 +7,7 @@ status; this is the record behind it. Newest first, in the order the units ran.
 Nothing here is a rule. The rules live in `ARCHITECTURE.md` section 6, and the
 per-change checks in its section 8; this file is why they say what they say.
 
+- [Unit 44: two folding rules, and the fallthrough that folded a transfer as income](#unit-44-two-folding-rules-and-the-fallthrough-that-folded-a-transfer-as-income)
 - [Unit 43: the account dimension's first writer, and a parameter that shared a name with the scope](#unit-43-the-account-dimensions-first-writer-and-a-parameter-that-shared-a-name-with-the-scope)
 - [Unit 42: the correction the fold refused, and two defects only a running series could show](#unit-42-the-correction-the-fold-refused-and-two-defects-only-a-running-series-could-show)
 - [Unit 41: a resident file that grew back to the size its split was for, and a backup whose check was the broken half](#unit-41-a-resident-file-that-grew-back-to-the-size-its-split-was-for-and-a-backup-whose-check-was-the-broken-half)
@@ -71,6 +72,158 @@ and 4, and why is in `docs/LESSONS.md`.
 - Unit 6c -- verify() in run_turn, the first real TurnStore, and the chat system
   prompt that asks for annotations
 - Unit 11 -- daily bars, FX, and a bigger simulated portfolio
+
+## Unit 44: two folding rules, and the fallthrough that folded a transfer as income
+
+`transfer_in` and `transfer_out` were storable and unfoldable, which is the worst pair of
+properties a row can have: legal at the write door and fatal at every read. One of them in
+the ledger put `/`, `/holdings` and `/holdings/[symbol]` into their whole-page refusal
+state, so "I moved my shares to another broker" had no answer anywhere in the product and
+the nearest thing to one broke it.
+
+The arithmetic was never the hard part. `transfer_in` is a `buy` and `transfer_out` is a
+`sell` **minus its last line** -- changing brokers is not a disposal, so booking realized
+P&L for one manufactures a trading result out of paperwork, which is the same failure class
+as folding a correction as a sale. What made this a unit is that the widening touches five
+literals that must move together and each of them fails differently alone.
+`DEPENDENCIES.md`'s **`txn.kind`, or a folding rule** carries the reasoning; what follows is
+what building it found.
+
+### The fallthrough that folded a transfer as income
+
+`_apply` ended in `else: _dividend(state, txn)`. So widening `FOLDABLE_KINDS` and
+`_EFFECT_BY_KIND` without adding a branch there did not raise -- it folded the new kind as
+**income**: `realized_pnl` moving, the position not moving at all, and nothing anywhere
+saying so.
+
+This was measured rather than predicted, and deliberately: the plan's own ordering was to
+write the core assertion, widen the set, and look at the red. A ten-share ledger with one
+`transfer_in` came back with 1198 of realized P&L and a quantity of ten. Every figure was
+a number; none of them was a refusal.
+
+`_apply` names all six kinds now and its final `else` raises. The raise is unreachable --
+`_refuse_unfoldable` answers first -- and that is the point of it: it costs four lines and
+converts the whole class of "somebody widened the set and missed a branch" from a wrong
+number into a crash. A test pins `set(_EFFECT_BY_KIND) == FOLDABLE_KINDS` beside it,
+because those two literals had nothing at all holding them together.
+
+### The alias that made a kind correctable before it had a mirror
+
+`REVERSIBLE_KINDS = FOLDABLE_KINDS` is an alias, so the statement that widened the fold
+made transfers correctable in the same breath. `mirror_of` then checked
+`target.kind not in REVERSIBLE_KINDS` -- which passed -- and did `_MIRROR_KIND[target.kind]`
+one line later, with no entry there. A `KeyError` on a route where every other branch is a
+200 with a token.
+
+Predicted during the pre-flight rather than met, which is why the plan file carried it as an
+ordering constraint. The fix is not the two mapping entries: it is that the guard now reads
+`_MIRROR_KIND`, so the table that has to answer the question is the table the guard asks. A
+kind entering `FOLDABLE_KINDS` without a mirror now lands on `unsupported_target_kind`, and
+a contract test drives that path on `fee` -- the only kind left that can demonstrate it.
+
+### The price the schema does not require, and the call that looks like dead code
+
+`need_px` names only `buy` and `sell`. So a priceless transfer is a row Postgres will
+happily take, and `check_entry` is the only thing that refuses it -- the precedent
+`dividend` set, for a related reason and a different consequence: a priceless dividend folds
+as zero income, and a priceless `transfer_in` folds at an average cost of **zero** and
+reports the entire position as profit the moment it is valued.
+
+`transfer_out` is the interesting half. It does not use the price arithmetically, so the
+natural implementation omits `_price_of` and every assertion about quantity and realized
+P&L still passes. What breaks is one seam downstream: `performance._flow_of` reads
+`quantity * price + fee`, so a priceless row accepted here reports a several-thousand
+withdrawal as a withdrawal of one commission -- in a period return, where nothing else
+checks it. The call is there, it is commented as being there for its refusal, and removing
+it reddens exactly one test.
+
+### What did not need changing, verified rather than assumed
+
+`performance._flow_of` needed **no branch**. `sign_in` and `sign_out` give the transfers
+opposite signs, so the existing `quantity * price + fee` already reports one as capital
+entering and the other as capital withdrawn -- which is precisely what a time-weighted
+return exists to neutralise. Only `_FLOW_KINDS` had to widen. Adding a branch would have
+been a second copy of arithmetic that was already right, and the copy is the one that goes
+stale.
+
+`_QUANTITY_KINDS` needed nothing either, having held both transfers since Unit 42 -- but its
+*reason* inverted. It used to be "this scan must answer over a ledger the fold refuses"; it
+is now "`split` and `dividend` are foldable and belong nowhere here", because a dividend's
+quantity is not a delta and a split scales rather than adds. A comment whose conclusion
+survives and whose argument does not is worse than a wrong comment, because it reads as
+checked.
+
+`domain/series.py` needed nothing, and it is the one that could have gone wrong quietly.
+`_flow_of` **raises** on a kind it does not know, so widening `_FLOW_KINDS` was forced by a
+failure that announced itself; `intraday_series` reads rows without folding and could have
+had a per-kind branch that *skipped*, which would have made a transfer invisible in the
+minute series with nothing going red. It has no kind switch at all: **any** uncorrected row
+dated in the session makes that session unstatable, whatever its kind, because `txn` carries
+no time of day. Kind-agnostic by construction rather than by a list that has to be kept up.
+
+`store/ledger.first_trade_date` is a plain `min(trade_date)` with no kind filter, so a
+position acquired only by transfer still has a window start -- which `get_period_pnl` clamps
+to and a report's `period.partial` reads.
+
+No `TOOLSET_VERSION` bump: nothing in `app/agent/` serializes `fold_effect`, so the ninth
+member is a new possible *value* on a shape no tool has. Checked rather than reasoned about,
+because the cached prefix holding tool definitions is the kind of thing that is cheap to
+confirm and expensive to be wrong about.
+
+`evals/world/demo-2026-08/txns.jsonl` holds only `buy` rows, so regime A's world is
+untouched. Checked rather than assumed, because section 8 says the world is the assertion's
+other half.
+
+### `price` now means four things, and naming them is the whole defence
+
+A trade price, a dividend's cash per share, an incoming cost basis, an outgoing market
+value. Only `buy` and `sell` mean the column literally.
+
+The sharp edge is the incoming box. Typing today's market price into it instead of the
+basis from the other broker is arithmetically fine, folds without complaint, and silently
+zeroes out every gain the position has ever made -- a wrong number with no symptom, which
+is the class this repo spends its gates on. `priceLabelKey` grew from a ternary into a
+lookup with four distinct labels, and `frontend/tests/txn-form.test.ts` asserts they are
+four rather than asserting any particular one.
+
+The per-kind sentence under the fields moved out of JSX in the same edit, as
+`txn-form.kindNoteKey`. It was two ternaries in `TxnForm.tsx` and would have become four,
+which is the trigger ARCHITECTURE's **A rendering decision inside a component** row names
+outright: `vitest.config.ts` is node-only, so a branch per kind inside a component is a
+branch per kind with no possible test.
+
+### The refusal narrowed to one kind, and two tests had to change subject
+
+`fee` is the only kind the fold refuses now, and two tests were written on `transfer_in`
+because it used to be the sharpest example. Both moved to `fee`, and both say so in their
+docstrings rather than being edited quietly -- `test_the_ledger_answers_while_the_fold_refuses`
+needs *a* kind the fold refuses, and if `fee` ever gains one the honest response is to
+delete the refusal path rather than to find another way to break the fold.
+
+`fixtures/portfolio/demo_txns.jsonl`'s `no_fee_transfer_rows` key became `no_fee_rows` and
+two thirds of its claim went with it. The transfers stay absent from the demo ledger for a
+**different** reason, now recorded: every price in that file is a real close read off
+`daily_bar`, and a transfer's price is a basis or a value on the way out -- neither is a
+trade, so `test_demo_fixture.py` would have to exclude them the way it already excludes a
+dividend's per-share amount.
+
+### What it deliberately did not build
+
+**A folding rule for `fee`.** Its sign is not pinned by any CHECK -- there is no `sign_fee`
+-- and it is not a position event, so there is nothing to decide about cost basis and
+nothing to do with the row beyond saying so. That leaves `ENTERABLE_KINDS` one short of the
+column's CHECK, which is the gap those two names exist to keep.
+
+**A transfer's counterparty.** Moving shares between two accounts *inside* this ledger is
+two rows and nothing ties them together, so a transfer out of one account and into another
+is not one event here. Making it one is a decision about whether `txn` gains a pairing
+column, which is the same open question `POST /v1/txn/replace` is waiting on.
+
+**Any change to the demo ledger.** Zero rows of either kind existed in the development
+database before this unit -- verified, because `check_entry` starting to demand a price
+would otherwise have changed the refusal wording on rows already stored.
+
+---
 
 ## Unit 43: the account dimension's first writer, and a parameter that shared a name with the scope
 

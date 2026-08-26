@@ -165,10 +165,10 @@ describe("SCOPE_REFUSALS", () => {
 });
 
 describe("foldEffectKey and txnFlagKey", () => {
-  it("gives each of the eight effects its own sentence", () => {
+  it("gives each of the nine effects its own sentence", () => {
     const keys = FOLD_EFFECTS.map((effect) => foldEffectKey(txn({ fold_effect: effect })));
     expect(new Set(keys).size).toBe(FOLD_EFFECTS.length);
-    expect(FOLD_EFFECTS.length).toBe(8);
+    expect(FOLD_EFFECTS.length).toBe(9);
   });
 
   it("flags nothing on a row the fold applies", () => {
@@ -214,7 +214,7 @@ describe("canReverse", () => {
     for (const effect of REVERSIBLE_EFFECTS) {
       expect(canReverse(txn({ fold_effect: effect })), effect).toBe(true);
     }
-    expect(REVERSIBLE_EFFECTS.length).toBe(4);
+    expect(REVERSIBLE_EFFECTS.length).toBe(5);
   });
 
   it("offers nothing on a row that has already been corrected", () => {

@@ -850,9 +850,12 @@ as `POST /v1/instruments` refusing a `src` on the body, and `extra="forbid"` mak
 
 `buy` mirrors to `sell` and not to a `buy` of minus ten, and the schema is what forces it:
 `sign_in` requires `quantity > 0` for a `buy`. `REVERSIBLE_KINDS` equals `ENTERABLE_KINDS`
-equals `FOLDABLE_KINDS` -- only the four kinds a form can write are the four it can undo. Pair
-removal would work on the other three, and that extension is deliberately not taken, because
-the mirror table would grow from four entries to seven and each is a separate judgement.
+equals `FOLDABLE_KINDS` -- only the kinds a form can write are the kinds it can undo, six of
+them since Unit 44. Being an **alias** is what makes that dangerous: widening the fold makes a
+kind correctable in the same statement, so `mirror_of` guards on `_MIRROR_KIND` rather than on
+the name, or a kind with no mirror entry passes the guard and raises `KeyError` one line later.
+`fee` is the one kind left out, and pair removal would in fact work on it -- that extension is
+deliberately not taken.
 
 `external_id` is **deterministic**: `reverse:{txn_id}`. A correction's identity *is* the row it
 corrects, which is the argument the report mail's dedup key already makes for the period's
@@ -862,7 +865,7 @@ asymmetry with `addTransaction`'s rendered key, and the same one `addInstrument`
 
 `REVERSE_OUTCOMES` is its **own** closed set, not an extension of `WRITE_OUTCOMES`. They share
 `written` and `already_written` and nothing else: `unsupported_kind` refuses a kind somebody
-chose from a list of four, `unsupported_target_kind` refuses the kind of a row already in the
+chose from a list of six, `unsupported_target_kind` refuses the kind of a row already in the
 ledger and not choosable at all, and one sentence cannot say both. `future_trade_date` cannot
 occur here -- the date is not submitted. `unknown_txn` is deliberately one answer to two
 situations, because `txn_for_reversal` is scoped by `user_id` and distinguishing "no such row"
@@ -2793,18 +2796,76 @@ only a major break invalidates A/B comparability
 `domain/ledger.FOLDABLE_KINDS` **and `FOLD_EFFECTS`**, which are one decision
 with two consumers: `fold_effect` names what the fold does with a row and
 `_refuse_unfoldable` reads it, so a wire field saying a row folds cannot
-disagree with a fold that raises on it. Four of the seven kinds have a rule and
-the other three **raise**; adding a value to the CHECK without adding a rule
-turns every portfolio read for a user who has one into an error, which is
-deliberate -- silently skipping it would understate a holding. Two things not to
-collapse: **two independent causes** stop the fold and need two tokens
-(`no_rule` is undecided, `reversal` is a rule that must not be applied -- one
-needs work, the other needs nothing), and the **reversal test comes first**,
-because a correction to a purchase is itself a `buy` and asking the kind first
-reports "adds to the position" for a row the fold refuses. `income_only` is its
-own member because a dividend's `quantity` is not a position delta. A new effect
-needs copy in both catalogues, or `foldEffectKey` falls back to a sentence
-nobody wrote
+disagree with a fold that raises on it. Six of the seven kinds have a rule and
+`fee` **raises**; adding a value to the CHECK without adding a rule turns every
+portfolio read for a user who has one into an error, which is deliberate --
+silently skipping it would understate a holding. Two things not to collapse:
+**two independent causes** stop the fold and need two tokens (`no_rule` is
+undecided, `unmatched_reversal` is a rule that must not be applied -- one needs
+work, the other needs somebody to find a row), and the **reversal test comes
+first**, because a correction to a purchase is itself a `buy` and asking the kind
+first reports "adds to the position" for a row the fold refuses. `income_only` is
+its own member because a dividend's `quantity` is not a position delta. A new
+effect needs copy in both catalogues, or `foldEffectKey` falls back to a sentence
+nobody wrote -- and it needs a decision about
+`frontend/lib/holding-view.REVERSIBLE_EFFECTS`, which is what draws the correction
+button at all.
+
+### The widening is five literals in one edit, and Unit 44 walked into two of them
+
+`transfer_in` and `transfer_out` gained rules in Unit 44 and the interesting part is
+not the arithmetic -- it is how many places had to move together, each of which fails
+differently when it does not.
+
+**`_apply`'s fallthrough was `_dividend`.** Widening `FOLDABLE_KINDS` and
+`_EFFECT_BY_KIND` without adding a branch there folded the new kind as **income**:
+`realized_pnl` moving, the position not, and no exception anywhere. Measured rather
+than reasoned about -- a ten-share ledger with one `transfer_in` reported 1198 of
+realized P&L and a quantity of ten. It raises now, and a test pins
+`set(_EFFECT_BY_KIND) == FOLDABLE_KINDS`, because those two literals had nothing
+holding them together.
+
+**`REVERSIBLE_KINDS` is an alias**, so the same statement that widened the fold made
+a transfer correctable. `mirror_of` checked `target.kind not in REVERSIBLE_KINDS` and
+then did `_MIRROR_KIND[target.kind]`, so the guard would have passed and the lookup
+raised `KeyError` -- a 500 on a route where every other branch is a 200 with a token.
+The guard reads `_MIRROR_KIND` now, which cannot drift from the table that has to
+answer.
+
+**A kind whose price `need_px` does not cover.** The CHECK requires a price only for
+`buy` and `sell`, so the schema will take a priceless transfer. `check_entry` demands
+one at the form, and **both** fold rules call `_price_of` -- including
+`transfer_out`, which does not use the value. That call looks like dead code and is
+the only thing standing between a hand-written row and `performance._flow_of`
+reporting a several-thousand withdrawal as a withdrawal of one commission.
+
+**`stops_the_fold` stays at two members.** `reduces_without_realizing` is a
+*successful* fold whose whole content is that a column did not move, which reads like
+an omission. On the stopping side it would take the portfolio down over a custody
+change.
+
+**`_flow_of` needed no branch and `_FLOW_KINDS` did.** `sign_in` and `sign_out` give
+the transfers opposite signs, so the existing `quantity * price + fee` already reports
+one as capital entering and the other as capital withdrawn -- which is exactly what a
+time-weighted return neutralises. Adding a branch would have been a second copy of
+arithmetic that was already right.
+
+### What the transfers do *not* change, and the line that is the unit
+
+`transfer_out` differs from `sell` in exactly one column: it books **no realized
+result**. Changing brokers is not a disposal, so folding it as a sale manufactures a
+gain or a loss out of a custody change -- the same failure class as folding a
+correction as a sale, and the reason it has its own effect rather than sharing
+`reduces_position`. `transfer_in` shares `increases_position` with `buy` on purpose:
+the sentence is accurate for both and the `kind` column beside it is what says an
+arrival is not a purchase.
+
+`price` now means four different things across six kinds -- a trade price, a
+dividend's cash per share, an incoming cost basis, and an outgoing market value. Only
+`buy` and `sell` mean it literally. `frontend/lib/txn-form.priceLabelKey` naming each
+one is the whole of the defence, and the failure it prevents has no symptom: typing
+today's price into the incoming box is arithmetically fine and silently zeroes out
+every gain the position has ever made
 
 ## `coverage` anywhere
 

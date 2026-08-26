@@ -409,19 +409,24 @@ async def test_correcting_a_correction_is_refused(conn, users):
 async def test_a_kind_the_fold_has_no_rule_for_cannot_be_corrected_here(conn, users):
     """`unsupported_target_kind`, and it is a different sentence from `unsupported_kind`.
 
-    One refuses a kind somebody chose from a list of four; this refuses the kind of a row
+    One refuses a kind somebody chose from a list of six; this refuses the kind of a row
     already in the ledger, which nobody chose at all. Pair removal would work on it -- that
     is the deliberate non-extension -- so the refusal has to be explicit rather than
     incidental.
+
+    The subject was `transfer_in` until Unit 44 gave it a rule, and `fee` is the only kind
+    left that this refusal can be demonstrated on. Which makes the path narrow rather than
+    dead: `_MIRROR_KIND` is what the guard reads, so a kind entering `FOLDABLE_KINDS`
+    without an entry there lands here instead of raising `KeyError` in `mirror_of`.
     """
     coin = await instrument(conn, "REVI")
     holdings = await account(conn, user_id=TEST_USER, name="reversal i")
-    transferred = await txn(
-        conn, instrument_id=coin, account_id=holdings, kind="transfer_in", quantity="9"
+    charged = await txn(
+        conn, instrument_id=coin, account_id=holdings, kind="fee", quantity="0", price="9"
     )
 
     result = await ledger_service.reverse_transaction(
-        conn, user_id=TEST_USER, txn_id=transferred
+        conn, user_id=TEST_USER, txn_id=charged
     )
 
     assert result["outcome"] == ledger_domain.UNSUPPORTED_TARGET_KIND

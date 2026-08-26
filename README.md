@@ -217,11 +217,18 @@ the internal token never leaves the server either way.
   folded out of it on every read -- average-cost method, with a buy's fee
   capitalized into the cost basis and a sale deliberately leaving the average
   alone, which is the whole difference between average-cost and FIFO.
-- **A transaction the fold has no rule for stops the read.** Four of the seven
-  `txn` kinds have a rule; `fee`, `transfer_in` and `transfer_out` raise and name
-  themselves. Skipping one would report a smaller holding than the ledger
-  describes, and `transfer_in` cannot be given a rule by guessing -- the schema
-  does not require a price for it, so its cost basis is genuinely unknown.
+- **A transaction the fold has no rule for stops the read.** Six of the seven
+  `txn` kinds have a rule; `fee` raises and names itself. Skipping one would report
+  a smaller holding than the ledger describes.
+- **Moving shares between brokers is not a trade.** `transfer_in` folds
+  arithmetically as a purchase and `transfer_out` as a sale **minus the realised
+  line** -- a custody change books no gain or loss, and folding one as a sale would
+  manufacture a trading result out of paperwork. Both need a price the schema does
+  not require: on the way in it is the cost basis carried over from the other broker
+  and on the way out it is what the shares were worth as they left, and neither can
+  be guessed. Typing the wrong one of those two into the box is the sharpest mistake
+  this form allows -- it folds without complaint and silently rewrites every gain the
+  position has.
 - **A correction removes a pair, retroactively.** A row that corrects another one
   used to stop the read as well, on the grounds that folding it as a sale would
   manufacture realised P&L out of a data-entry fix. It does not now: the
@@ -467,7 +474,10 @@ Designed in full, not yet implemented:
   `--reverse`, which is now a choice about a development script rather than a consequence
   of the fold. **Deactivating an instrument** is unbuilt for a different reason -- it
   changes what the streamer subscribes to and what the nightly poller fetches, so it is a
-  write with three consequences. Creating and **closing** an account is built: the
+  write with three consequences. Entering a **transfer** is built as of Unit 44, so
+  `fee` is the only `txn` kind a form cannot write -- and it stays that way, because a
+  fee row carries no direction the schema pins and is not a position event at all.
+  Creating and **closing** an account is built: the
   `/holdings` panel's third form, and the only one of the three that also lists what
   exists -- because a closed account has to stay visible somewhere or a mistaken
   closure has no way back. Closing is not deleting: the transactions stay in every

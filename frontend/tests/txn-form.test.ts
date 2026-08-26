@@ -18,6 +18,7 @@ import {
   panelTitleKey,
   parseAddForm,
   parseKind,
+  kindNoteKey,
   priceLabelKey,
   wroteRow,
 } from "../lib/txn-form";
@@ -50,10 +51,10 @@ const MESSAGES = ["en", "zh"].map((locale) => ({
 }));
 
 // `domain/ledger.FOLDABLE_KINDS`. Written out rather than imported from the wire type,
-// because the point of the assertion below is that the *catalogue* offers these four --
+// because the point of the assertions below is that the *catalogue* offers these six --
 // and a test that read its expectation from the same place the code does would agree
 // with any answer at all.
-const FOLDABLE = ["buy", "sell", "dividend", "split"];
+const FOLDABLE = ["buy", "sell", "dividend", "split", "transfer_in", "transfer_out"];
 
 describe("the outcome vocabulary", () => {
   it("has a sentence in both catalogues for every outcome", () => {
@@ -109,13 +110,68 @@ describe("the kind labels", () => {
       expect(keys, locale).toContain(priceLabelKey("buy"));
     }
   });
+
+  it("gives the two transfers two labels, and neither is the trade price", () => {
+    // The assertion is that all four are **distinct**, and it is the point of the
+    // function. A transfer in wants the cost basis from the other broker and a transfer
+    // out wants what the shares were worth as they left; typing today's price into the
+    // first zeroes out every gain the position has made, and the figure that comes back
+    // looks entirely reasonable. One shared label is how that happens.
+    const labels = FOLDABLE.map(priceLabelKey);
+    expect(new Set(labels).size).toBe(4);
+    expect(priceLabelKey("transfer_in")).not.toBe(priceLabelKey("transfer_out"));
+    for (const { locale, keys } of MESSAGES) {
+      for (const kind of FOLDABLE) {
+        expect(keys, `${kind} in ${locale}`).toContain(priceLabelKey(kind));
+      }
+    }
+  });
+});
+
+describe("the sentence a kind carries", () => {
+  it("has copy in both catalogues for every kind that needs one", () => {
+    // Four of the six do. The note is the only place the form says what a number *means*,
+    // and for a transfer that is the difference between a cost basis and a market value --
+    // the mistake with no visible symptom, because either figure folds without complaint.
+    for (const kind of FOLDABLE) {
+      const key = kindNoteKey(kind);
+      if (key === null) continue;
+      for (const { locale, keys } of MESSAGES) {
+        expect(keys, `${kind} in ${locale}`).toContain(key);
+      }
+    }
+  });
+
+  it("gives the four kinds that need a note four different notes", () => {
+    const notes = FOLDABLE.map(kindNoteKey).filter((key) => key !== null);
+    expect(notes).toHaveLength(4);
+    expect(new Set(notes).size).toBe(4);
+  });
+
+  it("answers null for a plain trade rather than an empty string", () => {
+    // `null` and `""` render the same and mean different things, and only one of them can
+    // be branched on without asking about length. `TxnForm` reads this to decide whether
+    // to draw the paragraph at all.
+    expect(kindNoteKey("buy")).toBeNull();
+    expect(kindNoteKey("sell")).toBeNull();
+    expect(kindNoteKey("nonsense")).toBeNull();
+  });
 });
 
 describe("which fields a kind needs", () => {
-  it("gives buy, sell and dividend a quantity and an amount", () => {
-    for (const kind of ["buy", "sell", "dividend"]) {
+  it("gives every kind but a split a quantity and an amount", () => {
+    for (const kind of FOLDABLE.filter((kind) => kind !== "split")) {
       expect(fieldsFor(kind), kind).toMatchObject({ quantity: true, price: true, ratio: false });
     }
+  });
+
+  it("requires a price for a transfer, which the schema does not", () => {
+    // `need_px` covers only `buy` and `sell`, so the database would take a priceless
+    // transfer. `check_entry` refuses it, because folding one lands the position at an
+    // average cost of zero and reports all of it as profit. This form must therefore draw
+    // the box: a form that omitted it could only ever produce `missing_price`.
+    expect(fieldsFor("transfer_in").price).toBe(true);
+    expect(fieldsFor("transfer_out").price).toBe(true);
   });
 
   it("gives a split a ratio and no quantity", () => {
@@ -208,9 +264,13 @@ describe("which kind the form is filled for", () => {
   });
 
   it("refuses a kind the backend did not offer", () => {
-    // The important direction. A URL naming `transfer_in` must not draw a form for it:
-    // that kind has no folding rule, and one row of it puts every page that folds this
-    // ledger into its whole-page refusal state.
+    // The important direction, and `fee` is the example now that the transfers are
+    // enterable: a kind with no folding rule must not be drawn, because one row of it
+    // puts every page that folds this ledger into its whole-page refusal state. Note that
+    // `offered` here is a fixture and not the real catalogue -- the claim is about the
+    // *offer* being the arbiter, so a kind absent from this list is refused whether or not
+    // the backend folds it.
+    expect(parseKind({ [KIND_PARAM]: "fee" }, offered)).toBe("buy");
     expect(parseKind({ [KIND_PARAM]: "transfer_in" }, offered)).toBe("buy");
   });
 

@@ -20,7 +20,7 @@ would share no type with anything there.
 each has a different reason.
 
 `kinds` is `domain/ledger.ENTERABLE_KINDS`, which is narrower than the column's CHECK
-by exactly the three kinds `fold_positions` refuses. A frontend list that drifted from
+by exactly the one kind `fold_positions` refuses. A frontend list that drifted from
 it would offer a control whose successful use breaks the holdings page -- the failure
 would be a correct write and a broken product, which no gate would catch.
 

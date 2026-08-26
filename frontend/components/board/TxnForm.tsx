@@ -9,6 +9,7 @@ import {
   kindHref,
   kindKey,
   outcomeKey,
+  kindNoteKey,
   priceLabelKey,
   wroteRow,
 } from "../../lib/txn-form";
@@ -69,6 +70,7 @@ export function TxnForm({
   t: Translate;
 }) {
   const fields = fieldsFor(kind);
+  const noteKey = kindNoteKey(kind);
 
   if (catalogue.instruments.length === 0 || accounts.length === 0) {
     // Not an empty form. A selector with nothing in it is a control whose activation
@@ -220,14 +222,13 @@ export function TxnForm({
           ) : null}
         </div>
 
-        {/* The one sentence this form has to carry, and it is about a decision this
-            code deliberately does not make on the reader's behalf. */}
-        {kind === "split" ? (
-          <p className="text-sm text-fg-muted">{t("txn.add.note.split_one_account")}</p>
-        ) : null}
-        {kind === "dividend" ? (
-          <p className="text-sm text-fg-muted">{t("txn.add.note.dividend_per_share")}</p>
-        ) : null}
+        {/* The one sentence this kind has to carry, and it is about a decision this code
+            deliberately does not make on the reader's behalf. Which sentence is
+            `txn-form.kindNoteKey`'s to decide: it was a chain of ternaries here until four
+            kinds wanted one, which is a branch per kind with no test behind any of them. */}
+        {noteKey === null ? null : (
+          <p className="text-sm text-fg-muted">{t(noteKey)}</p>
+        )}
 
         <div>
           <Button type="submit" variant="secondary">

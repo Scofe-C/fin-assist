@@ -10,8 +10,9 @@ assertion is made against `get_portfolio` over the same ledger, on a portfolio w
 holdings, because with one it is vacuous.
 
 **The transaction table answers while the fold refuses.** `page-holding-detail.md`'s
-acceptance criterion 2 requires a `transfer_in` row shown as `no rule` on a page whose
-figures have been replaced by the fold failure. That is only true if the two reads have
+acceptance criterion 2 requires a row shown as `no rule` on a page whose figures have been
+replaced by the fold failure. The spec names `transfer_in`; since Unit 44 gave the transfers
+rules the only kind that can play that part is `fee`. That is only true if the two reads have
 independent failure modes, which a shared query would destroy -- and a test that never
 inserts an unfoldable row would pass either way.
 
@@ -355,14 +356,18 @@ async def test_every_row_carries_the_effect_the_fold_would_have(conn, redis_clie
 async def test_the_ledger_answers_while_the_fold_refuses(conn, redis_client, two_holdings):
     """Acceptance criterion 2, and the reason these are two endpoints.
 
-    A `transfer_in` has no folding rule, so the figures for this holding cannot be computed
-    -- and the row that caused it has to be visible, flagged, on the same page. One read
-    serving both would 422 and take the explanation down with the symptom, which
+    A `fee` has no folding rule, so the figures for this holding cannot be computed -- and
+    the row that caused it has to be visible, flagged, on the same page. One read serving
+    both would 422 and take the explanation down with the symptom, which
     `page-holding-detail.md` calls the worst possible outcome.
+
+    The kind used to be `transfer_in` and is `fee` since Unit 44 gave the transfers rules.
+    That is worth a sentence rather than a silent edit: this test needs *a* kind the fold
+    refuses, and there is exactly one left. If `fee` ever gains a rule this test has no
+    subject, and the honest response then is to delete the whole refusal path rather than to
+    find another way to break the fold.
     """
-    await txn(
-        conn, two_holdings["HOLDA"], two_holdings["first"], "transfer_in", quantity="3"
-    )
+    await txn(conn, two_holdings["HOLDA"], two_holdings["first"], "fee", quantity="3")
 
     with pytest.raises(ledger.UnfoldableTxnError):
         await portfolio.get_holding(conn, redis_client, user_id=TEST_USER, symbol="HOLDA")
@@ -370,7 +375,7 @@ async def test_the_ledger_answers_while_the_fold_refuses(conn, redis_client, two
     # And the same read that would have failed answers in full.
     result = await portfolio.get_holding_txns(conn, user_id=TEST_USER, symbol="HOLDA")
     assert result.available
-    offending = [row for row in result.txns if row["kind"] == "transfer_in"]
+    offending = [row for row in result.txns if row["kind"] == "fee"]
     assert len(offending) == 1
     assert offending[0]["stops_the_fold"] is True
     assert offending[0]["fold_effect"] == ledger.NO_RULE

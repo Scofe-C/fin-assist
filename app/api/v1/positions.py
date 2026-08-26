@@ -370,8 +370,8 @@ async def txns(
     symptom. It folds nothing and prices nothing, so there is nothing for it to refuse
     about except the subject.
 
-    Every row is returned, including the three kinds with no folding rule and any reversing
-    row. Hiding them would turn a loud "there is no rule for this" into a silently shorter
+    Every row is returned, including a `fee` -- the one kind with no folding rule -- and any
+    reversing row. Hiding them would turn a loud "there is no rule for this" into a silently shorter
     history, and this table is the explanation the rest of the product points at.
 
     `fold_effect` is a closed token from `domain/ledger.FOLD_EFFECTS` and `stops_the_fold`
@@ -441,7 +441,7 @@ class TxnBody(BaseModel):
         max_length=32,
         description=(
             "One of the kinds /v1/instruments reports as enterable. Narrower than the "
-            "column's CHECK: the three kinds the fold has no rule for are refused here."
+            "column's CHECK: `fee`, the one kind the fold has no rule for, is refused here."
         ),
     )
     trade_date: date = Field(description="The date of the trade, in the user's own timezone.")

@@ -65,6 +65,45 @@ def test_removing_a_purchase_a_later_sale_consumed_is_refused():
     assert ledger.oversold_after_removal(rows, frozenset({1})) == (AAPL,)
 
 
+def test_removing_a_transfer_in_a_later_sale_consumed_is_refused_the_same_way():
+    """The new kind reaching an existing guard, which is what wanted checking.
+
+    `_QUANTITY_KINDS` has held both transfers since Unit 42 -- it was deliberately not
+    derived from `FOLDABLE_KINDS`, because "can I undo this row" is asked precisely when
+    the fold has stopped working. So this needed no new code, and it needed a test: the
+    guard was written when a transfer in could not be entered at all, and a guard nothing
+    exercises on a path somebody can now reach is a guard on trust.
+
+    Shares that arrived from another broker and were then sold are the same hazard as
+    shares that were bought and then sold. Undoing the arrival leaves a sale of ten
+    shares against an average cost of nothing.
+    """
+    rows = [
+        row("transfer_in", txn_id=1, quantity="10", day=JAN),
+        row("sell", txn_id=2, quantity="-10", day=FEB, price="120"),
+    ]
+
+    assert ledger.oversold_after_removal(rows, frozenset({1})) == (AAPL,)
+    # And the other direction is safe, or the assertion above proves only that it fires.
+    assert ledger.oversold_after_removal(rows, frozenset({2})) == ()
+
+
+def test_removing_a_transfer_out_can_never_leave_a_ledger_short():
+    """The asymmetry worth pinning: one of the two new kinds cannot trigger this at all.
+
+    A transfer out only ever reduces a share count, so dropping one puts shares **back**.
+    That is true of `sell` as well and it is stated here rather than there because the
+    transfers are the pair a later reader will assume behave alike -- they do not, and
+    the direction is the reason.
+    """
+    rows = [
+        row("buy", txn_id=1, quantity="10", day=JAN),
+        row("transfer_out", txn_id=2, quantity="-10", day=FEB, price="120"),
+    ]
+
+    assert ledger.oversold_after_removal(rows, frozenset({2})) == ()
+
+
 def test_undoing_the_sale_instead_is_perfectly_safe():
     """The other half of the same ledger, or the assertion above proves only that it fires.
 

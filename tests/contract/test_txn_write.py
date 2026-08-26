@@ -313,6 +313,95 @@ async def test_the_sell_the_service_writes_satisfies_sign_out(
 
 
 @pytest.mark.asyncio
+async def test_both_transfers_land_and_take_their_signs_from_the_same_rule(
+    conn: psycopg.AsyncConnection,
+):
+    """The two newest kinds against the two CHECKs that decide their direction.
+
+    `sign_in` requires a positive quantity for a `transfer_in` and `sign_out` a negative one
+    for a `transfer_out`, so this is the assertion that would have caught
+    `signed_quantity` still reading `== "sell"`: the magnitude arrives unsigned either way,
+    and one of the two rows would have been refused by the database with nothing in the
+    outcome set to say why. A unit test cannot see it, because it never reaches an INSERT.
+
+    Both in one test rather than two, because the claim is that **one** rule signs both. Two
+    tests would each pass against a function that special-cased its own kind.
+    """
+    account_id = await _account(conn)
+    stored: dict[str, Decimal] = {}
+
+    for kind in ("transfer_in", "transfer_out"):
+        result = await add_transaction(
+            conn,
+            user_id=DEMO_USER,
+            account_id=account_id,
+            instrument_id=AAPL,
+            kind=kind,
+            trade_date=date(2026, 1, 5),
+            magnitude=Decimal("4"),
+            price=Decimal("150"),
+            fee=Decimal("0"),
+            split_ratio=None,
+            external_id=_external_id(),
+        )
+        assert result["outcome"] == "written", kind
+        cur = await conn.execute(
+            "SELECT quantity FROM txn WHERE id = %s", (result["txn_id"],)
+        )
+        row = await cur.fetchone()
+        assert row is not None
+        stored[kind] = row["quantity"]
+
+    assert stored["transfer_in"] == Decimal("4")
+    assert stored["transfer_out"] == Decimal("-4")
+
+
+@pytest.mark.asyncio
+async def test_a_transfer_with_no_price_is_refused_by_the_service_and_not_by_the_database(
+    conn: psycopg.AsyncConnection,
+):
+    """The gap between `need_px` and `check_entry`, asserted where it actually is.
+
+    `need_px` names only `buy` and `sell`, so this row would be **accepted** by the table --
+    which is exactly why the refusal has to be the service's. A transfer in folded at no
+    price lands at an average cost of zero and reports the entire position as profit; the
+    figure is large, plausible and nothing raises.
+
+    So the assertion is two-sided: the service answers `missing_price`, and a raw insert of
+    the same row succeeds. Only the second half proves the constraint is not doing this
+    work, and it is the half that would go stale silently if `need_px` were ever widened.
+    """
+    account_id = await _account(conn)
+    result = await add_transaction(
+        conn,
+        user_id=DEMO_USER,
+        account_id=account_id,
+        instrument_id=AAPL,
+        kind="transfer_in",
+        trade_date=date(2026, 1, 5),
+        magnitude=Decimal("4"),
+        price=None,
+        fee=Decimal("0"),
+        split_ratio=None,
+        external_id=_external_id(),
+    )
+    assert result["outcome"] == "missing_price"
+    assert result["txn_id"] is None
+
+    cur = await conn.execute(
+        """
+        INSERT INTO txn (user_id, account_id, instrument_id, kind, trade_date, quantity,
+                         price, fee, currency, source, external_id)
+        VALUES (%s, %s, %s, 'transfer_in', %s, 4, NULL, 0, 'USD', 'manual', %s)
+        RETURNING id
+        """,
+        (DEMO_USER, account_id, AAPL, date(2026, 1, 5), _external_id()),
+    )
+    accepted = await cur.fetchone()
+    assert accepted is not None, "need_px does not cover the transfers, which is the point"
+
+
+@pytest.mark.asyncio
 async def test_the_currency_comes_off_the_instrument_and_not_the_caller(
     conn: psycopg.AsyncConnection,
 ):
@@ -528,11 +617,22 @@ async def test_every_outcome_this_path_can_produce_is_in_the_closed_set(
 async def test_the_catalogue_offers_only_kinds_the_fold_understands(
     conn: psycopg.AsyncConnection,
 ):
-    """The three kinds with no folding rule must not reach a selector. One of them
-    written through this form puts every page that folds this ledger into its whole-page
-    refusal state -- a legal row and a broken product."""
+    """`fee` must not reach a selector. Written through this form it puts every page that
+    folds this ledger into its whole-page refusal state -- a legal row and a broken
+    product.
+
+    Six rather than four since Unit 44, and the list is spelled out rather than derived
+    from `ENTERABLE_KINDS` on purpose: this is the contract test, and a literal is what
+    makes a widening of that set arrive here as a decision instead of as a pass."""
     catalogue = await list_instruments(conn, user_id=DEMO_USER)
-    assert catalogue["kinds"] == ["buy", "dividend", "sell", "split"]
+    assert catalogue["kinds"] == [
+        "buy",
+        "dividend",
+        "sell",
+        "split",
+        "transfer_in",
+        "transfer_out",
+    ]
 
 
 @pytest.mark.asyncio

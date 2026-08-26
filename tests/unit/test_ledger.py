@@ -1,4 +1,4 @@
-"""`fold_positions`: the four rules, the three invariants, and the two refusals.
+"""`fold_positions`: the six rules, the three invariants, and the one refusal.
 
 Block 03 section 6 asks for property-based tests here and names three invariants that
 have to hold for *any* transaction sequence. They are properties rather than
@@ -48,11 +48,19 @@ def dividend(shares: str, per_share: str, *, fee: str = "0", day: date = LATER) 
     )
 
 
+def transfer_in(quantity: str, price: str, *, fee: str = "0", day: date = DAY) -> Txn:
+    return Txn(AAPL, "transfer_in", day, Decimal(quantity), Decimal(price), Decimal(fee), "USD")
+
+
+def transfer_out(quantity: str, price: str, *, fee: str = "0", day: date = LATER) -> Txn:
+    return Txn(AAPL, "transfer_out", day, Decimal(quantity), Decimal(price), Decimal(fee), "USD")
+
+
 def fold(*txns: Txn, as_of: date = date(2026, 12, 31)):
     return fold_positions(list(txns), as_of)
 
 
-# -- the four rules, by hand ---------------------------------------------------
+# -- the first four rules, by hand ---------------------------------------------
 
 
 def test_a_buy_averages_the_cost_and_capitalizes_the_fee():
@@ -234,20 +242,109 @@ def test_selling_out_zeroes_the_average_and_keeps_the_realized_result(
     assert position.first_acquired == DAY, "a closed position still has a history"
 
 
+# -- the two transfer rules ----------------------------------------------------
+
+
+def test_a_transfer_in_averages_like_a_buy_and_realizes_nothing():
+    """Shares arriving from another broker, at a cost basis the enterer supplied.
+
+    Identical arithmetic to `_buy`, and that is the point: a share is a share once it is
+    here, and the only thing a transfer lacks is a price the *market* set. Supplying one
+    makes the fold's question answerable, which is why `check_entry` demands it.
+    """
+    position = fold(buy("10", "100"), transfer_in("10", "120", fee="2", day=LATER))[AAPL]
+
+    assert position.quantity == 20
+    # (100*10 + 120*10 + 2) / 20
+    assert position.avg_cost == Decimal("110.1")
+    assert position.realized_pnl == 0, "moving shares in is not a trading result"
+    assert position.total_fees == 2
+
+
+def test_a_transfer_out_reduces_the_position_without_realizing_anything():
+    """The one assertion this whole unit exists for.
+
+    `transfer_out` differs from `sell` in exactly one column, and it is the last one.
+    Changing brokers is not a disposal, so folding it as a sale manufactures realized P&L
+    out of a custody change -- the same failure class as folding a correction as a sale,
+    and this test is written beside a `sell` over the same numbers so the difference is
+    the assertion rather than a claim about it.
+    """
+    moved = fold(buy("10", "100"), transfer_out("-4", "150"))[AAPL]
+
+    assert moved.quantity == 6
+    assert moved.avg_cost == 100, "a transfer out leaves the average alone, like a sale"
+    assert moved.realized_pnl == 0
+
+    sold = fold(buy("10", "100"), sell("-4", "150"))[AAPL]
+    assert sold.quantity == moved.quantity
+    assert sold.avg_cost == moved.avg_cost
+    assert sold.realized_pnl == Decimal("200"), "and the same sale does realize"
+
+
+def test_a_transfer_out_that_empties_the_position_clears_the_average_cost():
+    """`_sell`'s rule, for `_sell`'s reason: an average cost of nothing is not a number.
+
+    The position is **kept**, because it still has a history -- and here it has no
+    realized result either, which is the state no other kind can produce: a holding that
+    existed, is gone, and never made or lost anything in this ledger.
+    """
+    position = fold(buy("10", "100"), transfer_out("-10", "150"))[AAPL]
+
+    assert position.quantity == 0
+    assert position.avg_cost == 0
+    assert position.realized_pnl == 0
+    assert position.first_acquired == DAY
+
+
+def test_a_transfer_in_is_the_first_acquisition_it_can_be():
+    """The date is this ledger's, not the other broker's, and that is a choice.
+
+    The shares were really acquired wherever they came from, on a date nothing here
+    knows. `first_acquired` therefore means "first in this ledger" -- the honest reading
+    of the only data there is -- rather than `None`, which a renderer would show as
+    "never acquired" for a holding somebody demonstrably holds.
+    """
+    position = fold(transfer_in("10", "100"))[AAPL]
+
+    assert position.first_acquired == DAY
+
+
+@pytest.mark.parametrize("kind", ["transfer_in", "transfer_out"])
+def test_a_transfer_with_no_price_is_refused_rather_than_read_as_free(kind: str):
+    """`need_px` does not cover the transfers, so the fold is the only thing that can.
+
+    `check_entry` refuses one at the form; this is the backstop for the rows that never
+    went through a form -- a seed file, a migration, a hand-written insert.
+
+    **`transfer_out` is the half worth having.** It does not use the price arithmetically,
+    so the natural implementation omits the check and every assertion about quantity and
+    realized P&L still passes. What breaks is one seam downstream:
+    `performance._flow_of` reads `quantity * price + fee`, so a priceless row accepted here
+    reports a period flow of just the commission -- a withdrawal of several thousand read
+    as a withdrawal of one, in a figure nothing else checks.
+    """
+    magnitude = Decimal("10") if kind == "transfer_in" else Decimal("-10")
+    priceless = Txn(AAPL, kind, DAY, magnitude, None, Decimal(0), "USD")
+
+    with pytest.raises(UnfoldableTxnError, match=kind):
+        fold(priceless)
+
+
 # -- the two refusals ---------------------------------------------------------
 
 
-@pytest.mark.parametrize("kind", ["fee", "transfer_in", "transfer_out"])
-def test_a_kind_with_no_rule_refuses_and_names_itself(kind: str):
+def test_the_one_kind_with_no_rule_refuses_and_names_itself():
     """Skipping would understate the holding, which is the worst available failure.
 
-    `transfer_in` is the sharp case: the schema's `need_px` CHECK does not require
-    a price for it, so its cost basis is genuinely unknown rather than merely
-    unspecified, and no amount of care in this module could invent one.
+    One kind rather than three since the transfers gained rules. `fee` is the survivor
+    and it is not waiting on a decision about cost basis -- a fee row carries no
+    direction at all, and it is not a position event, so there is nothing for this
+    module to do with it beyond saying so.
     """
-    txn = Txn(AAPL, kind, DAY, Decimal("5"), None, Decimal(0), "USD")
+    txn = Txn(AAPL, "fee", DAY, Decimal("5"), None, Decimal(0), "USD")
 
-    with pytest.raises(UnfoldableTxnError, match=kind):
+    with pytest.raises(UnfoldableTxnError, match="fee"):
         fold_positions([txn], LATER)
 
 
@@ -279,7 +376,7 @@ def test_a_correction_is_removed_whatever_order_it_arrives_in():
     """Order-independence is the property that made removal the rule.
 
     The module docstring's old objection to un-applying a correction was that it is
-    order-dependent in a way the four rules are not. A set of ids to drop is not, and a
+    order-dependent in a way the per-kind rules are not. A set of ids to drop is not, and a
     ledger read back in a different sequence must fold to the same thing.
     """
     original = Txn(AAPL, "buy", DAY, Decimal("5"), Decimal("100"), Decimal(0), "USD", txn_id=1)

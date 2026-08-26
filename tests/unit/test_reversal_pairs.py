@@ -211,9 +211,10 @@ def test_a_sale_is_undone_by_a_purchase():
 def test_the_two_kinds_with_no_sign_check_mirror_onto_themselves():
     """A dividend and a split have no opposite kind, and neither needs one.
 
-    `sign_in` and `sign_out` name four kinds and these are not among them, so the mirror
-    is the same kind with the quantity flipped. A split keeps its ratio unchanged: the
-    reciprocal would round inside `numeric(12,8)` for a figure the fold never reads.
+    `sign_in` and `sign_out` between them name the other four foldable kinds and these are
+    not among them, so the mirror is the same kind with the quantity flipped. A split keeps
+    its ratio unchanged: the reciprocal would round inside `numeric(12,8)` for a figure the
+    fold never reads.
     """
     dividend = ledger.mirror_of(row("dividend", txn_id=1, quantity="10", price="0.24"))
     assert dividend.kind == "dividend"
@@ -236,25 +237,41 @@ def test_the_fee_is_negated_too():
     assert mirror.fee == Decimal("-1.25")
 
 
-@pytest.mark.parametrize("kind", ["fee", "transfer_in", "transfer_out"])
-def test_a_kind_nobody_has_decided_the_meaning_of_has_no_mirror(kind: str):
+def test_the_one_kind_nobody_has_decided_the_meaning_of_has_no_mirror():
     """The same attitude `signed_quantity` takes: a guessed correction is worse than none.
 
-    Pair removal would in fact work on these -- neither row's arithmetic is read -- and
+    Pair removal would in fact work on `fee` -- neither row's arithmetic is read -- and
     that is the extension this deliberately does not take. The write path asks first and
     returns `unsupported_target_kind`, so reaching this raise is a programming error.
     """
     with pytest.raises(ledger.UnfoldableTxnError, match="no mirror"):
-        ledger.mirror_of(row(kind, txn_id=1, price=None))
+        ledger.mirror_of(row("fee", txn_id=1, price=None))
 
 
-def test_the_mirror_of_a_mirror_is_the_original_row():
+def test_the_mirror_guard_reads_the_mapping_rather_than_the_reversible_kinds():
+    """The trap this unit walked into on purpose, pinned so nothing walks back.
+
+    `REVERSIBLE_KINDS` is an **alias** of `FOLDABLE_KINDS`, so widening the fold makes a
+    kind correctable in the same statement. A guard written over that name would have
+    passed for `transfer_in` while `_MIRROR_KIND` had no entry, and the lookup one line
+    later would raise `KeyError` -- a 500 on a route whose every other branch is a 200
+    with a token. Keying the guard off the mapping makes the two impossible to separate.
+    """
+    assert set(ledger._MIRROR_KIND) == ledger.REVERSIBLE_KINDS - {"fee"}
+    assert "fee" not in ledger.REVERSIBLE_KINDS
+
+
+@pytest.mark.parametrize("kind", ["buy", "sell", "transfer_in", "transfer_out"])
+def test_the_mirror_of_a_mirror_is_the_original_row(kind: str):
     """Not a feature -- correcting a correction is refused -- but it is the proof it mirrors.
 
-    A mapping that was not an involution would mean one of the four entries was wrong, and
+    A mapping that was not an involution would mean one of the six entries was wrong, and
     the wrongness would show up as a correction that did not cancel what it claimed to.
+    The two transfers are here because they are the pair added last and the only one whose
+    mirrored *kind* is arguably a lie -- undoing an arrival did not send shares anywhere --
+    so the arithmetic cancelling is the whole of what makes the label safe.
     """
-    original = row("buy", txn_id=1, quantity="10", price="100", fee="1.25")
+    original = row(kind, txn_id=1, quantity="10", price="100", fee="1.25")
     once = ledger.mirror_of(original)
     twice = ledger.mirror_of(
         row(once.kind, txn_id=2, quantity=str(once.quantity), price="100", fee=str(once.fee))

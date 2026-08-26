@@ -107,16 +107,24 @@ TWR_UNAVAILABLE_KINDS: tuple[str, ...] = (
     "fx_rate_missing",
 )
 
-# The kinds `fold_positions` accepts, which is therefore the set that can reach a
-# flow calculation at all. `fee`, `transfer_in` and `transfer_out` raise in
-# `domain/ledger.py` long before this module sees them.
+# The kinds `fold_positions` accepts, which is therefore the set that can reach a flow
+# calculation at all. `fee` raises in `domain/ledger.py` long before this module sees it.
+#
+# The two **transfers** used to raise there and no longer do, and they are the clearest
+# external flows in the set: shares arriving from another broker are capital entering the
+# portfolio, and shares leaving are capital withdrawn. A time-weighted return exists
+# precisely to not count either as performance, so a set that had kept refusing them would
+# have made a custody change look like a gain. `_flow_of` needed no new branch to say so
+# -- see its docstring.
 #
 # A **reversal** used to raise there too and no longer does. A matched pair is removed
 # from the fold, which means both halves are removed from the flows as well -- and that
 # removal is this module's own job, because `daily_flows` reads the ledger directly
 # rather than through `fold_positions`. An *unmatched* reversal still raises, so it still
 # cannot reach here.
-_FLOW_KINDS = frozenset({"buy", "sell", "dividend", "split"})
+_FLOW_KINDS = frozenset(
+    {"buy", "sell", "dividend", "split", "transfer_in", "transfer_out"}
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -193,6 +201,19 @@ def _flow_of(txn: Txn) -> tuple[Decimal, Decimal, Decimal]:
     because `Txn.quantity` is signed and `domain/types` says outright that anything
     folding these must add the quantity and never read the direction off the kind.
     A sale is a negative purchase and the arithmetic already knows it.
+
+    **The two transfers fall into that same expression and need no branch**, which is
+    worth stating because adding one is the tempting change. `sign_in` and `sign_out`
+    give a transfer in a positive quantity and a transfer out a negative one, so the
+    signed product already reports the first as capital entering and the second as
+    capital withdrawn -- which is exactly what a time-weighted return has to neutralise.
+    A branch here would be a second copy of arithmetic that is already right, and the
+    copy is the one that goes stale.
+
+    What the transfers *do* depend on is a price, and `need_px` does not require one for
+    them. A priceless transfer would report a flow of just the commission, so
+    `check_entry` demands the price at the form and `ledger._transfer_out` calls
+    `_price_of` for rows that arrived another way.
     """
     if txn.kind not in _FLOW_KINDS:  # pragma: no cover - ledger refuses these first
         raise ValueError(

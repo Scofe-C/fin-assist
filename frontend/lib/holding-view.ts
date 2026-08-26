@@ -129,6 +129,15 @@ export function holdingUnavailableKey(kind: string | null): string {
  * it a reader sees a `buy` labelled "adds to the position" in a table whose figures do not
  * include it -- and `unmatched_reversal` is a correction whose target is not in this
  * ledger, which is the only reversal-shaped row that still stops the fold.
+ *
+ * Nine since Unit 44, and the ninth is the one that has to be read carefully.
+ * `reduces_without_realizing` is a **successful** fold whose entire content is that a
+ * column did not move: shares left for another broker and no gain or loss was booked.
+ * `reduces_position` would be true of it and would read as a sale, and somebody
+ * reconciling a tax statement against this table needs to know which of the two rows that
+ * shrank their holding is the one that counts. It is also the effect most likely to be
+ * mistaken for bad news, which is why `stops_the_fold` travels beside it on the wire
+ * rather than being guessed at from the token.
  */
 export const FOLD_EFFECTS = [
   "increases_position",
@@ -139,17 +148,18 @@ export const FOLD_EFFECTS = [
   "reversal",
   "reversed",
   "unmatched_reversal",
+  "reduces_without_realizing",
 ] as const;
 
 export type FoldEffect = (typeof FOLD_EFFECTS)[number];
 
 /**
- * The four effects a row can have and still be correctable, mirroring
+ * The five effects a row can have and still be correctable, mirroring
  * `domain/ledger.REVERSIBLE_KINDS`.
  *
  * Mirrored as **effects** rather than as kinds, because the effect answers all three
  * questions at once and the kind answers one. A row is correctable when the fold applied
- * it: that rules out `no_rule` (the backend refuses those kinds), `reversed` (already
+ * it: that rules out `no_rule` (the backend refuses that kind), `reversed` (already
  * corrected, and migration 027 makes a second one unwritable), `reversal` (correcting a
  * correction is refused), and `unmatched_reversal`. A predicate written over `kind` would
  * offer the button on a row that has already been undone.
@@ -158,12 +168,19 @@ export type FoldEffect = (typeof FOLD_EFFECTS)[number];
  * *draw*, and `services/ledger.reverse_transaction` decides what to *accept*. Drawing a
  * button the backend refuses is a wasted press with a sentence at the end of it; hiding one
  * it would accept leaves somebody with no way to fix a mistake.
+ *
+ * `reduces_without_realizing` had to be added in the same edit as `FOLD_EFFECTS`, and the
+ * failure of forgetting is the second of those two: `REVERSIBLE_KINDS` is an alias of the
+ * backend's `FOLDABLE_KINDS`, so a transfer became correctable the moment it became
+ * foldable, and this array is the only thing deciding whether the button is drawn. The
+ * button would simply not appear, with nothing on the page saying why.
  */
 export const REVERSIBLE_EFFECTS = [
   "increases_position",
   "reduces_position",
   "rescales_position",
   "income_only",
+  "reduces_without_realizing",
 ] as const;
 
 /** Whether this row is one a reader may correct. */

@@ -70,12 +70,21 @@ def test_every_kind_the_database_allows_has_an_effect():
         assert effect_of(txn(kind)) in ledger.FOLD_EFFECTS, kind
 
 
-def test_the_four_kinds_with_a_rule_get_four_different_effects():
-    """Not one `foldable` bucket. A reader wants to know which of the four happened.
+def test_the_six_kinds_with_a_rule_get_five_effects_between_them():
+    """Not one `foldable` bucket. A reader wants to know which of the rules happened.
 
     `income_only` matters most: a `dividend` row carries a non-zero `quantity` that is
     **not** a position delta, so reporting it as an increase would state on the page the
     exact defect `_dividend` is written to avoid.
+
+    Five effects and not six, because `transfer_in` shares `increases_position` with
+    `buy` -- deliberately. The sentence is accurate for both, and an Effect column exists
+    to say what the fold *did*, which is the same thing in both cases; the `kind` column
+    beside it is what says a purchase and an arrival are different events.
+
+    `transfer_out` does **not** share with `sell`, and that asymmetry is the unit. The
+    two rules differ in exactly one column and it is the one a reader reconciling a tax
+    statement is looking for.
     """
     effects = {kind: effect_of(txn(kind)) for kind in sorted(ledger.FOLDABLE_KINDS)}
     assert effects == {
@@ -83,13 +92,31 @@ def test_the_four_kinds_with_a_rule_get_four_different_effects():
         "dividend": ledger.INCOME_ONLY,
         "sell": ledger.REDUCES,
         "split": ledger.RESCALES,
+        "transfer_in": ledger.INCREASES,
+        "transfer_out": ledger.REDUCES_UNREALIZED,
     }
-    assert len(set(effects.values())) == 4
+    assert len(set(effects.values())) == 5
 
 
-def test_the_three_kinds_with_no_rule_all_read_no_rule():
-    for kind in ("fee", "transfer_in", "transfer_out"):
-        assert effect_of(txn(kind)) == ledger.NO_RULE, kind
+def test_every_foldable_kind_has_an_effect_entry_and_nothing_else_does():
+    """Two literals that must hold the same members, and nothing else pins them.
+
+    A kind in `FOLDABLE_KINDS` with no entry in `_EFFECT_BY_KIND` reads as `NO_RULE` and
+    is refused -- the safe direction, but it makes a kind the fold claims to handle raise
+    on every row. The other direction is dead code that reads as a decision. Reaching
+    into the private mapping is the point: the pairing is the claim.
+    """
+    assert set(ledger._EFFECT_BY_KIND) == ledger.FOLDABLE_KINDS
+
+
+def test_the_one_kind_with_no_rule_reads_no_rule():
+    """One kind rather than three, since the transfers gained rules.
+
+    `fee` is the survivor and it is not waiting on the same decision the transfers were:
+    its cost basis is not unknown, it simply is not a position event.
+    """
+    assert effect_of(txn("fee")) == ledger.NO_RULE
+    assert TXN_KINDS - ledger.FOLDABLE_KINDS == {"fee"}
 
 
 def test_a_correction_outranks_its_own_kind():
@@ -235,14 +262,27 @@ def test_stops_the_fold_refuses_a_token_it_does_not_know():
         ledger.stops_the_fold("probably_fine")
 
 
-def test_the_effect_set_is_eight_and_every_member_is_distinct():
+def test_the_effect_set_is_nine_and_every_member_is_distinct():
     """A closed set with a duplicate is not closed, and the copy is silent.
 
     Two members spelled the same would make one of them unreachable, and a page reading
     the wire would render the survivor's sentence for both.
     """
-    assert len(ledger.FOLD_EFFECTS) == 8
-    assert len(set(ledger.FOLD_EFFECTS)) == 8
+    assert len(ledger.FOLD_EFFECTS) == 9
+    assert len(set(ledger.FOLD_EFFECTS)) == 9
+
+
+def test_only_the_two_broken_effects_stop_the_fold():
+    """`reduces_without_realizing` is a *successful* fold, and the set has to say so.
+
+    It is the member most likely to be mis-filed, because its whole content is that a
+    column did not move -- which reads like an omission. An effect meaning "this worked"
+    on the stopping side would take the portfolio down over a custody change, which is
+    the state the transfers were in before they had rules.
+    """
+    stopping = {e for e in ledger.FOLD_EFFECTS if ledger.stops_the_fold(e)}
+    assert stopping == {ledger.NO_RULE, ledger.UNMATCHED_REVERSAL}
+    assert not ledger.stops_the_fold(ledger.REDUCES_UNREALIZED)
 
 
 def _message(row: Txn) -> str:

@@ -241,6 +241,30 @@ def test_a_purchase_and_a_sale_share_one_expression_because_quantity_is_signed()
     assert flows[0].gross_in == Decimal("100")
 
 
+def test_a_transfer_is_a_flow_and_not_performance():
+    """The reason `_FLOW_KINDS` had to widen with the fold, in one assertion.
+
+    A transfer in is capital entering the portfolio and a transfer out is capital
+    withdrawn -- neither is a result. Left out of this set they would have raised; left
+    out of the *flows* while inside the fold they would have shown up as market value
+    appearing from nowhere, which a time-weighted return would have reported as a gain.
+    That is the failure this test exists for, and it is the one a reader would have
+    believed: a large transfer in on a flat day reads as a very good day.
+
+    The two share the `buy`/`sell` expression and take opposite signs from
+    `sign_in`/`sign_out`, so this also pins that no branch was added for them.
+    """
+    incoming, missing = daily_flows({1: [txn("transfer_in", "10", price="95.50")]}, {}, "USD", [D1])
+    assert missing == ()
+    assert incoming[0].net == Decimal("955.00")
+    assert incoming[0].gross_in == Decimal("955.00")
+    assert incoming[0].dividends == Decimal("0"), "an arrival is not income"
+
+    outgoing, _ = daily_flows({1: [txn("transfer_out", "-10", price="95.50")]}, {}, "USD", [D1])
+    assert outgoing[0].net == Decimal("-955.00")
+    assert outgoing[0].gross_in == Decimal("0")
+
+
 def test_a_dividend_is_an_outflow_and_leaves_the_position_alone():
     flows, _ = daily_flows({1: [txn("dividend", "100", price="0.5")]}, {}, "USD", [D1])
     assert flows[0].net == Decimal("-50")

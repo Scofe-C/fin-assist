@@ -147,6 +147,12 @@ export function addHref(basePath: string, scope: number | null, form: AddForm | 
  * `split` is the odd one and the reason this is a table rather than a boolean. It needs
  * a ratio and **no** quantity: a split's `quantity` column is not a position delta, so a
  * quantity box on a split form would be a field whose value nothing reads.
+ *
+ * The two transfers take the same set as a purchase, and the interesting part is that
+ * `price` is **required** for them. `need_px` does not ask for one, so the database would
+ * take the row -- `check_entry` is what refuses it, because a transfer folded at no price
+ * lands at an average cost of zero and reports the whole position as profit. Which is why
+ * the label matters more here than the field does; see `priceLabelKey`.
  */
 export type FieldSet = {
   quantity: boolean;
@@ -160,6 +166,8 @@ const FIELDS: Record<string, FieldSet> = {
   sell: { quantity: true, price: true, fee: true, ratio: false },
   dividend: { quantity: true, price: true, fee: true, ratio: false },
   split: { quantity: false, price: false, fee: false, ratio: true },
+  transfer_in: { quantity: true, price: true, fee: true, ratio: false },
+  transfer_out: { quantity: true, price: true, fee: true, ratio: false },
 };
 
 /**
@@ -220,9 +228,55 @@ export function kindKey(kind: string): string {
  * `a_dividend_price_is_not_a_trade_price`, after the first check against real bars read
  * every dividend row as an impossible trade. Labelling that box "price per unit" is how
  * somebody comes to type one.
+ *
+ * The two transfers overload it in two **further** ways, and they are the reason this is
+ * a lookup rather than one ternary. Neither is a trade either, and the numbers are not
+ * interchangeable: on the way in the box wants the **cost basis** carried over from the
+ * other broker, which is what every later gain will be measured against, and on the way
+ * out it wants what the shares were **worth as they left**, which is what a period return
+ * needs to state the withdrawal. Typing today's market price into the incoming box is not
+ * a rounding error -- it silently zeroes out every gain the position has ever made, and
+ * the figure that comes back looks entirely reasonable.
+ *
+ * Four labels for one column is a signal about the schema rather than about this file:
+ * `price` means "the per-unit amount this row is about" and only `buy` and `sell` mean it
+ * literally. Nothing here can fix that; naming each one is the whole of the defence.
  */
+const PRICE_LABELS: Record<string, string> = {
+  dividend: "txn.add.field.per_share",
+  transfer_in: "txn.add.field.cost_basis",
+  transfer_out: "txn.add.field.value_out",
+};
+
 export function priceLabelKey(kind: string): string {
-  return kind === "dividend" ? "txn.add.field.per_share" : "txn.add.field.price";
+  return PRICE_LABELS[kind] ?? "txn.add.field.price";
+}
+
+/**
+ * The one sentence a kind needs under the fields, or `null` for the kinds that need none.
+ *
+ * This lived in `TxnForm.tsx` as two ternaries until the transfers needed one each, and
+ * moving it is the rule the cross-block table states outright: a rendering decision gets a
+ * pure function *before* it gains another consumer, because `vitest.config.ts` is node-only
+ * and a decision inside JSX is a decision with no possible test. Four branches was the
+ * point at which the chain would have started hiding one.
+ *
+ * The sentences are not decoration. Each one names a decision this form deliberately does
+ * not make for the reader: a split needs one row per account because the fold is
+ * per-account; a dividend's amount is cash per share and not a trade price; and each
+ * transfer's price is a different figure from the other's, which is the mistake with no
+ * visible symptom -- the wrong number there is arithmetically fine and silently rewrites
+ * every gain the position has.
+ */
+const KIND_NOTES: Record<string, string> = {
+  split: "txn.add.note.split_one_account",
+  dividend: "txn.add.note.dividend_per_share",
+  transfer_in: "txn.add.note.transfer_in_basis",
+  transfer_out: "txn.add.note.transfer_out_value",
+};
+
+export function kindNoteKey(kind: string): string | null {
+  return KIND_NOTES[kind] ?? null;
 }
 
 /**
