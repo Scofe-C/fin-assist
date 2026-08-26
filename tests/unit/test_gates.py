@@ -313,9 +313,18 @@ USER_SCOPED_ENDPOINTS = {
     # user's row while looking perfectly ordinary. What keeps it inside the boundary is not
     # this line but `store/ledger.txn_for_reversal`, whose `WHERE` carries the user -- and
     # a scoped read is why "no such row" and "not yours" are one answer here.
+    # Unit 43 added three: `all_accounts` and the two account writes. Read deliberately.
+    # `all_accounts` is the one worth pausing on -- it returns rows `accounts` filters out,
+    # so it is a *wider* read than the endpoint beside it, and the thing keeping it inside
+    # the boundary is that neither takes a user. `deactivate_account` takes a surrogate id
+    # in its **path**, which no other handler in this module does, and what makes that safe
+    # is `store/ledger.account_by_id` carrying the user in its `WHERE`.
     "positions.py": {
         "positions",
         "accounts",
+        "all_accounts",
+        "add_account",
+        "deactivate_account",
         "pnl",
         "holding",
         "txns",

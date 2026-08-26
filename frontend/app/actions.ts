@@ -4,11 +4,18 @@ import { revalidatePath } from "next/cache";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 
+import { postAccount, postAccountClosure } from "../lib/server/accounts";
 import { postAck } from "../lib/server/alerts";
 import { postInstrument } from "../lib/server/instruments";
 import { postReversal, postTxn } from "../lib/server/ledger";
 import { decideProposal, putPreference } from "../lib/server/preferences";
 
+import {
+  CLOSED_PARAM,
+  CREATED_PARAM,
+  UNREACHABLE as ACCOUNT_UNREACHABLE,
+  createdAccount,
+} from "../lib/account-form";
 import { LOCALE_COOKIE } from "../lib/locale";
 import { currentLocale } from "../lib/locale";
 import {
@@ -568,4 +575,98 @@ export async function reverseTransaction(formData: FormData): Promise<void> {
 
   refresh();
   redirect(`/holdings/${encodeURIComponent(symbol)}?${query.toString()}`);
+}
+/**
+ * Create one account, then land back on `/holdings` with what happened.
+ *
+ * ## No idempotency key, and the asymmetry with `addTransaction` is the point
+ *
+ * Two identical trades are two legitimate rows, so only a rendered key can tell a
+ * repeated submission from a second purchase. An account's identity **is**
+ * `(user_id, name)`, so the table is the deduplication and a second press answers
+ * `already_exists` -- the same reasoning `addInstrument` follows.
+ *
+ * ## Nothing here normalises the name
+ *
+ * `domain/accounts.normalise_name` trims it, and the collision check compares the
+ * trimmed form. Trimming here as well would be a second normalisation, and the whole
+ * reason that one lives in `domain/` is that a comparison is only meaningful if both
+ * sides went through the same one. A browser sends what somebody typed.
+ *
+ * ## The panel stays open on a refusal and closes on a create
+ *
+ * A reader whose name was taken should find the form still there with the list under it;
+ * one who succeeded should find the switcher with a new scope in it.
+ */
+export async function addAccount(formData: FormData): Promise<void> {
+  const one = (name: string): string | null => {
+    const value = formData.get(name);
+    return typeof value === "string" && value.length > 0 ? value : null;
+  };
+
+  const name = one("name");
+  const kind = one("kind");
+  const currency = one("base_currency");
+  // A submission missing any of these is a truncated post rather than a choice, and
+  // changing nothing is the outcome that cannot write a row nobody meant -- the rule
+  // `addTransaction`, `acknowledgeAlert` and `togglePanel` all follow.
+  if (name === null || kind === null || currency === null) return;
+
+  const result = await postAccount({ name, kind, base_currency: currency });
+
+  const query = new URLSearchParams();
+  const account = one("account");
+  if (account !== null) query.set("account", account);
+  const wrote = result.ok && createdAccount(result.data.outcome);
+  if (!wrote) query.set(ADD_PARAM, "account");
+  // A transport failure is not an outcome the API reported. "That name is taken" is an
+  // answer; "the API did not reply" is not, and only one of them tells somebody whether
+  // pressing again is safe -- which here it is, because the name is the identity.
+  query.set(CREATED_PARAM, result.ok ? result.data.outcome : ACCOUNT_UNREACHABLE);
+
+  refresh();
+  redirect(`/holdings?${query.toString()}`);
+}
+
+
+/**
+ * Close one account, then land back on `/holdings` with what happened.
+ *
+ * ## The id is checked as digits and never parsed
+ *
+ * An id is opaque, nothing arithmetic ever happens to it, and `Number()` is a restricted
+ * global in this frontend for reasons that are not only about money. It goes into the
+ * path as the digit string it arrived as, and the API converts once.
+ *
+ * ## The panel stays open either way
+ *
+ * Unlike a create, there is nothing to clear: the reader is looking at a list and the
+ * thing they changed is in it. Closing the panel on success would hide the row that now
+ * wears the closed token, which is the confirmation.
+ *
+ * ## What this does not offer
+ *
+ * No re-open, and no delete. A closed account keeps its name reserved, so re-opening is
+ * the same decision as whether a closed name may be reused -- and that decision has not
+ * been made. Deleting would take a `txn`'s `account_id` with it.
+ */
+export async function deactivateAccount(formData: FormData): Promise<void> {
+  const one = (name: string): string | null => {
+    const value = formData.get(name);
+    return typeof value === "string" && value.length > 0 ? value : null;
+  };
+
+  const accountId = one("account_id");
+  if (accountId === null || !/^[0-9]+$/.test(accountId)) return;
+
+  const result = await postAccountClosure(accountId);
+
+  const query = new URLSearchParams();
+  const account = one("account");
+  if (account !== null) query.set("account", account);
+  query.set(ADD_PARAM, "account");
+  query.set(CLOSED_PARAM, result.ok ? result.data.outcome : ACCOUNT_UNREACHABLE);
+
+  refresh();
+  redirect(`/holdings?${query.toString()}`);
 }

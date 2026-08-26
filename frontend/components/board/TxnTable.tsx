@@ -1,3 +1,4 @@
+import { CLOSED_ROW_KEY } from "../../lib/account-form";
 import { scopeName, type Account } from "../../lib/board";
 import { canReverse, foldEffectKey, txnFlagKey, type TxnRow } from "../../lib/holding-view";
 import type { Translate } from "../../lib/i18n";
@@ -114,7 +115,13 @@ export function TxnTable({
                 </td>
                 {showAccount ? (
                   <td className="py-1.5 pl-3 text-fg-muted">
-                    {scopeName(row.account_id, accounts) ?? String(row.account_id)}
+                    {/* `accounts` is the *active* list, so since Unit 43 a name can be
+                        genuinely absent: the account was closed and its history stayed.
+                        The id is kept rather than replaced, because this column exists to
+                        tell two accounts apart and two closed ones would otherwise read
+                        identically -- and the sentence says why the name is gone. */}
+                    {scopeName(row.account_id, accounts) ??
+                      t(CLOSED_ROW_KEY, { id: String(row.account_id) })}
                   </td>
                 ) : null}
                 {/* A dividend's quantity is the share count it was paid on and not a

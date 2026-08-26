@@ -76,7 +76,97 @@ export interface paths {
          */
         get: operations["accounts_v1_accounts_get"];
         put?: never;
+        /**
+         * Create an account the seed never had
+         * @description The ninth write on this API, and the first one on the ledger's other dimension.
+         *
+         *     Five outcomes, all of them a 200 with a token, because a name that is too long and a
+         *     name already taken are different mistakes and want different sentences.
+         *     `check_openapi_drift` guards what a handler *declares*, so a branch answered with
+         *     `problem+json` is absent from `openapi.json` and arrives at the BFF as `unknown`.
+         *
+         *     Malformed *shape* is still a 422 and that split is deliberate, the same one
+         *     `POST /v1/txn` draws: "name is 40 kilobytes" is a broken client, and "that name is
+         *     taken" is a rule about accounts.
+         */
+        post: operations["add_account_v1_accounts_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/accounts/all": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Every account, closed ones included, and what a form may enter
+         * @description The account panel's read, and it is a second endpoint rather than a flag.
+         *
+         *     `GET /v1/accounts` above answers **which scopes may I look at** and filters closed
+         *     accounts out. This answers **which accounts do I have** and must not: a panel that
+         *     could not show a closed one would leave a mistaken closure with no way back, which
+         *     is the question Unit 42 learned to ask before shipping a write -- what repairs a row
+         *     this gets wrong.
+         *
+         *     Two endpoints and not one boolean parameter, for the reason `store.all_accounts`
+         *     gives: the two answers are not interchangeable, and a flag would make handing the
+         *     wrong one to a scope switcher the shorter thing to write. The shapes differ as well
+         *     -- this one carries the vocabularies a form has to draw controls from, and the
+         *     switcher has no use for them.
+         *
+         *     `kinds` and `currencies` travel rather than being literals in the component, the
+         *     `choices` precedent from the preferences work: a hard-coded list in JSX goes stale
+         *     the day the closed set moves, and the staleness is invisible because the form keeps
+         *     rendering the wrong set.
+         */
+        get: operations["all_accounts_v1_accounts_all_get"];
+        put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/accounts/{account_id}/deactivate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Close one account
+         * @description The tenth write, and the first one that takes a capability away.
+         *
+         *     ## Closing, not deleting, and not renaming
+         *
+         *     The row keeps its id and every `txn` still points at it. `txns_by_account` has never
+         *     filtered `is_active` and must not start, so a closed account keeps its history in
+         *     every figure -- what changes is that the switcher stops offering it and the entry
+         *     form stops accepting it. Intent, not fact, which is the distinction Block 02 already
+         *     draws between a watchlist tier and a holding.
+         *
+         *     `account` is **not** on ARCHITECTURE section 6's append-only list, which is what makes
+         *     an `UPDATE` legitimate here while the `txn` table next door forbids one.
+         *     `services/accounts.deactivate` says why the two tables answer differently.
+         *
+         *     ## The id is in the path, and the scoping is not
+         *
+         *     `POST /v1/preferences/{proposal_id}/decision` is the house style for an action on a
+         *     surrogate id. What keeps it safe is not the path shape but
+         *     `store/ledger.account_by_id`, whose `WHERE` carries the user -- so a caller trying
+         *     somebody else's id gets `unknown_account` rather than a 404 that would confirm the
+         *     row exists.
+         */
+        post: operations["deactivate_account_v1_accounts__account_id__deactivate_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -798,6 +888,44 @@ export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
         /**
+         * AccountBody
+         * @description One hand-created account.
+         *
+         *     Three fields and no `is_active`. A create that could arrive already closed is a state
+         *     with no reader and one more branch for every consumer to think about; closing is its
+         *     own route because it is its own decision, with its own refusals. `extra="forbid"`, so
+         *     a body carrying it is a 422 rather than a silently ignored claim.
+         *
+         *     No idempotency key either, and the asymmetry with `TxnBody` is the point: two
+         *     identical trades are two legitimate rows and only a key can tell a repeated
+         *     submission from a second purchase, while an account's identity **is**
+         *     `(user_id, name)` -- so the table is the deduplication and a second press answers
+         *     `already_exists`. Adding a key here would be machinery guarding a property the schema
+         *     already has, the same argument `POST /v1/instruments` makes.
+         *
+         *     `name` is bounded here as well as in `domain/accounts`, and the two bounds mean
+         *     different things: this one refuses a megabyte before any parsing, and
+         *     `accounts.NAME_MAX` is the display rule a scope switcher can render. A body inside
+         *     this bound and outside that one is a 200 with `invalid_name`.
+         */
+        AccountBody: {
+            /**
+             * Base Currency
+             * @description What this account is denominated in -- not what the portfolio is reported in, which is a separate column. One of the currencies some venue admits.
+             */
+            base_currency: string;
+            /**
+             * Kind
+             * @description One of the kinds GET /v1/accounts/all reports. Mirrors the column's CHECK.
+             */
+            kind: string;
+            /**
+             * Name
+             * @description What to call it. Trimmed by the ledger's own rule, compared case-insensitively against the accounts you already have.
+             */
+            name: string;
+        };
+        /**
          * AccountOut
          * @description One account on the wire.
          *
@@ -819,6 +947,69 @@ export interface components {
             kind: string;
             /** Name */
             name: string;
+        };
+        /**
+         * AccountRowOut
+         * @description One account on the wire, for the panel that manages them.
+         *
+         *     `is_active` travels, which is the whole difference from what `GET /v1/accounts`
+         *     already returns: that read answers "which scopes may I look at" and filters closed
+         *     ones out, and this one answers "which accounts do I have" and must not. A panel that
+         *     could not show a closed account would leave a mistaken closure with no way back.
+         */
+        AccountRowOut: {
+            /** Account Id */
+            account_id: number;
+            /** Base Currency */
+            base_currency: string;
+            /** Is Active */
+            is_active: boolean;
+            /** Kind */
+            kind: string;
+            /** Name */
+            name: string;
+        };
+        /**
+         * AccountWriteOut
+         * @description A 200 with a token, the shape `TxnWriteOut` and `PreferenceWriteOut` already use.
+         *
+         *     `account_id` is the new row on the one branch that made one, and `None` everywhere
+         *     else -- including on `already_exists`, where a row with that name exists and this
+         *     call did not create it. `create_instrument` returns the colliding id there, and this
+         *     deliberately does not: an instrument's id is what a caller needs next in order to
+         *     trade it, while a colliding account name is a thing to rename rather than to use.
+         */
+        AccountWriteOut: {
+            /** Account Id */
+            account_id: number | null;
+            /** Outcome */
+            outcome: string;
+        };
+        /**
+         * AccountsOut
+         * @description Every account, plus the vocabularies a form has to render controls for.
+         *
+         *     `kinds` and `currencies` travel on the wire rather than being literals in the
+         *     component, which is the `choices` precedent from the preferences work and the same
+         *     argument `InstrumentsOut` makes for `kinds`: a hard-coded list in JSX is a list that
+         *     goes stale the day the closed set moves, and the staleness is invisible -- the form
+         *     keeps rendering and simply offers the wrong set.
+         *
+         *     `default_currency` is the user's own reporting currency, and it is here because the
+         *     form has to preselect something. `account.base_currency` is NOT NULL with no default
+         *     and **nothing reads it yet**, so making somebody choose it from scratch would be
+         *     asking a question this build cannot act on; preselecting the currency they already
+         *     report in is the answer that is right whenever there is only one.
+         */
+        AccountsOut: {
+            /** Accounts */
+            accounts: components["schemas"]["AccountRowOut"][];
+            /** Currencies */
+            currencies: string[];
+            /** Default Currency */
+            default_currency: string;
+            /** Kinds */
+            kinds: string[];
         };
         /** AckOut */
         AckOut: {
@@ -2184,6 +2375,106 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AccountOut"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    add_account_v1_accounts_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Internal-Token"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AccountBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccountWriteOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    all_accounts_v1_accounts_all_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Internal-Token"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccountsOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    deactivate_account_v1_accounts__account_id__deactivate_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Internal-Token"?: string | null;
+            };
+            path: {
+                /** @description The account to close. A surrogate id, so the read behind it is scoped to its owner in SQL -- and 'no such account' and 'not yours' are therefore one answer. */
+                account_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccountWriteOut"];
                 };
             };
             /** @description Validation Error */

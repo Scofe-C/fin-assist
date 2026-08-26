@@ -279,6 +279,13 @@ async def accounts_for(conn: AsyncConnection, *, user_id: int) -> list[Account]:
     transactions -- the combined view must keep them and the switcher must not offer a
     scope nobody can add to. That is the same read/intent split `instruments.by_ids`
     draws by deliberately not filtering.
+
+    Unit 43 gave that filter its first producer: until then nothing could set
+    `is_active = false`, so this read and `all_accounts` below returned the same rows
+    and the distinction was a claim rather than a behaviour. Two consequences are now
+    observable and both are deliberate -- `add_transaction` validates against **this**
+    read, so a closed account refuses a new entry; and `txns_by_account` does not
+    filter, so its historical rows stay in every figure.
     """
     cur = await conn.execute(
         """
@@ -456,3 +463,167 @@ async def txn_for_reversal(
         account_id=row["account_id"],
         already_reversed=row["already_reversed"],
     )
+@dataclass(frozen=True, slots=True)
+class AccountRow:
+    """One `account` row as the **management** panel sees it, rather than as a scope.
+
+    Not `domain.Account`, and the difference is the one field. That type is what a fold
+    groups by, and `is_active` changes no arithmetic -- carrying it in would put a
+    lifecycle flag into the pure layer for a renderer's sake, which is the argument
+    `InstrumentRef` makes for holding four fields and not eight.
+
+    `is_active` is what this type exists for. A panel that could not show a closed
+    account would leave "I deactivated the wrong one" with no way back, which is the
+    lesson Unit 42 paid for: ask what repairs a row before shipping the write that makes
+    it wrong.
+    """
+
+    account_id: int
+    name: str
+    kind: str
+    base_currency: str
+    is_active: bool
+
+
+def _account_row(row: dict) -> AccountRow:
+    return AccountRow(
+        account_id=row["id"],
+        name=row["name"],
+        kind=row["kind"],
+        # `currency_code` is `char(3)`, so Postgres pads on the way out. `accounts_for`
+        # strips for the same reason and the two must not disagree -- a comparison
+        # against `admissible_currencies()` would fail on a trailing space that nothing
+        # renders.
+        base_currency=row["base_currency"].strip(),
+        is_active=row["is_active"],
+    )
+
+
+async def all_accounts(conn: AsyncConnection, *, user_id: int) -> list[AccountRow]:
+    """Every account this user has, closed ones included, for the management panel.
+
+    A second read beside `accounts_for` rather than a parameter on it, and the reason is
+    the reason `entries_for_instrument` is a second read of `txn`: the two answer
+    different questions and only one of them may be handed to something that treats the
+    result as a set of usable scopes. A `include_inactive: bool = False` would make the
+    wrong call the shorter one to write.
+
+    Ordered active-first and then by name: a closed account is history and a live one is
+    a choice, so the choices come first, and within each group the order is stable when
+    one is added.
+    """
+    cur = await conn.execute(
+        """
+        SELECT id, name, kind, base_currency, is_active
+        FROM account
+        WHERE user_id = %s
+        ORDER BY is_active DESC, name
+        """,
+        (user_id,),
+    )
+    return [_account_row(row) for row in await cur.fetchall()]
+
+
+async def account_by_id(
+    conn: AsyncConnection, *, user_id: int, account_id: int
+) -> AccountRow | None:
+    """One account by id, scoped to its owner, or None.
+
+    Scoped in the statement rather than checked afterwards, the rule
+    `txn_for_reversal` follows and for the identical reason: a surrogate id in a request
+    is a number the caller chose, and the only safe read of one is a read that cannot
+    return somebody else's row. So `None` means both "no such account" and "not yours",
+    and the caller answers `unknown_account` to either -- telling them apart would
+    confirm the existence of a row they may not see.
+
+    ## Why this exists rather than `deactivate_account` answering alone
+
+    A conditional `UPDATE ... WHERE id = %s AND user_id = %s AND is_active` returns zero
+    rows for **three** different situations: no such id, not this user's, and already
+    inactive. One boolean cannot carry two of those, so the two tokens would have to
+    collapse into one -- which is the missing-versus-zero mistake applied to an outcome
+    set. The read answers the first two and the update answers the third.
+    """
+    cur = await conn.execute(
+        """
+        SELECT id, name, kind, base_currency, is_active
+        FROM account
+        WHERE user_id = %s AND id = %s
+        """,
+        (user_id, account_id),
+    )
+    row = await cur.fetchone()
+    return None if row is None else _account_row(row)
+
+
+async def insert_account(
+    conn: AsyncConnection,
+    *,
+    user_id: int,
+    name: str,
+    kind: str,
+    base_currency: str,
+) -> int | None:
+    """Create one account. Returns its id, or **None if that name was already taken**.
+
+    `ON CONFLICT (user_id, name) DO NOTHING ... RETURNING id`, and the caller has to act
+    on the difference -- the shape `insert_txn` and `insert_instrument` both have. Here
+    the two branches are less dangerous than on `txn`, because an account's identity
+    **is** `(user_id, name)` and there is no idempotency key to get wrong: a second press
+    is a collision the table itself detects, which is why this write needs no
+    `external_id` and `addTransaction`'s does.
+
+    `name` must already have been through `domain/accounts.normalise_name`. This does not
+    trim, on purpose: trimming here as well would be a second normalisation, and the one
+    that matters is the one the uniqueness pre-check compared with.
+
+    The constraint is **case-sensitive**, so it is not the whole of the uniqueness rule
+    -- see `services/accounts.create_account` for the case-insensitive half and for why
+    that half is not a migration.
+    """
+    cur = await conn.execute(
+        """
+        INSERT INTO account (user_id, name, kind, base_currency)
+        VALUES (%s, %s, %s, %s)
+        ON CONFLICT (user_id, name) DO NOTHING
+        RETURNING id
+        """,
+        (user_id, name, kind, base_currency),
+    )
+    row = await cur.fetchone()
+    return None if row is None else row["id"]
+
+
+async def deactivate_account(conn: AsyncConnection, *, user_id: int, account_id: int) -> bool:
+    """Close one account. True if this call closed it, False if it was already closed.
+
+    ## An `UPDATE`, and the table next door forbids them
+
+    `txn` is append-only and a correction there is a row; `account` is **not** on
+    ARCHITECTURE section 6's append-only list, and it should not be. A closed account is
+    not a *claim* that was superseded -- it is the same account, in a later state, and
+    the thing a reader wants to know is whether it is open now. `user_preference` takes
+    the other answer with `superseded_by_id`, because "how did my risk tolerance move
+    over six months" is a question somebody asks and "when exactly did I close this
+    account" is not.
+    `created_at` is untouched and the row keeps its id, so every historical `txn` still
+    points at it.
+
+    ## The return is the point
+
+    False means the row was already inactive, which is a different thing that happened
+    from having closed it -- and the caller renders two different sentences. It is not,
+    however, the answer to "no such account": the `WHERE` is scoped, so a missing row and
+    somebody else's row also produce False, and `account_by_id` is what tells those
+    apart. Calling this without that read first would collapse three situations into one
+    boolean.
+    """
+    cur = await conn.execute(
+        """
+        UPDATE account SET is_active = false
+        WHERE user_id = %s AND id = %s AND is_active
+        RETURNING id
+        """,
+        (user_id, account_id),
+    )
+    return await cur.fetchone() is not None

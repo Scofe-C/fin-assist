@@ -73,13 +73,17 @@ export const ADD_PARAM = "add";
 /**
  * The forms `/holdings` can disclose.
  *
- * Two, and they are two rather than one form with a mode because they write different
- * tables under different rules -- a transaction needs a rendered idempotency key and an
- * instrument does not, because `(exchange, display_symbol)` is already its identity.
- * What they share is the disclosure, which is why the parameter lives here rather than
- * being duplicated in `instrument-form.ts`.
+ * Three, and they are three rather than one form with a mode because they write different
+ * tables under different rules -- a transaction needs a rendered idempotency key and the
+ * other two do not, because `(exchange, display_symbol)` and `(user_id, name)` are
+ * already identities. What they share is the disclosure, which is why the parameter lives
+ * here rather than being duplicated in `instrument-form.ts` and `account-form.ts`.
+ *
+ * `account` is the odd one and earns its place: it is the only panel that is not purely a
+ * form. An account can be **closed**, so the panel lists what exists beside the control
+ * that adds to it -- which is the whole reason a mistaken closure has a way back.
  */
-export const ADD_FORMS = ["txn", "instrument"] as const;
+export const ADD_FORMS = ["txn", "instrument", "account"] as const;
 
 export type AddForm = (typeof ADD_FORMS)[number];
 
@@ -118,6 +122,7 @@ export function parseAddForm(params: SearchParams): AddForm | null {
  */
 export function panelTitleKey(form: AddForm | null): string {
   if (form === "instrument") return "instrument.add.title";
+  if (form === "account") return "account.add.title";
   if (form === "txn") return "txn.add.title";
   return "board.add.title";
 }

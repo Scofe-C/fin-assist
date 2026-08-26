@@ -62,6 +62,15 @@ export function ScopeSwitcher({
   // One account is not a choice. Rendering a switcher over it would imply a dimension
   // the data does not have, which is the reason this control did not exist until there
   // was an `account` table to read.
+  //
+  // Unit 43 made closing an account possible and this component needed **no** change for
+  // it, which is worth recording because the unit's plan predicted one. A bookmark
+  // carrying a closed account's id does not reach here as an unknown `current`:
+  // `board.scopeFromParam` already resolves an id it cannot match to `null`, so the page
+  // renders the combined view and this switcher highlights "All accounts" -- consistent
+  // with the figures beside it. That tolerance is deliberate and its docstring says why.
+  // The place a closed account's id *is* still visible is `TxnTable`'s account column,
+  // where the row's own account is not the URL's.
   if (accounts.length < 2) return null;
 
   return (

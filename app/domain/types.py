@@ -34,6 +34,16 @@ TXN_KINDS = frozenset(
     {"buy", "sell", "dividend", "split", "fee", "transfer_in", "transfer_out"}
 )
 
+# Every value `account.kind`'s CHECK constraint allows (020_account.py), mirrored for
+# the reason `TXN_KINDS` is: two validation schemes drift, and only one of them is the
+# one that really rejects a write.
+#
+# Unlike `TXN_KINDS` there is no narrower "enterable" subset. A transaction kind can be
+# storable and have no folding rule, which is the whole gap `ENTERABLE_KINDS` names; an
+# account kind changes nothing about how anything is computed -- it is a label on a
+# scope -- so every value the column allows is one a form may offer.
+ACCOUNT_KINDS = frozenset({"brokerage", "retirement", "exchange", "manual"})
+
 # Where a price came from, in descending immediacy. `live` is a tick out of
 # Redis; `last_bar` is the close of the most recent `minute_bar`, which the
 # display path degrades to when the Redis key ages out; `daily_close` is the last

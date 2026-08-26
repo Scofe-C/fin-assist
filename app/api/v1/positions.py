@@ -55,6 +55,13 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.api.deps import require_internal_token
 from app.domain.ledger import UnfoldableTxnError
+from app.services.accounts import (
+    AccountsOut,
+    AccountWriteOut,
+    create_account,
+    deactivate,
+    list_accounts,
+)
 from app.services.ledger import TxnWriteOut, add_transaction, reverse_transaction
 from app.services.portfolio import (
     RANGES,
@@ -142,6 +149,34 @@ async def accounts() -> list[AccountOut]:
     """
     async with get_pool().connection() as conn:
         return await get_accounts(conn, user_id=DEMO_USER)
+
+
+@router.get(
+    "/accounts/all",
+    summary="Every account, closed ones included, and what a form may enter",
+)
+async def all_accounts() -> AccountsOut:
+    """The account panel's read, and it is a second endpoint rather than a flag.
+
+    `GET /v1/accounts` above answers **which scopes may I look at** and filters closed
+    accounts out. This answers **which accounts do I have** and must not: a panel that
+    could not show a closed one would leave a mistaken closure with no way back, which
+    is the question Unit 42 learned to ask before shipping a write -- what repairs a row
+    this gets wrong.
+
+    Two endpoints and not one boolean parameter, for the reason `store.all_accounts`
+    gives: the two answers are not interchangeable, and a flag would make handing the
+    wrong one to a scope switcher the shorter thing to write. The shapes differ as well
+    -- this one carries the vocabularies a form has to draw controls from, and the
+    switcher has no use for them.
+
+    `kinds` and `currencies` travel rather than being literals in the component, the
+    `choices` precedent from the preferences work: a hard-coded list in JSX goes stale
+    the day the closed set moves, and the staleness is invisible because the form keeps
+    rendering the wrong set.
+    """
+    async with get_pool().connection() as conn:
+        return await list_accounts(conn, user_id=DEMO_USER)
 
 
 @router.get(
@@ -526,6 +561,113 @@ async def reverse_txn(body: ReverseBody) -> TxnWriteOut:
         return await reverse_transaction(
             conn, user_id=DEMO_USER, txn_id=int(body.txn_id), note=body.note
         )
+
+
+class AccountBody(BaseModel):
+    """One hand-created account.
+
+    Three fields and no `is_active`. A create that could arrive already closed is a state
+    with no reader and one more branch for every consumer to think about; closing is its
+    own route because it is its own decision, with its own refusals. `extra="forbid"`, so
+    a body carrying it is a 422 rather than a silently ignored claim.
+
+    No idempotency key either, and the asymmetry with `TxnBody` is the point: two
+    identical trades are two legitimate rows and only a key can tell a repeated
+    submission from a second purchase, while an account's identity **is**
+    `(user_id, name)` -- so the table is the deduplication and a second press answers
+    `already_exists`. Adding a key here would be machinery guarding a property the schema
+    already has, the same argument `POST /v1/instruments` makes.
+
+    `name` is bounded here as well as in `domain/accounts`, and the two bounds mean
+    different things: this one refuses a megabyte before any parsing, and
+    `accounts.NAME_MAX` is the display rule a scope switcher can render. A body inside
+    this bound and outside that one is a 200 with `invalid_name`.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(
+        min_length=1,
+        max_length=200,
+        description=(
+            "What to call it. Trimmed by the ledger's own rule, compared "
+            "case-insensitively against the accounts you already have."
+        ),
+    )
+    kind: str = Field(
+        max_length=32,
+        description="One of the kinds GET /v1/accounts/all reports. Mirrors the column's CHECK.",
+    )
+    base_currency: str = Field(
+        max_length=3,
+        description=(
+            "What this account is denominated in -- not what the portfolio is reported "
+            "in, which is a separate column. One of the currencies some venue admits."
+        ),
+    )
+
+
+@router.post("/accounts", summary="Create an account the seed never had")
+async def add_account(body: AccountBody) -> AccountWriteOut:
+    """The ninth write on this API, and the first one on the ledger's other dimension.
+
+    Five outcomes, all of them a 200 with a token, because a name that is too long and a
+    name already taken are different mistakes and want different sentences.
+    `check_openapi_drift` guards what a handler *declares*, so a branch answered with
+    `problem+json` is absent from `openapi.json` and arrives at the BFF as `unknown`.
+
+    Malformed *shape* is still a 422 and that split is deliberate, the same one
+    `POST /v1/txn` draws: "name is 40 kilobytes" is a broken client, and "that name is
+    taken" is a rule about accounts.
+    """
+    async with get_pool().connection() as conn:
+        return await create_account(
+            conn,
+            user_id=DEMO_USER,
+            name=body.name,
+            kind=body.kind,
+            base_currency=body.base_currency,
+        )
+
+
+@router.post("/accounts/{account_id}/deactivate", summary="Close one account")
+async def deactivate_account(
+    account_id: Annotated[
+        int,
+        Path(
+            ge=1,
+            description=(
+                "The account to close. A surrogate id, so the read behind it is scoped "
+                "to its owner in SQL -- and 'no such account' and 'not yours' are "
+                "therefore one answer."
+            ),
+        ),
+    ],
+) -> AccountWriteOut:
+    """The tenth write, and the first one that takes a capability away.
+
+    ## Closing, not deleting, and not renaming
+
+    The row keeps its id and every `txn` still points at it. `txns_by_account` has never
+    filtered `is_active` and must not start, so a closed account keeps its history in
+    every figure -- what changes is that the switcher stops offering it and the entry
+    form stops accepting it. Intent, not fact, which is the distinction Block 02 already
+    draws between a watchlist tier and a holding.
+
+    `account` is **not** on ARCHITECTURE section 6's append-only list, which is what makes
+    an `UPDATE` legitimate here while the `txn` table next door forbids one.
+    `services/accounts.deactivate` says why the two tables answer differently.
+
+    ## The id is in the path, and the scoping is not
+
+    `POST /v1/preferences/{proposal_id}/decision` is the house style for an action on a
+    surrogate id. What keeps it safe is not the path shape but
+    `store/ledger.account_by_id`, whose `WHERE` carries the user -- so a caller trying
+    somebody else's id gets `unknown_account` rather than a 404 that would confirm the
+    row exists.
+    """
+    async with get_pool().connection() as conn:
+        return await deactivate(conn, user_id=DEMO_USER, account_id=account_id)
 
 
 # Re-exported for the same reason `KNOWN_RANGES` is: a test asserts the endpoints refuse

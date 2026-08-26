@@ -5,6 +5,8 @@ import { CoverageBanner } from "../../components/board/CoverageBanner";
 import { FoldFailure } from "../../components/board/FoldFailure";
 import { HoldingCards } from "../../components/board/HoldingCards";
 import { HoldingsTable } from "../../components/board/HoldingsTable";
+import { AccountForm, AccountOutcome } from "../../components/board/AccountForm";
+import { AccountList, ClosureOutcome } from "../../components/board/AccountList";
 import { InstrumentForm, InstrumentOutcome } from "../../components/board/InstrumentForm";
 import { TxnForm, TxnOutcome } from "../../components/board/TxnForm";
 import { Kpis } from "../../components/board/Kpis";
@@ -31,6 +33,8 @@ import { parseVenue } from "../../lib/instrument-form";
 import { readVenues } from "../../lib/server/instruments";
 import { readInstruments } from "../../lib/server/ledger";
 import { readPortfolio } from "../../lib/server/portfolio";
+import { CLOSED_PARAM, CREATED_PARAM } from "../../lib/account-form";
+import { readAccounts } from "../../lib/server/accounts";
 import { addHref, panelTitleKey, parseAddForm, parseKind } from "../../lib/txn-form";
 
 /**
@@ -90,6 +94,11 @@ export default async function Holdings({
   const addForm = parseAddForm(params);
   const catalogue = addForm === "txn" ? await readInstruments() : null;
   const venueList = addForm === "instrument" ? await readVenues() : null;
+  // A third read, on the same terms as the other two: only when its own panel is open.
+  // Deliberately **not** the account list `readPortfolio` already carries -- that one is
+  // the *active* accounts, because a switcher must not offer a scope nobody can add to,
+  // and this panel has to show the closed ones or a mistaken closure has no way back.
+  const accountPanel = addForm === "account" ? await readAccounts() : null;
   // What the last submission did, carried in the URL rather than in a flash cookie --
   // `acknowledgeAlert`'s rule: a cookie would have to be cleared, which is a second
   // write and a state that can be left behind. Passed through unvalidated, because
@@ -104,6 +113,12 @@ export default async function Holdings({
   const enqueued = params.nohistory === undefined;
   const pendingFeed = params.pending !== undefined;
 
+  // The account panel's two, and they are two parameters because they are two actions
+  // with two closed outcome sets -- `already_exists` belongs to one and
+  // `already_inactive` to the other, and one parameter would make the page guess which.
+  const accountWrote = typeof params[CREATED_PARAM] === "string" ? params[CREATED_PARAM] : null;
+  const accountClosed = typeof params[CLOSED_PARAM] === "string" ? params[CLOSED_PARAM] : null;
+
   const addPanel = (
     <Panel
       title={t(panelTitleKey(addForm))}
@@ -116,6 +131,9 @@ export default async function Holdings({
             <Link className="underline hover:text-fg" href={addHref(PATH, scope, "instrument")}>
               {t("instrument.add.open")}
             </Link>
+            <Link className="underline hover:text-fg" href={addHref(PATH, scope, "account")}>
+              {t("account.add.open")}
+            </Link>
           </div>
         ) : (
           <Link className="underline hover:text-fg" href={addHref(PATH, scope, null)}>
@@ -126,6 +144,8 @@ export default async function Holdings({
     >
       <div className="flex flex-col gap-3">
         {wrote === null ? null : <TxnOutcome outcome={wrote} t={t} />}
+        {accountWrote === null ? null : <AccountOutcome outcome={accountWrote} t={t} />}
+        {accountClosed === null ? null : <ClosureOutcome outcome={accountClosed} t={t} />}
         {created === null ? null : (
           <InstrumentOutcome
             outcome={created}
@@ -149,6 +169,23 @@ export default async function Holdings({
               scope={scope}
               t={t}
             />
+          )
+        ) : null}
+        {addForm === "account" ? (
+          accountPanel === null || !accountPanel.ok ? (
+            // Refused rather than drawn empty, the rule the other two panels follow: a
+            // `kind` selector with nothing in it is a control whose activation cannot
+            // succeed. The list is unavailable for the same reason, and both halves of
+            // this panel come from the one read.
+            <p className="text-sm text-fg-muted">{t("account.add.unreachable")}</p>
+          ) : (
+            <div className="flex flex-col gap-4">
+              <AccountForm panel={accountPanel.data} scope={scope} t={t} />
+              {/* The list under the form, not beside it. The form is what a reader came
+                  for and the list is what they check afterwards -- and it is the only
+                  place a closed account is visible at all. */}
+              <AccountList accounts={accountPanel.data.accounts} scope={scope} t={t} />
+            </div>
           )
         ) : null}
         {addForm === "instrument" ? (

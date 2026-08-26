@@ -7,6 +7,7 @@ status; this is the record behind it. Newest first, in the order the units ran.
 Nothing here is a rule. The rules live in `ARCHITECTURE.md` section 6, and the
 per-change checks in its section 8; this file is why they say what they say.
 
+- [Unit 43: the account dimension's first writer, and a parameter that shared a name with the scope](#unit-43-the-account-dimensions-first-writer-and-a-parameter-that-shared-a-name-with-the-scope)
 - [Unit 42: the correction the fold refused, and two defects only a running series could show](#unit-42-the-correction-the-fold-refused-and-two-defects-only-a-running-series-could-show)
 - [Unit 41: a resident file that grew back to the size its split was for, and a backup whose check was the broken half](#unit-41-a-resident-file-that-grew-back-to-the-size-its-split-was-for-and-a-backup-whose-check-was-the-broken-half)
 - [Unit 40: an instrument the seed never had, and a closed set of exchanges that was two sets that disagree](#unit-40-an-instrument-the-seed-never-had-and-a-closed-set-of-exchanges-that-was-two-sets-that-disagree)
@@ -70,6 +71,124 @@ and 4, and why is in `docs/LESSONS.md`.
 - Unit 6c -- verify() in run_turn, the first real TurnStore, and the chat system
   prompt that asks for annotations
 - Unit 11 -- daily bars, FX, and a bigger simulated portfolio
+
+## Unit 43: the account dimension's first writer, and a parameter that shared a name with the scope
+
+`account` had one writer from migration 020 until this unit: that migration, which seeds
+Main brokerage, Retirement and Crypto exchange. They are demo data, they are wrong for a
+real person, and the only way to be rid of them was to write another migration -- so the
+scope switcher spoke somebody else's vocabulary permanently.
+
+Two writes, not one. Creating an account without being able to close one leaves the seeded
+three in the switcher for ever, which was the actual complaint; `account` is not on section
+6's append-only list, `accounts_for` has filtered `is_active` since Unit 13, and
+`txns_by_account` has never filtered it -- so "a closed account keeps its history" was
+already the designed behaviour with nothing able to reach it. `DEPENDENCIES.md`'s **An
+account somebody created or closed** carries the reasoning; what follows is what building
+it found.
+
+### Closing needed a read as well as a write, and the reason is an outcome set
+
+A conditional `UPDATE ... WHERE id AND user_id AND is_active` returns zero rows for three
+situations -- no such id, not this user's, already closed -- and the first two are one
+answer while the third is a different one. A boolean would have forced `already_inactive`
+and `unknown_account` into one sentence, which is missing-versus-zero applied to an outcome
+vocabulary. So `account_by_id` answers the first two and the `UPDATE` answers the third.
+
+Caught while planning rather than while running, which is worth noting because the shape is
+common: an outcome set is a claim about how many things can happen, and a statement that
+cannot distinguish two of them is a claim the code cannot keep.
+
+### Uniqueness is two rules, and this unit deliberately did *not* take Unit 42's road
+
+`UNIQUE (user_id, name)` is **case-sensitive**, so `main brokerage` and `Main brokerage`
+both fit -- while migration 020's own comment says "Two accounts with one name is a scope
+switcher a person cannot use". Unit 42 met the same shape and added a partial unique index
+beside its pre-check. Here that is not available: a `lower(name)` index has to answer
+whether a **closed** account's name may be reused, and the existing constraint already
+answers no, so delivering it structurally means replacing a shipped constraint rather than
+adding one. That is a decision about account lifecycle, and it stays unmade. The difference
+is written into the service's docstring, because two units answering the same question
+differently reads as inconsistency unless one of them says why.
+
+### The parameter that shared a name with the scope
+
+`CREATED_PARAM` was `account`. `?account=` is the **scope**, so `addAccount` set the scope
+and then overwrote it with an outcome token: a create made from a scoped page landed the
+reader on the combined view, with every figure silently about something else. That is the
+rule `board.scopeHref` exists for and which the cross-block table states as "the redirect
+carries the scope".
+
+Nothing rendered a wrong number -- `scopeFromParam` refuses `account=created` as a scope --
+so the only symptom was a scope quietly going away, which is the kind of thing a reader
+blames on themselves. Found by posting the form the way a browser with no JavaScript would
+and reading the `Location` header. The regression test asserts the **whole** parameter set
+is distinct rather than that two members differ from each other, because two names
+colliding is one parameter whatever the code calls them.
+
+### A defect the plan predicted and the code had already prevented
+
+The plan expected the scope switcher to need a chip for a bookmark carrying a closed
+account's id: real figures under a bare integer label. It does not.
+`board.scopeFromParam` already resolves an id it cannot match to `null`, with a docstring
+saying exactly why -- "so an id for another user's account, or a deleted one, reads as the
+combined view" -- so the page renders the combined view and the switcher highlights *All
+accounts*, consistent with the figures beside it.
+
+The chip was written, found unreachable at all seven call sites (every one derives
+`current` from `scopeFromParam`), and removed. Its comment stays in `ScopeSwitcher`,
+because "this needed no change and here is why" is what the next person otherwise
+re-derives. The place a closed account's id **is** still visible is the holding-detail
+ledger's account column, where the row's account is not the URL's -- and the id stays in
+that sentence, because the column exists to tell two accounts apart and two closed ones
+would otherwise read identically.
+
+### The rest of it
+
+The last open account cannot be closed, and it is the unit's one real decision:
+`add_transaction` validates against `accounts_for`, so closing it would make every
+subsequent entry answer `unknown_account` -- a successful action that permanently breaks a
+different feature, the shape `POST /v1/txn`'s docstring refused when it declined to offer
+a correction whose successful use blanked the portfolio.
+
+Two reads that are not interchangeable, and the panel is why: `accounts_for` answers "which
+scopes may I look at" and `all_accounts` answers "which accounts do I have". The account
+panel needs the second, because a panel that could not show a closed account would leave "I
+closed the wrong one" with no way even to see the mistake -- which is the question Unit 42
+learned to ask before shipping a write.
+
+A closed account meets two existing write paths and they disagree on purpose: a new entry
+is refused and a **correction is not**, because the mistake somebody is fixing may be the
+reason they closed the account. Asserted, because it is exactly the asymmetry a later
+reader unifies.
+
+`StatusToken` gained its fifth member. `closed` is the first that is not about a *figure*
+being absent, and it goes through the closed set anyway rather than becoming a bare
+`<span className="token">` -- the rule that file exists to enforce is that a component
+cannot invent a state in passing, and a token rendered outside the set is exactly that
+however it looks.
+
+`seed_demo_portfolio.py` took a `--file`, in its own commit, and lost a stale paragraph:
+"there is deliberately no `--reverse` ... `fold_positions` refuses to fold those" stopped
+being true in Unit 42. The flag is still absent, now as a choice about a development script.
+
+### What it deliberately did not build
+
+**`clear_dev_seed.py`**, which was the third of Phase 1b's four and is now dropped from it.
+The fabricated 61250.10 reference price it was written to remove **no longer exists** --
+`daily_bar WHERE src = 'seed'` is zero rows, because the poller overwrote it with real
+closes. What is left is two dev alert rules and a BTCUSDT watchlist row, and most of
+`tests/contract/test_alert_pipeline.py`'s sixteen tests read them (`:135` asserts the
+fan-out is **exactly** that pair), plus `tests/e2e/test_trend_delivery.py`. So the real work
+is "let the alert contract suite own its own fixtures", which is a test-isolation unit and
+not part of being able to enter and correct a ledger.
+
+Also not built: **renaming** an account and **re-opening** a closed one. Both are the same
+question -- a closed account keeps its name reserved -- and answering it is a decision about
+lifecycle. A rename would additionally make a historical report that quoted the old name
+read as though it were about a different account.
+
+---
 
 ## Unit 42: the correction the fold refused, and two defects only a running series could show
 

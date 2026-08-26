@@ -111,6 +111,25 @@ VENUE_NAMES = tuple(sorted(VENUES))
 STREAM_SRCS = frozenset(venue.stream_src for venue in VENUES.values())
 
 
+def admissible_currencies() -> tuple[str, ...]:
+    """Every currency some venue admits, sorted.
+
+    Derived from `VENUES` rather than written down, the same discipline `STREAM_SRCS`
+    follows: a fifth venue in a new currency cannot be added without this following it.
+
+    Its consumer is the **account** form, which is a step removed from this module's
+    subject and worth explaining. `account.base_currency` is what an account is
+    denominated in, and an account denominated in a currency no venue admits is an
+    account no instrument can go into -- so the set of currencies an instrument may
+    carry is exactly the set an account may be opened in. Offering more would be
+    offering a scope that can hold nothing.
+
+    Sorted, so the wire bytes of the form's own vocabulary do not depend on set
+    iteration order -- the reason `VENUE_NAMES` is sorted, one layer up.
+    """
+    return tuple(sorted({currency for venue in VENUES.values() for currency in venue.currencies}))
+
+
 def check_admissible(exchange: str, asset_class: str, currency: str) -> str | None:
     """Which member of `VENUE_REFUSALS` refuses this instrument, or None if none does.
 

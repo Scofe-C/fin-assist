@@ -1,6 +1,38 @@
 {
   "components": {
     "schemas": {
+      "AccountBody": {
+        "additionalProperties": false,
+        "description": "One hand-created account.\n\nThree fields and no `is_active`. A create that could arrive already closed is a state\nwith no reader and one more branch for every consumer to think about; closing is its\nown route because it is its own decision, with its own refusals. `extra=\"forbid\"`, so\na body carrying it is a 422 rather than a silently ignored claim.\n\nNo idempotency key either, and the asymmetry with `TxnBody` is the point: two\nidentical trades are two legitimate rows and only a key can tell a repeated\nsubmission from a second purchase, while an account's identity **is**\n`(user_id, name)` -- so the table is the deduplication and a second press answers\n`already_exists`. Adding a key here would be machinery guarding a property the schema\nalready has, the same argument `POST /v1/instruments` makes.\n\n`name` is bounded here as well as in `domain/accounts`, and the two bounds mean\ndifferent things: this one refuses a megabyte before any parsing, and\n`accounts.NAME_MAX` is the display rule a scope switcher can render. A body inside\nthis bound and outside that one is a 200 with `invalid_name`.",
+        "properties": {
+          "base_currency": {
+            "description": "What this account is denominated in -- not what the portfolio is reported in, which is a separate column. One of the currencies some venue admits.",
+            "maxLength": 3,
+            "title": "Base Currency",
+            "type": "string"
+          },
+          "kind": {
+            "description": "One of the kinds GET /v1/accounts/all reports. Mirrors the column's CHECK.",
+            "maxLength": 32,
+            "title": "Kind",
+            "type": "string"
+          },
+          "name": {
+            "description": "What to call it. Trimmed by the ledger's own rule, compared case-insensitively against the accounts you already have.",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "kind",
+          "base_currency"
+        ],
+        "title": "AccountBody",
+        "type": "object"
+      },
       "AccountOut": {
         "description": "One account on the wire.\n\nDeclared beside the serializer for the reason `PositionRowOut` records: FastAPI\nvalidates a response against the declared type and **drops** keys it does not know\nabout, so a shape that lives only in a dict is a shape that can lose a field and\nkeep returning 200.\n\nNo holdings count and no value. Both would make this endpoint depend on pricing --\na switcher that cannot render until every quote resolves is a switcher that breaks\nwhen a feed does, and the figures belong to the portfolio read that follows.",
         "properties": {
@@ -28,6 +60,104 @@
           "base_currency"
         ],
         "title": "AccountOut",
+        "type": "object"
+      },
+      "AccountRowOut": {
+        "description": "One account on the wire, for the panel that manages them.\n\n`is_active` travels, which is the whole difference from what `GET /v1/accounts`\nalready returns: that read answers \"which scopes may I look at\" and filters closed\nones out, and this one answers \"which accounts do I have\" and must not. A panel that\ncould not show a closed account would leave a mistaken closure with no way back.",
+        "properties": {
+          "account_id": {
+            "title": "Account Id",
+            "type": "integer"
+          },
+          "base_currency": {
+            "title": "Base Currency",
+            "type": "string"
+          },
+          "is_active": {
+            "title": "Is Active",
+            "type": "boolean"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "account_id",
+          "name",
+          "kind",
+          "base_currency",
+          "is_active"
+        ],
+        "title": "AccountRowOut",
+        "type": "object"
+      },
+      "AccountWriteOut": {
+        "description": "A 200 with a token, the shape `TxnWriteOut` and `PreferenceWriteOut` already use.\n\n`account_id` is the new row on the one branch that made one, and `None` everywhere\nelse -- including on `already_exists`, where a row with that name exists and this\ncall did not create it. `create_instrument` returns the colliding id there, and this\ndeliberately does not: an instrument's id is what a caller needs next in order to\ntrade it, while a colliding account name is a thing to rename rather than to use.",
+        "properties": {
+          "account_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Account Id"
+          },
+          "outcome": {
+            "title": "Outcome",
+            "type": "string"
+          }
+        },
+        "required": [
+          "outcome",
+          "account_id"
+        ],
+        "title": "AccountWriteOut",
+        "type": "object"
+      },
+      "AccountsOut": {
+        "description": "Every account, plus the vocabularies a form has to render controls for.\n\n`kinds` and `currencies` travel on the wire rather than being literals in the\ncomponent, which is the `choices` precedent from the preferences work and the same\nargument `InstrumentsOut` makes for `kinds`: a hard-coded list in JSX is a list that\ngoes stale the day the closed set moves, and the staleness is invisible -- the form\nkeeps rendering and simply offers the wrong set.\n\n`default_currency` is the user's own reporting currency, and it is here because the\nform has to preselect something. `account.base_currency` is NOT NULL with no default\nand **nothing reads it yet**, so making somebody choose it from scratch would be\nasking a question this build cannot act on; preselecting the currency they already\nreport in is the answer that is right whenever there is only one.",
+        "properties": {
+          "accounts": {
+            "items": {
+              "$ref": "#/components/schemas/AccountRowOut"
+            },
+            "title": "Accounts",
+            "type": "array"
+          },
+          "currencies": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Currencies",
+            "type": "array"
+          },
+          "default_currency": {
+            "title": "Default Currency",
+            "type": "string"
+          },
+          "kinds": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Kinds",
+            "type": "array"
+          }
+        },
+        "required": [
+          "accounts",
+          "kinds",
+          "currencies",
+          "default_currency"
+        ],
+        "title": "AccountsOut",
         "type": "object"
       },
       "AckOut": {
@@ -3308,6 +3438,176 @@
           }
         },
         "summary": "The accounts a portfolio can be scoped to",
+        "tags": [
+          "portfolio"
+        ]
+      },
+      "post": {
+        "description": "The ninth write on this API, and the first one on the ledger's other dimension.\n\nFive outcomes, all of them a 200 with a token, because a name that is too long and a\nname already taken are different mistakes and want different sentences.\n`check_openapi_drift` guards what a handler *declares*, so a branch answered with\n`problem+json` is absent from `openapi.json` and arrives at the BFF as `unknown`.\n\nMalformed *shape* is still a 422 and that split is deliberate, the same one\n`POST /v1/txn` draws: \"name is 40 kilobytes\" is a broken client, and \"that name is\ntaken\" is a rule about accounts.",
+        "operationId": "add_account_v1_accounts_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "X-Internal-Token",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Internal-Token"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AccountBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountWriteOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Create an account the seed never had",
+        "tags": [
+          "portfolio"
+        ]
+      }
+    },
+    "/v1/accounts/all": {
+      "get": {
+        "description": "The account panel's read, and it is a second endpoint rather than a flag.\n\n`GET /v1/accounts` above answers **which scopes may I look at** and filters closed\naccounts out. This answers **which accounts do I have** and must not: a panel that\ncould not show a closed one would leave a mistaken closure with no way back, which\nis the question Unit 42 learned to ask before shipping a write -- what repairs a row\nthis gets wrong.\n\nTwo endpoints and not one boolean parameter, for the reason `store.all_accounts`\ngives: the two answers are not interchangeable, and a flag would make handing the\nwrong one to a scope switcher the shorter thing to write. The shapes differ as well\n-- this one carries the vocabularies a form has to draw controls from, and the\nswitcher has no use for them.\n\n`kinds` and `currencies` travel rather than being literals in the component, the\n`choices` precedent from the preferences work: a hard-coded list in JSX goes stale\nthe day the closed set moves, and the staleness is invisible because the form keeps\nrendering the wrong set.",
+        "operationId": "all_accounts_v1_accounts_all_get",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "X-Internal-Token",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Internal-Token"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountsOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Every account, closed ones included, and what a form may enter",
+        "tags": [
+          "portfolio"
+        ]
+      }
+    },
+    "/v1/accounts/{account_id}/deactivate": {
+      "post": {
+        "description": "The tenth write, and the first one that takes a capability away.\n\n## Closing, not deleting, and not renaming\n\nThe row keeps its id and every `txn` still points at it. `txns_by_account` has never\nfiltered `is_active` and must not start, so a closed account keeps its history in\nevery figure -- what changes is that the switcher stops offering it and the entry\nform stops accepting it. Intent, not fact, which is the distinction Block 02 already\ndraws between a watchlist tier and a holding.\n\n`account` is **not** on ARCHITECTURE section 6's append-only list, which is what makes\nan `UPDATE` legitimate here while the `txn` table next door forbids one.\n`services/accounts.deactivate` says why the two tables answer differently.\n\n## The id is in the path, and the scoping is not\n\n`POST /v1/preferences/{proposal_id}/decision` is the house style for an action on a\nsurrogate id. What keeps it safe is not the path shape but\n`store/ledger.account_by_id`, whose `WHERE` carries the user -- so a caller trying\nsomebody else's id gets `unknown_account` rather than a 404 that would confirm the\nrow exists.",
+        "operationId": "deactivate_account_v1_accounts__account_id__deactivate_post",
+        "parameters": [
+          {
+            "description": "The account to close. A surrogate id, so the read behind it is scoped to its owner in SQL -- and 'no such account' and 'not yours' are therefore one answer.",
+            "in": "path",
+            "name": "account_id",
+            "required": true,
+            "schema": {
+              "description": "The account to close. A surrogate id, so the read behind it is scoped to its owner in SQL -- and 'no such account' and 'not yours' are therefore one answer.",
+              "minimum": 1,
+              "title": "Account Id",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Internal-Token",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Internal-Token"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountWriteOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Close one account",
         "tags": [
           "portfolio"
         ]

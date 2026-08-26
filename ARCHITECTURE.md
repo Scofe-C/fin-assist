@@ -37,7 +37,7 @@ storing it: two fields that can disagree eventually do.
 | `postgres` | System of record, job queue, transactional outbox | built |
 | `redis` | Last price and rate-limit token bucket only; `--save ""`, no persistence | built |
 | `migrate` | One-shot `alembic upgrade head`, runs before anything else | built |
-| `web-api` | FastAPI. REST plus chat SSE. Runs no scheduled work | partial (health, metrics, chat SSE, thirteen read-only resources and seven writes. Watchlist and rule creation remain. Three answers to what a resource's identity is now coexist -- the natural key, a caller-supplied surrogate id, and a row id -- and `user_preference` answers to two of them) |
+| `web-api` | FastAPI. REST plus chat SSE. Runs no scheduled work | partial (health, metrics, chat SSE, fourteen read-only resources and ten writes. Watchlist and rule creation remain. Three answers to what a resource's identity is now coexist -- the natural key, a caller-supplied surrogate id, and a row id -- and `user_preference` answers to two of them) |
 | `web-ui` | Next.js App Router. Thin BFF, no business logic | built (all six surfaces of section 7's list, plus `/settings`, which is **not** one of that six: the brief never covered it and `docs/blocks/06-frontend.md` names a different six that includes it. Seven routes, no client JavaScript outside the named islands) |
 | `streamer-crypto` | WebSocket ingestion for the four crypto instruments, via Binance. Keyless | partial (proven live: 23k trades accepted, four minute bars a minute. `expects_continuous_ticks=True`, so its probe judges tick age and not just the heartbeat, at any hour. No reconnect proven against a real drop) |
 | `streamer-equities` | WebSocket ingestion for the eleven US equities, via Finnhub. Needs `FINNHUB_API_KEY` | partial (proven live inside a session, which is the only time it can be: `expects_continuous_ticks=False`, so the heartbeat is the whole of its health. The `market_clock` input `stream_status` wants is still missing -- one connection covers XNAS, XNYS and ARCX and the record names none of them. One connection per key, so `capture_ws_fixture.py` cannot run beside it) |
@@ -138,9 +138,9 @@ app/
     deps.py            the internal-token check and the model client seam  built
     sse.py             SSE framing. Pure, hand-written, no new dependency  built
     v1/chat.py         POST /v1/chat and GET /v1/chat/runs/{id}            built
-    v1/positions.py    /v1/positions, /v1/accounts, /v1/pnl,
-                       /v1/holdings/{symbol}, /v1/txn and the correction
-                       /v1/txn/reverse                                     built
+    v1/positions.py    /v1/positions, /v1/accounts and /v1/accounts/all, /v1/pnl,
+                       /v1/holdings/{symbol}, /v1/txn, the correction
+                       /v1/txn/reverse, and the two account writes         built
     v1/alerts.py       /v1/alerts, one alert's detail, and the ack         built
     v1/reports.py      the archive, one report, and the same report as a
                        file                                                built
@@ -152,8 +152,12 @@ app/
   domain/              pure, zero I/O, import-linter enforced
     pref_annotation.py the [pref:...] marker's body grammar, its seven refusal
                        tokens, and the merge a proposal stores             built
-    venues.py          which markets an instrument can be created on, and what
-                       one inherits from its venue                         built
+    venues.py          which markets an instrument can be created on, what one
+                       inherits from its venue, and the currencies any of them
+                       admits                                              built
+    accounts.py        the name, kind and currency rules a hand-created account
+                       satisfies; the display bound is here and not in the
+                       schema                                              built
     preferences.py     the five tiers a stored preference renders as,
                        `normalise`, and the three closed vocabularies      built
     money.py           the one Decimal -> string entry point               built
@@ -216,6 +220,8 @@ app/
                        three /settings operations                          built
     instruments.py     creating an instrument the seed never had: three gates at
                        the write door, and the backfill enqueue            built
+    accounts.py        creating and closing one; the case-insensitive half of
+                       uniqueness, and the last open account refused        built
     ledger.py          the write path, the correction path, and the catalogue a
                        form is drawn from; owns only what needs I/O        built
     chat.py            one answer DTO, serialized by the stream and by the
@@ -280,8 +286,9 @@ app/
                        active_instruments, and the writers insert_instrument,
                        insert_alias, alias_count                           built
     ledger.py          txns_for, txns_by_account, accounts_for,
-                       entries_for_instrument, first_trade_date, insert_txn
-                       and txn_for_reversal                                built
+                       entries_for_instrument, first_trade_date, insert_txn,
+                       txn_for_reversal, and the account writes plus the two
+                       reads that are not interchangeable                  built
     fx.py              upsert_rates, latest, on_date                       built
     portfolio_metric.py
                        upsert_metrics, and three reads that are not
@@ -360,8 +367,8 @@ frontend/
                        in                                                  built
   app/globals.css      the dark: variant and the six shared utilities      built
   app/fonts.ts         IBM Plex Sans and Mono through next/font/local      built
-  app/actions.ts       the theme and locale cookie writers, the two form posts,
-                       and the correction                                  built
+  app/actions.ts       the theme and locale cookie writers, the three form posts,
+                       the correction, and the closure                     built
   app/layout.tsx       the top bar, and the tri-state data-theme
                        attribute                                           built
   app/page.tsx         the portfolio overview: KPIs and both banners. No
@@ -385,8 +392,8 @@ frontend/
                        Button, Chip, SegmentedControl, StatusToken, Card -- the
                        closed token set is a union type                    built
   components/board/    the two display rules in all five renderings,
-                       AsOfEnvelope, TxnForm and InstrumentForm each beside its
-                       own outcome, and ReverseButton                      built
+                       AsOfEnvelope, three forms each beside its own outcome,
+                       ReverseButton, and AccountList                      built
   components/alerts/   the eight chip treatments, the rule list, the detail
                        panel, the ack form, one client island              built
   components/chat/     the answer, the progress trail, the client          built
@@ -410,10 +417,10 @@ frontend/
                        be tested at all: alerts-view, holdings-view,
                        holding-view, pnl-view, reports-view, settings-view,
                        proposals-view, txn-form, instrument-form,
-                       reverse-form                                        built
+                       reverse-form, account-form                          built
   lib/server/*.ts      the reads and the writes each page issues: portfolio,
                        alerts, holding, reports, preferences, ledger,
-                       instruments                                         built
+                       instruments, accounts                               built
 ```
 
 ## 5. The sixteen components
@@ -436,8 +443,8 @@ One line of responsibility each.
 | `agent_runtime` | Tool loop, budget, context assembly, compaction, replay, and the nine prompt segments | partial (loop, budget, context, replay regime A, verification, run persistence, compaction layers 1 and 3, three-tier skill loading with tier 3 refused by the design, and two provider clients behind one unchanged seam, chosen per `trigger`. Layer 2, the reversible summary, is the one absent layer, and its hard part is that a summary must restate no number) |
 | `numeric_verify` | Check every number in model output against the tool transcript | partial (L1-L3, the tolerance model, a `channel` on the boundary finding, and both halves of the failure path; L4's async judge waits on Block 08. Two entry points, and `verify_within` is stricter than `verify` rather than a reuse of it) |
 | `evals` | Frozen, versioned evaluation across three regimes | partial (Regime 3 mode A built: a frozen world, a loader that refuses an unknown assertion key, three golden cases and seven tests about the harness itself. Regime 1 is mostly built under other names. Regime 2 is blocked on the `arch` decision rather than on work; mode B, the rubric judge and the release pipeline are unbuilt) |
-| `web_api` | REST plus chat SSE; runs no scheduled work | partial (thirteen read-only resources and eight writes, the eighth being the correction. Watchlist and rule creation remain. There is still no edit and no delete, and there will not be: on an append-only table a correction is a row, which is what `/v1/txn/reverse` writes) |
-| `ui` | The pages, the two display rules, bilingual copy | partial (seven routes -- every page either of the project's two six-page lists names, and those two lists are different sets -- all inside section 7's three-column shell, with both display rules exercised in all five renderings and no client JavaScript outside the named islands. Absent: the rail's status block, alert rule creation and deletion, and watchlist tier management, each blocked on an endpoint or a decision) |
+| `web_api` | REST plus chat SSE; runs no scheduled work | partial (fourteen read-only resources and ten writes -- the correction, and the account create and close. Watchlist and rule creation remain. There is still no edit and no delete on `txn`, and there will not be: on an append-only table a correction is a row. `account` is **not** append-only, which is why closing one is an `UPDATE` and why the two tables answer that question differently) |
+| `ui` | The pages, the two display rules, bilingual copy | partial (seven routes, and `/holdings`' disclosure now holds three forms -- the account one being the only panel that also *lists*, because a closed account has to stay visible somewhere -- every page either of the project's two six-page lists names, and those two lists are different sets -- all inside section 7's three-column shell, with both display rules exercised in all five renderings and no client JavaScript outside the named islands. Absent: the rail's status block, alert rule creation and deletion, and watchlist tier management, each blocked on an endpoint or a decision) |
 
 ## 6. Invariants
 
@@ -884,6 +891,7 @@ section instead.
 | **A write on this API, or a form in the frontend** | A server action in `app/actions.ts`, not a second BFF route; idempotency belongs in `domain/`; verify by posting the form's own action id with **no** `Next-Action` header; the redirect carries the scope | [why](DEPENDENCIES.md#a-write-on-this-api-or-a-form-in-the-frontend) |
 | **A transaction somebody typed in** | `domain/ledger.check_entry` and `signed_quantity`. The form's vocabulary is `ENTERABLE_KINDS` (= `FOLDABLE_KINDS`) and **not** `txn.kind`'s CHECK. `currency` comes off the instrument and is not a field. `insert_txn` returns the id or **None** and the caller acts on it. `external_id` is generated when the form is **rendered**. Every amount and both ids cross the wire as **strings**. A split writes one row for one account | [why](DEPENDENCIES.md#a-transaction-somebody-typed-in) |
 | **A transaction somebody corrected** | `domain/ledger.reversal_pairs` -- the pair is removed and the removal is **retroactive**, so it runs **before** `_in_scope`. `fold_effect` takes the `pairing` and cannot default it; `FOLD_EFFECTS` is **eight** and `stops_the_fold` is now false for `reversal`, true for `unmatched_reversal`. A chain and a second correction of one row are **refused**, not netted -- plus migration 027's partial unique index. `daily_flows` and `intraday_series` read rows without folding, so each pairs **per account** and never over the window. `trade_date` is the **target's**, because every windowed read filters it in SQL. `external_id` is `reverse:{id}`. `mirror_of` derives every field and the body is one id. `REVERSE_OUTCOMES` is its own closed set | [why](DEPENDENCIES.md#a-transaction-somebody-corrected) |
+| **An account somebody created or closed** | `domain/accounts.check_account` and `normalise_name`; `types.ACCOUNT_KINDS` mirrors migration 020's CHECK and has **no** narrower enterable subset. `NAME_MAX` is a **display** bound, not the schema's. Uniqueness is **two** rules -- the constraint is case-sensitive and the service adds `casefold()`; deliberately **not** a migration, unlike Unit 42's. Two closed sets, `CREATE_OUTCOMES` and `DEACTIVATE_OUTCOMES`, sharing nothing. Closing is a **read then a write**: one `UPDATE` returns zero rows for three situations. The **last open account is refused**. `accounts_for` filters `is_active` and `all_accounts` must not; `txns_by_account` never does. A new entry into a closed account is refused and a **correction is not**. An outcome parameter must not be named `account` | [why](DEPENDENCIES.md#an-account-somebody-created-or-closed) |
 | **An instrument somebody added** | `domain/venues.VENUES`, narrower than **both** staleness tables and than `calendar_data.VALID_THROUGH`. Three gates at the write door: the venue; the feed's symbol cap, counted with the *same* `is_active` filter `aliases_for` uses; and one tick feed per instrument, a **second** check beside `test_instrument_aliases`. Aliases are **derived** from the venue and the body has no `src`. Currency is a closed set per venue. `AliasConflict` **raises**, so the transaction rolls back. No `watchlist` row, ever. `backfill_instrument` is enqueued in the create's own transaction, `trading_day` NULL, keyed on the instrument, and **not** on `already_exists` | [why](DEPENDENCIES.md#an-instrument-somebody-added) |
 | **An alert's identity, in a URL or anywhere else** | The (rule, instrument) **pair**, never a surrogate id; `frontend/lib/alerts-view.parseSelection`; `events_for` matches the NULL instrument with `IS NOT DISTINCT FROM` | [why](DEPENDENCIES.md#an-alerts-identity-in-a-url-or-anywhere-else) |
 | **Which rules a user has, and what state they are in** | One producer: `services/alerts.get_alerts` is rule-first and `services/market.get_alert_status` narrows it. Changing the tool's shape bumps `TOOLSET_VERSION` | [why](DEPENDENCIES.md#which-rules-a-user-has-and-what-state-they-are-in) |

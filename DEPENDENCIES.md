@@ -880,6 +880,123 @@ and each names the other.
 
 ---
 
+## An account somebody created or closed
+
+Every `account` row in this build arrived through migration 020, which seeds three: Main
+brokerage, Retirement, Crypto exchange. They are demo data, they are wrong for a real
+person, and the only way to be rid of them was to write another migration -- so the scope
+switcher spoke somebody else's vocabulary permanently. Unit 43 makes both a runtime write,
+and this row is what those two writes have to get right.
+
+### Creating is the easy half, and uniqueness is where it is not
+
+`domain/accounts.check_account` owns the field rules -- `ACCOUNT_KINDS` mirrors migration
+020's CHECK, and `venues.admissible_currencies()` is **derived** from `VENUES` so a fifth
+venue in a new currency reaches the form for free. `NAME_MAX` is the one bound that is not
+the schema's: `account.name` is `text`, and sixty characters is about a scope switcher
+rendering every name side by side in a fixed-width rail. A display rule, so it lives beside
+the other form rules rather than in the migration.
+
+`UNIQUE (user_id, name)` is **case-sensitive**, so `main brokerage` and `Main brokerage`
+both fit -- while migration 020's own DDL comment says "Two accounts with one name is a
+scope switcher a person cannot use". The constraint does not deliver the comment, and the
+service adds the missing half with `casefold()`.
+
+**And that half is deliberately not a migration, which is the opposite of Unit 42's
+choice.** There, a partial unique index could be added without deciding anything else.
+Here a `UNIQUE (user_id, lower(name))` has to answer whether a **closed** account's name
+may be reused -- and the existing constraint already answers no, so delivering the
+case-insensitive rule structurally means *replacing* a shipped constraint. That is a
+decision about account lifecycle, not about a form. The difference is stated in the
+service's docstring rather than left to read as inconsistency.
+
+The pre-check does not make the constraint redundant either: two requests reading at the
+same instant both find the name free, so `insert_account` returns `None` and the caller
+answers `already_exists` a second way. A `UniqueViolation` raised instead would poison the
+transaction rather than returning a token.
+
+### Closing is a read then a write, because one statement cannot say three things
+
+A conditional `UPDATE ... WHERE id = %s AND user_id = %s AND is_active` returns zero rows
+for **three** situations: no such id, not this user's, and already closed. The first two
+are one answer -- `unknown_account`, because distinguishing them would confirm the
+existence of a row the caller may not see, the rule `txn_for_reversal` follows -- and the
+third is a different one. A boolean would force `already_inactive` and `unknown_account`
+into one sentence, which is the missing-versus-zero mistake applied to an outcome set. So
+`account_by_id` answers the first two and the `UPDATE` answers the third, both in the
+caller's transaction.
+
+**`account` is not on section 6's append-only list, and it should not be.** A closed
+account is not a *claim* that was superseded -- it is the same account in a later state,
+and what a reader wants to know is whether it is open now. `user_preference` takes the
+other answer with `superseded_by_id`, because "how did my risk tolerance move over six
+months" is a question somebody asks and "when exactly did I close this account" is not.
+The `txn` table next door forbids `UPDATE` outright, so the two answers sitting in one
+`store/ledger.py` need the reason written down where both are visible.
+
+### The last open account is refused, and it is the unit's one real decision
+
+`add_transaction` validates against `accounts_for`, which filters `is_active`. So closing
+the last open account makes **every** subsequent entry answer `unknown_account`: a
+successful action that permanently breaks a different feature, which is the shape
+`POST /v1/txn`'s docstring refused when it declined to offer a correction whose successful
+use blanked the portfolio. The count is of *active* rows and comes from the same read the
+panel renders, so the two cannot disagree, and `lib/account-form.canClose` mirrors it so
+the control is not drawn at all -- a disabled button is a question about why.
+
+### Two reads that are not interchangeable, and a third that must never filter
+
+- `accounts_for` -- **active only**. "Which scopes may I look at." A switcher must not
+  offer a scope nobody can add to.
+- `all_accounts` -- **everything**. "Which accounts do I have." A panel that could not
+  show a closed account would leave a mistaken closure with no way even to see it, which
+  is the question Unit 42 learned to ask before shipping a write.
+- `txns_by_account` -- **never filters `is_active`**, and must not start. A closed account
+  keeps its history and every figure that included its rows still includes them.
+
+Two endpoints and not one boolean parameter, for the reason the store gives: a flag would
+make handing the *wider* answer to a scope switcher the shorter thing to write. The shapes
+differ as well, since only one of them carries the vocabularies a form draws controls from.
+
+### A closed account meets two existing write paths, which disagree on purpose
+
+`add_transaction` validates against `accounts_for` and **refuses** a new entry.
+`reverse_transaction` reads the account off the stored row and does **not** check, so
+history stays correctable -- which it must, because the mistake somebody is trying to fix
+may be the reason they closed the account. Both halves are asserted, because the asymmetry
+is the sort of thing a later reader unifies, and either direction is a loss: refusing the
+correction strands a wrong row for ever, and allowing the entry makes "closed" mean
+nothing.
+
+### An outcome parameter must not be named `account`
+
+It was, and a live run is what showed the cost. `?account=` is the **scope**, so a create
+made from a scoped page set the scope and then overwrote it with an outcome token: the
+reader landed on the combined view with every figure silently about something else, which
+is the rule `board.scopeHref` exists for. `scopeFromParam` would have refused
+`account=created` as a scope so no wrong number rendered -- what was lost was the scope
+the reader chose. Two parameters that share a name are one parameter, whatever the code
+calls them, and the test asserts the whole set is distinct rather than that two members
+differ.
+
+### Where a closed account is visible, and one place it turned out not to be
+
+The panel's `StatusToken` -- a member of the closed set, so never a sentence in a cell and
+never a hue, since closed is not a gain or a loss -- and the **account column of the
+holding-detail ledger**, which receives the active list and so can genuinely be missing a
+name. The id stays in that sentence, because the column exists to tell two accounts apart
+and two closed ones would otherwise read identically.
+
+**Not** the scope switcher, which this unit's plan expected to need a chip and which
+needed no change: `board.scopeFromParam` already resolves an unmatched id to `null`, so a
+bookmark carrying a closed account renders the combined view with *All accounts*
+highlighted, consistent with the figures beside it. The chip was written, found
+unreachable at every one of the seven call sites, and removed. Its comment survives in
+`ScopeSwitcher`, because "this needed no change and here is why" is the thing the next
+person will otherwise re-derive.
+
+---
+
 ## An instrument somebody added
 
 Every `instrument` row in this build arrived through a migration -- 013, 019 and 025 -- so

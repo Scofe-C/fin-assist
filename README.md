@@ -467,7 +467,14 @@ Designed in full, not yet implemented:
   `--reverse`, which is now a choice about a development script rather than a consequence
   of the fold. **Deactivating an instrument** is unbuilt for a different reason -- it
   changes what the streamer subscribes to and what the nightly poller fetches, so it is a
-  write with three consequences. Creating an **account** is still migration-only.
+  write with three consequences. Creating and **closing** an account is built: the
+  `/holdings` panel's third form, and the only one of the three that also lists what
+  exists -- because a closed account has to stay visible somewhere or a mistaken
+  closure has no way back. Closing is not deleting: the transactions stay in every
+  figure, the switcher stops offering the scope, and the entry form stops accepting
+  it. There is no **re-open** and no **rename**, both for the same reason -- a closed
+  account keeps its name reserved, so either one is really a decision about whether a
+  closed name may be reused.
 
   **Re-running a failed backfill is unbuilt**, and it is the gap an operator meets first.
   A create schedules its history in the same transaction; a *second* create answers
@@ -953,7 +960,7 @@ app/
   api/         FastAPI app, health endpoints, /metrics, /v1/chat and its SSE
                framing, thirteen read-only resources -- positions, accounts,
                pnl, holdings, txn, alerts, reports, preferences, instruments
-               and venues -- and eight writes
+               and venues -- and ten writes
   domain/      pure functions, zero I/O, import-linter enforced -- the ledger fold,
                valuation, the alert machine, both staleness tables
   health/      liveness, readiness, heartbeat, exec probes

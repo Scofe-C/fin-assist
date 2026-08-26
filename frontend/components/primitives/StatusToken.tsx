@@ -20,12 +20,19 @@
 
 import type { Translate } from "../../lib/i18n";
 
-export type TokenKind = "unavailable" | "no_price" | "no_fx_rate" | "age";
+export type TokenKind = "unavailable" | "no_price" | "no_fx_rate" | "age" | "closed";
 
 const KEYS: Record<Exclude<TokenKind, "age">, string> = {
   unavailable: "token.unavailable",
   no_price: "token.no_price",
   no_fx_rate: "token.no_fx_rate",
+  // Unit 43. The first member that is not about a **figure** being absent: an account is
+  // closed, which is a state of the thing itself rather than of a number computed from it.
+  // It goes here anyway rather than becoming a bare `<span className="token">` in the
+  // account panel, because the rule this file exists to enforce is that a component cannot
+  // invent a state in passing -- and a token rendered outside the closed set is exactly
+  // that, whatever it happens to look like.
+  closed: "token.closed",
 };
 
 export function StatusToken({
