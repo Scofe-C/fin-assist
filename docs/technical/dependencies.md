@@ -3021,7 +3021,7 @@ neutral inks cycled over thirteen holdings put one ink on four legend entries, s
 the swatch asserted a mapping that was not injective. A legend that cannot
 identify is a stronger defect than a legend that is hard to read
 
-## An envelope over rows that disagree
+## An `as_of` that stands for many prices
 
 `PortfolioOut.as_of` is the **oldest** contributing price and must stay that:
 `domain/valuation.py` refuses the maximum by name, because an answer is exactly
@@ -3991,7 +3991,7 @@ was computed and declined.
 handler read it and stopped being so the moment two of them had to pass it to a
 function whose whole job is comparing it to a date column.
 
-## `metric_threshold` gaining an evaluator
+## A portfolio-scoped rule type, or a metric gaining an evaluator
 
 Unit 27 is the trigger, so this row is now a record of what the three stand-ins
 cost rather than a prediction of it. All three expired, and they were cheap -- the
