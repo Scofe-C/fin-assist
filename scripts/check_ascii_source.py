@@ -1,10 +1,15 @@
 """Gate: source files stay ASCII-only.
 
-The codebase language is English, and that now includes the tracked docs
-(README.md, ARCHITECTURE.md, UNITS.md, DEPENDENCIES.md, CLAUDE.md) -- they are
-the only orientation a fresh clone gets. Chinese lives only in local, untracked
-working files (docs/, MEMORY.md), which are not part of the repository and are
-never scanned.
+The codebase language is English, and that includes the tracked docs -- the
+root files and everything under docs/technical/, which are the only orientation a
+fresh clone gets. The rest of docs/ is untracked Chinese working material.
+
+That split is why markdown is reached by exact path (SOURCE_FILES) rather than by
+walking docs/: candidates() walks the filesystem, not git, so a docs/ root would
+scan the untracked Chinese siblings and fail on every machine. The subset check in
+main() is what keeps the exact-path list honest -- a tracked docs/technical file
+missing from SOURCE_FILES would otherwise be skipped in silence, because an entry
+naming a path that does not exist is skipped with no error.
 Bilingual UI copy is a Block 06 i18n concern and has nothing to do with the
 language the source is written in.
 
@@ -26,6 +31,7 @@ Usage:
 
 from __future__ import annotations
 
+import subprocess
 import sys
 import unicodedata
 from pathlib import Path
@@ -82,6 +88,15 @@ SOURCE_FILES = (
     "UNITS.md",
     "DEPENDENCIES.md",
     "CLAUDE.md",
+    # docs/technical/ is the tracked English documentation. Listed here before the
+    # files exist, which is safe: a name that does not resolve is skipped.
+    "docs/technical/README.md",
+    "docs/technical/status.md",
+    "docs/technical/operations.md",
+    "docs/technical/checks.md",
+    "docs/technical/layout.md",
+    "docs/technical/units.md",
+    "docs/technical/dependencies.md",
     "Dockerfile",
     "frontend/Dockerfile",
     "compose.dev.yml",
@@ -187,9 +202,43 @@ def offenders(path: Path) -> list[tuple[int, int, str]]:
     return hits
 
 
+def unlisted_tracked_docs() -> list[str]:
+    """Tracked docs/technical files that SOURCE_FILES does not name.
+
+    The allowlist is an enumeration, and an entry naming a path that does not exist
+    is skipped without complaint -- which is what lets it be written before the file
+    is. The same silence hides the opposite mistake, a tracked file nobody listed,
+    and that one is permanent. So the list is checked against git rather than
+    trusted.
+
+    Only docs/technical is checked. The rest of docs/ is untracked by construction
+    (`docs/*` plus a directory negation in .gitignore), and a file that escapes that
+    would show up here as an unlisted tracked doc, which is the right failure.
+    """
+    out = subprocess.run(
+        ["git", "ls-files", "docs/technical/*.md"],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if out.returncode != 0:
+        return []
+    listed = set(SOURCE_FILES)
+    return [line for line in out.stdout.splitlines() if line and line not in listed]
+
+
 def main(argv: list[str]) -> int:
     violations: list[str] = []
     scanned = 0
+
+    # Only on a whole-repo run, matching the SOURCE_FILES branch below: a call
+    # naming a subtree legitimately ignores the allowlist.
+    # Kept out of `violations`. It is a different failure with a different fix --
+    # one says "this text is not English", the other says "this file is not being
+    # checked at all" -- and reporting the second as a count of non-ASCII lines
+    # sends somebody looking for a character that is not there.
+    unlisted = unlisted_tracked_docs() if len(argv) == 1 else []
 
     for path in candidates(argv):
         scanned += 1
@@ -200,6 +249,21 @@ def main(argv: list[str]) -> int:
         except UnicodeDecodeError as exc:
             rel = path.relative_to(REPO_ROOT).as_posix()
             violations.append(f"{rel}: not valid UTF-8 ({exc})")
+
+    if unlisted:
+        print(
+            f"FAIL check_ascii_source: {len(unlisted)} tracked doc(s) "
+            f"not listed in SOURCE_FILES"
+        )
+        print()
+        for path in unlisted:
+            print(f"  {path}")
+        print()
+        print(
+            "These files are tracked but nothing checks them. "
+            "Add each to SOURCE_FILES in this script."
+        )
+        return 1
 
     if violations:
         print(f"FAIL check_ascii_source: {len(violations)} line(s) with non-ASCII\n")

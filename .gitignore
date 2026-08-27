@@ -5,15 +5,19 @@
 *.pem
 
 # Private working material, kept on disk but never committed.
-#   docs/       design docs, LESSONS.md and the Chinese working copy of the
+#   docs/       design notes, LESSONS.md and the Chinese working copy of the
 #               project instructions (docs/CLAUDE.zh.md)
 #   MEMORY.md   session state ledger (done / failed / next)
-# The durable, public half of the old CLAUDE.md now lives in ARCHITECTURE.md,
-# which IS tracked, so a fresh clone still has the invariants, the layering and
-# the delivery plan. The tracked CLAUDE.md is a one-line shim importing it.
-# Both paths below exist on disk and were untracked with `git rm --cached`.
 # Moving to another machine means copying them by hand.
-docs/
+#
+# docs/technical/ is the exception and IS tracked: it holds the English technical
+# documentation a clone needs. The pattern is `docs/*` plus a negation naming the
+# directory, not `docs/` plus a negation naming a file. Git will not descend into
+# an excluded directory, so a per-file negation under `docs/` silently does
+# nothing -- and a directory negation keeps the untracked Chinese siblings ignored
+# by construction rather than by remembering to list each one.
+docs/*
+!docs/technical/
 MEMORY.md
 
 # Python
