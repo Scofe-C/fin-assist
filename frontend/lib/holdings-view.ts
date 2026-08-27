@@ -9,10 +9,8 @@
  * satisfies. So `HoldingsTable` stopped being a client component: the sort was the only
  * reason it was one.
  *
- * Here rather than in the page for the reason `board.ts` exists: a rendering decision
- * inside a component is a decision no test can see, and this project has paid for that
- * three times. `vitest.config.ts` is node-only, so a `useState` in JSX is untestable by
- * construction while this module is nine pure functions.
+ * Here rather than in the page because `vitest.config.ts` is node-only: a `useState` in
+ * JSX is untestable by construction, while this module is nine pure functions.
  *
  * ## Unknown values fall back rather than 404
  *

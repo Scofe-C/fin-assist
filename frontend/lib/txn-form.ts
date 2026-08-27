@@ -1,14 +1,11 @@
 import type { components } from "./api-types";
 
 /**
- * Every decision the transaction form makes, as pure functions a test can reach.
- *
- * `vitest.config.ts` is node-only on purpose, so a decision written inside JSX is a
- * decision with no possible test -- the rule `lib/alerts-view.ts`, `lib/settings-view.ts`
- * and `lib/reports-view.ts` were all extracted under. This form has more decisions than
- * any of them, because four transaction kinds are four different sets of fields and
- * "which inputs does this kind need" is exactly the sort of thing that ends up as a
- * chain of `&&` in a template.
+ * Every decision the transaction form makes, as pure functions a test can reach:
+ * `vitest.config.ts` is node-only, so a decision written inside JSX has no possible test.
+ * This form has the most of them, because four transaction kinds are four different sets
+ * of fields and "which inputs does this kind need" is what ends up as a chain of `&&` in
+ * a template.
  *
  * ## The outcome set is mirrored by hand, and that is not laziness
  *
@@ -255,11 +252,8 @@ export function priceLabelKey(kind: string): string {
 /**
  * The one sentence a kind needs under the fields, or `null` for the kinds that need none.
  *
- * This lived in `TxnForm.tsx` as two ternaries until the transfers needed one each, and
- * moving it is the rule the cross-block table states outright: a rendering decision gets a
- * pure function *before* it gains another consumer, because `vitest.config.ts` is node-only
- * and a decision inside JSX is a decision with no possible test. Four branches was the
- * point at which the chain would have started hiding one.
+ * Two ternaries in `TxnForm.tsx` until the transfers needed one each. Four branches was
+ * the point at which the chain would have started hiding one.
  *
  * The sentences are not decoration. Each one names a decision this form deliberately does
  * not make for the reader: a split needs one row per account because the fold is

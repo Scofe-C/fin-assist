@@ -3,24 +3,18 @@ import { scopeHref } from "./board";
 import { secondsSince, secondsUntil } from "./money";
 
 /**
- * Every decision `/alerts` makes, as values a test can read.
+ * Every decision `/alerts` makes, as values a test can read. Pure functions rather than
+ * JSX, because `vitest.config.ts` is node-only.
  *
- * The page has the highest density of states in the product -- `page-alerts.md`'s own
- * words -- and the most opportunities to make an absence look like a verdict. That is
- * exactly the class of defect this project keeps shipping inside JSX: `vitest.config.ts`
- * is node-only, so a branch written in a component is a branch no test can reach, and
- * three separate units have paid for it (`board.pnlCell`, `board.pnlTone`,
- * `pnl-view.unavailableKey`).
+ * This page has the product's highest density of states and the most opportunities to
+ * make an absence look like a verdict.
  *
- * ## The eight chip treatments are a value, not eight class strings in a component
- *
- * Acceptance criterion 1 is "the eight chip treatments are distinguishable with colour
- * removed entirely", and that is not a question `scripts/measure_layout.py` can answer --
- * it reports geometry. So `CHIP_TREATMENTS` is the table, `tests/alerts-view.test.ts`
- * asserts the eight are pairwise distinct and that none names a direction-of-money token,
- * and the component renders from it. Same habit as `tokens.test.ts` reading the primitive
- * to find which token it really uses: a prose invariant would rot at the first treatment
- * added.
+ * **The eight chip treatments are a value, not eight class strings in a component.**
+ * They have to be distinguishable with colour removed entirely, which is not a question
+ * `scripts/measure_layout.py` can answer -- it reports geometry. So `CHIP_TREATMENTS` is
+ * the table, `tests/alerts-view.test.ts` asserts the eight are pairwise distinct and that
+ * none names a direction-of-money token, and the component renders from it. A prose
+ * invariant would rot at the first treatment added.
  */
 
 export type Alerts = components["schemas"]["AlertsOut"];

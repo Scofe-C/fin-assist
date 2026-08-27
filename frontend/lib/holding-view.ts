@@ -1,15 +1,11 @@
 /**
  * The holding-detail page's decisions, as pure functions a node-only test can reach.
+ * `vitest.config.ts` refuses DOM testing on purpose, so a new page's decisions start here
+ * rather than moving here later.
  *
- * `vitest.config.ts` refuses DOM testing on purpose, so anything decided inside a `.tsx`
- * render is decided where no test can see it. This project has paid for that three times --
- * the `missing`-versus-`unavailable` collapse that shipped as three lines of JSX, the sort
- * test that passed with the grouping disabled, and `signClass` reproduced from memory and
- * got backwards -- so a new page's decisions start here rather than moving here later.
- *
- * Four things live in this file, and each one is a decision rather than a formatting helper:
- * where a row navigates, what a screen reader hears when it lands on that row, which sentence
- * a scope refusal gets, and what the transaction table's Effect column says.
+ * Four of them, each a decision rather than a formatting helper: where a row navigates,
+ * what a screen reader hears when it lands on that row, which sentence a scope refusal
+ * gets, and what the transaction table's Effect column says.
  */
 
 import { rowState, scopeHref, type PositionRow, type RowState } from "./board";

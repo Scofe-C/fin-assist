@@ -3,12 +3,10 @@ import type { components } from "./api-types";
 /**
  * Every decision a proposal card makes, on either of the two surfaces it appears on.
  *
- * Block 07 section 3.3 puts the same card at the top of `/settings` and at the end of
- * a report, and says outright that those are **two positions for one record**. So the
- * decisions live here rather than in `settings-view.ts`: there are two consumers from
- * the first commit, which is the threshold `ARCHITECTURE.md` section 8 sets for moving
- * a rendering decision out of JSX -- and `vitest.config.ts` is node-only, so a decision
- * left in a component is a decision with no possible test.
+ * The same card sits at the top of `/settings` and at the end of a report -- **two
+ * positions for one record** -- so the decisions live here rather than in
+ * `settings-view.ts`: two consumers from the first commit, and `vitest.config.ts` is
+ * node-only.
  *
  * ## Two closed sets, mirrored by hand, again
  *

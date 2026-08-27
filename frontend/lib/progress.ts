@@ -22,13 +22,10 @@
  * reproducibility story made visible, and it is the reason progress streams at all while
  * the prose does not.
  *
- * ## Pure, and here rather than in the component
- *
- * `vitest.config.ts` is node-only, so a decision written as JSX cannot be tested. Unit 12
- * paid for that lesson: the `missing`-versus-`unavailable` collapse the brief forbids by
- * name shipped as three lines of JSX with 67 tests green, because every rendering had a
- * test and their composition did not. The mapping from events to steps is the whole logic
- * here, so it lives where a test can reach it.
+ * Pure, because `vitest.config.ts` is node-only and the mapping from events to steps is
+ * the whole logic here. A collapse the brief forbids by name once shipped as three lines
+ * of JSX with 67 tests green, because every rendering had a test and their composition
+ * did not.
  */
 
 import type { TurnProgress } from "../components/chat/ProgressTrail";

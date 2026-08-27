@@ -3,10 +3,9 @@ import type { components } from "./api-types";
 /**
  * What the correction control says happened, as pure functions a node-only test can reach.
  *
- * `vitest.config.ts` is node-only on purpose, so a decision written inside JSX is a decision
- * with no possible test -- the rule `lib/txn-form.ts`, `lib/settings-view.ts` and
- * `lib/proposals-view.ts` were all extracted under. This file is small because the control
- * itself is: one button, one id, and seven things that can come back.
+ * `vitest.config.ts` is node-only, so a decision written inside JSX has no possible
+ * test. This file is small because the control is: one button, one id, and seven things
+ * that can come back.
  *
  * ## Why this is not part of `txn-form.ts`
  *

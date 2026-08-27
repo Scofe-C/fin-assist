@@ -1,25 +1,17 @@
 /**
- * The single formatting entry point for money, ratios and quantities.
+ * The single formatting entry point for money, ratios and quantities. Input is the string
+ * the backend sent, output is a display string, and decimal.js does the arithmetic.
  *
- * Block 06:
- *   One entry point. Input is the string the backend sent, output is a display
- *   string. Uses decimal.js internally, never parseFloat / Number().
+ * **The only file allowed `Number()` or `parseFloat`**, enforced by a
+ * no-restricted-globals rule. Neither actually appears below: the exemption exists so
+ * that a future need has one legal place rather than exemptions scattered around.
  *
- * This is the only file in the repository allowed to use Number() or
- * parseFloat, enforced by the no-restricted-globals rule in
- * eslint.config.mjs. In practice neither appears below -- the exemption exists
- * so that if decimal.js internals or some future need genuinely require one,
- * there is a single legal place for it rather than exemptions scattered
- * around.
+ * Why that deserves a gate: a JS number is an IEEE 754 double, so `0.1 + 0.2 !== 0.3`. A
+ * single `parseFloat` demotes an amount the backend computed with `Decimal` into a float,
+ * and the error is a few cents, on particular values only, invisible on inspection.
  *
- * Why this deserves its own gate: a JS number is an IEEE 754 double, so
- * 0.1 + 0.2 !== 0.3. Any single parseFloat quietly demotes an amount the
- * backend computed with Decimal into a float, and the resulting error is a few
- * cents, appears only on particular values, and is invisible on inspection.
- *
- * The backend serializes money as strings at the JSON boundary (ARCHITECTURE.md
- * invariants) through one entry point, format(d.normalize(), 'f'). So what
- * arrives here is always a plain decimal string -- never scientific notation.
+ * What arrives is always a plain decimal string and never scientific notation, because
+ * the backend serializes money through one entry point, `format(d.normalize(), 'f')`.
  */
 
 import Decimal from "decimal.js";
@@ -92,53 +84,40 @@ export function barWidth(s: string | null | undefined): string | null {
 /**
  * The geometry of a P&L series: the line, its fills, and the ticks its axes need.
  *
- * Here for the reason `barWidth` is here -- turning a decimal string into a coordinate is a
- * number, and this file is the only place allowed one. Everything that leaves is **text**:
- * path data, percentages, unformatted tick values a component runs through `fmtMoney`.
+ * Here because turning a decimal string into a coordinate is a number and this file is
+ * the only place allowed one. Everything that leaves is **text**: path data, percentages,
+ * unformatted tick values a component runs through `fmtMoney`.
  *
- * ## Daily and minute are two entry points, not a field
+ * **Daily and minute are two entry points, not a field.** `PnlPointOut.at` is `null` at
+ * daily resolution, because inventing 20:00Z for a day would be our clock wearing the
+ * provider's clothes. So `at ?? day` is not available: it would fail the shape check and
+ * put every daily chart back on index positions, or force one name to be sometimes a date
+ * and sometimes an instant. The union makes a daily point carrying an `at`
+ * unrepresentable.
  *
- * `PnlPointOut.at` is deliberately `null` at daily resolution -- inventing 20:00Z for a day
- * would be our clock wearing the provider's clothes. So `at ?? day` is not available: it
- * would either fail the shape check, putting every daily chart back on index positions --
- * the defect this replaces -- or force one name to be sometimes a date and sometimes an
- * instant, which the backend refused for exactly that reason. The union makes each caller
- * say which it has, and makes a daily point carrying an `at` unrepresentable.
+ * **x is time, and says so when it is not.** Positions are projected from the stamps --
+ * day ordinals for a daily series, real intervals for a minute one -- so a withheld day
+ * leaves a gap instead of being closed up. A stamp that fails the shape check degrades
+ * the series to index positions **and returns no x ticks**, because labels under an axis
+ * that is no longer time assert a spacing that is not there.
  *
- * ## x is time, and says so when it is not
+ * **The domain fits the data, so a fill means two different things.** Anchored at zero, a
+ * fill's height is a **quantity** -- how far from break-even, split at the axis so the two
+ * colours are gain and loss. Anchored at the bottom of the box it is a **region tint**:
+ * this whole window was a gain, or a loss. Both are true statements and the caller has to
+ * know which it has, which is what `zeroY` being `null` says, and it decides whether the
+ * caller clips at the axis.
  *
- * Positions are projected from the stamps -- day ordinals for a daily series, real intervals
- * for a minute one -- so a withheld day leaves a gap instead of being closed up. A stamp
- * that fails the shape check degrades the whole series to index positions **and returns no
- * x ticks**: labels under an axis that is no longer time would assert a spacing that is not
- * there, which is worse than the unlabelled axis this started as.
+ * The tint is only honest beside a **labelled** y axis: a reader has to see that the floor
+ * is 55,000 rather than nothing, or the band's size reads as a magnitude it does not have.
  *
- * ## The domain fits the data, so the fill means two different things
+ * `high` and `low` are the values **in the series**, never the ends of the domain. The one
+ * consumer prints them under the words "high" and "low", and it once printed
+ * `low 0.00 USD` for a month whose smallest P&L was 36,126.71.
  *
- * The domain used to be padded to include zero, which squashed a profitable window into a
- * band at the top of the box. It now fits the series, which puts zero off screen on any
- * window that never crosses it -- and that changes what a fill is.
- *
- * Anchored at zero, a fill's **height is a quantity**: how far from break-even, split at
- * the axis so the two colours are gain and loss. Anchored at the bottom of the box it is a
- * **region tint**: this whole window was a gain, or this whole window was a loss. Both are
- * true statements and the caller has to know which it has, which is what `zeroY` being
- * `null` says -- and it is the difference between clipping the shape at the axis and not
- * clipping it at all.
- *
- * The tint is only honest beside a **labelled** y axis. A reader has to be able to see the
- * floor is 55,000 rather than nothing, or the band's size reads as a magnitude it does not
- * have. That is why this was first written the other way -- no fill at all once zero left
- * the domain -- and why it could be relaxed as soon as the ticks existed: the objection was
- * calibrated to a chart with no axis, which is what this one was.
- *
- * `high` and `low` are the values **in the series**, never the ends of the domain: the one
- * consumer prints them under the words "high" and "low", and it once printed `low 0.00 USD`
- * for a month whose smallest P&L was 36,126.71.
- *
- * `null` when there is nothing to draw -- fewer than two points. A malformed value throws,
- * like everything else here: absence is a rendering, while a figure our own backend
- * serialized wrongly is a defect and must not be drawn as a shape.
+ * `null` when there are fewer than two points. A malformed value throws: absence is a
+ * rendering, while a figure our own backend serialized wrongly is a defect and must not be
+ * drawn as a shape.
  */
 export type PlotInput =
   | { kind: "daily"; points: readonly { day: string; value: string }[] }

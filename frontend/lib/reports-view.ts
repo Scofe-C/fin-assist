@@ -3,27 +3,21 @@ import { scopeHref } from "./board";
 import { compareAmounts } from "./money";
 
 /**
- * Every decision `/reports` makes, as values a node-only test can assert over.
+ * Every decision `/reports` makes, as values a node-only test can assert over. Pure
+ * functions rather than JSX, because `vitest.config.ts` is node-only -- and this page has
+ * three consumers from the start: the list, the detail, and the printable view, which is
+ * the one nobody will open again to check.
  *
- * `vitest.config.ts` is node-only on purpose, so a decision left inside JSX is a
- * decision with no possible test -- which is why the cross-block table asks for one
- * to move here **before** a second consumer exists rather than after. This page has
- * three consumers from the start: the list, the detail, and the printable view, and
- * the third is the one nobody will open again to check.
+ * **Two closed sets, mirrored rather than derived.** `FACT_REASONS` and `REPORT_REASONS`
+ * restate `services/report`'s tuples and a test pins both against
+ * `frontend/messages/{en,zh}.json`. They cannot be derived: `api-types.ts` comes from
+ * `openapi.json`, where `Unavailable.reason` is a bare `string`, so the tuple's membership
+ * is a Python constant that does not survive the schema.
  *
- * ## Two closed sets, mirrored rather than derived
- *
- * `FACT_REASONS` and `REPORT_REASONS` restate `services/report`'s tuples, and a test
- * pins both against `frontend/messages/{en,zh}.json`. They cannot be derived:
- * `api-types.ts` is generated from `openapi.json`, where a `Figure` is
- * `string | Unavailable` and `Unavailable.reason` is a bare `string` -- the tuple's
- * membership is a Python constant that does not survive the schema. So the mirror is
- * the seam, and the test is what keeps it honest.
- *
- * They stay two sets for the reason Unit 23 gave: a facts token means the report is
- * fine and one section of it is thin, `unknown_report` means there is nothing to
- * open. Merging them would let a page render "not implemented in this build" where
- * the honest answer is that the document does not exist.
+ * They stay two sets because a facts token means the report is fine and one section of it
+ * is thin, while `unknown_report` means there is nothing to open. Merged, a page would
+ * render "not implemented in this build" where the honest answer is that the document
+ * does not exist.
  */
 
 export type ReportList = components["schemas"]["ReportListOut"];

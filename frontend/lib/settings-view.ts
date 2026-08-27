@@ -3,11 +3,9 @@ import type { components } from "./api-types";
 /**
  * Every decision `/settings` makes, as pure functions a test can reach.
  *
- * `vitest.config.ts` is node-only on purpose, so a decision written inside JSX is a
- * decision with no possible test -- the rule `lib/alerts-view.ts` and
- * `lib/reports-view.ts` were both extracted under. This page has fewer decisions
- * than either, and one of them is the most consequential rendering choice in the
- * product: whether the assistant may call a stored value the user's own.
+ * `vitest.config.ts` is node-only, so a decision written inside JSX has no possible
+ * test. This page has few decisions and one of them is the most consequential rendering
+ * choice in the product: whether the assistant may call a stored value the user's own.
  *
  * ## The two closed sets are mirrored by hand, and that is not laziness
  *

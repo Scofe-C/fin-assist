@@ -3,11 +3,10 @@ import type { components } from "./api-types";
 /**
  * Every decision the "add an instrument" form makes, as pure functions a test can reach.
  *
- * Same discipline as `lib/txn-form.ts` beside it, and the same reason: `vitest.config.ts`
- * is node-only, so a decision written inside JSX is a decision with no possible test. This
- * form has one decision the transaction form does not -- which asset classes and which
- * currencies a venue permits -- and it is exactly the kind that becomes a nested ternary
- * in a template.
+ * `vitest.config.ts` is node-only, so a decision written inside JSX has no possible
+ * test. This form has one decision the transaction form does not -- which asset classes
+ * and which currencies a venue permits -- and it is the kind that becomes a nested
+ * ternary in a template.
  *
  * ## The venues come from the wire and the outcomes are mirrored
  *

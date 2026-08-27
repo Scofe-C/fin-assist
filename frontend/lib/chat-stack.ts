@@ -1,59 +1,31 @@
 /**
- * The card stack: a session's questions and answers as independent units, and the
- * shape they are stored in.
+ * The card stack: a session's questions and answers as independent units, and the shape
+ * they are stored in. Pure, because `vitest.config.ts` is node-only -- every rule about
+ * what a card is, when one is dropped and what a stored blob may be lives here, while
+ * `ChatClient` owns the clock, the ids and the network.
  *
- * `docs/blocks-frontend/page-ask.md` section "Runs" asks for cards that "stack as
- * independent question-and-answer units, each carrying an id, a timestamp, and the
- * account scope it ran against", and says the list endpoint does not exist yet: "in
- * v1 keep the stack for the session and structure the card exactly as the persisted
- * form, so v2 is a data source change and not a component change".
+ * **The stack and the thread id are stored together, in one blob.** The backend has
+ * remembered the whole thread since chat became multi-turn, so a rendered stack without
+ * its thread would continue a conversation the cards do not show, and a thread without
+ * its stack is a memory the reader cannot see -- the model answering "and what did I pay
+ * for it?" from a question no longer on screen.
  *
- * ## Why this is a unit rather than an array in the component
+ * **The shape is the persisted form, and it has no scope field**, which is a deliberate
+ * deviation from the spec's "the account scope it ran against" on two grounds. Nothing
+ * scopes a turn: `POST /v1/chat` carries no account and the tools that read holdings
+ * declare no arguments, so a per-card scope line would claim a scoping that does not
+ * happen, once per card. And the persisted form has no source for it: `conversation`,
+ * `message` and `agent_run` carry no account column, so a field null in every row a list
+ * endpoint could return is a guess about a future form rather than the current one.
  *
- * Until now `ChatClient` rendered one `AnswerPanel` and threw the previous answer
- * away, while the backend has remembered the whole thread since Unit 45. That is a
- * memory the reader cannot see: the model answers "and what did I pay for it?" from a
- * question no longer on screen. The thread id was deliberately kept in React state and
- * out of `sessionStorage` for exactly that reason -- a thread that survived a reload
- * with nothing rendered would be worse, not better. The stack is what makes persisting
- * it honest, so the two are stored together, in one blob, written and read as one
- * value. A stack without its thread would continue a conversation the cards do not
- * show; a thread without its stack is the invisible memory again.
+ * Everything else is one-to-one with what a list endpoint would serve: `question` and
+ * `asked_at` are a `message` row, `conversation_id` and `run_id` are the two foreign
+ * keys, and `answer` is what `GET /v1/chat/runs/{id}` already returns. `card_id` is the
+ * one client-only field, because React needs a stable key before the server has given
+ * the turn any id.
  *
- * ## The shape is the persisted form, and it has no scope field
- *
- * The spec asks the card to carry "the account scope it ran against". It does not, and
- * the deviation is deliberate on two independent grounds:
- *
- * - **Nothing scopes a turn.** `POST /v1/chat` carries no account, and the tools that
- *   read holdings declare no arguments at all. `ChatRail`'s docstring records the same
- *   thing and `ChatHeader` prints the qualification -- "viewing X" *and* "answers
- *   cover every account". A per-card scope line would claim a scoping that does not
- *   happen, once per card.
- * - **The persisted form has no source for it.** `conversation`, `message` and
- *   `agent_run` carry no account column (migration 007). A field that would be null in
- *   every row a list endpoint could ever return is not the persisted form; it is a
- *   guess about a future one.
- *
- * The rest of the card is one-to-one with what a list endpoint would return:
- * `question` and `asked_at` are a `message` row (`role='user'`, `content`,
- * `created_at`), `conversation_id` and `run_id` are the two foreign keys, and `answer`
- * is exactly what `GET /v1/chat/runs/{id}` already serves. `card_id` is the one
- * client-only field, and it exists because React needs a stable key before the server
- * has given the turn any id at all.
- *
- * Cost per run is also asked for "only when Settings -> cost visibility is on". There
- * is no such preference -- `domain/preferences.PREF_KEYS` is five keys and none of
- * them is this -- and `AnswerPanel`'s footer already prints cost unconditionally. So
- * the card shows what the footer shows, and inventing a sixth preference to gate it
- * was not this unit's work.
- *
- * ## Pure, and here rather than in the component
- *
- * `vitest.config.ts` is node-only, so a decision written as JSX is a decision no test
- * can reach -- the Unit 12 lesson. Every rule about what a card is, when one is
- * dropped, which one is recoverable and what a stored blob is allowed to be lives
- * here; `ChatClient` owns the clock, the ids and the network, and calls these.
+ * Cost is printed unconditionally rather than behind the preference the spec names,
+ * because there is no such preference -- `PREF_KEYS` is five keys and none is this.
  */
 
 import type { components } from "./api-types";

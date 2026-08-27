@@ -1,11 +1,8 @@
 import type { components } from "./api-types";
 
 /**
- * Every decision the account panel makes, as pure functions a node-only test can reach.
- *
- * `vitest.config.ts` is node-only on purpose, so a decision written inside JSX is a
- * decision with no possible test -- the rule `lib/txn-form.ts`, `lib/instrument-form.ts`
- * and `lib/reverse-form.ts` were all extracted under.
+ * Every decision the account panel makes, as pure functions a node-only test can reach:
+ * `vitest.config.ts` is node-only, so a decision written inside JSX has no possible test.
  *
  * ## Two outcome sets, and they are two rather than one
  *
