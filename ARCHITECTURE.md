@@ -473,80 +473,70 @@ Design is split into eight blocks, all of which are fully specified.
 | 02 | All DDL, DOMAIN types, indexes, partitioning, migration list |
 | 03 | `domain/` pure functions, `services/` DTOs, the tool layer, the REST contract |
 | 04 | Tool loop, budget, context assembly, compaction, replay, `numeric_verify` |
-| 05 | Three-tier skill loading, four skills, versioning and tests (tiers 1 and 2 and two of the skills built in Unit 31; tier 3 refused by the design itself) |
+| 05 | Three-tier skill loading, four skills, versioning and tests |
 | 06 | Six pages, chart libraries, the SSE contract, the two display rules |
 | 07 | Facts schema, trend alerts, preference writes |
-| 08 | Three evaluation regimes, dual-mode replay, layered CI, release (Regime 3 mode A built in Unit 32a; Regime 2 blocked on the `arch` decision; mode B, the judge, the CI layering and the release pipeline unbuilt) |
+| 08 | Three evaluation regimes, dual-mode replay, layered CI, release |
 
-**"In place" means wired, not written**, and Unit 6c is what made the difference
-real. `numeric_verify` was a pure tested function that nothing called, which
-gates nothing. It is now the loop's `verify` hook: a failure is fed back once,
-and a second failure withholds the prose and keeps the numbers.
+How much of each exists is [status.md](docs/technical/status.md), by area rather
+than by block.
 
-Two things that were only visible once it was wired. The correction retry is
-charged against `max_tool_calls` and `violated()` trips on `>=`, so spending the
-last slot ended the *next* checkpoint as `budget_exceeded` -- reporting a tuning
-problem where a verification failure had happened. `Budget.can_afford_round_trip`
-asks first. And the hook's original signature could not carry a verdict back at
-all: it took `Sequence[ToolOutcome]` and returned `str | None`, so the tool name,
-the ordinal and all three verification columns died at the seam. That, not
-inattention, is why those columns had no writer.
+**"In place" means wired, not written.** `numeric_verify` was a pure tested function
+that nothing called, which gates nothing. It is now the loop's `verify` hook: a
+failure is fed back once, and a second failure withholds the prose and keeps the
+numbers. The gate is closed over HTTP -- `POST /v1/chat` streams a real turn,
+verification runs inside it, an answer that does not verify is withheld rather than
+published, and there is a page in front of all of it.
 
-The gate is closed, and as of Unit 7a it is closed over HTTP: `POST /v1/chat`
-streams a real turn, verification runs inside it, and an answer that does not
-verify is withheld rather than published. What is left between that and a person is
-a page, which is Unit 7b.
+Two things were only visible once it was wired. The correction retry is charged
+against `max_tool_calls` and `violated()` trips on `>=`, so spending the last slot
+ended the *next* checkpoint as `budget_exceeded` -- reporting a tuning problem where
+a verification failure had happened. `Budget.can_afford_round_trip` asks first. And
+the hook's original signature could not carry a verdict back at all: it took
+`Sequence[ToolOutcome]` and returned `str | None`, so the tool name, the ordinal and
+all three verification columns died at the seam. That, not inattention, is why those
+columns had no writer.
 
-**What the gate's "L0" means, settled by Unit 6b.** L0 reads as a dependency on
-the `agent_tool_call` table, and it is not one. The guardrail runs in flight,
-inside the turn, where the loop still holds every tool result in memory -- so
-the values L1 checks against are the live transcript, and `domain/` reads no
-table (which import-linter would refuse in any case). The durable row is the
-*auditable* copy: what `context_retrieve` reads later and what a post-hoc review
-trusts. Same values, two lifetimes, and only the in-memory one gates chat.
+**What the gate's "L0" means.** L0 reads as a dependency on the `agent_tool_call`
+table, and it is not one. The guardrail runs in flight, inside the turn, where the
+loop still holds every tool result in memory -- so the values L1 checks against are
+the live transcript, and `domain/` reads no table, which import-linter would refuse
+in any case. The durable row is the *auditable* copy: what `context_retrieve` reads
+later and what a post-hoc review trusts. Same values, two lifetimes, and only the
+in-memory one gates chat.
 
 Two sequencing decisions are deliberate and worth preserving. **Trend alerts are
-scheduled before reports** inside Block 07 because they test the assumption
-"reuse `alert_rule` rather than build a second system" -- the assumption failed
-half-way (it needs `portfolio_metric` plus `metric_threshold`), and building it
+scheduled before reports** inside Block 07 because they test the assumption "reuse
+`alert_rule` rather than build a second system" -- an assumption that failed
+half-way, since it needs `portfolio_metric` plus `metric_threshold`, and building it
 first is what surfaced that early. **Replay regime A cannot be deferred to the
 end**: it is the precondition for putting chat in front of a user, or every
 subsequent model and prompt change ships unprotected.
 
-Execution is broken into review-gated units, Unit 1 through Unit 49, and every
-one of them is `done`. What each built, the defects it found and what it
-deliberately did not build is [units.md](docs/technical/units.md), one section per unit and
-**newest first**: the reverse of the order they were done in, so the most recent
-is the one a reader meets without scrolling. Its index is the whole list,
-including the ten early units that predate the file and have no section. It is deliberately not
-imported by `CLAUDE.md` -- a finished unit's findings are read when they are
-relevant, not held resident. The titles used to be repeated here as well, which
-bought a second copy to keep in step and nothing else.
+Execution is broken into review-gated units, Unit 1 through Unit 49, and every one
+of them is `done`. What each built, the defects it found and what it deliberately did
+not build is [units.md](docs/technical/units.md), one section per unit and **newest
+first**: the reverse of the order they were done in, so the most recent is the one a
+reader meets without scrolling. Its index is the whole list, including the ten early
+units that predate the file and have no section.
 
-Unit 38's own record deferred "auto-refresh" to a Unit 39 that does not exist:
-the number was reassigned before either was built, and auto-refresh is owed
-without one. What 39 turned out to be instead is the transaction form -- `txn`
-had a single writer, a seed script, so "change what I hold" had no answer
-anywhere in the product.
-
-**Walking-skeleton acceptance**: replay ticks, trigger three minute-evaluations
-by hand, and MailHog receives **exactly one** mail; one `X-Trace-Id` greps out
-the complete chain across the running processes; recovery moves the alert to `RESOLVED`
+**Walking-skeleton acceptance**: replay ticks, trigger three minute-evaluations by
+hand, and MailHog receives **exactly one** mail; one `X-Trace-Id` greps out the
+complete chain across the running processes; recovery moves the alert to `RESOLVED`
 and sends no second mail.
 
-Passed on 2026-08-14, driven by `fixtures/ticks/alert_drawdown.jsonl`; the
-procedure is in [README.md](README.md). What it actually caught, which is the
-only reason an acceptance test is worth writing down: the mail send was being
-logged under the `send_outbox` job's own traceparent rather than the
-evaluation's, so the chain broke at its last hop -- the one criterion the
-in-process tests could not have checked, because they never crossed a job
-boundary.
+Passed on 2026-08-14, driven by `fixtures/ticks/alert_drawdown.jsonl`; the procedure
+is in [operations.md](docs/technical/operations.md). What it actually caught, which
+is the only reason an acceptance test is worth writing down: the mail send was being
+logged under the `send_outbox` job's own traceparent rather than the evaluation's, so
+the chain broke at its last hop -- the one criterion the in-process tests could not
+have checked, because they never crossed a job boundary.
 
 It is now also a test. `tests/e2e/test_alert_delivery.py` asserts the same three
 claims against the running stack in about three minutes, and it waits for the
-worker's own scheduler rather than enqueuing anything, because the scheduler
-deciding to run an evaluation is one of the seams being tested. The manual
-runbook stays: it is what a person reads when the automated one fails.
+worker's own scheduler rather than enqueuing anything, because the scheduler deciding
+to run an evaluation is one of the seams being tested. The manual runbook stays: it
+is what a person reads when the automated one fails.
 
 Three parts of it are weaker than they look, and saying so is cheaper than
 discovering it later:
@@ -566,38 +556,29 @@ discovering it later:
   not the one claimed. `latest_daily` now takes a `src`, because a price consumer
   wants the best close there is while a poller wants how far its own history
   reaches, and one read was answering both.
-- **Two of four rule types are evaluated.** `drawdown_from_ref` on two of its
-  four references -- `prev_close` and `day_open`, and as of Unit 26a-2 both are
-  read on any venue the captured calendar covers, rather than `day_open` being
-  refused wherever the day had sessions. And, since Unit 27, `metric_threshold`
-  on six of its eight metrics, on a **daily** rhythm with its own job chain; the
-  other two need a benchmark **evaluator**; the series they read exists since Unit
-  34, which aliased `SPY` and backfilled it.
+- **Two of four rule types are evaluated.** Everything unimplemented is recognised
+  and skipped with a log line rather than silently ignored, and the skip is decided
+  before any read: capability does not depend on data, and a rule that came back
+  `unsupported` or `INSUFFICIENT_DATA` depending on whether a price happened to be
+  in Redis would send an operator to fix a feed that was never the problem.
 
-  Everything unimplemented is recognised and skipped with a log line rather than
-  silently ignored, and the skip is decided before any read: capability does not
-  depend on data, and a rule that came back `unsupported` or `INSUFFICIENT_DATA`
-  depending on whether a price happened to be in Redis would send an operator to
-  fix a feed that was never the problem.
-
-  The daily path has its own acceptance and it is deliberately **two** tests
-  rather than one. A minute bucket arrives inside a three-minute run, so the
-  existing acceptance can refuse to enqueue anything and wait for the scheduler --
-  the scheduler deciding to run is one of the seams. A daily bucket does not, so
+  The daily path has its own acceptance and it is deliberately **two** tests rather
+  than one. A minute bucket arrives inside a three-minute run, so the existing
+  acceptance can refuse to enqueue anything and wait for the scheduler -- the
+  scheduler deciding to run is one of the seams. A daily bucket does not, so
   `tests/e2e/test_trend_delivery.py` splits the claim: one test that the scheduler
-  produces both kinds *and stamps them with a trading day*, and one that drives
-  the two handlers directly through firing, exactly one mail, and the ack. Neither
-  half alone is the acceptance, and saying which is which is the point.
-- **"Across every process" is really across two.** `web-api` and `web-ui` are
-  not on the alert path, and ticks carry no trace of their own -- the chain runs
-  from the evaluation job through the transition to the mail.
+  produces both kinds *and stamps them with a trading day*, and one that drives the
+  two handlers directly through firing, exactly one mail, and the ack. Neither half
+  alone is the acceptance, and saying which is which is the point.
+- **"Across every process" is really across two.** `web-api` and `web-ui` are not
+  on the alert path, and ticks carry no trace of their own -- the chain runs from
+  the evaluation job through the transition to the mail.
 
-What is deferred, and why, is [README.md](README.md)'s "What is not built
-yet" -- one list rather than three, because three drift. Two deferrals that
+What is deferred, and why, is [status.md](docs/technical/status.md)'s per-area *Not
+yet* sections -- one list rather than three, because three drift. Two deferrals that
 used to be argued here are settled and their reasoning is in
-[units.md](docs/technical/units.md):
-`market_clock` (Unit 26a, where the +198MB the library would have cost is
-measured) and Alpaca (Unit 19).
+[units.md](docs/technical/units.md): `market_clock`, where the +198MB the library
+would have cost is measured, and Alpaca.
 
 ## 8. Cross-block dependencies
 
