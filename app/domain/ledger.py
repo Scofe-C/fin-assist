@@ -1,11 +1,6 @@
 """Fold a transaction ledger into net positions. Average-cost method, zero I/O.
 
-Block 03 section 1 fixes four folding rules and this module is their transcription plus
-the two Unit 44 added.
-It is the first thing in `domain/` that has to answer "what do I hold", which is
-the product's first question and until now had no code path at all.
-
-## The six rules, and why each is the way it is
+Six of `txn.kind`'s seven values fold. The arithmetic:
 
 | kind | quantity | avg_cost | realized_pnl |
 |---|---|---|---|
@@ -16,94 +11,43 @@ the product's first question and until now had no code path at all.
 | `transfer_in` | `+= q` | as `buy` | unchanged |
 | `transfer_out` | `+= q` (q is negative) | **unchanged** | **unchanged** |
 
-- **A buy's fee is capitalized into the cost basis.** That matches most brokers
-  and most tax treatments, and the cost is that `avg_cost` is then not the price
-  anything traded at -- so `total_fees` is carried separately and a renderer that
-  shows a cost basis without it is showing half the story.
-- **A sell leaves `avg_cost` untouched.** This single line is the whole
-  difference between average-cost and FIFO, and it is the reason a broker's
-  statement and this ledger will disagree about cost basis on a partially sold
-  position. `reconciliation.diff_class` has a `cost_basis_method` value for
-  exactly that disagreement.
-- **A split conserves `quantity * avg_cost`**, which is what makes it a
-  non-event economically and what Block 03's second property invariant asserts
-  directly.
-- **A dividend does not reduce the cost basis.** Cash dividends are income, not
-  a return of capital.
+Four consequences of that table a reader has to know:
 
-- **The transfers are those same two rules with one line taken out.** `transfer_in` is
-  arithmetically a `buy`, because shares that arrive are shares that arrive and the cost
-  basis the enterer supplied is the one a purchase would have carried. `transfer_out`
-  differs from `sell` in exactly the last column: changing brokers is not a disposal, so
-  folding it as a sale would manufacture realized P&L out of a custody change -- the same
-  failure class as folding a correction as a sale. The kinds stay distinct anyway, because
-  `performance._flow_of`, the Effect column and a broker statement all need to tell a
-  purchase from a custody change even where this module does not.
+- **A buy's fee is capitalized into the cost basis**, so `avg_cost` is not the price
+  anything traded at and `total_fees` is carried separately.
+- **A sell leaves `avg_cost` untouched.** That one line is the whole difference between
+  average-cost and FIFO, and why a broker's statement disagrees about cost basis on a
+  partially sold position -- `reconciliation.diff_class` has a value for it.
+- **A dividend does not reduce the cost basis.** Cash dividends are income.
+- **`transfer_out` differs from `sell` in the last column only**, because changing
+  brokers is not a disposal. The kinds stay distinct anyway: `performance._flow_of`,
+  the Effect column and a broker statement all need to tell a purchase from a custody
+  change even where the arithmetic does not.
 
-`realized_pnl` therefore mixes realized capital gains with dividend income,
-because Block 03's table puts both there and `Position` has one field. Worth
-knowing when reading the number; changing it would be a design decision with a
-gate in front of it, not a tidy-up.
+`realized_pnl` therefore mixes realized capital gains with dividend income; `Position`
+has one field for both. Changing that is a design decision, not a tidy-up.
 
-## One refusal, and the price the two newest rules depend on
+**A transaction this module cannot fold raises. It does not skip.** Skipping a row that
+moves shares would understate a holding -- missing treated as zero, in the one place
+where it falsifies what the user owns, in a number the model is then asked to reason
+about. `fee` is the one kind left: it carries no direction the schema pins and is not a
+position event. Both transfers need a price the schema does not require, so both call
+`_price_of`; `transfer_out` does not use it arithmetically and calls it anyway, because
+`performance._flow_of` reads `quantity * price + fee`.
 
-`txn.kind` allows seven values and the rules above cover six. `fee` is the one left, and
-it is not waiting on a decision about cost basis the way the transfers were: a fee row
-carries no direction the schema pins and it is not a position event at all.
+**A correction is removal, not a fifth rule.** `reversal_pairs` drops the reversing row
+and the row it names, and neither row's arithmetic is ever applied -- which is why a
+mirrored row's `price` and `quantity` exist only to satisfy `need_px`, `sign_in` and
+`sign_out`. The removal is **retroactive**, implemented by pairing *before* `_in_scope`
+filters, because a transaction entered by mistake did not happen on any date. An
+**unmatched** reversal still refuses and keeps its own token. See `dependencies.md`, "A
+transaction somebody corrected".
 
-A transaction this module cannot fold raises. It does not skip. Skipping a row that
-moves shares would silently understate a holding, which is "missing treated as zero" in
-the one place where it directly falsifies what the user owns -- and it would do so in a
-number the model is then asked to reason about.
-
-The transfers were refused for years because `need_px` does not require a price for them,
-so a cost basis could not be invented -- and it still cannot. What changed is who supplies
-it: `check_entry` demands one at the form, and both transfer rules call `_price_of`, so a
-row that reached the table another way is refused rather than folded at a cost of zero.
-`transfer_out` does not use the price arithmetically and calls it anyway, because
-`performance._flow_of` reads `quantity * price + fee` and a priceless row there reports a
-period flow of just the commission.
-
-## Corrections, and why removal is the rule rather than a fifth rule
-
-A correction is not a sale. Folding a reversing buy as a sell would manufacture
-realized P&L out of a data-entry fix -- a plausible-looking number with no
-economic event behind it -- so for a long time this module refused a reversing
-row outright, on the grounds that un-applying one is order-dependent in a way
-the per-kind rules are not.
-
-`reversal_pairs` is the answer to that, and it is not a fifth rule: **the
-reversing row and the row it names are both removed, and what is left is
-folded.** Neither row's arithmetic is ever applied, which is why the mirrored
-row's `price` and `quantity` exist only to satisfy `need_px`, `sign_in` and
-`sign_out`. Order-independence comes for free -- a set of ids to drop does not
-care what sequence they arrived in.
-
-The removal is **retroactive**: the pair is absent at *every* `as_of`, not from
-the correction's own date onwards. A transaction entered by mistake did not
-happen, so a historical series must not show its phantom holding either. That is
-implemented by pairing **before** `_in_scope` filters, and it is a decision
-rather than a detail: the alternative -- a reversal that takes effect on its own
-date -- would make the position between the two rows real, and it is not.
-
-What still refuses is an **unmatched** reversal: a row naming a target that is
-not in the ledger being folded. That is a different verdict from a matched one
-and it keeps its own token, because folding it as an ordinary sale is exactly
-the manufactured-P&L failure above.
-
-## The one field overload, and what guards it
-
-For a `dividend` the schema's columns are reused: `quantity` is the share count
-the dividend was paid on and `price` is the cash per share, so the cash received
-is `quantity * price` less `fee` (withholding). That keeps both columns meaning
-what their domains say -- `qty` is a share count, `px` is a price per unit -- and
-it is the only reading under which `fee` has somewhere natural to go.
-
-The hazard is precise: a `dividend` row carries a non-zero `quantity` that is
-**not** a position delta. A later change that folded `quantity` uniformly across
-every kind would inflate the holding by the dividend's share count, silently.
-`test_ledger.py` asserts a dividend leaves quantity untouched for that reason,
-and a dividend with no price is refused rather than read as zero income.
+**One field overload.** For a `dividend`, `quantity` is the share count it was paid on
+and `price` the cash per share, so the cash received is `quantity * price` less `fee`.
+The hazard is precise: that `quantity` is **not** a position delta, so a later change
+folding `quantity` uniformly across every kind would inflate the holding by it,
+silently. `test_ledger.py` asserts a dividend leaves quantity untouched.
 """
 
 from __future__ import annotations
@@ -118,36 +62,20 @@ from app.domain.types import InvalidTxnError, Position, Txn
 # The six kinds with a rule. `fee` is the seventh, named in `types.TXN_KINDS` and refused.
 FOLDABLE_KINDS = frozenset({"buy", "sell", "split", "dividend", "transfer_in", "transfer_out"})
 
-# What the fold does with one row, as a closed set a reader can be shown.
+# What the fold does with one row, as a closed set, for the Effect column on the
+# transaction table. A row with no rule is flagged inline rather than hidden, because that
+# table is the explanation for the fold-failure state elsewhere.
 #
-# `page-holding-detail.md` puts an **Effect** column on the transaction table -- "what the
-# fold did with it" -- and flags a row with no rule inline rather than hiding it, because
-# that table is the explanation for the fold-failure state elsewhere and hiding the cause
-# while showing the symptom is the worst available outcome.
+# A set rather than a boolean, and four members are the ones a reader would merge:
 #
-# It is a set of nine and not a boolean, because the things that can happen to one row are
-# genuinely that many, and two of them **stop the fold for two different reasons**: a `fee`
-# has no rule anybody has written, while an unmatched reversing row has a perfectly good rule
-# that must not be applied. One says "this kind is undecided", the other says "this row
-# corrects another one and I cannot find it". Collapsing them is the missing-versus-zero
-# mistake applied to a refusal, which this project has now paid for on the two P&L ranges as
-# well.
-#
-# `INCOME_ONLY` earns its own member for the hazard `_dividend` documents: a dividend row
-# carries a non-zero `quantity` that is not a position delta, so an Effect column reading
-# "increases the position" for it would state the exact defect the fold is written to avoid.
-#
-# `REVERSAL` and `REVERSED` are the two halves of one matched pair and both are needed. The
-# correcting row is not the interesting one; the row that **was** corrected is, because
-# without its own member a reader sees a `buy` labelled "adds to the position" that the fold
-# did not add. An Effect column exists to say what happened to the row it sits on, and for
-# half of every pair the answer is "nothing, it was undone".
-#
-# `REDUCES_UNREALIZED` is the ninth and it is the only member whose content is a
-# *negative*: the position falls and no gain or loss is booked. `reduces_position` would be
-# true of it and would read as a sale, and somebody reconciling a tax statement against this
-# table needs to know which of the two rows that shrank their holding is the one that
-# counts.
+#   - `NO_RULE` and `UNMATCHED_REVERSAL` both stop the fold for different reasons -- one
+#     kind nobody has decided, one row whose target cannot be found -- and collapsing them
+#     is missing-versus-zero applied to a refusal.
+#   - `REVERSED` is the row that *was* corrected. Without it a reader sees a `buy`
+#     labelled "adds to the position" in a table whose figures do not include it.
+#   - `REDUCES_UNREALIZED` is the only member whose content is a negative: the position
+#     falls and nothing is booked. `reduces_position` would read as a sale, and somebody
+#     reconciling a tax statement needs to know which of two shrinking rows counts.
 INCREASES = "increases_position"
 REDUCES = "reduces_position"
 RESCALES = "rescales_position"
@@ -187,26 +115,15 @@ _EFFECT_BY_KIND = {
 class Pairing:
     """Which rows a set of corrections takes out of the fold, over one ledger.
 
-    `removed` holds **both** halves of every matched pair -- the reversing row's own
-    `txn_id` and the `txn_id` it names -- because the fold drops them together. A caller
-    asking "is this row still in play" therefore asks one question of one set, rather
-    than asking whether it is a reversal and then whether something reverses it.
+    `removed` holds **both** halves of every matched pair, because the fold drops them
+    together: a caller asks one question of one set rather than asking whether a row is a
+    reversal and then whether something reverses it.
 
-    `unmatched` holds every reversing row this function **declined to pair**, which is a
-    wider set than "the target is missing" and deliberately so. Five things produce one: a
-    target in another account, a target that was never written, a hand-built `Txn` whose
-    target carries no `txn_id` to match, a target that is itself a correction, and a
-    target that two rows both claim to correct. It is a tuple rather than part of
-    `removed` because those rows are **not** removed -- they still stop the fold, and they
-    need their own sentence.
-
-    The last two are the ambiguous ones and they are the reason this collection is not
-    just about absence. Both are refused at the write door and both are storable by hand,
-    and in each case there is a plausible-looking net answer that is wrong: removing all
-    three rows of a chain deletes a purchase that the last correction re-instated, and
-    removing a target twice-claimed leaves the position short by whatever the second claim
-    said. A wrong number with a `frozenset` behind it is worse than a refusal, so this
-    refuses.
+    `unmatched` is wider than "the target is missing" -- five things produce one: a target
+    in another account, never written, carrying no `txn_id` to match, itself a correction,
+    or claimed by two rows. Separate from `removed` because those rows are **not**
+    removed; they still stop the fold. The last two are ambiguous rather than absent, and
+    both have a plausible net answer that is wrong, so they refuse.
     """
 
     removed: frozenset[int]
@@ -216,27 +133,18 @@ class Pairing:
 def reversal_pairs(txns: Sequence[Txn]) -> Pairing:
     """Pair every correction in this ledger with the row it corrects.
 
-    One pass to collect the ids present, one to resolve each reversal, and the result is
-    a set of ids. **Order-independent by construction**, which is the whole reason
-    corrections are handled by removal rather than by a fifth folding rule: the module
-    docstring's old objection -- that un-applying a reversal is order-dependent in a way
-    the per-kind rules are not -- was an objection to un-applying, not to removing.
+    One pass to collect the ids present, one to resolve each reversal, and the result is a
+    set of ids -- **order-independent by construction**, which is why corrections are
+    handled by removal rather than by a fifth folding rule.
 
-    A row with no `txn_id` can never be a target. That is the conservative direction: an
-    unidentified row stays in the fold rather than being dropped by a reversal that named
-    some other row, and the reversal that named it comes back as `unmatched`.
+    A row with no `txn_id` can never be a target: an unidentified row stays in the fold
+    rather than being dropped by a reversal that named some other row.
 
-    Chains are **not** walked, and the pointer that would have to be followed is refused
-    instead. `services/ledger.reverse_transaction` will not correct a correction, so a
-    chain can only be hand-written; walking one would be the graph traversal over a
-    self-referencing FK with no cycle guard that removal was chosen to avoid, and *not*
-    walking one while still pairing the outer row would delete the purchase the last
-    correction put back. Refusing is the only one of the three that cannot be quietly
-    wrong.
-
-    A target claimed by two corrections is refused for the same reason and has a
-    structural guard as well -- migration 027's partial unique index -- so reaching it
-    means a row written before that index existed or written around it.
+    Chains are **not** walked and a target claimed by two corrections is **refused**.
+    Walking a chain would be the traversal over a self-referencing FK with no cycle guard
+    that removal was chosen to avoid, and pairing the outer row alone would delete the
+    purchase the last correction put back. Migration 027's partial unique index guards the
+    second case structurally, so reaching it means a row written around that index.
     """
     by_id = {txn.txn_id: txn for txn in txns if txn.txn_id is not None}
     claims: dict[int, int] = {}
@@ -273,21 +181,17 @@ def reversal_pairs(txns: Sequence[Txn]) -> Pairing:
 def fold_effect(txn: Txn, *, pairing: Pairing) -> str:
     """Which member of `FOLD_EFFECTS` describes what the fold does with this row.
 
-    **The correction tests come first, and the order is the whole correctness of this
+    **The correction tests come first, and that order is the correctness of this
     function.** A reversing row carries an ordinary kind -- undoing a purchase is itself a
-    `sell`, because `sign_out` leaves no other way to write it -- so asking about the kind
-    first would report `reduces_position` for a row the fold never applies, and the
-    transaction table would then contradict the page above it.
+    `sell` -- so asking about the kind first reports `reduces_position` for a row the fold
+    never applies.
 
-    **`pairing` is a required argument and cannot be defaulted.** Under pair removal a
-    single row does not carry the answer: the same `buy` is `increases_position` in a
-    ledger nothing corrects and `reversed` in one where a later row names it. A signature
-    that let a caller omit the ledger would let it get the safe-looking wrong answer.
+    **`pairing` cannot be defaulted**: the same `buy` is `increases_position` in a ledger
+    nothing corrects and `reversed` in one where a later row names it, so a signature
+    letting a caller omit the ledger lets it get the safe-looking wrong answer.
 
-    This is still the one producer. `_refuse_unfoldable` reads it rather than repeating
-    the tests, so a wire field saying a row is foldable and a fold that raises on it
-    cannot disagree -- the shape ARCHITECTURE's cross-block table tracks four times, and
-    cheaper to route through one function than to add a fifth row.
+    The one producer. `_refuse_unfoldable` reads it rather than repeating the tests, so a
+    wire field calling a row foldable and a fold that raises on it cannot disagree.
     """
     if txn.reverses_txn_id is not None:
         return REVERSAL if _is_removed(txn, pairing) else UNMATCHED_REVERSAL
@@ -303,20 +207,14 @@ def _is_removed(txn: Txn, pairing: Pairing) -> bool:
 def stops_the_fold(effect: str) -> bool:
     """Whether a row with this effect makes `fold_positions` raise.
 
-    Derived rather than stored beside the effect, so the two cannot disagree, and named
-    after `page-holding-detail.md`'s own wording for the column it fills.
+    Derived rather than stored beside the effect, so the two cannot disagree.
 
-    Two members, and `REDUCES_UNREALIZED` is deliberately not a third: it is a
-    *successful* fold whose content happens to be that one column did not move. An effect
-    meaning "this worked" on the stopping side would take the whole portfolio down over a
-    custody change.
-
-    `REVERSAL` answers **false** now and used to answer true. That flip is the whole of
-    this change as a reader of the page experiences it: a matched correction no longer
-    takes the portfolio down, and `UNMATCHED_REVERSAL` is what carries the refusal
-    `REVERSAL` used to. A change that moved the flip without splitting the token would
-    have folded an unmatched reversal as an ordinary sale, which is the manufactured-P&L
-    failure the refusal was written for.
+    **Two members, and it stays two.** `REDUCES_UNREALIZED` is deliberately not a third:
+    it is a *successful* fold whose content is that one column did not move, and an
+    effect meaning "this worked" on the stopping side would take the whole portfolio down
+    over a custody change. `REVERSAL` is false and `UNMATCHED_REVERSAL` carries the
+    refusal it used to -- moving the flip without splitting the token would fold an
+    unmatched reversal as an ordinary sale.
     """
     if effect not in FOLD_EFFECTS:  # pragma: no cover - a programming error
         raise ValueError(f"unknown fold effect {effect!r}; expected one of {FOLD_EFFECTS}")
@@ -325,17 +223,13 @@ def stops_the_fold(effect: str) -> bool:
 
 # Why one hand-written entry cannot be folded, as a closed set.
 #
-# These are the database's own four CHECKs -- `sign_in`, `sign_out`, `need_px` and
-# `need_ratio` (002_ledger.py) -- read as questions about a form rather than as
-# constraints on a row. Mirrored here rather than invented in the route for the reason
-# `TXN_KINDS` is mirrored: two validation schemes drift, and only one of them is the one
-# that actually rejects a write.
+# The database's own four CHECKs -- `sign_in`, `sign_out`, `need_px`, `need_ratio`
+# (002_ledger.py) -- read as questions about a form. Mirrored here for the reason
+# `types.TXN_KINDS` is: two validation schemes drift, and only one really rejects a write.
 #
-# They are tokens rather than prose because the page that renders them is bilingual, and
-# because a caller has to be able to switch on them exhaustively. Same shape as
-# `preferences.WRITE_OUTCOMES` and for the same reason: "that is not a valid entry" is an
-# answer about ledger rules, not about wire shape, so it is a 200 with a token rather than
-# a 422.
+# Tokens rather than prose, so a bilingual page can word them and a caller can switch
+# exhaustively. "That is not a valid entry" is an answer about ledger rules rather than
+# wire shape, so it travels as a 200 with a token rather than a 422.
 UNSUPPORTED_KIND = "unsupported_kind"
 INVALID_QUANTITY = "invalid_quantity"
 MISSING_PRICE = "missing_price"
@@ -349,18 +243,12 @@ ENTRY_REFUSALS = (
     INVALID_RATIO,
 )
 
-# Which of the seven kinds a person may type in, and it is deliberately narrower than
-# `types.TXN_KINDS`.
+# Which of the seven kinds a person may type in, deliberately narrower than
+# `types.TXN_KINDS`: the CHECK says what may be stored and this says what may be entered.
 #
-# The column's CHECK allows seven; this module folds six and **raises** on the last. A
-# `fee` written through a form would therefore put every page that folds this ledger into
-# its whole-page refusal state -- one write breaking the product's main view, with the row
-# itself perfectly legal. `fixtures/portfolio/demo_txns.jsonl` records the same hazard
-# under `no_fee_rows`.
-#
-# So the form's vocabulary is `FOLDABLE_KINDS` and not the CHECK, and the two must not be
-# merged: the CHECK says what may be stored, this says what may be entered, and the gap
-# between them is now exactly the one kind nobody has decided the meaning of.
+# A `fee` written through a form is a perfectly legal row that puts every page folding
+# this ledger into its whole-page refusal state -- one write breaking the product's main
+# view. `fixtures/portfolio/demo_txns.jsonl` records the same hazard under `no_fee_rows`.
 ENTERABLE_KINDS = FOLDABLE_KINDS
 
 
@@ -373,29 +261,22 @@ def check_entry(
 ) -> str | None:
     """Which member of `ENTRY_REFUSALS` refuses this entry, or None if none does.
 
-    Pure, and the only place the per-kind field requirements are written down on the
-    write path. A route asking these questions itself would be a second copy of the four
-    CHECKs, and the copy is the one that goes stale.
+    The only place the per-kind field requirements are written down on the write path; a
+    route asking them itself is a second copy of the four CHECKs.
 
-    `magnitude` is **unsigned** -- see `signed_quantity` for why the sign is not the
-    caller's to apply -- so "greater than zero" is the whole of the quantity rule here,
-    and `sign_in` / `sign_out` are satisfied downstream by construction rather than by
-    validation.
+    `magnitude` is **unsigned** -- `signed_quantity` says why the sign is not the
+    caller's -- so "greater than zero" is the whole of the quantity rule here.
 
-    Three kinds need a price `need_px` does not require -- the schema asks for one only
-    on `buy` and `sell` -- and they get it by **falling through** to the same line rather
-    than by a branch each, because the rule is one rule: a price this module reads and
-    cannot get would be folded as zero, and zero is a claim. Only the claims differ.
-    `_dividend` reads `quantity * price` as the cash received, so a priceless dividend
-    folds as **zero income**; a `transfer_in` with no price folds at an average cost of
-    **zero**, which reports the entire position as profit the moment it is valued; and a
-    priceless `transfer_out` becomes a period flow of just the commission in
-    `performance._flow_of`.
+    Three kinds need a price `need_px` does not require, and they **fall through** to one
+    line rather than taking a branch each, because it is one rule: a price this module
+    reads and cannot get folds as zero, and zero is a claim. Only the claims differ -- a
+    priceless dividend folds as zero income, a priceless `transfer_in` at an average cost
+    of zero reports the whole position as profit, and a priceless `transfer_out` becomes a
+    period flow of just the commission.
 
-    For the two transfers the price also *means* two different things, which is a form's
-    problem rather than this function's: on the way in it is the cost basis carried over
-    from the other broker, and on the way out it is what the shares were worth as they
-    left. `frontend/lib/txn-form.priceLabelKey` is where that distinction is drawn.
+    What the price *means* differs across the two transfers -- cost basis carried in
+    against value on the way out -- and that is `frontend/lib/txn-form.priceLabelKey`'s
+    problem rather than this function's.
     """
     if kind not in ENTERABLE_KINDS:
         return UNSUPPORTED_KIND
@@ -417,21 +298,16 @@ def check_entry(
 def signed_quantity(kind: str, magnitude: Decimal) -> Decimal:
     """Apply this ledger's sign convention to an unsigned magnitude.
 
-    `Txn.quantity` is signed and the schema enforces it: `sign_in` requires
-    `quantity > 0` for `buy` and `transfer_in`, `sign_out` requires `quantity < 0` for
-    `sell` and `transfer_out`. The convention is this module's rule and those two CHECKs
-    are its enforcer, so the negation belongs here.
+    `sign_in` requires `quantity > 0` for `buy` and `transfer_in` and `sign_out` requires
+    `quantity < 0` for `sell` and `transfer_out`. The convention is this module's and
+    those CHECKs are its enforcer, so the negation belongs here rather than in a form --
+    which cannot negate a decimal string at all, since arithmetic in the frontend is
+    confined to `lib/money.ts` -- or in a route, which would put the convention in two
+    files with nothing tying them together.
 
-    It matters where, because of who else could have done it. A form cannot: a quantity
-    arrives as a decimal string and negating one is arithmetic, which in the frontend is
-    confined to `lib/money.ts` by an eslint rule and a CI grep. A route could, and then
-    the sign convention would live in two files -- `_sell`'s `quantity` handling and a
-    route's minus sign -- with nothing tying them together.
-
-    Raises outside `FOLDABLE_KINDS`, the same attitude `fold_effect` takes toward a kind
-    with no rule: a quantity signed by guesswork is worse than a refusal. `fee` is the only
-    kind left outside, and it is the one whose direction the schema genuinely does not pin
-    -- there is no `sign_fee` CHECK, because a fee has no side.
+    Raises outside `FOLDABLE_KINDS`: a quantity signed by guesswork is worse than a
+    refusal. `fee` is the only kind left out, and the only one whose direction the schema
+    does not pin -- there is no `sign_fee` CHECK, because a fee has no side.
     """
     if kind not in FOLDABLE_KINDS:
         raise UnfoldableTxnError(
@@ -478,18 +354,14 @@ REVERSAL_REFUSALS = (
 
 # The mirrored row's kind, per reversible kind.
 #
-# `buy` -> `sell` and not `buy` with a negative quantity, and the schema is what forces
-# it: `sign_in` requires `quantity > 0` for a `buy`, so undoing a purchase cannot be
-# written as a purchase of minus one share. `tests/contract/test_holding.py` asserts this
-# shape against real DDL.
+# `buy` -> `sell` rather than a `buy` of minus one share, because `sign_in` requires
+# `quantity > 0` for a `buy`. `tests/contract/test_holding.py` asserts the shape against
+# real DDL. `dividend` and `split` mirror onto themselves, having no sign CHECK.
 #
-# `dividend` and `split` mirror onto themselves because neither carries a sign CHECK.
-#
-# The transfers mirror onto **each other**, for the reason `buy` and `sell` do, and it is
-# the one entry where the mirrored row's kind is arguably a lie about what happened: undoing
-# a transfer in did not move any shares back out. It is the only spelling `sign_out` admits,
-# and the fold reads neither row of a matched pair, so the arithmetic is safe and the
-# *label* is what the Effect column is there to correct.
+# The transfers mirror onto **each other**, and it is the one entry where the kind is
+# arguably a lie about what happened -- undoing a transfer in moved no shares out. It is
+# the only spelling `sign_out` admits, the fold reads neither row of a matched pair, and
+# the *label* is what the Effect column corrects.
 _MIRROR_KIND = {
     "buy": "sell",
     "sell": "buy",
@@ -504,24 +376,16 @@ _MIRROR_KIND = {
 class MirrorRow:
     """The fields of the row that undoes another one.
 
-    ## None of this arithmetic is ever applied
+    **None of this arithmetic is ever applied.** `reversal_pairs` removes both halves of
+    the pair, so these exist to satisfy `sign_in`, `sign_out` and `need_px` and to make
+    the ledger table read honestly. Worth stating because a tidy-up giving the mirrored
+    row a zero fee, or its target's sign, would pass every test here and be visible only
+    on the page.
 
-    `reversal_pairs` removes both halves of the pair, so the fold reads neither this
-    row's quantity nor its price. They exist to satisfy `sign_in`, `sign_out` and
-    `need_px`, and to make the ledger table read honestly -- a reader looking at a
-    correction should see what was undone, in the columns it was entered in.
-
-    That is worth stating because it is the thing a later change would get wrong: a
-    "tidy-up" that gave the mirrored row a zero fee, or the same sign as its target,
-    would pass every test in this module and would be visible only on the page.
-
-    ## Every column is negated, including the fee
-
-    A mirror negates. `quantity` flips, and so does `fee` -- a correction that left the
-    commission positive would show the same cost twice in a column a reader can add up.
-    `price` and `split_ratio` are carried across unchanged: they are rates rather than
-    amounts, and a reciprocal ratio would introduce rounding into `numeric(12,8)` for a
-    figure nothing computes with.
+    **Every amount is negated, including the fee** -- a correction leaving the commission
+    positive shows the same cost twice in a column a reader can add up. `price` and
+    `split_ratio` carry across unchanged: they are rates, and a reciprocal ratio would put
+    rounding into `numeric(12,8)` for a figure nothing computes with.
     """
 
     kind: str
@@ -534,15 +398,12 @@ class MirrorRow:
 def mirror_of(target: Txn) -> MirrorRow:
     """The row that undoes `target`, derived from it and never submitted.
 
-    Raises outside `REVERSIBLE_KINDS`, the same attitude `signed_quantity` takes: a
-    correction whose kind was guessed at is worse than a refusal. Callers on the write
-    path ask first and return `UNSUPPORTED_TARGET_KIND`; reaching the raise means a
-    programming error rather than a form somebody filled in.
+    Raises outside `REVERSIBLE_KINDS`; callers on the write path ask first and return
+    `UNSUPPORTED_TARGET_KIND`, so reaching the raise is a programming error.
 
-    Note what this does **not** call: `check_entry` and `signed_quantity` are both about
-    a form, and a mirror is not one. The quantity here is already signed, because the
-    sign it needs is the opposite of one that is already on a stored row rather than one
-    a person left off.
+    Note what it does **not** call: `check_entry` and `signed_quantity` are about a form
+    and a mirror is not one. The quantity is already signed, because the sign it needs is
+    the opposite of one on a stored row rather than one a person left off.
     """
     # Keyed off the mapping and not off `REVERSIBLE_KINDS`, which is an alias of
     # `FOLDABLE_KINDS`: widening the fold makes a kind reversible in the same statement, so
