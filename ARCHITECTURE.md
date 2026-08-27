@@ -488,22 +488,13 @@ numbers. The gate is closed over HTTP -- `POST /v1/chat` streams a real turn,
 verification runs inside it, an answer that does not verify is withheld rather than
 published, and there is a page in front of all of it.
 
-Two things were only visible once it was wired. The correction retry is charged
-against `max_tool_calls` and `violated()` trips on `>=`, so spending the last slot
-ended the *next* checkpoint as `budget_exceeded` -- reporting a tuning problem where
-a verification failure had happened. `Budget.can_afford_round_trip` asks first. And
-the hook's original signature could not carry a verdict back at all: it took
-`Sequence[ToolOutcome]` and returned `str | None`, so the tool name, the ordinal and
-all three verification columns died at the seam. That, not inattention, is why those
-columns had no writer.
-
 **What the gate's "L0" means.** L0 reads as a dependency on the `agent_tool_call`
-table, and it is not one. The guardrail runs in flight, inside the turn, where the
-loop still holds every tool result in memory -- so the values L1 checks against are
-the live transcript, and `domain/` reads no table, which import-linter would refuse
-in any case. The durable row is the *auditable* copy: what `context_retrieve` reads
-later and what a post-hoc review trusts. Same values, two lifetimes, and only the
-in-memory one gates chat.
+table, and it is not one: the guardrail runs in flight, inside the turn, where the
+loop still holds every tool result in memory, so the values L1 checks against are the
+live transcript. The durable row is the *auditable* copy, which is what
+`context_retrieve` reads later and what a post-hoc review trusts. Same values, two
+lifetimes, and only the in-memory one gates chat. Settled in Unit 6b; what wiring it
+then cost at the hook's own signature is Unit 6c.
 
 Two sequencing decisions are deliberate and worth preserving. **Trend alerts are
 scheduled before reports** inside Block 07 because they test the assumption "reuse
@@ -542,20 +533,11 @@ Three parts of it are weaker than they look, and saying so is cheaper than
 discovering it later:
 
 - **The reference price was seeded, not fetched, until Unit 11.** Migration 016
-  wrote one labelled `daily_bar` row so the evaluator's query would be the query
-  the real poller feeds. The poller feeds it now, which armed the rule for real --
-  61250.10 sat far enough below spot that a 5% drawdown was unreachable, and it
-  fired on a 5.02% move within two minutes of the backfill, one mail, the first
-  time that path has run end to end on data nobody hand-wrote.
-
-  It very nearly could not: that seeded row is dated **yesterday**, which is
-  exactly the poller's `through`, so `latest_daily` read unscoped said "yesterday
-  is already stored" and the first nightly run fetched nothing at all. The claim
-  here used to be that the poller overwrote the row on its first run, and it was
-  only ever the *backfill script* that did -- verified through the path that was
-  not the one claimed. `latest_daily` now takes a `src`, because a price consumer
-  wants the best close there is while a poller wants how far its own history
-  reaches, and one read was answering both.
+  wrote one labelled `daily_bar` row so the evaluator's query would be the query the
+  real poller feeds. The poller feeds it now, and the rule has fired on real data
+  end to end. That it very nearly could not -- the seeded row is dated exactly the
+  poller's `through`, so an unscoped `latest_daily` read said yesterday was already
+  stored -- is Unit 11's record.
 - **Two of four rule types are evaluated.** Everything unimplemented is recognised
   and skipped with a log line rather than silently ignored, and the skip is decided
   before any read: capability does not depend on data, and a rule that came back
