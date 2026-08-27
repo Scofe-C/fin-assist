@@ -820,3 +820,116 @@ async def test_a_thread_id_that_is_not_a_number_is_refused_before_any_read(
             headers=HEADERS,
         )
         assert response.status_code == 422, bad
+
+
+# -- reading an earlier message back, over HTTP ------------------------------
+#
+# Compaction layer 3's other half reaches a user through exactly one line:
+# `conversation_id=conversation_id` where `api/v1/chat.py` builds the store. If
+# that line said `None`, every unit test and every contract test in the repo would
+# still pass and every `m` ref in production would answer "no earlier
+# conversation". That is Unit 46's button-behind-an-impossible-condition, and this
+# is the assertion that makes it impossible to lose.
+
+
+def retrieving(ref: str, text: str) -> list[RecordedTurn]:
+    """A turn that reads a message back and then answers. No quote, on purpose.
+
+    The answer cites the quote it *did* fetch rather than repeating a figure out of
+    the retrieved prose, because a figure out of prose is exactly what
+    `numeric_verify` refuses -- `harvest` admits a whole-numeric leaf and nothing
+    else, so a price inside a sentence never reaches the whitelist. Quoting it here
+    would have this test fail for the right reason in the wrong place.
+    """
+    return [
+        RecordedTurn(tool_calls=(ToolCall("c1", "get_quote", {"symbols": ["BTCUSDT"]}),)),
+        RecordedTurn(tool_calls=(ToolCall("c2", "context_retrieve", {"ref": ref}),)),
+        RecordedTurn(text=text),
+    ]
+
+
+async def test_a_second_turn_can_read_the_first_turns_message_back(
+    api: httpx.AsyncClient, redis_client: Redis
+):
+    """The `m` ref resolves over HTTP, against the thread the question is in.
+
+    Asserted on the **tool result** rather than on the answer, for the reason the
+    history test gives one section up: the model is a recording and would have said
+    the same thing with an empty context. `agent_tool_call.result` is what the
+    retrieval really returned.
+    """
+    await seed_price(redis_client)
+    use_model(FIRST)
+    first = answer_of(await ask(api, "how is BTC"))
+    thread_id = first["conversation_id"]
+
+    use_model(retrieving("m1", "You asked how BTC was doing."))
+    second = answer_of(await ask(api, "what did I ask you first?", thread=thread_id))
+    assert second["status"] == "answered", second.get("reason")
+
+    conn = await fresh()
+    try:
+        cur = await conn.execute(
+            """
+            SELECT c.result
+              FROM agent_tool_call c
+              JOIN agent_run r ON r.id = c.agent_run_id
+             WHERE c.tool_name = 'context_retrieve' AND r.id = (
+                     SELECT max(id) FROM agent_run WHERE user_id = %s)
+            """,
+            (DEMO_USER,),
+        )
+        row = await cur.fetchone()
+    finally:
+        await conn.close()
+
+    assert row is not None, "the retrieval never happened"
+    assert row["result"]["ref"] == "m1"
+    assert row["result"]["role"] == "user"
+    assert row["result"]["content"] == "how is BTC"
+    # Prose, not data, and the payload says so -- the model is told before it is
+    # refused rather than after.
+    assert row["result"]["is_evidence"] is False
+
+
+async def test_a_message_ref_naming_another_callers_thread_reads_nothing(
+    api: httpx.AsyncClient, redis_client: Redis
+):
+    """The scope is the conversation the question is in, and only that one.
+
+    A ref arrives from model output, so this is the one place a wrong ref is not
+    hypothetical. It cannot cross a thread in the first place -- `seq` is unique
+    only within a conversation -- and the tool refuses with the refs that *do*
+    resolve rather than returning an empty result the model would read as "there is
+    nothing there".
+    """
+    await seed_price(redis_client)
+    use_model(FIRST)
+    first = answer_of(await ask(api, "how is BTC"))
+    thread_id = first["conversation_id"]
+
+    # This thread has m1 and m2 from the first turn plus m3, the question below.
+    # m9 is nobody's.
+    use_model(retrieving("m9", "I could not find that."))
+    second = answer_of(await ask(api, "read message nine back", thread=thread_id))
+    assert second["status"] == "answered", second.get("reason")
+
+    conn = await fresh()
+    try:
+        cur = await conn.execute(
+            """
+            SELECT c.error
+              FROM agent_tool_call c
+              JOIN agent_run r ON r.id = c.agent_run_id
+             WHERE c.tool_name = 'context_retrieve' AND r.id = (
+                     SELECT max(id) FROM agent_run WHERE user_id = %s)
+            """,
+            (DEMO_USER,),
+        )
+        row = await cur.fetchone()
+    finally:
+        await conn.close()
+
+    assert row is not None
+    assert "no message m9" in row["error"]
+    assert "m1, m2, m3" in row["error"]
