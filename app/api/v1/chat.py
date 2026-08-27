@@ -1,46 +1,32 @@
 """The chat driver: one HTTP request, one agent turn, streamed as it happens.
 
-This is the second driver of `run_turn` and the first one a person can reach.
-`scripts/try_agent_turn.py` was written to be copied here, and the parts that are
-copied are the ones that were learned the hard way: one connection held for the
-whole turn and shared by the registry and the store, the trace written by the driver
-rather than the loop, and a commit on the way out of *any* exit.
+Four things are copied from `scripts/try_agent_turn.py` because they were learned the
+hard way: one connection held for the whole turn and shared by the registry and the
+store, the trace written by the driver rather than the loop, and a commit on the way
+out of *any* exit.
 
-## The process streams, the answer does not
+**The process streams and the answer does not.** `numeric_verify` checks a complete
+response, so a figure rendered before the check finishes is a figure a reader has
+already believed. What streams is which tool is running.
 
-`numeric_verify` checks a complete response, so prose cannot be sent as it arrives
--- a figure rendered before the check finishes is a figure a reader has already
-believed, and striking it through afterwards is worse than waiting. What streams is
-which tool is running, which is the reproducibility work made visible rather than a
-consolation prize.
-
-## A disconnect must not cancel the turn
-
-The turn runs in its own task, so closing the browser does not stop it. This is the
-entire premise of `GET /v1/chat/runs/{run_id}`: the run has already been paid for, so
-the answer is worth finishing and storing even when nobody is listening. The
-alternative -- cancelling on disconnect -- turns every flaky connection into a
-wasted model call and a run row that says nothing happened.
-
-Two consequences that are easy to get wrong:
+**A disconnect must not cancel the turn.** It runs in its own task, which is the whole
+premise of `GET /v1/chat/runs/{run_id}`: the run has been paid for, so the answer is
+worth finishing and storing with nobody listening. Two consequences are easy to get
+wrong:
 
 - the task outlives the request but not the process, so `lifespan` drains it *before*
   closing Redis and the pool. Closing the pool under a task mid-commit is a torn
   transaction with nothing in the logs to connect it to the cause
-- `CancelledError` is a `BaseException`, so the salvage commit catches that too. A
-  turn cancelled at shutdown keeps its `agent_tool_call` rows and leaves
-  `agent_run.outcome` NULL, which is what migration 017 made legal and what it
-  means: running, or the process died
+- `CancelledError` is a `BaseException`, so the salvage commit catches it too. A turn
+  cancelled at shutdown keeps its `agent_tool_call` rows and leaves
+  `agent_run.outcome` NULL, which means running, or the process died
 
-## The data boundary
-
-The user is `DEMO_USER` and cannot be anything else. Google's terms for the unpaid
-tier say submitted content is used to improve its products, that human reviewers may
-read it, and: "Do not submit sensitive, confidential, or personal information to the
-Unpaid Services." Tool results carry quotes and alert state into the prompt, and a
-watchlist with alert rules on it is a portfolio described. A `user_id` parameter here
--- from a body, a query or a header -- is the one change that would quietly remove
-that boundary, so a gate test asserts this module does not grow one.
+**The user is `DEMO_USER` and cannot be anything else.** Tool results carry quotes and
+alert state into the prompt, and a watchlist with alert rules on it is a portfolio
+described -- see ARCHITECTURE.md's product boundaries for whose data may reach which
+provider. A `user_id` parameter from a body, a query or a header is the one change that
+would quietly remove that boundary, so a gate test asserts this module does not grow
+one.
 """
 
 from __future__ import annotations
@@ -116,19 +102,16 @@ SHUTDOWN_DRAIN_SECONDS = 5
 class ChatRequest(BaseModel):
     """One question, and optionally the thread it continues.
 
-    `conversation_id` is **optional** because the first question in a thread has no
-    thread yet, and because a body carrying only `question` has to keep working: it
-    is what every client and every contract test sends today.
+    `conversation_id` is **optional**, because the first question in a thread has no
+    thread yet and a body carrying only `question` has to keep working.
 
-    A digit string rather than an `int`, the shape `ReverseBody.txn_id` uses -- a
-    surrogate id arriving in a body crosses the wire as text so that a client cannot
-    lose precision on it, and so the pattern is the validation.
+    A digit string rather than an `int`, as `ReverseBody.txn_id` is: a surrogate id
+    crosses the wire as text so a client cannot lose precision on it, and the pattern is
+    the validation.
 
-    `extra="forbid"` for the reason every other write body here has it: a field that
-    is silently dropped is a request somebody believes was honoured. It matters more
-    on this route than on most, because the one field that must never appear is a
-    reader id -- the data boundary this module's own docstring is about -- and
-    forbidding extras is what makes an attempt to add one a 422 instead of a no-op.
+    `extra="forbid"`, and it matters more here than on most routes: the one field that
+    must never appear is a reader id, and forbidding extras is what makes an attempt to
+    add one a 422 instead of a no-op.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -543,21 +526,16 @@ async def chat(
 ) -> StreamingResponse:
     """Run one turn for the demo user and stream it.
 
-    Authentication and validation happen here, before the first byte: once a 200 and
-    `text/event-stream` are on the wire the status can no longer change, so an error
-    after that point can only be an event, and a client would have to parse a
-    failure out of a successful response.
+    Authentication and validation happen before the first byte: once a 200 and
+    `text/event-stream` are on the wire the status can no longer change, so anything
+    after that is an event a client would have to parse a failure out of.
 
-    **That is why continuing a thread is checked here and not in the driver.** A
-    refusal to resume is a statement about the request, so it gets a status; an
-    `error` frame inside a 200 would make "this conversation is full" arrive as a
-    successful response a client has to parse a failure out of. The cost is one
+    **That is why continuing a thread is checked here and not in the driver.** A refusal
+    to resume is a statement about the request, so it gets a status. The cost is one
     extra short-lived connection per resumed turn, taken before the turn's own.
 
-    Nothing is spent on a refusal, and that is asserted rather than assumed: no
-    `agent_run` row, no `message` row, no model call. Same shape as
-    `report_narrative` refusing ahead of `build_client`, for the reason stated
-    there -- a run opened is data prepared to be sent.
+    Nothing is spent on a refusal, asserted rather than assumed: no `agent_run` row, no
+    `message` row, no model call, because a run opened is data prepared to be sent.
     """
     tasks = live_tasks(request)
     if len(tasks) >= MAX_CONCURRENT_TURNS:

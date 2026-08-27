@@ -1,53 +1,23 @@
 """The five preferences, and the two ways a person changes what they say.
 
-Block 07 section 3, `docs/blocks-frontend/page-settings.md`. The second write this
-API has and the first request **body** it has ever taken -- the ack carries its
-whole meaning in the path, and a preference value cannot.
+**Two addressing schemes on one table, and neither is a style choice.** An active
+preference is addressed by its `pref_key`, because `user_preference` is append-only:
+writing `risk_tolerance` inserts a new row and supersedes the old one, so the id of the
+row a page rendered is precisely what the write invalidates. A **proposal** is addressed
+by a surrogate id, because its natural key does not identify it -- the same card sits at
+the end of a report, a report may be read weeks later, and by then the key may carry a
+different proposal.
 
-## Addressed by key, which is a third answer to one question
+`PUT` rather than `POST` because it is idempotent by construction, enforced rather than
+claimed: submitting the stored value answers `unchanged` and writes nothing.
 
-`PUT /v1/preferences/{key}`, and this project has now decided a resource's identity
-three times with three answers, each forced by the data rather than by taste.
+**Refusals are a 200 with a token** from `domain.preferences.WRITE_OUTCOMES`, because a
+branch answered with `problem+json` is absent from `openapi.json` and reaches a client
+as `unknown`. The bound on a submitted string is the one exception and it is FastAPI's:
+a megabyte of `goals` is refused at the framework's 422, because a body that large is
+not a preference somebody typed.
 
-- An **alert** takes its natural key, because resolving a rule key requires a user
-  id: the scope is in the statement or the statement does not run.
-- A **report** takes a surrogate id, because its natural key is three path segments
-  nobody wants to type, and `store/report`'s `WHERE id = %s AND user_id = %s` puts
-  the scope back.
-- A **preference** takes its `pref_key`, because `user_preference` is append-only:
-  writing `risk_tolerance` inserts a *new row* and supersedes the old one, so the id
-  of the row a page rendered is precisely what the write invalidates. A form posting
-  that id would be posting the identity of the version it is replacing.
-
-`PUT` rather than `POST` because it is idempotent by construction, and that is
-enforced rather than claimed: submitting the stored value answers `unchanged` and
-writes nothing.
-
-And then a fourth answer, on the same resource, which is what makes the argument
-worth restating: a **proposal** takes a surrogate id. The reason is not that it is
-a different table -- it is not -- but that its natural key does not identify it.
-Section 3.3 puts the same card at the end of a report, a report may be read weeks
-after it was written, and by then `exclusions` may carry a proposal that is not the
-one the card names. So the two routes below are id-addressed and the two above are
-key-addressed, on one table, and neither is a style choice.
-
-## Refusals are a 200 with a token
-
-`unknown_key` and `invalid_value`, from `domain.preferences.WRITE_OUTCOMES`. The two
-reasons Unit 17 settled and Unit 29c re-settled: `check_openapi_drift` guards what a
-handler **declares**, so a branch living in a `problem+json` body is absent from
-`openapi.json` and reaches the BFF as `unknown`; and the page would be telling causes
-apart by reading English prose, which is forbidden outright.
-
-The bound on a submitted string is the one exception and it is FastAPI's, not this
-module's -- a megabyte of `goals` is refused at the framework's 422 before any of
-this runs, because a body that large is not a preference somebody typed.
-
-## The data boundary
-
-`DEMO_USER`, exactly as `positions.py`, `alerts.py`, `reports.py` and `chat.py`. It
-is more tempting to parameterise on a write than on a read, and it is the one change
-that removes the boundary while looking like a feature.
+**`DEMO_USER`**, as everywhere else on this API.
 """
 
 from __future__ import annotations
@@ -96,14 +66,13 @@ _PROPOSAL_ID = Path(description="The proposal's id, as the card was rendered wit
 class PreferenceBody(BaseModel):
     """One submitted value.
 
-    `extra="forbid"` for the reason every job payload has it: a body is a contract
-    between a deployed frontend and a deployed API, and a silently ignored field is
-    a setting somebody believes they saved.
+    `extra="forbid"`: a body is a contract between a deployed frontend and a deployed
+    API, and a silently ignored field is a setting somebody believes they saved.
 
-    The list bound is generous and exists only to keep a hostile body from reaching
-    the normaliser at all; the real limits are `domain.preferences`', and they answer
-    `invalid_value` rather than a 422 because they are a rule about preferences
-    rather than about wire shape.
+    The list bound is generous and only keeps a hostile body from reaching the
+    normaliser. The real limits are `domain.preferences`', and they answer
+    `invalid_value` rather than a 422 because they are a rule about preferences rather
+    than about wire shape.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -176,21 +145,17 @@ async def put_preference(
 
 @router.post("/preferences/seen", summary="Record that these preferences were shown")
 async def seen(body: SeenBody) -> SeenOut:
-    """The producer of `seen_at`, and therefore of two of Block 02's five tiers.
+    """The producer of `seen_at`, and therefore of two of the five preference tiers.
 
-    `docs/blocks/06-frontend.md` calls `/settings` non-optional for this one reason:
-    without a surface that shows somebody a value, `default_seen` has no producer and
-    the difference between a default nobody has met and a default somebody left alone
-    is unobservable.
+    Without a surface that shows somebody a value, `default_seen` has no producer and
+    the difference between a default nobody has met and a default somebody left alone is
+    unobservable.
 
-    Monotonic in the store, so a reload, a double render or a retry costs nothing --
-    which is what lets a page issue it on every paint without keeping state.
+    Monotonic in the store, so a reload, a double render or a retry costs nothing, which
+    is what lets a page issue it on every paint without keeping state.
 
-    A **key** rather than an id. The id-addressed variant Block 07 section 3.3 asks
-    for belongs to the proposal card, whose id matters because a report read three
-    weeks later may render a proposal that has since been resolved and replaced on the
-    same key. An active settings row has no such ambiguity: the partial unique index
-    makes (user, key) address exactly one.
+    A **key** rather than an id: the partial unique index makes (user, key) address
+    exactly one active row, which a proposal cannot borrow.
     """
     pool = get_pool()
     async with pool.connection() as conn:
@@ -201,19 +166,14 @@ async def seen(body: SeenBody) -> SeenOut:
 async def proposal_seen(proposal_id: Annotated[int, _PROPOSAL_ID]) -> ProposalSeenOut:
     """The producer of a proposal's `seen_at`, and of the clock that expires it.
 
-    An **id**, where the settings write two routes up takes a key, and the
-    difference is the one this module's docstring already draws. An active
-    preference is addressed by its key because the partial unique index makes
-    (user, key) exactly one row. A proposal cannot borrow that: Block 07 section
-    3.3 puts the same card at the end of a report, a report may be opened weeks
-    after it was written, and by then the key may carry a proposal that is not the
-    one the card names. A key-addressed write would mark whichever row is there now.
+    An **id**, where the settings write takes a key: a key-addressed write would mark
+    whichever proposal is on that key now, which for a card rendered weeks ago is not
+    the one it names.
 
-    Three outcomes rather than a count. `already_seen` is the ordinary second
-    render and not a failure -- `seen_at` is monotonic, so the clock still runs
-    from the first -- and `not_found` is a card whose proposal has been resolved
-    since it was rendered, which is exactly what section 3.3b says a renderer must
-    expect.
+    Three outcomes rather than a count. `already_seen` is the ordinary second render and
+    not a failure, since `seen_at` is monotonic and the clock still runs from the first;
+    `not_found` is a card whose proposal has been resolved since it was rendered, which
+    a renderer must expect.
     """
     pool = get_pool()
     async with pool.connection() as conn:
@@ -224,19 +184,17 @@ async def proposal_seen(proposal_id: Annotated[int, _PROPOSAL_ID]) -> ProposalSe
 async def proposal_decision(
     proposal_id: Annotated[int, _PROPOSAL_ID], body: DecisionBody
 ) -> ProposalDecisionOut:
-    """The one write that turns something a model heard into a stored preference.
+    """Turn something a model heard into a stored preference, or decline it.
 
-    Two buttons and three of section 3.3's controls. "Later" posts nothing at all:
-    the card reshows on the next render and `expire_stale_proposals` is what
-    eventually releases the key, so a deferral needs neither a status nor a route.
-    Giving it one would either invent a fifth status or quietly convert a deferral
-    into a decline.
+    Two buttons for three controls. "Later" posts nothing at all: the card reshows on
+    the next render and `expire_stale_proposals` eventually releases the key, so a
+    deferral needs neither a status nor a route -- giving it one would either invent a
+    fifth status or quietly convert a deferral into a decline.
 
-    Every refusal is a 200 with a token from `DECISION_OUTCOMES`, the shape the ack
-    and the settings write already use, and `stale` is the interesting one: it says
-    the key has been answered from the form since this card was written, so
-    confirming it would undo a later decision. That is not an error and a 409 would
-    read as one.
+    Every refusal is a 200 with a token from `DECISION_OUTCOMES`, and `stale` is the
+    interesting one: the key has been answered from the form since this card was
+    written, so confirming it would undo a later decision. That is not an error, and a
+    409 would read as one.
     """
     pool = get_pool()
     async with pool.connection() as conn:

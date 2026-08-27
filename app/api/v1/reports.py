@@ -1,38 +1,23 @@
 """The report archive: the list, one document, and the same document as a file.
 
-Block 07 section 2, Block 03 section 5. Three endpoints and all three are reads --
-this resource has no write at all, and that is a property of what it is rather
-than an unfinished half. A report is written by a job on a schedule; a person
-opens one, and the only thing they can do to it is take a copy away.
+Three endpoints and all three are reads. This resource has no write, which is a
+property of what it is: a report is written by a job on a schedule, and the only thing
+a person can do to one is take a copy away.
 
-## Why an id here, when an alert has none
+**An id here, where an alert refuses one.** Resolving a rule key requires a user, so an
+alert's scope is in the statement or the statement does not run. `report` is the
+opposite case: it has a `bigserial`, its natural key is three path segments nobody wants
+to type, and every read goes through `store/report.fetch`, whose
+`WHERE id = %s AND user_id = %s` puts the scope back. A test points this endpoint at
+another user's report.
 
-`/v1/alerts/{rule_key}/instruments/{symbol}` refuses a surrogate id on purpose:
-resolving a rule key *requires* a user, so the scope is in the statement or the
-statement does not run. `report` is the opposite case. It has a `bigserial`
-already, it is addressed by `UNIQUE (user_id, period_kind, period_start)` which is
-three path segments nobody wants to type, and every read here goes through
-`store/report.fetch`, whose `WHERE id = %s AND user_id = %s` puts the scope back in
-the statement. The property Unit 18 was protecting is kept by the store rather than
-by the URL, and there is a test that points this endpoint at another user's report.
+**The refusal is a 200**, with a token from `REPORT_UNAVAILABLE_KINDS`, because a branch
+answered with `problem+json` is absent from `openapi.json` and reaches a client as
+`unknown`. The CSV route is the exception: there is no four-column shape meaning "this
+report does not exist" and a spreadsheet renders no token, so it raises the framework's
+own 404, already RFC 9457 through `api/main.py`.
 
-## The refusal is a 200
-
-An unknown id answers `available: false` with a token from
-`REPORT_UNAVAILABLE_KINDS`, for the two reasons Unit 17 settled: `check_openapi_drift`
-guards what a handler **declares**, so a branch living in a `problem+json` body is
-absent from `openapi.json` and reaches the BFF as `unknown`; and the page would
-then be telling causes apart by reading English prose, which is forbidden.
-
-The CSV route is the exception and it is a different question. There is no
-four-column shape that means "this report does not exist", and a spreadsheet is not
-a surface that renders a token, so that route raises the framework's own 404 --
-which is already RFC 9457 through `api/main.py`.
-
-## The data boundary
-
-`DEMO_USER`, exactly as `positions.py`, `alerts.py` and `chat.py`. A `user_id`
-parameter is the one change that removes it while looking like a feature.
+**`DEMO_USER`**, as everywhere else on this API.
 """
 
 from __future__ import annotations

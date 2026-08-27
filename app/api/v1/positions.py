@@ -1,47 +1,23 @@
-"""What the demo user holds, what it is worth, and -- since Unit 39 -- how it changes.
+"""What the demo user holds, what it is worth, and how it changes.
 
-The first read-only `/v1` resource. Unit 8 built `services/portfolio.get_portfolio`
-and deliberately did not expose it, on the grounds that an endpoint whose wire shape
-nothing types is a contract with no reader -- so it lands here, with the page that
-renders it.
+Six routes, of which one is a **write**: `POST /v1/txn`, sharing a path with the read
+of the same name. It lives here rather than beside the instrument catalogue because
+what it appends to is the resource the other five read, and in an append-only ledger
+correcting a holding *is* writing another transaction.
 
-Six routes now, and the sixth is a **write**: `POST /v1/txn`, sharing a path with the
-read of the same name. It is the first thing in this codebase outside a seed script to
-append to `txn`, and it is on this module rather than beside the instrument catalogue
-because what it changes is the resource these other five read. In an append-only ledger
-there is no edit and no delete -- correcting a holding is writing another transaction,
-which is what this endpoint does and the whole of what it does.
+**Every handler declares a `TypedDict` return type rather than `dict`.** Both drift
+gates pass for `-> dict`: the schema is then an untyped object, `openapi-typescript`
+emits `unknown`, and the board is typed against nothing while everything stays green.
 
-## Why the return type is `PortfolioOut` and not `dict`
+**Two refusals, and neither is a 500.** `UnfoldableTxnError` becomes a 422 naming the
+kind, because an operator can act on that and a 500 sends them to the logs for the same
+sentence. And there is no `as_of` parameter: `get_portfolio` accepts one that bounds the
+*ledger* only, so a past date would return a past holding at today's price.
 
-`check_openapi_drift.py` guards `openapi.json` against the code, and
-`check_api_types_drift.py` guards `frontend/lib/api-types.ts` against that. Both
-pass for a handler annotated `-> dict`: the schema is then an untyped object,
-`openapi-typescript` emits `unknown`, and the board would be typed against nothing
-while every gate stayed green. That is what 7a hit on the run-fetch endpoint and
-what the `TypedDict` in `services/portfolio.py` exists to close.
-
-## The refusals
-
-Two, and neither is a 500.
-
-`UnfoldableTxnError` means the ledger holds a transaction kind with no folding rule
--- `fee`, `transfer_in`, `transfer_out`, or a reversing row. `domain/ledger` raises
-rather than skipping because a skipped `transfer_in` understates a holding, and this
-endpoint turns that into a 422 naming the kind. An operator can act on that; a 500
-sends them to the logs to find the same sentence.
-
-There is no `as_of` query parameter. `get_portfolio` accepts one and it bounds the
-*ledger* only, so a past date returns a past holding at today's price -- a real
-answer to a question nobody asked. The tool layer already refuses the argument for
-this reason, and an endpoint that accepted it would quietly mean something else.
-
-## The data boundary
-
-`DEMO_USER` and nothing else, the same rule as `chat.py`: holdings are exactly what
-the free-tier product boundary is about, and a `user_id` parameter -- query, header
-or body -- is the one change that would remove it while looking like a feature. A
-gate test asserts this module does not grow one.
+**`DEMO_USER` and nothing else**, as in `chat.py`. Holdings are what the product's
+model-data boundary is about, and a `user_id` parameter -- query, header or body -- is
+the one change that would remove it while looking like a feature. A gate test asserts
+this module does not grow one.
 """
 
 from __future__ import annotations
@@ -114,16 +90,13 @@ async def positions(
 ) -> PortfolioOut:
     """Fold the ledger, price it, and report what could not be priced.
 
-    Every money field is a string and anything that could not be computed is null --
-    never zero. `total_value` is null unless *every* position was priced, and the
-    page renders a banner plus the per-row values rather than a partial sum.
+    Every money field is a string, and anything that could not be computed is null and
+    never zero. `total_value` is null unless *every* position was priced.
 
-    `account` is validated as `>= 1` and is otherwise **not** checked for existence,
-    which is deliberate: an id belonging to nobody selects no transactions and the
-    answer is an empty portfolio. That is the truthful reply -- there really is nothing
-    held under that scope -- and a 404 would require this endpoint to read the account
-    table to say the same thing. An id belonging to *another user* is filtered by
-    `user_id` in the same statement, so it cannot leak a holding.
+    `account` is validated as `>= 1` and is otherwise not checked for existence: an id
+    belonging to nobody selects no transactions, and an empty portfolio is the truthful
+    answer. An id belonging to another user is filtered by `user_id` in the same
+    statement and cannot leak a holding.
     """
     async with get_pool().connection() as conn:
         try:
@@ -139,13 +112,10 @@ async def positions(
 async def accounts() -> list[AccountOut]:
     """Every active account, for the scope switcher.
 
-    Deliberately carries no figures. A switcher that had to wait for pricing would be
+    Carries no figures, deliberately: a switcher that waited for pricing would be
     unusable in exactly the states somebody reaches for it -- a feed down, or a 422 over
-    an unfoldable transaction they are trying to locate.
-
-    A list rather than an object with a `accounts` key, because there is nothing else to
-    say about the collection. `data_quality` has no meaning here: an account either
-    exists or does not, and there is no price to be missing.
+    the unfoldable transaction they are trying to locate. `data_quality` has no meaning
+    here either, since an account either exists or does not.
     """
     async with get_pool().connection() as conn:
         return await get_accounts(conn, user_id=DEMO_USER)
@@ -156,24 +126,18 @@ async def accounts() -> list[AccountOut]:
     summary="Every account, closed ones included, and what a form may enter",
 )
 async def all_accounts() -> AccountsOut:
-    """The account panel's read, and it is a second endpoint rather than a flag.
+    """The account panel's read: every account, closed ones included.
 
-    `GET /v1/accounts` above answers **which scopes may I look at** and filters closed
-    accounts out. This answers **which accounts do I have** and must not: a panel that
-    could not show a closed one would leave a mistaken closure with no way back, which
-    is the question Unit 42 learned to ask before shipping a write -- what repairs a row
-    this gets wrong.
+    `GET /v1/accounts` answers **which scopes may I look at** and filters closed accounts
+    out. This answers **which accounts do I have** and must not, because a panel that
+    could not show a closed one would leave a mistaken closure with no way back.
 
-    Two endpoints and not one boolean parameter, for the reason `store.all_accounts`
-    gives: the two answers are not interchangeable, and a flag would make handing the
-    wrong one to a scope switcher the shorter thing to write. The shapes differ as well
-    -- this one carries the vocabularies a form has to draw controls from, and the
-    switcher has no use for them.
-
-    `kinds` and `currencies` travel rather than being literals in the component, the
-    `choices` precedent from the preferences work: a hard-coded list in JSX goes stale
-    the day the closed set moves, and the staleness is invisible because the form keeps
-    rendering the wrong set.
+    A second endpoint rather than a boolean parameter, since the two answers are not
+    interchangeable and a flag makes handing the wrong one to a scope switcher the
+    shorter thing to write. The shapes differ too: this one carries `kinds` and
+    `currencies`, the vocabularies a form draws its controls from, which the switcher has
+    no use for. They travel on the wire because a hard-coded list in a component goes
+    stale the day the closed set moves, invisibly.
     """
     async with get_pool().connection() as conn:
         return await list_accounts(conn, user_id=DEMO_USER)
@@ -225,20 +189,18 @@ async def pnl(
 ) -> PnlOut:
     """One calculation, two renderings: the baseline series and the contribution bars.
 
-    **An unavailable range is a 200, not a 4xx.** `1H` is a legitimate thing to ask for and
-    the answer is that this deployment cannot compute it yet; `available: false` plus a
-    reason lets the control that was pressed report why, which is what
-    `SegmentedControl`'s dashed segment is for. A 400 would make a client guess whether it
-    had sent a bad request or met a limitation, and an unknown range name answers the same
-    way for the same reason -- with a message naming the ranges that do exist.
+    **An unavailable range is a 200, not a 4xx.** `1H` is a legitimate thing to ask for
+    and the answer is that this deployment cannot compute it yet, so `available: false`
+    plus a reason lets the control that was pressed report why. A 400 would make a client
+    guess whether it had sent a bad request or met a limitation. An unknown range name
+    answers the same way, with a message naming the ranges that do exist.
 
     A day inside the window that could not be stated produces **no point** and is counted
     in `withheld_days`, with the symbols responsible in `incomplete`. Plotting the rest
     would draw a line that dips wherever a history begins, which reads as a loss.
 
-    The window ends at the last settled session rather than at now, because every point is
-    a close and today's live price is a different kind of figure. The KPI row is where that
-    one belongs.
+    The window ends at the last settled session rather than at now, because every point
+    is a close and today's live price is a different kind of figure.
     """
     async with get_pool().connection() as conn:
         try:
@@ -300,31 +262,17 @@ async def holding(
         Query(ge=1, description="Scope to one account. Omitted folds each and sums."),
     ] = None,
 ) -> HoldingOut:
-    """The facts `page-holding-detail.md` puts above the fold, for one instrument.
+    """Everything the ledger and the feed know about one instrument's position.
 
-    ## An unknown symbol is a 200 with a token, not a 404 with a sentence
-
-    Two things make that the right answer rather than the convenient one. The page has to
-    distinguish *never existed* from *not held in this account*, and a 404 carrying that
-    distinction only in `detail` would put the frontend on backend prose -- forbidden
-    outright, and prose that is English in a Chinese UI besides. And `check_openapi_drift`
-    guards what a handler **declares**: a refusal that lives in a `problem+json` body is
-    absent from `openapi.json`, so `openapi-typescript` hands the BFF `unknown` for exactly
-    the branch the page needs to be type-safe about. That is the defect 7a's run-fetch
-    endpoint shipped and Unit 7b-2 closed, and re-opening it here for the sake of a status
-    code would be a poor trade.
-
-    The page still renders a not-found state. It just chooses which one from
-    `unavailable_kind`, whose members are `SCOPE_UNAVAILABLE_KINDS` -- the same two tokens
-    `GET /v1/pnl?symbol=` already answers with, because "no such instrument" is one fact
-    however many endpoints are asked it.
-
-    ## The figures are the portfolio's, not a per-holding recomputation
+    **An unknown symbol is a 200 with a token, not a 404.** A caller has to tell *never
+    existed* from *not held in this account*, and a 404 carrying that distinction only in
+    `detail` would put a client on backend prose. The token is a member of
+    `SCOPE_UNAVAILABLE_KINDS`, the same two `GET /v1/pnl?symbol=` answers with, because
+    "no such instrument" is one fact however many endpoints are asked it.
 
     `weight` and `cost_share` are shares of portfolio-wide denominators, so this row is
     picked out of the same valuation `/v1/positions` serves rather than computed alone --
-    otherwise both would read as 100% here and as their true fraction there, which is two
-    numbers from two computations disagreeing about one holding.
+    otherwise both would read as 100% here and as their true fraction there.
     """
     async with get_pool().connection() as conn:
         try:
@@ -363,27 +311,23 @@ async def txns(
 ) -> TxnListOut:
     """The append-only ledger for one instrument, as a reader sees it.
 
-    **This endpoint cannot 422 and that is the requirement, not an omission.**
-    `page-holding-detail.md`'s acceptance criterion 2 wants a `transfer_in` row shown as
-    `no rule` on a page whose figures have been replaced by the fold failure -- so the read
-    that displays the cause must not share a failure mode with the read that reports the
-    symptom. It folds nothing and prices nothing, so there is nothing for it to refuse
-    about except the subject.
+    **This endpoint cannot 422, and that is a requirement rather than an omission.** It
+    folds nothing and prices nothing, so the read that displays the cause of a fold
+    failure does not share a failure mode with the reads that report the symptom.
 
-    Every row is returned, including a `fee` -- the one kind with no folding rule -- and any
-    reversing row. Hiding them would turn a loud "there is no rule for this" into a silently shorter
-    history, and this table is the explanation the rest of the product points at.
+    Every row is returned, including a `fee` -- the one kind with no folding rule -- and
+    any reversing row. Hiding them would turn a loud "there is no rule for this" into a
+    silently shorter history.
 
-    `fold_effect` is a closed token from `domain/ledger.FOLD_EFFECTS` and `stops_the_fold`
-    is derived from it there. Two fields rather than a boolean because two independent
-    things stop the fold: a kind with no rule, and a reversing row whose kind has one that
-    must not be applied. A reader sent to check the transaction kind for the second cause
-    would find nothing wrong with it.
+    `fold_effect` is a closed token from `domain/ledger.FOLD_EFFECTS` and
+    `stops_the_fold` is derived from it there. Two fields rather than a boolean, because
+    two independent things stop the fold: a kind with no rule, and a reversing row whose
+    kind has one that must not be applied. A reader sent to check the transaction kind
+    for the second cause would find nothing wrong with it.
 
-    There is no `as_of` and no paging. The ledger is small by construction -- the demo
-    user's is 34 rows across ten instruments -- and one instrument's slice of it is smaller
-    still; a `limit` would be the first thing to make a reader wonder whether the history
-    they are reading is complete, which is the question this page exists to answer.
+    There is no `as_of` and no paging. The ledger is small by construction, and a `limit`
+    would be the first thing to make a reader wonder whether the history they are reading
+    is complete -- which is the question this page exists to answer.
     """
     async with get_pool().connection() as conn:
         result = await get_holding_txns(conn, user_id=DEMO_USER, symbol=symbol, account_id=account)
@@ -405,30 +349,19 @@ _ID = r"^[0-9]{1,18}$"
 class TxnBody(BaseModel):
     """One hand-entered transaction.
 
-    ## Every amount is a string, and so is every id
+    **Every amount is a string, and so is every id.** A `Decimal`-annotated field would
+    accept a JSON float and convert it, which is a float that touched money on its way
+    in, silently and on a path no gate watches. The pattern bounds length as well as
+    shape, so a thousand-digit body is refused before any parsing.
 
-    "Strings at every JSON boundary" is an invariant about what we *emit*, and this is
-    the first body that has to receive one. A `Decimal`-annotated field would accept a
-    JSON float and convert it, which is a float that touched money on its way in -- and
-    it would do so silently, on a path no gate watches, because
-    `check_no_float_money.py` reads our source rather than the wire. So the fields are
-    `str` with a pattern and `Decimal` is applied once, in the route.
+    **`quantity` is unsigned and there is no field for the sign.** The negation is
+    `domain/ledger.signed_quantity`'s. A signed quantity on the wire is a client that can
+    disagree with the ledger's convention, and the disagreement would pass every CHECK: a
+    `buy` of -5 is refused, but a `sell` of -5 submitted as a `buy` is not.
 
-    The pattern bounds the length as well as the shape. Postgres' `numeric(38,18)` is
-    the real limit; this refuses a thousand-digit body before any parsing rather than
-    letting it reach a `Decimal` constructor.
-
-    ## `quantity` is unsigned, and there is no field for the sign
-
-    `sign_out` requires a negative quantity for a `sell`, and the negation is
-    `domain/ledger.signed_quantity`'s. A body carrying a signed quantity would put the
-    ledger's sign convention on the wire, where a client could disagree with it -- and
-    the disagreement would pass every CHECK, because a `buy` of -5 is refused but a
-    `sell` of -5 submitted as a `buy` is not.
-
-    `extra="forbid"`, for the reason `PreferenceBody` gives: a body is a contract
-    between a deployed frontend and a deployed API, and a silently ignored field is a
-    transaction somebody believes they entered.
+    `extra="forbid"`, because a body is a contract between a deployed frontend and a
+    deployed API, and a silently ignored field is a transaction somebody believes they
+    entered.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -473,29 +406,19 @@ class TxnBody(BaseModel):
 
 @router.post("/txn", summary="Append one hand-entered transaction")
 async def add_txn(body: TxnBody) -> TxnWriteOut:
-    """The sixth write on this API, and the first one that changes what the user owns.
+    """Append one transaction to the ledger.
 
-    ## A 200 with a token, on every refusal
+    **Ten outcomes, and every refusal is a 200 with a token.** Eight of them are
+    refusals a person has to tell apart: a split with no ratio and a buy with no price
+    are different mistakes wanting different sentences, and a branch answered with
+    `problem+json` would be absent from this schema and arrive at a client as `unknown`.
 
-    Ten outcomes, and eight of them are refusals a person has to be able to tell apart:
-    a split with no ratio and a buy with no price are different mistakes and want
-    different sentences. `check_openapi_drift` guards what a handler *declares*, so a
-    branch answered with `problem+json` is absent from `openapi.json` and arrives at the
-    BFF as `unknown` -- the same reason `/v1/holdings/{symbol}` and the ack both answer
-    this way.
+    **Malformed shape is still a 422**, and the split is deliberate: "3.7.2 is not a
+    number" is a broken client, and "a split needs a ratio" is a rule about ledgers.
 
-    Malformed *shape* is still a 422 and that split is deliberate. "3.7.2 is not a
-    number" is a broken client; "a split needs a ratio" is a rule about ledgers. The
-    first is FastAPI's to refuse and the second is `domain/ledger`'s.
-
-    ## What is not here
-
-    No `user_id`, ever -- `DEMO_USER`, like every other route in this module, and the
-    temptation is stronger on a write than on a read. No delete, and no correction:
-    `txn` is append-only, so a correction is a row of its own and it has its own route,
-    `POST /v1/txn/reverse`. It is not a mode of this one, because none of the fields
-    below are its caller's to supply -- every one of them is derived from the row being
-    corrected.
+    No `user_id`, ever. No delete and no correction either: `txn` is append-only, so a
+    correction is a row of its own with its own route, `POST /v1/txn/reverse`. It is not
+    a mode of this one, because none of its fields are a caller's to supply.
     """
     async with get_pool().connection() as conn:
         return await add_transaction(
@@ -517,22 +440,16 @@ async def add_txn(body: TxnBody) -> TxnWriteOut:
 class ReverseBody(BaseModel):
     """One correction, which is one id.
 
-    ## Every other field is derived, and that is the security property
+    **Every other field is derived, and that is the security property.** A correction's
+    kind, quantity, price, fee and ratio come from `domain/ledger.mirror_of` applied to
+    the row being corrected. Accepting one on the body would let a caller claim to undo a
+    purchase of ten shares while writing a row that undoes one -- accepted by every
+    CHECK and invisible in every figure, because pair removal never reads either row's
+    arithmetic. A field the server can derive is a field a client can contradict.
 
-    A correction's kind, quantity, price, fee and ratio all come from
-    `domain/ledger.mirror_of`, applied to the row being corrected. None of them is on this
-    body, and adding one would let a caller claim to undo a purchase of ten shares while
-    writing a row that undoes one -- accepted by every CHECK, invisible in every figure,
-    because pair removal never reads either row's arithmetic. It is the same rule
-    `POST /v1/instruments` follows in refusing a `src` on the body: a field the server can
-    derive is a field a client can contradict.
-
-    `txn_id` is digits in a string, like every other id on this API: the frontend may not
-    call `Number()` outside `lib/money.ts`, and an id is opaque rather than arithmetic.
-
-    `extra="forbid"`, so a body carrying `quantity` is a 422 rather than a silently
-    ignored claim. That distinction is the whole of the paragraph above, and there is an
-    adversarial test for it.
+    `txn_id` is digits in a string, like every id on this API: an id is opaque rather
+    than arithmetic. `extra="forbid"`, so a body carrying `quantity` is a 422 rather than
+    a silently ignored claim, with an adversarial test for it.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -545,17 +462,16 @@ class ReverseBody(BaseModel):
 
 @router.post("/txn/reverse", summary="Append the row that corrects another one")
 async def reverse_txn(body: ReverseBody) -> TxnWriteOut:
-    """The ninth write on this API, and the first one that takes something back.
+    """Append the row that corrects another one.
 
-    Seven outcomes, all of them a 200 with a token, and they are a **different closed
-    set** from `POST /v1/txn`'s ten -- `services/ledger.REVERSE_OUTCOMES`. Two members
-    overlap and the rest do not: refusing the kind somebody chose in a form and refusing
-    the kind of a row already in the ledger are two sentences, and a shared set would make
-    the frontend pick between them.
+    Seven outcomes, all of them a 200 with a token, and a **different closed set** from
+    `POST /v1/txn`'s ten -- `services/ledger.REVERSE_OUTCOMES`. Two members overlap and
+    the rest do not: refusing the kind somebody chose in a form and refusing the kind of
+    a row already in the ledger are two sentences.
 
-    The response type is `TxnWriteOut`, shared deliberately. "What happened, and the id if
-    a row was written" is the same question here, and `txn_id` carries the **new** row --
-    the correction -- rather than the one it corrects, which the caller already had.
+    `TxnWriteOut` is shared deliberately, because "what happened, and the id if a row was
+    written" is the same question. `txn_id` carries the **new** row -- the correction --
+    rather than the one it corrects, which the caller already had.
     """
     async with get_pool().connection() as conn:
         return await reverse_transaction(
@@ -566,17 +482,14 @@ async def reverse_txn(body: ReverseBody) -> TxnWriteOut:
 class AccountBody(BaseModel):
     """One hand-created account.
 
-    Three fields and no `is_active`. A create that could arrive already closed is a state
-    with no reader and one more branch for every consumer to think about; closing is its
-    own route because it is its own decision, with its own refusals. `extra="forbid"`, so
-    a body carrying it is a 422 rather than a silently ignored claim.
+    Three fields and no `is_active`: a create that could arrive already closed is a state
+    with no reader, and closing is its own route because it is its own decision.
+    `extra="forbid"`, so a body carrying it is a 422.
 
-    No idempotency key either, and the asymmetry with `TxnBody` is the point: two
-    identical trades are two legitimate rows and only a key can tell a repeated
-    submission from a second purchase, while an account's identity **is**
-    `(user_id, name)` -- so the table is the deduplication and a second press answers
-    `already_exists`. Adding a key here would be machinery guarding a property the schema
-    already has, the same argument `POST /v1/instruments` makes.
+    **No idempotency key, and the asymmetry with `TxnBody` is the point.** Two identical
+    trades are two legitimate rows, so only a key tells a repeated submission from a
+    second purchase; an account's identity **is** `(user_id, name)`, so the table is the
+    deduplication and a second press answers `already_exists`.
 
     `name` is bounded here as well as in `domain/accounts`, and the two bounds mean
     different things: this one refuses a megabyte before any parsing, and
@@ -609,16 +522,13 @@ class AccountBody(BaseModel):
 
 @router.post("/accounts", summary="Create an account the seed never had")
 async def add_account(body: AccountBody) -> AccountWriteOut:
-    """The ninth write on this API, and the first one on the ledger's other dimension.
+    """Create one account.
 
     Five outcomes, all of them a 200 with a token, because a name that is too long and a
-    name already taken are different mistakes and want different sentences.
-    `check_openapi_drift` guards what a handler *declares*, so a branch answered with
-    `problem+json` is absent from `openapi.json` and arrives at the BFF as `unknown`.
+    name already taken are different mistakes wanting different sentences.
 
-    Malformed *shape* is still a 422 and that split is deliberate, the same one
-    `POST /v1/txn` draws: "name is 40 kilobytes" is a broken client, and "that name is
-    taken" is a rule about accounts.
+    Malformed shape is still a 422, the same split `POST /v1/txn` draws: "name is 40
+    kilobytes" is a broken client, and "that name is taken" is a rule about accounts.
     """
     async with get_pool().connection() as conn:
         return await create_account(
@@ -644,27 +554,18 @@ async def deactivate_account(
         ),
     ],
 ) -> AccountWriteOut:
-    """The tenth write, and the first one that takes a capability away.
+    """Close one account. Not deleting it, and not renaming it.
 
-    ## Closing, not deleting, and not renaming
+    The row keeps its id and every `txn` still points at it, so a closed account keeps
+    its history in every figure. What changes is that the scope switcher stops offering
+    it and the entry form stops accepting it.
 
-    The row keeps its id and every `txn` still points at it. `txns_by_account` has never
-    filtered `is_active` and must not start, so a closed account keeps its history in
-    every figure -- what changes is that the switcher stops offering it and the entry
-    form stops accepting it. Intent, not fact, which is the distinction Block 02 already
-    draws between a watchlist tier and a holding.
+    `account` is not on ARCHITECTURE section 6's append-only list, which is what makes an
+    `UPDATE` legitimate here while the `txn` table next door forbids one.
 
-    `account` is **not** on ARCHITECTURE section 6's append-only list, which is what makes
-    an `UPDATE` legitimate here while the `txn` table next door forbids one.
-    `services/accounts.deactivate` says why the two tables answer differently.
-
-    ## The id is in the path, and the scoping is not
-
-    `POST /v1/preferences/{proposal_id}/decision` is the house style for an action on a
-    surrogate id. What keeps it safe is not the path shape but
-    `store/ledger.account_by_id`, whose `WHERE` carries the user -- so a caller trying
-    somebody else's id gets `unknown_account` rather than a 404 that would confirm the
-    row exists.
+    The id is in the path and the scoping is not: `store/ledger.account_by_id` carries
+    the user in its `WHERE`, so a caller trying somebody else's id gets `unknown_account`
+    rather than a 404 that would confirm the row exists.
     """
     async with get_pool().connection() as conn:
         return await deactivate(conn, user_id=DEMO_USER, account_id=account_id)
