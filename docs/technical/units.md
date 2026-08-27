@@ -18,9 +18,8 @@ is not part of a clone.
 
 ## Units that predate this file
 
-Seven units ran before this file existed and have no entry below. What they built is
-in `ARCHITECTURE.md` section 1 and in [layout.md](layout.md); why is in the
-untracked working notes.
+These units have no entry below. What they built is in `ARCHITECTURE.md` section 1
+and in [layout.md](layout.md); why is in the untracked working notes.
 
 - Unit 1 -- repo skeleton, Docker Compose, all migrations
 - Unit 1.5 -- English-only source, private docs, schema fixes, gates
@@ -29,10 +28,6 @@ untracked working notes.
 - Unit 4 -- `QuoteProvider` plus two real websocket clients and captured fixtures
 - Unit 5 -- alert state machine, outbox, MailHog, the walking-skeleton acceptance
 - Unit 6a -- tool loop, budget, context assembly, replay regime A
-
-Units 6b, 6c and 11 were on that list until their findings turned out to be held
-only by `ARCHITECTURE.md` section 7, which is not where a unit's record belongs.
-They have entries below.
 
 ## Contents
 

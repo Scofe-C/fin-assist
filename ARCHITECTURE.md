@@ -508,8 +508,8 @@ Execution is broken into review-gated units, Unit 1 through Unit 49, and every o
 of them is `done`. What each built, the defects it found and what it deliberately did
 not build is [units.md](docs/technical/units.md), one section per unit and **newest
 first**: the reverse of the order they were done in, so the most recent is the one a
-reader meets without scrolling. Its index is the whole list, including the ten early
-units that predate the file and have no section.
+reader meets without scrolling. Its contents list every section, and the units that
+ran before the file existed are named ahead of them.
 
 **Walking-skeleton acceptance**: replay ticks, trigger three minute-evaluations by
 hand, and MailHog receives **exactly one** mail; one `X-Trace-Id` greps out the
