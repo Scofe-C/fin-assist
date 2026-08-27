@@ -19,9 +19,9 @@ versioned evaluation + a single agent whose cost is accountable.**
 > written summary checked figure by figure against them, and is **delivered**: the
 > mail is written in the freeze's own transaction, so a report whose analysis never
 > arrives still puts its numbers in an inbox.
-> See [ARCHITECTURE.md](ARCHITECTURE.md) for the full target structure with every
-> unbuilt part marked, and the *What is not built yet* section below for the short
-> version.
+> See [ARCHITECTURE.md](ARCHITECTURE.md) for the design with every unbuilt part
+> marked, and [docs/technical/status.md](docs/technical/status.md) for what runs
+> today and what does not, area by area.
 
 ---
 
@@ -46,9 +46,9 @@ serialization entry point. A CI gate fails the build if `float(` appears outside
 the one module allowed to use it, and an eslint rule blocks `parseFloat` /
 `Number()` in the frontend outside `lib/money.ts`.
 
-**Four independent version numbers.** `prompt_version`, `toolset_version`,
-`skillset_version` and `facts_version` move separately, so an evaluation result
-can be attributed to the thing that actually changed.
+**Five independent version numbers.** `prompt_version`, `toolset_version`,
+`skillset_version`, `facts_version` and `SUMMARIZER_VERSION` move separately, so an
+evaluation result can be attributed to the thing that actually changed.
 
 **Explicitly out of scope, permanently:** direction prediction, buy/sell
 signals, return forecasting, sequence models on prices, and any live trading
