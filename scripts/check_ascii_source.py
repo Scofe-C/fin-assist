@@ -85,8 +85,6 @@ SOURCE_ROOTS = (
 SOURCE_FILES = (
     "README.md",
     "ARCHITECTURE.md",
-    "UNITS.md",
-    "DEPENDENCIES.md",
     "CLAUDE.md",
     # docs/technical/ is the tracked English documentation. Listed here before the
     # files exist, which is safe: a name that does not resolve is skipped.

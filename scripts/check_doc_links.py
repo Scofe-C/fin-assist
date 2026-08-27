@@ -1,8 +1,8 @@
 """Every internal link between the tracked markdown files must resolve.
 
 `ARCHITECTURE.md` section 8 is an index: each row names a change and links to that
-row's own section in `DEPENDENCIES.md`. There are ninety-nine of those, forty-five
-more that point within a file, and a handful into `UNITS.md` and `README.md` -- and
+row's own section in `docs/technical/dependencies.md`. There are ninety-nine of those, forty-five
+more that point within a file, and a handful into `docs/technical/units.md` and `README.md` -- and
 until this gate existed nothing checked any of them. Renaming a heading, or
 shortening a row, broke the link with no error and no failing test, and the reader
 who followed it landed at the top of a three-thousand-line file rather than at the
@@ -20,7 +20,7 @@ Anchors resolve by GitHub's own slug rule, because that is what the reader's bro
 will do: take the heading's rendered text, lowercase it, drop everything that is not
 a letter, a digit, a space, a hyphen or an underscore, and turn spaces into hyphens.
 Repeated headings take the `-1`, `-2` suffixes GitHub appends, which is how the
-second `### Done` in `UNITS.md` is reachable at all.
+second `### Done` in `docs/technical/units.md` is reachable at all.
 
 Fenced code blocks are skipped on both sides. A `#` inside a fence is a shell
 comment and not a heading, and a link inside one is an example rather than a

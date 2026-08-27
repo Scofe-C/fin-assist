@@ -112,7 +112,7 @@ async def resume_thread(
     ## The preferences come from `preferences_of`, unchanged
 
     That function was written for this call and has been waiting for it.
-    `DEPENDENCIES.md` says multi-turn "adds a caller and no path", and this is the
+    `docs/technical/dependencies.md` says multi-turn "adds a caller and no path", and this is the
     caller: turn seven is answered under what turn one froze because it goes through
     the same read turn one did, not because anything here remembered to.
     """

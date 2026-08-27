@@ -192,7 +192,7 @@ def test_an_empty_ledger_is_an_empty_portfolio_and_not_a_failure():
 # -- the risk block ----------------------------------------------------------
 #
 # `RiskMetricsOut` had no drift guard at all, and the reason it was missing is the
-# reason it is needed. `DEPENDENCIES.md#any-endpoints-response-shape` asks for a
+# reason it is needed. `docs/technical/dependencies.md#any-endpoints-response-shape` asks for a
 # `TypedDict` beside the `as_json()` that produces it *and* a recursing key-set
 # test; the TypedDict landed in Unit 23 with the note that no endpoint returns it
 # yet, and the test was never written because there was no handler to annotate.

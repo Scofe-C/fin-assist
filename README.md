@@ -1049,6 +1049,7 @@ fixtures/      recorded provider frames, synthetic ticks, and the demo portfolio
 See [ARCHITECTURE.md](ARCHITECTURE.md) for the planned structure, the
 component-by-component build status, and the invariants that hold across the
 whole codebase. Two files hang off it and are read on demand rather than up
-front: [UNITS.md](UNITS.md), what each review-gated unit built and what it
-found, and [DEPENDENCIES.md](DEPENDENCIES.md), the rationale behind each row of
+front: [units.md](docs/technical/units.md), what each review-gated unit built and what it
+found, and [dependencies.md](docs/technical/dependencies.md), the rationale behind
+each row of
 its cross-block dependency index.

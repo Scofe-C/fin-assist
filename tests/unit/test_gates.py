@@ -161,7 +161,7 @@ def test_an_underscore_survives_and_markup_does_not():
 
 
 def test_repeated_headings_are_reachable_by_suffix(tmp_path: Path):
-    # UNITS.md has forty-five sections and most of them contain a `### Done`.
+    # docs/technical/units.md has forty-five sections and most of them contain a `### Done`.
     path = write_md(tmp_path, "u.md", "### Done\n\ntext\n\n### Done\n\ntext\n")
     assert anchors(path) == {"done", "done-1"}
 

@@ -33,7 +33,7 @@ switch on; and the token counts are `prompt_eval_count` / `eval_count` with no
 cache fields at all.
 
 `parallel` records two calls in one round and the fan-out that answers them, which
-is the per-round question `DEPENDENCIES.md` requires a captured pair for.
+is the per-round question `docs/technical/dependencies.md` requires a captured pair for.
 
 `thinking` records a qwen3 response, whose `message.thinking` carries the model's
 reasoning **beside** the answer. That field must never reach `Completion.text`:
