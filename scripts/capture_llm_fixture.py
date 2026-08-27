@@ -8,18 +8,14 @@
 THIS IS NOT A GATE. It makes a network call and spends free-tier quota, so it is
 never added to check_all.py or to CI, and CI makes no network access at all.
 
-It exists for the reason `capture_ws_fixture.py` exists, and the reason is not
-tidiness: a hand-authored fixture proves only that the decoder matches the format
-we believed in, and cannot discover that we believed wrong. Unit 4 paid for that
-lesson -- the captured Finnhub frames are what exposed a defect rejecting 85% of
-one provider's trades, which no unit test could have seen. The Interactions API
-is new enough that the published documentation does not pin every field this
-client has to read, so nothing is decoded until a real response is on disk.
+A hand-authored fixture proves only that the decoder matches the format we
+believed in, and cannot discover that we believed wrong. The Interactions API is
+new enough that the published documentation does not pin every field this client
+has to read, so nothing is decoded until a real response is on disk.
 
 **This script builds its request by hand and imports nothing from
-`app/agent/llm/`.** That is deliberate. A capture script that used the client
-would record whatever the client already believes, which is precisely the
-circularity the recording is supposed to break.
+`app/agent/llm/`**, or it would record whatever the client already believes --
+the circularity the recording exists to break.
 
 Three fields are recorded so they can be settled by arithmetic rather than by
 assumption, because reading them wrong is silent:
@@ -32,27 +28,17 @@ Each file is one exchange: a header line, the request we sent, then the response
 verbatim. The request is recorded too because the decoder is only half the
 contract -- the other half is that this request shape was accepted.
 
-## Why there is a two-step scenario
+Every recording here was once a *first* round, so the request shape that matters
+most had none: the one carrying a `function_call` step back. Dropping the thought
+signature on that request reads as correct and produces `400 Request contains an
+invalid argument`, on round two only.
 
-For a while every recording here was a *first* round, and the request shape that
-matters most had none: the one that carries a `function_call` step back. That gap
-is why a defect survived a review. A reviewer reasoned that a thought signature
-belongs to the model that produced it and should be dropped when the client
-degrades to another model, which reads well, and there was no recording to
-contradict it. Three real turns then died on `400 Request contains an invalid
-argument` -- always the ones that degraded on round two, never round one, because
-round two is the first request with a `function_call` in it.
-
-`tool_result` records that request -- and writes **two** files from one live first
-round: the request as it should be sent, and the same request with the thought
-step removed. Both go out with the same model, the same call id and the same
-result, so the difference between the 200 and the 400 is one step and the 400 is
-attributable rather than merely coincident.
-
-One invocation, two files, deliberately. Capturing the halves separately is what
-the first attempt did, and it needed a second live first round -- so the pair also
-differed by its call id, and a pair that differs in two things demonstrates
-nothing. The pair is the unit; there is no flag for half of it.
+`tool_result` records it, and writes **two** files from one live first round: the
+request as it should be sent, and the same request with the thought step removed.
+Same model, same call id, same result, so the difference between the 200 and the
+400 is one step. Capturing the halves separately needs a second live first round,
+so the pair would differ by its call id too, and a pair differing in two things
+demonstrates nothing. The pair is the unit; there is no flag for half of it.
 """
 
 from __future__ import annotations
@@ -170,9 +156,8 @@ def build_second_round(
 ) -> dict[str, Any]:
     """Round two, from what round one actually returned.
 
-    `drop_signature` omits the thought step and changes nothing else, which is the
-    whole design of the pair: two files whose requests differ by one step, so the
-    400 is attributable rather than merely recorded.
+    `drop_signature` omits the thought step and changes nothing else, so the two
+    requests differ by exactly one step.
     """
     thoughts: list[dict[str, Any]] = []
     call: dict[str, Any] | None = None
@@ -268,12 +253,10 @@ def resolve_key(bad_key: bool) -> str:
 def capture(scenario: str, model: str, *, bad_key: bool, timeout: int) -> list[Exchange]:
     """Run the scenario and return every exchange worth writing.
 
-    A list rather than one tuple, because `tool_result` is a pair and the pair is
-    what carries the meaning -- see the module docstring. The request travels with
-    its response rather than being rebuilt by the caller: rebuilding was harmless
-    while every scenario was one deterministic request, and is wrong the moment a
-    request depends on a live response, because it would file round one's body
-    beside round two's answer.
+    A list rather than one tuple, because `tool_result` is a pair. The request
+    travels with its response rather than being rebuilt by the caller: rebuilding a
+    request that depends on a live response files round one's body beside round
+    two's answer.
     """
     key = resolve_key(bad_key)
     body = build_request(scenario, model)
@@ -311,12 +294,10 @@ def capture(scenario: str, model: str, *, bad_key: bool, timeout: int) -> list[E
     # The accepted request first, then the same request minus its thought step.
     # One `first` for both, so the two differ by exactly that step.
     #
-    # Nothing is written until both are in hand, and `expect` is why. A capture that
-    # runs out of quota mid-pair used to overwrite two good recordings with two
-    # rate-limit bodies, which is the worst outcome available: a fixture named for
-    # an accepted shape whose contents are a refusal still loads, still parses, and
-    # asserts the opposite of what it claims. A failed capture must leave the last
-    # good one alone.
+    # Nothing is written until both are in hand: a capture running out of quota
+    # mid-pair used to overwrite two good recordings with two rate-limit bodies, and
+    # a fixture named for an accepted shape whose contents are a refusal still loads
+    # and still parses.
     for name, why, drop, expect in (
         ("interaction_tool_result.json", SCENARIOS[scenario]["why"], False, 200),
         (
@@ -390,9 +371,8 @@ def _report_usage(response: Any) -> None:
 
     `total_tokens` balances against its parts under exactly one reading of "does
     input already include cached", and under exactly one reading of "are thinking
-    tokens inside output". Deciding that by reading documentation and then writing
-    a test from the same reading would enshrine the guess; this prints the numbers
-    so the decoder can be written against arithmetic that closes.
+    tokens inside output". Printing the numbers settles both by arithmetic; a test
+    written from the same reading as the decoder would enshrine the guess.
     """
     usage = response.get("usage") if isinstance(response, dict) else None
     if not isinstance(usage, dict):

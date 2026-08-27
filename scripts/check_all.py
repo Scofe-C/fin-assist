@@ -3,8 +3,8 @@
     uv run python scripts/check_all.py
     uv run python scripts/check_all.py --fast     # skip anything needing services
 
-CI is dormant until the backend is mostly built out (Block 08), so this script
-is the real gate right now.
+This is what guards a commit locally. `.github/workflows/ci.yml` runs most of
+these rows too and enumerates which; four here are not there.
 
 Three outcomes, deliberately kept distinct: PASS, FAIL, and SKIP. A skipped
 check is never reported as a pass. That distinction is the whole point --
@@ -54,12 +54,11 @@ def postgres_reachable(url: str) -> bool:
 
 
 def redis_reachable(url: str) -> bool:
-    """The same probe, for the service this runner did not used to look at.
+    """The same probe, for Redis.
 
     Thirty-five contract tests take a `redis_client` fixture that skips when Redis
     is unreachable, so a run with Postgres up and Redis down printed PASS over a
-    suite in which a third of the modules had skipped. That is the distinction this
-    whole script exists to keep -- and it did not hold for its own contract row.
+    suite in which a third of the modules had skipped.
     """
     return _reachable(url, 6379)
 
@@ -90,11 +89,7 @@ def _utf8_streams() -> None:
     lint failure was reported as a crash in the harness with the actual error nowhere on
     screen.
 
-    Fifth instance of one shape in this repository: `configparser` reading a config in the
-    system encoding, `try_agent_turn.py` printing an answer through a GBK console, a check
-    piping `curl` into Python and mangling UTF-8, a mutation script decoding vitest output.
-    The habit is to name the encoding at every boundary; a gate runner is the last place
-    that should be discovered by a traceback.
+One shape this repository keeps hitting -- see ARCHITECTURE.md, "Source language".
 
     `errors="replace"` rather than strict: the job here is to show a failure, and a
     substituted glyph shows it while an exception hides it.
@@ -144,10 +139,8 @@ def run_counting_skips(name: str, cmd: list[str]) -> Result:
     so a wrong password produced three skipped cases, a handful of passing loader
     tests that need no services, exit 0, and a green row.
 
-    That is this script's founding defect, appearing in the row added to guard
-    against it. A skip is now reported as SKIP with the tally, and the tally travels
-    on PASS as well: a PASS with no count cannot be told from a PASS over zero
-    cases.
+A skip is reported as SKIP with the tally, and the tally travels on PASS as
+    well: a PASS with no count cannot be told from a PASS over zero cases.
     """
     result = run(name, cmd)
     if result.status != PASS:
@@ -165,16 +158,11 @@ def run_counting_skips(name: str, cmd: list[str]) -> Result:
 def decide_skills_gate(repo_root: Path) -> Result | None:
     """Run the skill gate, or SKIP it if the package is not there at all.
 
-    Before Unit 31 this returned a SKIP unconditionally, because `skills/` did not
-    exist and `check_skills.py` exits 0 in that case -- and status here comes from
-    the exit code alone, so letting the script decide would have printed PASS for
-    a check that never ran. That was the whole reason the decision lived here.
-
-    Block 05 landed, so the honest answer is now to run it. The remaining branch is
-    not the old one: the skills live at `app/agent/skills/` because that is what
-    the Dockerfile copies, and if that package is missing this runner says SKIP
-    while `check_skills.py` itself says FAIL -- the two disagree on purpose, since
-    a developer with a broken checkout wants "did not run" and CI wants "broken".
+Status here comes from the exit code alone and `check_skills.py` exits 0 when
+    the package is absent, so the decision cannot be left to it. The skills live at
+    `app/agent/skills/` because that is what the Dockerfile copies; a missing package
+    is SKIP here and FAIL there, on purpose -- a developer with a broken checkout
+    wants "did not run" and CI wants "broken".
     """
     if (repo_root / "app" / "agent" / "skills").is_dir():
         return None
@@ -224,9 +212,8 @@ def main() -> int:
         )
     )
     # Same shape as the catalogue gate above and placed beside it: two small files
-    # read from disk, no services, and a failure that renders as success. A dead
-    # anchor still looks like a link, and section 8 of ARCHITECTURE.md is ninety-nine
-    # of them pointing into docs/technical/dependencies.md.
+    # read from disk, no services, and a failure that renders as success -- a dead
+    # anchor still looks like a link, and every row of section 8 is one.
     results.append(
         run("doc links", [uv, "run", "python", "scripts/check_doc_links.py"])
     )
@@ -258,10 +245,8 @@ def main() -> int:
     else:
         env_before = os.environ.get("TEST_DATABASE_URL")
         os.environ["TEST_DATABASE_URL"] = test_db
-        # Counted, not just exit-coded, and for the reason this row already carries
-        # in `redis_reachable`'s docstring: thirty-five of these tests skip when
-        # Redis is unreachable. That probe catches an absent server; it cannot catch
-        # a present one that the tests skipped past anyway. Measured before
+        # Counted, not just exit-coded: `redis_reachable`'s probe catches an absent
+        # server, not a present one the tests skipped past anyway. Measured before
         # tightening: 437 passed, 0 skipped, so strictness costs nothing today. The
         # day a test earns a standing skip, this row goes SKIP and somebody has to
         # decide that on purpose rather than never notice.
@@ -273,12 +258,11 @@ def main() -> int:
 
     # -- regime A: the eval tier, its own row ----------------------------------
     #
-    # Its own row and not a line inside the contract suite. If it hid there, an
+    # Its own row and not a line inside the contract suite: hidden there, an
     # unreachable service would report one SKIP for the whole tier and the absence
-    # of the golden cases would be invisible -- and this file's entire argument is
-    # that absent and OK must not share a representation. `run_counting_skips` is
-    # what makes that true rather than aspirational: it reads the tally out of
-    # pytest's own summary, because exit 0 is also what a tier of skips produces.
+    # of the golden cases would be invisible. `run_counting_skips` reads the tally
+    # out of pytest's own summary, because exit 0 is also what a tier of skips
+    # produces.
     if args.fast:
         results.append(skipped("regime A eval", "--fast"))
     elif missing is not None:

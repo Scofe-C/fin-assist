@@ -6,20 +6,14 @@ rather than assertions a pipeline should enforce. The gate that came out of the 
 is `frontend/tests/table-widths.test.ts`, which is pure arithmetic over the declared
 column budget and needs nothing but node.
 
-## Why this exists
-
 `frontend/vitest.config.ts` refuses DOM testing on purpose -- no jsdom, no
-testing-library, no component rendering -- so nothing in the repo could see a layout
-defect. Unit 14's defect was a holdings table whose seven fixed `ch` allowances summed to
-more than the container, which made `table-fixed` hand the unspecified symbol column
-**zero** width and paint its content on top of the quantity column. Sixty-seven passing
-tests could not see it, static reading did not catch it, and one measurement showed 24
-overlapping text boxes at 1440px.
+testing-library, no component rendering -- so nothing else in the repo can see a layout
+defect. Measured: a holdings table whose seven fixed `ch` allowances summed to more than
+the container made `table-fixed` hand the unspecified symbol column **zero** width and
+paint its content on top of the quantity column -- 24 overlapping text boxes at 1440px,
+with 67 tests passing.
 
-So the capability is the point: this reads geometry off a real browser and reports what is
-actually on top of what.
-
-## What it reports
+What it reports:
 
 `overlap`     pairs of text-bearing elements whose **line boxes** intersect. Two in-flow
               should never intersect, so any pair is a defect. Positioned elements are
@@ -32,30 +26,21 @@ actually on top of what.
 `columns`     the resolved `<col>` widths and each header and first-row cell's box, so a
               collapsed column shows up as a number rather than as a symptom.
 
-## The hit mode
-
 `--hit SELECTOR` asks where a click actually lands: `elementFromPoint` at 5%, 50% and
 90% across each match's row, and the check is that it resolves to **that row's own
-anchor**. Unit 17 did this by hand for the holdings table and nothing did it again, so
-`/reports` shipped with `.row-link` on the `<tr>` instead of the anchor and no positioned
-ancestor -- eight `::after` boxes the width of the viewport, over the whole page, none of
-them a link. 87 probes missed and every one resolved to `TR`.
-
-The assertion is deliberately about the anchor rather than the overlay:
-`elementFromPoint` never returns a pseudo-element, so "did I hit the ::after" cannot be
-asked here and would pass for the wrong reason. The `::after` position and used width are
-printed beside a miss instead, which is where `1440px` gives the defect away.
+anchor**. Measured on `/reports`, which shipped `.row-link` on the `<tr>` instead of the
+anchor and with no positioned ancestor: eight `::after` boxes the width of the viewport,
+none of them a link, 87 probes missed and every one resolving to `TR`. Why the anchor
+rather than the overlay is at `report_hit` below.
 
 A match that is not rendered at the width under test -- the mobile cards above 768 -- is
 reported as **skipped** and not counted as passing.
 
-## The fit mode
-
 `--fit SELECTOR` answers "how narrow can this cell be before its content overflows", by
 binary-searching a clone inside a single-column probe table. That is how a column
-allowance gets set from a measurement instead of from arithmetic over the previous
-allowance -- which is exactly how Unit 14's defect was introduced, by growing seven
-numbers by 2ch each with nothing computing the sum.
+allowance gets set from a measurement instead of from arithmetic over the previous one --
+which is how the defect above was introduced, by growing seven numbers by 2ch each with
+nothing computing the sum.
 
 Usage:
 
@@ -115,11 +100,9 @@ CHROME_CANDIDATES = (
 def find_browser() -> str:
     """Locate a Chromium binary, or fail naming every path that was tried.
 
-    Failing loudly matters more here than in the other developer tools, and it is a new
-    failure mode for this directory: the other six fail on a missing credential or a
-    stopped container, and this one fails on a missing *binary*. A silent skip would
-    print "no overlaps found", which is the same class of lie as a green run of skips --
-    the thing `check_all.py` prints SKIP distinctly in order to avoid.
+    A missing binary is this directory's one failure mode that is neither a credential
+    nor a stopped container, and a silent skip would print "no overlaps found" -- the
+    same class of lie as a green run of skips.
     """
     override = os.environ.get(CHROME_ENV)
     if override:
@@ -279,9 +262,7 @@ GEOMETRY_JS = r"""
 })()
 """
 
-# Where a click actually lands. `elementFromPoint` at three points across a row, which is
-# what Unit 17 did by hand for the holdings table and what nothing has done since -- and
-# `/reports` shipped a row whose hit area was an inert box over the whole page.
+# Where a click actually lands: `elementFromPoint` at three points across a row.
 #
 # The assertion is about the **anchor**, not the overlay: `elementFromPoint` never returns
 # a pseudo-element, so asking "did I hit the ::after" cannot be answered here and would
@@ -518,14 +499,12 @@ async def measure(args: argparse.Namespace) -> int:
             process.wait(timeout=5)
         except subprocess.TimeoutExpired:
             process.kill()
-        # After the wait, so Chrome has released its handles -- on Windows a directory with
-        # an open handle cannot be removed at all, and deleting before the wait leaves the
-        # profile behind on exactly the runs that were slow enough to matter.
+        # After the wait, so Chrome has released its handles -- on Windows a directory
+        # with an open handle cannot be removed at all, and deleting before the wait
+        # leaves the profile behind on exactly the runs that were slow enough to matter.
         #
-        # `ignore_errors` rather than a bare `rmtree`: a leftover lock loses a temporary
-        # directory, which is a disk-space nuisance, while raising here would replace a
-        # completed measurement report with a traceback about a cache. The measurement is
-        # what the caller came for.
+        # `ignore_errors` rather than a bare `rmtree`: raising here would replace a
+        # completed measurement report with a traceback about a cache.
         shutil.rmtree(profile, ignore_errors=True)
     return findings
 
@@ -534,8 +513,7 @@ def report_hit(width: int, selector: str, report: dict) -> int:
     """One line per probe, and a count of the ones that did not reach the row's link.
 
     A failure is a point inside a row that resolves to something other than that row's
-    own anchor. That is the whole claim `.row-link` makes, and the only way to check it
-    is to ask the browser where a click goes.
+    own anchor -- the whole claim `.row-link` makes, and only the browser can answer it.
     """
     print(f"\n=== hit {selector} at {width}px ===")
     if "error" in report:

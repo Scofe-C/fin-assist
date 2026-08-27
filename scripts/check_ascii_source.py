@@ -13,16 +13,7 @@ naming a path that does not exist is skipped with no error.
 Bilingual UI copy is a Block 06 i18n concern and has nothing to do with the
 language the source is written in.
 
-Two reasons this is a gate rather than a convention:
-
-  1. Without enforcement "English by default" decays into a mix within
-     months, and a mixed codebase is worse than either pure option -- you can
-     never predict which language a given comment is in.
-  2. Non-ASCII in config files is an actual, already-hit failure mode on
-     Windows. import-linter and alembic read ini-style config with
-     configparser, which uses the *system* default encoding -- GBK on a
-     zh-CN box. A config with Chinese comments dies with UnicodeDecodeError
-     and the traceback points at the config parser, not at the comment.
+Why this is a gate rather than a convention is ARCHITECTURE.md, "Source language".
 
 Usage:
     uv run python scripts/check_ascii_source.py
@@ -66,14 +57,10 @@ SOURCE_ROOTS = (
 # added with `tokens.css`; anything after it needs the same line.
 #
 # Deliberately NOT scanned: `frontend/messages/`, which holds the UI message
-# catalogues. That is this gate's own position rather than a loophole -- the
-# docstring above says bilingual UI copy is a Block 06 i18n feature with nothing to
-# do with the language the source is written in, and the failure this gate exists
-# for was non-ASCII in *config* files read with `configparser` on a GBK machine. A
-# JSON catalogue loaded by `import` is neither source nor config. Keeping copy there
-# is what lets `frontend/app` stay ASCII by construction instead of by discipline;
-# the alternative was a wall of `\uXXXX` escapes, and `lib/money.ts` shows how
-# unreadable that gets at one em dash.
+# catalogues. A JSON catalogue loaded by `import` is neither source nor config, and
+# keeping copy there is what lets `frontend/app` stay ASCII by construction; the
+# alternative is a wall of `\uXXXX` escapes, and `lib/money.ts` shows how unreadable
+# that gets at one em dash.
 
 # `.md` is deliberately absent from SOURCE_SUFFIXES below, so the SKILL.md files
 # under `app/agent/skills/` are not scanned here. They are not exempt: since Unit 31

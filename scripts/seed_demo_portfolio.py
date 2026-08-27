@@ -7,25 +7,15 @@
 THIS IS NOT A GATE. It writes to the database and needs Postgres up, so it is
 never added to check_all.py or to CI.
 
-## Why a script and a data file, not a migration
+A script and a data file rather than a fourth seed migration (012, 013 and 016
+exist) because `txn` is append-only -- ARCHITECTURE.md, "Data model" -- and a seed
+migration needs a `downgrade`, whose only form for inserted rows is `DELETE FROM
+txn`. The migration establishing the invariant's table would be the first to break
+it; the three that exist delete from tables that are not append-only.
 
-Three seed migrations already exist (012, 013, 016) and this deliberately is not a
-fourth.
-
-`txn` is append-only: ARCHITECTURE.md's data-model rule is that corrections are
-written as reversing records and rows are never `UPDATE`d or `DELETE`d. A seed
-migration needs a `downgrade`, and the only downgrade available for inserted rows
-is `DELETE FROM txn` -- so the migration that established the invariant's table
-would be the first thing to break it. The three existing seed migrations delete
-from `app_user`, `instrument`, `watchlist`, `alert_rule` and `daily_bar` on the way
-down, and none of those is append-only.
-
-Splitting it in two also gets something a migration could not: the data is a file
-a person can read, diff and edit, and the mechanism is code with no data in it.
-`fixtures/ticks/dev.jsonl` is the same arrangement -- synthetic hand-written data
-in the repository, loaded by code, serving both development and a test.
-
-## Idempotent structurally, not by convention
+Splitting it in two also gets what a migration could not: the data is a file a
+person can read, diff and edit, and the mechanism is code with no data in it.
+`fixtures/ticks/dev.jsonl` is the same arrangement.
 
 Every line carries an `external_id` and the rows are written with `source='csv'`,
 against the existing `UNIQUE (user_id, source, external_id)` on `txn`. So the
@@ -33,44 +23,25 @@ insert is `ON CONFLICT DO NOTHING` and running this twice is a no-op that delete
 nothing and duplicates nothing. `source='csv'` is not a fudge: this is a file being
 loaded, and `'manual'` would claim someone typed them in.
 
-There is deliberately no `--reset` and no `--reverse`, and since Unit 42 that is a
-choice about a development script rather than a consequence of the fold. It used to
-be the latter: retracting demo data the invariant-respecting way means writing
-reversing transactions, `fold_positions` refused to fold those, and offering a flag
-whose output the reader could not process would have been worse than offering
-nothing. Corrections fold now -- the pair is removed -- so the flag would work. It
-is still not here, because `POST /v1/txn/reverse` is the thing a person should reach
-for and a bulk retraction from a script is how a demo ledger gets half-retracted at
-2am. To start over, `docker compose down -v`.
+There is deliberately no `--reset` and no `--reverse`. Corrections fold, so such a
+flag would work; it is absent because `POST /v1/txn/reverse` is what a person should
+reach for, and a bulk retraction from a script is how a demo ledger gets
+half-retracted at 2am. To start over, `docker compose down -v`.
 
 `--file` takes a different ledger, defaulting to the fixture below. The loader's
 own idempotency is `UNIQUE (user_id, source, external_id)`, so two files sharing an
 `external_id` collide by design -- which is the right answer, since the id is the
 claim that these are the same entry.
 
-## It deliberately does not touch the watchlist, and that was learned the hard way
-
-The first version promoted every held instrument to `watchlist.tier = 'position'`,
-on Block 02's rule that holding something implies tier `position` and that the
-application layer -- not a trigger -- keeps them in step.
-
-Running it broke five alert contract tests, and the cause is worth writing down
-because nothing about it is visible from here: **`alert_rule` has no
-`instrument_id`.** Rules are stored per user and fan out over every T1 watchlist
-instrument. So putting AAPL on the watchlist made the seeded `btc-drawdown-dev`
-rule start evaluating AAPL -- and AAPL has no reference price, because only
-instrument 2 got a seeded `daily_bar` and `ingest_poll` does not exist. The result
-is a rule permanently reporting INSUFFICIENT_DATA for an instrument nobody asked
-it to watch.
-
-Block 02 also says outright that tier is subscription *intent* while a holding is
-a *fact*, and that the two are allowed to disagree; what it forbids is automatic
-**downgrade**. Not promoting is not a downgrade.
-
-Nothing in this unit needs it either: `get_positions` reads the ledger, not the
-watchlist. When the board does need held instruments listed, the promotion belongs
-in whatever records a transaction -- where Block 02 puts it -- with the fan-out
-consequence above decided on purpose rather than discovered.
+**It writes no `watchlist` row**, and the reason is invisible from here:
+**`alert_rule` has no `instrument_id`.** Rules are stored per user and fan out over
+every T1 watchlist instrument, so a first version that promoted every held
+instrument to tier `position` made the seeded `btc-drawdown-dev` rule start
+evaluating AAPL, which has no reference price -- a rule permanently reporting
+INSUFFICIENT_DATA for an instrument nobody asked it to watch, and five broken alert
+contract tests. Block 02 allows tier (subscription *intent*) and a holding (a
+*fact*) to disagree and forbids only automatic **downgrade**, so not promoting is
+permitted. `get_positions` reads the ledger, not the watchlist.
 """
 
 from __future__ import annotations
@@ -253,19 +224,11 @@ async def report(conn: AsyncConnection) -> None:
     file it just wrote. A script that reported its own input would pass while the
     rows were rejected by a CHECK constraint.
 
-    ## It folds per account and sums, and the flat fold was not merely less accurate
-
-    This used to read the whole ledger as one sequence and fold it once, which stopped
-    being right the moment a second account held the same instrument. Not subtly: a
-    split is an event on the *instrument*, so every account holding it carries its own
-    split row -- and one running position meeting both of them applies the 4:1 twice.
-    AAPL came out at 1584 shares against a true 396, with the average cost at a quarter
-    of the real one, so every figure was internally consistent and the position was four
-    times too large.
-
-    That is what a development script reporting a different number from the endpoint
-    costs: the reader has to choose between "the seed is broken" and "the API is broken",
-    and neither was.
+    Folds per account and sums, because a split is an event on the *instrument*: every
+    account holding it carries its own split row, and one running position meeting both
+    applies the 4:1 twice. Measured on the flat fold -- AAPL at 1584 shares against a
+    true 396, average cost a quarter of the real one, every figure internally
+    consistent.
     """
     from datetime import UTC, datetime
 

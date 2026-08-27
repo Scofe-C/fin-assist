@@ -7,25 +7,19 @@
 THIS IS NOT A GATE. It writes to the database, and with `--narrative` it spends
 money, so it is never in check_all.py.
 
-Block 07 section 2.5. The stub this replaces assumed a report needs the system to
-have been running for a period, and that assumption is wrong: `txn` carries
-`trade_date`, `daily_bar` reaches three years back, so `positions_as_of(any past
-date)` has been answerable since the first row was loaded. **The whole history is
-computable.** What was missing was something to ask for it.
+Block 07 section 2.5. A report does not need the system to have been running for
+the period: `txn` carries `trade_date` and `daily_bar` reaches three years back, so
+`positions_as_of(any past date)` has been answerable since the first row was
+loaded. **The whole history is computable**; what was missing was something to ask.
 
-## It sends no mail, and that is structural rather than a flag
-
-Section 2.5 is explicit and its reason is not about data quality: nobody wants to
-receive twelve emails at once. So this script does not take a `--no-mail` option
-that somebody could invert. It calls `store/report.freeze_facts` directly, and the
-`outbox` row is written by `agent_report` -- a scheduled job this script never
-runs. There is no path from here to SMTP to disable.
+**It sends no mail**, structurally rather than by a flag somebody could invert --
+nobody wants twelve emails at once. It calls `store/report.freeze_facts` directly,
+and the `outbox` row is written by `agent_report`, a scheduled job this script
+never runs. There is no path from here to SMTP to disable.
 
 `--narrative` enqueues `report_narrative` with `outbox_id=None`, which that handler
 reads as "no mail is waiting for this paragraph". The prose lands in the archive
 and on the page, and nothing is sent.
-
-## What a backfilled report cannot say, and why nothing here arranges it
 
 Section 2.5 names three fields that must be unavailable in a backfill. All three
 already are, and none of them by a parameter this script passes:
@@ -40,16 +34,13 @@ already are, and none of them by a parameter this script passes:
   a period that ended.
 - News has no producer in this build at all.
 
-That is the good outcome -- no facts change and no backfill-only code path -- but
-it is only good if it is asserted, so `tests/contract/test_report_backfill.py`
-does.
+No facts change and no backfill-only code path, asserted by
+`tests/contract/test_report_backfill.py`.
 
-## Monthly only
-
-Section 2.5 says twelve months. Weekly is not offered: fifty-two weekly reports is
-fifty-two model calls for the same year at four times the cost, and the weekly
-`attribution` list is trimmed anyway (`_trim_weekly`). Nothing stops a later
-caller passing `weekly`; nothing today asks to.
+Monthly only. Weekly is not offered: fifty-two weekly reports is fifty-two model
+calls for the same year at four times the cost, and the weekly `attribution` list
+is trimmed anyway (`_trim_weekly`). Nothing stops a later caller passing `weekly`;
+nothing today asks to.
 """
 
 from __future__ import annotations
@@ -108,9 +99,9 @@ def host_url() -> str:
 def periods_back(count: int, calendar: str) -> list[report_period.Period]:
     """The `count` most recent monthly periods that have closed, oldest first.
 
-    Anchored on `settled_utc_day` rather than on today, for the reason
-    `agent_report` gives: the poller's bookkeeping stamp is what "the data is in"
-    means, and a period whose last day has no bars yet is not one to freeze.
+    Anchored on `settled_utc_day` rather than on today: the poller's bookkeeping
+    stamp is what "the data is in" means, and a period whose last day has no bars
+    yet is not one to freeze.
 
     Oldest first so that a run interrupted half way has written a contiguous run
     of the *earliest* periods -- and `prev_period` in each document then points at
@@ -129,9 +120,9 @@ def periods_back(count: int, calendar: str) -> list[report_period.Period]:
 class Counts:
     """What one run did, as something a test can assert over.
 
-    Returned rather than printed for the reason `services/alerts.EvalResult` is:
-    the loop below is the whole of this script's behaviour, and a claim about it
-    that can only be made by reading stdout is a claim nothing checks.
+    Returned rather than printed: the loop below is the whole of this script's
+    behaviour, and a claim about it that can only be made by reading stdout is a
+    claim nothing checks.
     """
 
     written: int = 0
@@ -195,11 +186,7 @@ async def write_periods(
         counts = replace(counts, written=counts.written + 1)
         note = ""
         if narrative:
-            # No `outbox_id`, which the handler reads as "no mail is waiting". That
-            # is the whole of section 2.5's zero-mail rule: there is no flag to
-            # invert and no branch to get wrong, because the only thing that ever
-            # writes a report mail is `agent_report`, and this script does not run
-            # it.
+            # No `outbox_id`, which the handler reads as "no mail is waiting".
             #
             # The same idempotency key that job uses, so a period this script wrote
             # and a schedule later reaches cannot produce two paid turns for one

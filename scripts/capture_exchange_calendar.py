@@ -9,26 +9,21 @@ run inside check_all.py. It is a developer tool in the same family as
 capture_ws_fixture.py and capture_bar_fixture.py: run it, read the diff, commit
 the result.
 
-## Why a capture rather than the library at runtime
+A capture rather than the library at runtime: `exchange-calendars` drags in pandas
+and numpy for a measured +198MB against a backend image of about 316MB, to answer a
+question whose answer is a few thousand dates that do not change between two runs of
+one version.
 
-`exchange-calendars` drags in pandas and numpy for a measured +198MB, against a
-backend image that is about 316MB. Block 01 settled that once by accepting the
-cost and raising the budget; Unit 26a overturns it, because the library is
-answering a question whose answer is a few thousand dates and does not change
-between two runs of one version. Running it once and committing the answers
-costs nothing at runtime.
+What that trades away is rot-protection -- a hand-written calendar goes quietly
+wrong, because A-share holidays are announced yearly by the State Council with no
+derivable rule -- and `VALID_THROUGH` is what buys it back. It is read from each
+calendar's own `last_session` rather than chosen, so past the horizon `market_clock`
+refuses loudly instead of extrapolating. Measured at the first capture: the US
+calendars reach 2027-08-19 while XSHG stops at 2026-12-31, a year and a half apart.
+One chosen horizon would have invented A-share trading days the library itself
+declines to claim.
 
-What the original decision was really protecting against was rot: a hand-written
-calendar goes quietly wrong, because A-share holidays are announced yearly by
-the State Council with no derivable rule. `VALID_THROUGH` is the answer to that,
-and it is the reason this file is worth the trouble -- it is read from each
-calendar's own `last_session` rather than chosen, so past the horizon
-`market_clock` refuses loudly instead of extrapolating. Measured at the first
-capture: the US calendars reach 2027-08-19 while XSHG stops at 2026-12-31, a
-year and a half apart. One chosen horizon would have invented A-share trading
-days that the library itself declines to claim.
-
-## Two properties this script owes its output
+Two properties this script owes its output:
 
 **Determinism.** Exchanges sorted, dates sorted, pattern ids assigned in order of
 first appearance along that sorted walk. Extending the horizon by a year has to

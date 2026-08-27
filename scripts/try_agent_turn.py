@@ -5,26 +5,13 @@
 THIS IS NOT A GATE. It calls a model, spends free-tier quota and needs Postgres
 and Redis up, so it is never added to check_all.py or to CI.
 
-## What it is for
-
-`run_turn` has never had a caller outside tests. Three drivers are planned --
-chat over SSE, a report job, an eval -- and each assembles a `TurnContext` and
-persists in its own way; this is the smallest one that is real, so it is where
-the assembly gets written down once for the SSE driver in Block 06 to copy.
-
-It also closes the loop that Units 6a-6d built one piece at a time: context
-assembly, the tool registry, budget, compaction, verification, run persistence
-and now a provider, all in one call.
-
-## The data boundary
+Each driver assembles a `TurnContext` and persists in its own way; this is the
+smallest one that is real, so it is where the assembly is written down for the
+others to follow.
 
 It runs as the seeded demo user from migration 012, and that is the rule rather
-than a convenience. Google's terms for the free tier say submitted content is
-used "to provide, improve, and develop Google products", that "human reviewers
-may read, annotate, and process your API input and output", and: "Do not submit
-sensitive, confidential, or personal information to the Unpaid Services." Tool
-results carry holdings and alerts into the prompt, so a real portfolio does not
-go through this script while the key is a free-tier key.
+than a convenience: tool results carry holdings and alerts into the prompt. See
+ARCHITECTURE.md, "Product boundaries", for whose data may reach which provider.
 """
 
 from __future__ import annotations
@@ -46,11 +33,8 @@ sys.path.insert(0, str(REPO_ROOT))
 # verified and committed. A paid-for successful run looked like a crash, and the
 # traceback pointed at `print`.
 #
-# `errors="replace"` rather than a hard switch to UTF-8: the goal is that no answer
-# can ever be unprintable, and a console that cannot render a glyph should show a
-# placeholder rather than lose the run report. Same class of failure as
-# `configparser` reading a non-ASCII config as GBK, which is why the source-ASCII
-# gate exists -- an encoding assumption that holds on the author's machine.
+# `errors="replace"` rather than a hard switch to UTF-8: a console that cannot
+# render a glyph should show a placeholder rather than lose the run report.
 for stream in (sys.stdout, sys.stderr):
     with suppress(AttributeError, ValueError):
         stream.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[union-attr]
@@ -81,11 +65,10 @@ DEMO_USER = 1
 def _host_url(env_name: str, settings_value: str, fallback: str) -> str:
     """Where to reach a service *from the host*, which is not what .env says.
 
-    Inside compose, `DATABASE_URL` names `postgres` and `REDIS_URL` names
-    `redis`; neither resolves from a developer's shell. `tests/contract/conftest.py`
-    solved this already with `TEST_DATABASE_URL` / `TEST_REDIS_URL` and a
-    localhost default, and a script run the same way inherits the same problem,
-    so it inherits the same answer rather than inventing a second one.
+    Inside compose, `DATABASE_URL` names `postgres` and `REDIS_URL` names `redis`;
+    neither resolves from a developer's shell. Same answer as
+    `tests/contract/conftest.py`: `TEST_DATABASE_URL` / `TEST_REDIS_URL` with a
+    localhost default.
     """
     from os import environ
     from urllib.parse import urlsplit
@@ -181,13 +164,11 @@ async def one_turn(question: str, *, trigger: str) -> int:
         await conn.commit()
     except BaseException:
         # Keep whatever the turn managed to record. The connection is not in
-        # autocommit, so closing without this discards the open transaction --
-        # and with it the `agent_run` row, every `agent_tool_call`, and any
-        # evidence that a turn ran at all. A run that ended badly is the one most
-        # worth having on disk, and an open row with a NULL outcome says
-        # truthfully that it started and never finished. The commit is guarded
-        # because a database fault is one of the ways to arrive here, and by then
-        # the transaction is already aborted.
+        # autocommit, so closing without this discards the open transaction -- the
+        # `agent_run` row, every `agent_tool_call`, and any evidence that a turn ran
+        # at all. An open row with a NULL outcome says truthfully that it started and
+        # never finished. Guarded, because a database fault is one of the ways to
+        # arrive here and by then the transaction is already aborted.
         with suppress(Exception):
             await conn.commit()
         raise

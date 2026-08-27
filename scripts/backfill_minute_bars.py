@@ -13,23 +13,20 @@ a cost with no asked-for benefit. The streamer already covers today for the inst
 is pointed at. If a scheduled version is ever wanted, it belongs beside `daily_bars` in the
 Block 01 job list with its own `trading_day`, and this script is the thing to lift.
 
-## The two refusals, both loud
+Two refusals, both loud.
 
 **A date already carrying rows from a different `src` is refused** unless `--force`.
-`upsert_minute_bars` is a column-wise merge -- it takes `GREATEST` of the highs, sums the
-volume and overwrites `src` -- so backfilling a day the streamer already wrote produces a
-row whose `src` names one provider and whose `volume` and `tick_count` are two providers
-added together. That is the provenance defect ARCHITECTURE tracks by name, arriving through
-a different door. The streamer writes `binance` and this writes `binance_rest`, so the two
-are distinguishable *before* the merge and indistinguishable after it.
+`upsert_minute_bars` is a column-wise merge -- `GREATEST` of the highs, summed volume,
+overwritten `src` -- so backfilling a day the streamer already wrote produces a row whose
+`src` names one provider and whose `volume` and `tick_count` are two added together. The
+streamer writes `binance` and this writes `binance_rest`, so the two are distinguishable
+*before* the merge and indistinguishable after it.
 
-**A month with no partition is refused before any network call.** Same reasoning as the
-daily backfill: a row landing in `minute_bar_default` makes that month's real partition
-uncreatable, because attaching one revalidates DEFAULT's constraint.
+**A month with no partition is refused before any network call.** A row landing in
+`minute_bar_default` makes that month's real partition uncreatable, because attaching one
+revalidates DEFAULT's constraint.
 
-## What a session actually contains
-
-Not 1,440 bars per instrument. A US equity answers about 865 across sixteen hours of
+A session is not 1,440 bars per instrument. A US equity answers about 865 across sixteen hours of
 extended-hours trading, because a minute nothing printed in has no bar; a 24-hour crypto
 pair answers close to 1,440. Both are correct, and the consumer carries prices forward
 across the gaps -- see `domain/series.intraday_series`.

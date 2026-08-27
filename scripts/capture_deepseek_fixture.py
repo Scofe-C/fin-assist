@@ -10,23 +10,16 @@ makes no network access at all.
 
 The sibling of `capture_llm_fixture.py`, which is Gemini's despite its generic
 name. Two scripts rather than one with a flag: the request bodies share no field,
-so a merged script would be two disjoint halves in one file, and the halves would
-have to stay readable side by side anyway. Renaming the older one would break the
-references to it in `ARCHITECTURE.md` and in `gemini.py` for no gain.
+so a merged script would be two disjoint halves that still have to be readable
+side by side.
 
-It exists for the reason `capture_ws_fixture.py` exists, and the reason is not
-tidiness: a hand-authored fixture proves only that the decoder matches the format
-we believed in, and cannot discover that we believed wrong. Unit 6e paid for that
-twice -- once when the captured frames revealed a thought signature that must be
-resent, and again when a *missing* recording let a reviewer reason that signature
-away and cost three runs their answer.
+A hand-authored fixture proves only that the decoder matches the format we
+believed in, and cannot discover that we believed wrong -- and a *missing*
+recording is what let a reviewer reason a thought signature away and cost three
+runs their answer.
 
 **This script builds its request by hand and imports nothing from
-`app/agent/llm/`.** A capture script that used the client would record whatever
-the client already believes, which is exactly the circularity the recording is
-supposed to break.
-
-## What each scenario is for
+`app/agent/llm/`**, or it would record whatever the client already believes.
 
 `tool_call` writes **two** files from one live first round: the round that asks
 for a tool, and then a round two carrying the result back **with
@@ -37,10 +30,9 @@ than argued. A reader tempted to unify the clients has the counter-example on
 disk.
 
 `parallel` records two tool calls in one round and the fan-out that answers them:
-one `role: tool` message per `tool_call_id`, which is the reverse of the single
-user message Anthropic requires. Recorded with two calls specifically, because
-"one call worked so two will" is the shape of belief that let the signature defect
-survive a review.
+one `role: tool` message per `tool_call_id`, the reverse of the single user message
+Anthropic requires. Two calls specifically, because "one worked so two will" is
+belief rather than a recording.
 
 `bad_key` records the 401. Its `code` is `invalid_request_error` -- the same
 string a *valid* key with an unknown model reports as its `type` -- which is why
@@ -185,10 +177,9 @@ def post(client: Any, key: str, body: dict[str, Any]) -> tuple[int, Any]:
 def expect(status: int, wanted: int, label: str) -> None:
     """Refuse to write a fixture that does not show what it exists to show.
 
-    A rate limit or a transient fault mid-scenario would otherwise overwrite a
-    good recording with a refusal, and the file would still look like a capture.
-    Learned from doing it: a 429 between the two halves of a pair replaced both
-    with error bodies.
+    A rate limit or a transient fault mid-scenario would otherwise overwrite a good
+    recording with a refusal, and the file would still look like a capture. Measured:
+    a 429 between the two halves of a pair replaced both with error bodies.
     """
     if status != wanted:
         raise SystemExit(f"{label}: expected HTTP {wanted}, got {status}; nothing written")
@@ -197,9 +188,8 @@ def expect(status: int, wanted: int, label: str) -> None:
 def scenario_tool_call(client: Any, key: str, model: str) -> list[Path]:
     """One live first round, then round two with `reasoning_content` removed.
 
-    Two files from one round, deliberately. Capturing the halves separately needs
-    a second live first round, so the pair would also differ by its call id -- and
-    a pair differing in two things demonstrates nothing.
+    Two files from one round: capturing the halves separately needs a second live
+    first round, so the pair would differ by its call id too.
     """
     first = {
         "model": model,

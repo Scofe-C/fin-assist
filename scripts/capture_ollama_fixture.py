@@ -14,15 +14,11 @@ none of which CI has, and CI makes no network access at all. A check that can on
 pass on one developer's box is a check that reports the box.
 
 The third of the capture scripts, after `capture_llm_fixture.py` (Gemini) and
-`capture_deepseek_fixture.py`. Three rather than one with a flag, for the reason
-the second one gives: the request bodies share no field, so a merged script would
-be three disjoint halves that still have to be readable side by side.
+`capture_deepseek_fixture.py`. Three rather than one with a flag: the request
+bodies share no field.
 
 **This script builds its request by hand and imports nothing from
-`app/agent/llm/`.** A capture that used the client would record whatever the
-client already believes, which is the circularity a recording exists to break.
-
-## What each scenario is for
+`app/agent/llm/`**, or it would record whatever the client already believes.
 
 `tool_call` writes **two** files from one live exchange: the round that asks for a
 tool, and the round that answers with the result carried back. Three things it

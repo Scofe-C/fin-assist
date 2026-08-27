@@ -9,40 +9,23 @@
 THIS IS NOT A GATE. It shells out to `docker compose`, so it needs the stack up
 and is never added to check_all.py or to CI.
 
-## Why this exists
+It exists because ARCHITECTURE.md makes following one `X-Trace-Id` across the
+processes a skeleton-acceptance criterion, and that acceptance was passed by hand
+and left no tool behind. Every record already carries `trace_id` as a top-level
+field, precisely so it is greppable as structure; nothing read it back.
 
-ARCHITECTURE.md states as a skeleton-acceptance criterion that "one X-Trace-Id
-must grep out the full chain across six processes". That acceptance was passed by
-hand and left no tool behind, so the only way to follow one trace was to run
-`docker compose logs` against each service in turn and merge the results by eye.
-`logging_setup.py` had already done the hard half -- every record carries
-`trace_id` as a top-level field precisely so it is greppable as structure -- and
-nothing read it back.
+The merge is the point. `docker compose logs` groups by service and interleaves
+the streams as they happen to arrive, which is the wrong shape for "what happened
+around 14:53". Ordering uses the record's own `ts` when there is one and Docker's
+receive time otherwise, and says which it used -- the same distinction the price
+path draws between `as_of` and when a row was stored. They differ under load, and
+under load is when this tool gets used.
 
-## One timeline, ordered by the record's own timestamp
-
-The point of the tool is the merge. `docker compose logs` groups by service and
-interleaves the streams as they happen to arrive, which is exactly the wrong shape
-for "what happened around 14:53" across six processes.
-
-Ordering uses the record's own `ts` when there is one and Docker's receive time
-otherwise, and says which it used. That is the same distinction the price path
-draws between `as_of` and when a row was stored: a record's timestamp is when the
-event happened, and Docker's is when the daemon saw the line. They differ under
-load, and under load is when this tool gets used.
-
-## Unparseable lines are shown, never dropped
-
-Four of the nine services -- postgres, redis, mailhog, pgweb -- are third-party
-images that emit plain text, not this project's JSON. A tool that quietly kept
-only the lines it could parse would hide the database's own errors, which is the
-first thing a reader wants when the application is failing to talk to it.
-
-So a line that is not JSON is carried through as `raw`, and the footer reports how
-many there were. `--json-only` exists for when somebody genuinely wants just the
-application's records, and then the count still gets printed -- because a filtered
-line and an absent line are different things, and this codebase does not conflate
-them anywhere else either.
+A line that is not JSON is carried through as `raw` rather than dropped: postgres,
+redis, mailhog and pgweb are third-party images that emit plain text, and a tool
+keeping only what it could parse would hide the database's own errors. The footer
+reports how many there were, on `--json-only` as well. What that costs under a
+level filter is `matches` below.
 """
 
 from __future__ import annotations
@@ -74,18 +57,12 @@ HEADLINE = ("ts", "level", "msg", "logger", "trace_id")
 
 # A level read out of a third-party image's plain text, best effort.
 #
-# This exists because the first version of this tool kept *every* unparsed line
-# under `--errors`, on the reasoning that postgres reporting a fatal in plain text
-# carries no `level` field to threshold on. True, and applied far too bluntly:
-# uvicorn's access log is also plain text, so `--errors` over 90 minutes returned
-# 3,120 "matches" of which 2,966 were `GET /healthz 200 OK` and the thirteen real
-# warnings were unfindable. A filter that fires in whichever direction is
-# convenient is the shape this repository keeps paying for.
-#
-# So a raw line gets a level when one is discoverable, and only genuinely
-# levelless lines need the keep-or-drop judgement below. postgres writes
-# `LOG:`/`WARNING:`/`ERROR:`/`FATAL:`/`PANIC:`, redis writes `# WARNING`, uvicorn
-# writes `INFO:` -- which is exactly the line this has to be able to exclude.
+# Keeping every unparsed line under `--errors` was measured: 90 minutes returned
+# 3,120 "matches" of which 2,966 were uvicorn's `GET /healthz 200 OK`, and the
+# thirteen real warnings were unfindable. So a raw line gets a level where one is
+# discoverable and only a genuinely levelless line needs the judgement below.
+# postgres writes `LOG:`/`WARNING:`/`ERROR:`/`FATAL:`/`PANIC:`, redis writes
+# `# WARNING`, uvicorn writes `INFO:` -- which is the line to be able to exclude.
 RAW_LEVEL_RE = re.compile(
     r"\b(?P<level>DEBUG|INFO|NOTICE|LOG|WARN(?:ING)?|ERROR|FATAL|PANIC|CRITICAL)\b[: ]",
     re.I,
@@ -137,12 +114,10 @@ class Record:
     raw: str = ""
     # Whether this came out of `json.loads` as one of our own records.
     #
-    # An explicit field rather than `not self.raw`, which is what it was and which
-    # was wrong: a blank line has an empty `raw`, so it read as *parsed*, picked up
-    # an empty `level`, and reached the "an unrecognised level is not evidence of
-    # being below one" branch -- so every blank continuation line postgres emits
-    # survived `--errors`. Deriving a positive fact from the absence of a value is
-    # the exact mistake this codebase has a rule about.
+    # An explicit field rather than `not self.raw`: a blank line has an empty `raw`,
+    # so it read as *parsed*, picked up an empty `level`, reached the "unrecognised
+    # is not below" branch below, and every blank continuation line postgres emits
+    # survived `--errors`.
     parsed: bool = False
 
 
@@ -233,16 +208,15 @@ def matches(
 ) -> bool:
     """Whether a record survives the filters.
 
-    The interesting case is an unparsed line under a level filter. It has no
-    `level` field, and the two wrong answers are symmetrical: drop them all and
-    postgres reporting a fatal in plain text -- the single most useful line in the
-    file -- disappears from `--errors`; keep them all and uvicorn's access log
-    buries every real warning, which is what the first version of this did.
+    The interesting case is an unparsed line under a level filter, where the two
+    wrong answers are symmetrical: drop them all and postgres reporting a fatal in
+    plain text disappears from `--errors`; keep them all and uvicorn's access log
+    buries every real warning.
 
-    So the level is read out of the text when the text states one, and only a line
+    So the level is read out of the text where the text states one, and only a line
     stating none needs a judgement. There it is dropped from the display and
     **counted in the footer**, because a filtered line and an absent line are
-    different things and this codebase does not conflate them anywhere else.
+    different things.
     """
     if json_only and not record.parsed:
         return False
@@ -269,11 +243,9 @@ def matches(
         if level not in LEVELS:
             # An unrecognised level is not evidence of being *below* one, so a
             # record labelled something this tool has never heard of is shown
-            # rather than hidden. Note this is reached only for a non-empty level:
-            # an absent one went down the branch above. Conflating the two is what
-            # let one of our own records with no `level` field survive `--errors`,
-            # which is the missing-versus-unrecognised distinction that this
-            # codebase draws everywhere else.
+            # rather than hidden. Reached only for a non-empty level: an absent one
+            # went down the branch above, and conflating the two let one of our own
+            # records with no `level` survive `--errors`.
             return True
         if LEVELS.index(level) < LEVELS.index(min_level):
             return False
@@ -285,8 +257,7 @@ def level_of(record: Record) -> str | None:
     """The level to threshold this record on, or None if it states none.
 
     One function so that `matches` and the footer count cannot disagree about
-    which records a level filter was unable to judge -- the two-producers-of-one-
-    field shape that has cost this project four separate defects.
+    which records a level filter was unable to judge.
     """
     if record.parsed:
         # `""` means the JSON carried no `level` key. Absent, not unrecognised.

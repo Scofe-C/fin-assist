@@ -74,13 +74,10 @@ NAME_LIMIT = 64
 # are still legitimate: they name something in the codebase a skill is entitled to
 # talk about. Every entry is a hole in the tool-contract coupling, so the list is
 # meant to stay short and each entry carries its reason.
-# Empty on purpose, and worth keeping as an empty set rather than deleting: it is the
-# place an exception goes when one is genuinely needed, and the fact that neither
-# shipped skill needs one is the evidence that a skill can be written entirely in
-# contract names. Two entries were added here speculatively while writing this gate
-# and removed for the reason this project refuses speculative abstraction anywhere
-# else -- an allowance admitted for a hypothetical skill is a hole in the coupling
-# with nothing on the other side of it.
+# Empty on purpose, and kept as an empty set rather than deleted: it is where an
+# exception goes when one is genuinely needed, and neither shipped skill needs one.
+# An allowance admitted for a hypothetical skill is a hole in the coupling with
+# nothing on the other side of it.
 ALLOWED_PROSE: frozenset[str] = frozenset()
 
 IDENTIFIER_RE = re.compile(r"`([a-z][a-z0-9_]{2,})`")
@@ -89,9 +86,9 @@ IDENTIFIER_RE = re.compile(r"`([a-z][a-z0-9_]{2,})`")
 def estimate_tokens(text: str) -> int:
     """Approximate token count; no tokenizer is available here.
 
-    ASCII runs about 4 chars per token, CJK about 1. The estimate leans high
-    on purpose -- this gate should rather false-positive than let an oversized
-    skill through. Swap in a real tokenizer once the model SDK is wired up.
+    ASCII runs about 4 chars per token, CJK about 1. The estimate leans high on
+    purpose: this gate should rather false-positive than let an oversized skill
+    through.
     """
     ascii_chars = sum(1 for c in text if ord(c) < 128)
     wide_chars = len(text) - ascii_chars

@@ -24,7 +24,7 @@ Anchors resolve by GitHub's own slug rule, because that is what the reader's bro
 will do: take the heading's rendered text, lowercase it, drop everything that is not
 a letter, a digit, a space, a hyphen or an underscore, and turn spaces into hyphens.
 Repeated headings take the `-1`, `-2` suffixes GitHub appends, which is how the
-second `### Done` in `docs/technical/units.md` is reachable at all.
+second and later `### Not yet` in `docs/technical/status.md` are reachable at all.
 
 Fenced code blocks are skipped on both sides. A `#` inside a fence is a shell
 comment and not a heading, and a link inside one is an example rather than a
