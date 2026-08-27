@@ -22,10 +22,16 @@ from psycopg import AsyncConnection
 
 from app.agent.budget import BudgetSpec
 from app.agent.llm.base import ToolCall
-from app.agent.results import RetrievedCall, format_ref
+from app.agent.results import (
+    RetrievedCall,
+    RetrievedMessage,
+    format_message_ref,
+    format_ref,
+)
 from app.agent.tools.registry import ToolOutcome
 from app.domain.numeric_verify import VerificationResult
 from app.store import agent_runs as store
+from app.store import conversations
 
 
 class PostgresTurnStore:
@@ -50,9 +56,17 @@ class PostgresTurnStore:
         model: str,
         model_params: Mapping[str, Any] | None = None,
         skillset_version: str | None = None,
+        conversation_id: int | None = None,
     ) -> None:
         self._conn = conn
         self._user_id = user_id
+        # `None` on purpose, and it is the honest answer for two of the three
+        # drivers that build this class: `report_narrative` and
+        # `enrich_alert_narrative` open no `conversation` row at all, so a message
+        # ref has nothing to address and `message_refs` says so in a sentence
+        # rather than returning an empty list the tool would print as "available:".
+        # Making it required would have forced those two to invent a thread.
+        self._conversation_id = conversation_id
         self._trigger = trigger
         self._trace_id = trace_id
         self._prompt_version = prompt_version
@@ -164,6 +178,41 @@ class PostgresTurnStore:
             self._conn, run_id=self.run_id, user_id=self._user_id
         )
         return tuple(format_ref(seq) for seq in seqs)
+
+    async def fetch_message(self, seq: int) -> RetrievedMessage | None:
+        """The other scope: one `message` row of this thread. Compaction layer 3.
+
+        Same connection and same transaction as `fetch`, which matters here for a
+        reason it does not there. The question the model just asked was written to
+        `message` earlier in this very turn, so a second connection would make the
+        thread the model is in partially invisible to a read about that thread.
+
+        The read is scoped by user as well as by conversation. `fetch` gets its
+        authorization from the run id being one this store opened; a message seq is
+        not that, so the scope is stated in the `WHERE` clause instead -- and the
+        clause is the same shape `fetch_run` and `fetch_tool_call` already use.
+        """
+        if self._conversation_id is None:
+            return None
+        row = await conversations.fetch_message(
+            self._conn,
+            conversation_id=self._conversation_id,
+            seq=seq,
+            user_id=self._user_id,
+        )
+        if row is None:
+            return None
+        return RetrievedMessage(
+            seq=int(row["seq"]), role=row["role"], content=row["content"]
+        )
+
+    async def message_refs(self) -> tuple[str, ...]:
+        if self._conversation_id is None:
+            return ()
+        seqs = await conversations.message_seqs(
+            self._conn, conversation_id=self._conversation_id, user_id=self._user_id
+        )
+        return tuple(format_message_ref(seq) for seq in seqs)
 
 
 def failures_payload(

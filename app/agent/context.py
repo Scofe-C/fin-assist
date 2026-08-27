@@ -352,12 +352,22 @@ def _volatile(body: str) -> dict[str, Any]:
 
 
 def for_provider(prompt: AssembledPrompt) -> dict[str, Any]:
-    """Strip internal markers and hand back exactly what gets sent."""
+    """Strip internal markers and hand back exactly what gets sent.
+
+    Messages are stripped as well as system blocks, and that is Unit 49's doing.
+    A loaded message carries `_seq` -- the ordinal `context_retrieve` addresses it
+    by -- and the underscore convention was already here for `_volatile`, so
+    extending the same strip to the other half of the prompt cost one line and kept
+    the wire shape exactly what it was. Sending it instead would put an unknown
+    field in every history message, which providers variously ignore, reject, or
+    quietly fold into the cached prefix.
+    """
     return {
-        "system": [
-            {k: v for k, v in block.items() if not k.startswith("_")}
-            for block in prompt.system
-        ],
-        "messages": list(prompt.messages),
+        "system": [_stripped(block) for block in prompt.system],
+        "messages": [_stripped(message) for message in prompt.messages],
         "tools": list(prompt.tools),
     }
+
+
+def _stripped(block: Mapping[str, Any]) -> dict[str, Any]:
+    return {k: v for k, v in block.items() if not k.startswith("_")}

@@ -10,6 +10,15 @@ The last pair is the adversarial case that has to land with the defence. Both
 directions are asserted, and the passing one is not a tautology: it is the
 assertion that stops somebody later "tidying" compaction by pruning the
 transcript to match the context.
+
+Unit 49 added the second scope and with it a second adversarial pair, at the
+bottom of the file. A message read back is prose, and prose enters the transcript
+like any other tool result -- so the claim that retrieving a message does **not**
+make the numbers inside it quotable is a property of two shapes agreeing
+(`harvest` admits only a whole-numeric leaf) rather than a rule anybody wrote. A
+property nothing checks is a property that stops being true, so both directions
+are asserted here too: the figure is not whitelisted, and an annotation pointing
+at the prose fails to resolve.
 """
 
 from __future__ import annotations
@@ -23,11 +32,18 @@ import pytest
 from app.agent.compaction import clear_tool_results
 from app.agent.context import EnvironmentContext, ThreadContext
 from app.agent.llm.base import ToolCall
-from app.agent.results import MemoryTurnStore, format_ref, parse_ref
+from app.agent.results import (
+    MemoryTurnStore,
+    format_message_ref,
+    format_ref,
+    parse_any_ref,
+    parse_message_ref,
+    parse_ref,
+)
 from app.agent.tools.impl import TOOLSET_VERSION, context_retrieve_tool, default_registry
 from app.agent.tools.registry import MAX_RESULT_BYTES, Registry, ToolOutcome
 from app.agent.verification import receipts_from
-from app.domain.numeric_verify import verify
+from app.domain.numeric_verify import harvest, verify
 
 pytestmark = pytest.mark.asyncio
 
@@ -226,6 +242,12 @@ async def test_the_tool_is_in_the_default_set_and_the_version_names_that_set():
     Unit 31 bumped it to 7 by adding `load_skill`, and that one is a name rather
     than a shape: Block 05's tier 2, the second tool that wraps no service.
 
+    Unit 49 bumped it to 8 and added **no** name, which is why the tuple has two
+    halves. `context_retrieve` grew a second ref form, so its description and its
+    argument description both moved -- and definitions render at the very front of
+    the cached prefix, so that is the same prefix-invalidating event a new tool is.
+    A test pinning only `registry.names` would have called this change free.
+
     `None` for the connection and the Redis client is safe because nothing here
     invokes a handler; the tools only close over them. `load_skill` is the one
     exception in spirit -- it closes over the real catalogue, read off disk when the
@@ -243,7 +265,7 @@ async def test_the_tool_is_in_the_default_set_and_the_version_names_that_set():
             "get_risk_metrics",
             "load_skill",
         ),
-        "7",
+        "8",
     )
     assert "context_retrieve" in registry.names, "registered before compaction fires"
 
@@ -393,3 +415,198 @@ async def test_every_tool_signals_a_bad_argument_with_a_tool_error(
 
     assert outcome.is_error, "a bad argument must come back as a result, not a fault"
     assert "error" in outcome.payload
+
+
+# -- the second scope: a message read back -----------------------------------
+#
+# Compaction layer 3's other half. `t3` names a tool call of this turn; `m7` names
+# a message of this conversation, which is what makes a turn layer 2 summarized
+# readable again.
+
+
+def thread_of(*messages: tuple[int, str, str]) -> MemoryTurnStore:
+    """A store over a loaded history: `(seq, role, content)` per message.
+
+    `_seq` is the key `store/conversations.history_for` writes, and it is the same
+    mapping that goes on `ThreadContext.history` -- one list read two ways, which is
+    the whole reason `MemoryTurnStore` takes it rather than keeping its own copy.
+    """
+    return MemoryTurnStore(
+        history=[
+            {"role": role, "content": content, "_seq": seq}
+            for seq, role, content in messages
+        ]
+    )
+
+
+async def test_a_message_ref_returns_what_was_said_and_says_it_is_not_evidence():
+    store = thread_of(
+        (1, "user", "what is bitcoin at?"),
+        (2, "assistant", "BTCUSDT is at 61250.10 [t1:quotes.0.price]"),
+    )
+
+    outcome = await retrieve(store, "m2")
+
+    assert not outcome.is_error, outcome.payload
+    assert outcome.payload["role"] == "assistant"
+    assert outcome.payload["content"] == "BTCUSDT is at 61250.10 [t1:quotes.0.price]"
+    assert outcome.payload["ref"] == "m2"
+    # The one field that exists only to be read by the model. The two tests near the
+    # bottom of this file are why it is true; this is why the model is told.
+    assert outcome.payload["is_evidence"] is False
+    # No envelope. A message has no observation time and no coverage, and giving it
+    # either would be dressing prose as data.
+    assert "as_of" not in outcome.payload
+    assert "data_quality" not in outcome.payload
+
+
+async def test_a_message_ref_comes_back_raw_markers_and_all():
+    """The same contract `history_for` keeps: `message` is what was said.
+
+    Stripping the marker here would make the retrieval and the prompt disagree about
+    the bytes of one message, which is exactly what `history_for`'s docstring refuses
+    to do one layer down.
+    """
+    store = thread_of((3, "assistant", "your crypto is up [calc:pct(t1:a,t1:b)] [est]"))
+
+    outcome = await retrieve(store, "m3")
+
+    assert outcome.payload["content"] == "your crypto is up [calc:pct(t1:a,t1:b)] [est]"
+
+
+async def test_an_unknown_message_ref_names_the_ones_that_exist():
+    store = thread_of((1, "user", "hello"), (2, "assistant", "hello back"))
+
+    outcome = await retrieve(store, "m9")
+
+    assert outcome.is_error
+    assert "m1, m2" in outcome.payload["error"]
+
+
+async def test_a_turn_with_no_thread_says_so_rather_than_listing_nothing():
+    """`available:` followed by nothing is a sentence that reads as a bug.
+
+    Two of the three drivers that build a store open no conversation at all --
+    `report_narrative` and `enrich_alert_narrative` -- so this is the honest state
+    rather than an edge case, and the model needs to be able to tell "that ref is
+    wrong" from "there is no conversation here to read".
+    """
+    outcome = await retrieve(MemoryTurnStore(), "m1")
+
+    assert outcome.is_error
+    assert "no earlier conversation" in outcome.payload["error"]
+
+
+async def test_a_history_message_with_no_seq_is_not_addressable():
+    """A hand-assembled `ThreadContext` -- every unit test, and the eval harness.
+
+    It has to answer "not found" rather than fall back to positional counting: a
+    position is not a `message.seq`, and a ref that resolved by position would name a
+    different row the moment an unanswered question was left out of the history.
+    """
+    store = MemoryTurnStore(history=[{"role": "user", "content": "hello"}])
+
+    assert await store.message_refs() == ()
+    outcome = await retrieve(store, "m1")
+    assert outcome.is_error
+
+
+# -- the two scopes are one grammar ------------------------------------------
+
+
+def test_the_two_ref_forms_parse_into_their_own_scopes():
+    assert parse_any_ref("t4") == ("t", 4)
+    assert parse_any_ref("m7") == ("m", 7)
+    # Narrowed, so neither caller can be handed the other scope's ordinal.
+    assert parse_ref("m7") is None
+    assert parse_message_ref("t4") is None
+    assert format_ref(4) == "t4"
+    assert format_message_ref(7) == "m7"
+
+
+@pytest.mark.parametrize(
+    "ref", ["7", "sha256:abc", "t3:quotes.0.price", "M7", "m0", "m", ""]
+)
+def test_a_near_miss_is_refused_rather_than_guessed_at(ref: str):
+    """Shapes a model could plausibly produce, refused by name rather than guessed at.
+
+    `t3:quotes.0.price` is the sharp one: it is a real *annotation*, sharing the
+    ordinal with a ref but meaning "the value at this path", which is a thing an
+    answer cites rather than a thing a retrieval asks for. Accepting it would teach
+    the model one grammar for two jobs and then silently ignore the path.
+    """
+    assert parse_any_ref(ref) is None
+
+
+# -- a message is context, never evidence ------------------------------------
+
+
+def receipt_for(payload: dict[str, Any]) -> list[Any]:
+    """One transcript entry, numbered the way `receipts_from` numbers them."""
+    return receipts_from(
+        [
+            (
+                ToolCall("tu1", "context_retrieve", {"ref": "m2"}),
+                ToolOutcome(
+                    payload=payload, is_error=False, stored=payload, stored_bytes=0
+                ),
+            )
+        ]
+    )
+
+
+async def test_retrieving_a_message_does_not_whitelist_the_numbers_inside_it():
+    """The adversarial half, and the reason `is_evidence` is honest.
+
+    A retrieval **is** a receipt -- `receipts_from` numbers every tool call of the
+    turn -- so if `harvest` read prose the way it reads a result, an old answer could
+    launder its own figures into the whitelist and a price quoted from three turns
+    ago would verify with no `as_of` behind it. It does not, because a leaf is
+    admitted only when the whole leaf parses as a number, and a sentence does not.
+
+    Asserted rather than trusted: this is a property of two modules agreeing, and
+    nothing in either one names the other.
+    """
+    store = thread_of((2, "assistant", "BTCUSDT is at 61250.10, up 3.2 percent"))
+    outcome = await retrieve(store, "m2")
+    receipts = receipt_for(dict(outcome.payload))
+
+    # The claim, at its source: nothing in that sentence reached the whitelist.
+    assert harvest(receipts) == {}
+    # And the consequence, at the boundary that acts on it.
+    result = verify("Bitcoin is at 61250.10.", receipts)
+    assert not result.passed
+    assert any("61250.10" in f.claim for f in result.failures)
+
+
+async def test_an_annotation_pointing_into_retrieved_prose_does_not_resolve():
+    """The other direction. `[t1:content]` names a real path holding a real string.
+
+    `resolve_ref` has to refuse it, or the model would have a grammar for citing its
+    own earlier sentence as a source -- the same failure as above, arrived at through
+    the annotation rather than through the whitelist.
+    """
+    store = thread_of((2, "assistant", "BTCUSDT is at 61250.10"))
+    outcome = await retrieve(store, "m2")
+
+    result = verify(
+        "Bitcoin is at 61250.10 [t1:content].", receipt_for(dict(outcome.payload))
+    )
+
+    assert not result.passed
+
+
+async def test_a_retrieved_tool_result_still_does_whitelist_its_numbers():
+    """The control, and it is not a tautology.
+
+    Without it, "a retrieval grounds nothing" is a passing reading of the two tests
+    above -- and that reading would break the *first* scope, whose entire purpose is
+    that a cleared result is still a source. The two scopes differ, and this is the
+    assertion that says the difference is the shape and not the tool.
+    """
+    store = await source_with(held(quotes()))
+    outcome = await retrieve(store, "t1")
+
+    result = verify("Bitcoin is at 61250.10.", receipt_for(dict(outcome.payload)))
+
+    assert result.passed, [f.detail for f in result.failures]

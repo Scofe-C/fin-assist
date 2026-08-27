@@ -28,7 +28,15 @@ from psycopg import AsyncConnection
 from redis.asyncio import Redis
 
 from app.agent import skills
-from app.agent.results import ResultSource, RetrievedCall, format_ref, parse_ref
+from app.agent.results import (
+    MESSAGE_REF_PREFIX,
+    ResultSource,
+    RetrievedCall,
+    RetrievedMessage,
+    format_message_ref,
+    format_ref,
+    parse_any_ref,
+)
 from app.agent.tools.registry import Registry, ToolError, ToolSpec
 from app.domain.ledger import UnfoldableTxnError
 from app.services import alerts as alert_service
@@ -68,7 +76,17 @@ MAX_SYMBOLS = 25
 # definitions render at the very front of the cached prefix, so a new tool
 # invalidates every prefix, and an evaluation run against toolset 2 is not
 # comparable with one against toolset 3.
-TOOLSET_VERSION = "7"
+#
+# "8" is Unit 49 and adds **no** tool. `context_retrieve` grew a second ref form,
+# which is a changed description and a changed argument description on an existing
+# definition -- and that is the same event as far as the prefix is concerned, so it
+# moves for the mechanical reason even though the vocabulary in `tools/__init__.py`
+# is unchanged. There is a product consequence worth naming rather than
+# discovering: `domain/threads.resumable` refuses a later turn on a thread opened
+# under a different `toolset_version`, so every thread that exists right now takes
+# no further turns. That is the rule working, and it includes the development
+# thread `MEMORY.md` keeps on purpose.
+TOOLSET_VERSION = "8"
 
 
 def _symbols_arg(args: Mapping[str, Any]) -> list[str]:
@@ -224,18 +242,52 @@ def context_retrieve_tool(source: ResultSource) -> ToolSpec:
     lookup of something this same turn already fetched.
 
     The ref is a ref, never a run id and never a user id. `t4` means the fourth
-    tool call of this run, and the run is fixed by the source the driver
-    constructed -- so the worst a wrong ref can do is miss.
+    tool call of this run and `m7` the seventh message of this conversation, and
+    both scopes are fixed by the source the driver constructed -- so the worst a
+    wrong ref can do is miss.
+
+    ## Two scopes, one tool
+
+    Unit 49 gave layer 3 its other half: `m7` reaches a `message` row, which is
+    what makes a turn layer 2 replaced with a summary readable again. It is the
+    same tool rather than a second one because it is the same question -- "the
+    context no longer holds this, give it back" -- and because a second tool would
+    be a second definition at the very front of the cached prefix, bought to
+    express a distinction the ref already carries.
+
+    The two answers are deliberately **not** the same shape. A tool result comes
+    back splatted with its `as_of` and its `data_quality`, because it is data. A
+    message comes back as `role` and `content`, because it is not: it is what
+    somebody said, and dressing it in an evidence envelope would invite exactly the
+    quotation `numeric_verify` would then refuse. `_retrieved_message` says so in
+    the payload as well as in this docstring, because the model reads one and not
+    the other.
     """
 
     async def handler(args: Mapping[str, Any]) -> Mapping[str, Any]:
         raw = args.get("ref")
-        seq = parse_ref(raw)
-        if seq is None:
+        parsed = parse_any_ref(raw)
+        if parsed is None:
             raise ToolError(
-                f"{raw!r} is not a result_ref. A ref looks like 't4' and comes from "
-                f"the `result_ref` field of a cleared tool result."
+                f"{raw!r} is not a ref. A ref looks like 't4' for a cleared tool "
+                f"result -- from its `result_ref` field -- or 'm7' for an earlier "
+                f"message of this conversation, from the summary block."
             )
+        kind, seq = parsed
+        if kind == MESSAGE_REF_PREFIX:
+            message = await source.fetch_message(seq)
+            if message is None:
+                known = await source.message_refs()
+                available = (
+                    ", ".join(known)
+                    if known
+                    else "none -- this turn has no earlier conversation to read"
+                )
+                raise ToolError(
+                    f"no message {format_message_ref(seq)} in this conversation "
+                    f"(available: {available})"
+                )
+            return _retrieved_message(message)
         call = await source.fetch(seq)
         if call is None:
             # Explicit, and it names what does exist. An empty result would say
@@ -251,22 +303,27 @@ def context_retrieve_tool(source: ResultSource) -> ToolSpec:
     return ToolSpec(
         name="context_retrieve",
         description=(
-            "Read back the full result of an earlier tool call in this "
-            "conversation. Call this when a tool result has been replaced by a "
-            "placeholder marked `cleared` and you need a value from it: pass the "
-            "placeholder's `result_ref`, for example 't4'. A cleared result is "
-            "not an empty one and not a failed one -- the data still exists and "
-            "this returns it in full. What comes back is the data as it was when "
-            "that call was made, with its original `as_of`; it has not been "
-            "refreshed, so call the original tool again if you need a current "
-            "figure rather than the one you saw earlier."
+            "Read back something this conversation no longer holds in context. "
+            "Two kinds of ref. A ref like 't4' is an earlier tool call of this "
+            "turn whose result was replaced by a placeholder marked `cleared`: "
+            "pass the placeholder's `result_ref` and the full result comes back "
+            "as it was when that call was made, with its original `as_of`. It has "
+            "not been refreshed, so call the original tool again if you need a "
+            "current figure rather than the one you saw earlier. A ref like 'm7' "
+            "is an earlier message of this conversation, named in the summary "
+            "block when earlier turns were summarized; it returns what was said, "
+            "and it is not a source for a figure -- any number in it is somebody's "
+            "words rather than a tool's answer, so fetch the number from a tool."
         ),
         input_schema={
             "type": "object",
             "properties": {
                 "ref": {
                     "type": "string",
-                    "description": ("The `result_ref` of a cleared tool result, such as 't4'."),
+                    "description": (
+                        "The `result_ref` of a cleared tool result, such as 't4', or "
+                        "the ref of an earlier message, such as 'm7'."
+                    ),
                 }
             },
             "required": ["ref"],
@@ -326,6 +383,32 @@ def _retrieved(call: RetrievedCall) -> Mapping[str, Any]:
         # model asked for a ref it chose itself.
         body["original_error"] = call.error
     return body
+
+
+def _retrieved_message(message: RetrievedMessage) -> Mapping[str, Any]:
+    """What comes back for an `m` ref, and why it wears no envelope.
+
+    Four keys, and the absent ones are the argument. There is no `as_of`, because a
+    message has no observation time -- it has a moment somebody typed it, which is
+    not the same claim and would be read as the second. There is no `data_quality`,
+    because coverage and staleness are properties of a fetch and this is not one.
+
+    `is_evidence: false` is the one field here that exists purely to be read by the
+    model, and it is the payload half of a property the code already guarantees:
+    `numeric_verify.harvest` admits a leaf only when the whole leaf parses as a
+    number, so a price inside a sentence is not whitelisted by being retrieved and
+    quoting it would fail verification. The flag turns "you will be refused" into
+    "do not do this", which costs one round trip less. Naming it in the negative --
+    a field that is always `false` -- is deliberate: a retrieval that ever *is*
+    evidence would have to add a value here rather than remove a key, and adding is
+    the change somebody notices.
+    """
+    return {
+        "ref": message.ref,
+        "role": message.role,
+        "content": message.content,
+        "is_evidence": False,
+    }
 
 
 def risk_metrics_tool(

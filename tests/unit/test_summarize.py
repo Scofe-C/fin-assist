@@ -24,15 +24,21 @@ from app.agent.compaction import KEEP_LAST_ROUNDS
 from app.agent.context import EnvironmentContext, ThreadContext, build_context, for_provider
 from app.agent.core import TurnContext
 from app.agent.llm.base import Completion, ModelError, ToolCall
-from app.agent.prompts import SUMMARY_BLOCK_HEADER
+from app.agent.prompts import (
+    SUMMARIZER_PROMPT,
+    SUMMARY_BLOCK_NO_REFS,
+    summary_block_header,
+)
 from app.agent.results import MemoryTurnStore
 from app.agent.summarize import (
     KEEP_LAST_TURNS,
+    _usable,
     compact_context,
     eligible_turns,
     summarize_history,
 )
 from app.agent.tools.registry import Registry, ToolOutcome
+from app.domain.summary import defects_in
 
 # No module-level `asyncio` mark: `asyncio_mode = "auto"` handles the async tests, and
 # the eligibility half of this file is synchronous because `eligible_turns` is pure.
@@ -223,7 +229,7 @@ async def test_an_accepted_summary_replaces_the_turns_and_charges_the_run():
     assert result.made_progress and result.summarized == 6 - KEEP_LAST_TURNS
     assert result.cleared == 0
     assert len(result.thread.history) == KEEP_LAST_TURNS * 2
-    assert result.thread.compaction_summary == SUMMARY_BLOCK_HEADER + CLEAN_SUMMARY
+    assert result.thread.compaction_summary == SUMMARY_BLOCK_NO_REFS + CLEAN_SUMMARY
     # The cost comes back on the pass, because the `Budget` lives in `run_turn`.
     assert result.usage == llm.usage
     assert result.usage_model == llm.model
@@ -245,7 +251,7 @@ async def test_the_assembled_prompt_carries_the_summary_and_not_the_turns():
     after = build_context(result.thread)
     rendered = json.dumps(for_provider(after), ensure_ascii=False)
     assert CLEAN_SUMMARY in rendered
-    assert SUMMARY_BLOCK_HEADER.strip() in rendered
+    assert SUMMARY_BLOCK_NO_REFS.strip() in rendered
     # The first four turns are gone from the message list; the last two are not.
     assert len(after.messages) == len(before.messages) - (6 - KEEP_LAST_TURNS) * 2
     assert f"({6 - KEEP_LAST_TURNS - 1})" not in json.dumps(list(after.messages))
@@ -294,7 +300,7 @@ async def test_a_repaired_summary_is_used():
     llm = ScriptedLLM("worth $412,880.14 today", CLEAN_SUMMARY)
     result = await summarize_history(context_with(llm), thread_of(history_of(6)), [])
     assert result.made_progress
-    assert result.thread.compaction_summary == SUMMARY_BLOCK_HEADER + CLEAN_SUMMARY
+    assert result.thread.compaction_summary == SUMMARY_BLOCK_NO_REFS + CLEAN_SUMMARY
     assert result.usage == Usage(input_tokens=200, output_tokens=40)
 
 
@@ -429,3 +435,125 @@ async def test_the_charge_reaches_a_budget_the_way_run_turn_makes_it():
     assert budget.snapshot()["cost_usd"] != before
     assert budget.snapshot()["tokens_in"] == result.usage.input_tokens
     assert budget.snapshot()["tokens_out"] == result.usage.output_tokens
+
+
+# -- the summary block names what it replaced --------------------------------
+#
+# Layer 3's other half, from layer 2's side. Until Unit 49 the block ended "they
+# cannot be retrieved during this turn", which was true; now the turns have refs
+# and the block has to hand them over, or the capability exists and nothing tells
+# the model it does.
+
+
+def loaded_history(turns: int, *, first_seq: int = 1) -> list[dict[str, Any]]:
+    """`history_of`, plus the `_seq` a real load carries.
+
+    Two functions rather than a flag, because the *absence* of `_seq` is a case
+    this file has to keep exercising: it is what a hand-assembled thread looks
+    like, and it is the branch that must not promise a ref.
+    """
+    messages = history_of(turns)
+    for offset, message in enumerate(messages):
+        message["_seq"] = first_seq + offset
+    return messages
+
+
+async def test_the_block_names_the_refs_of_the_turns_it_replaced():
+    llm = ScriptedLLM(CLEAN_SUMMARY)
+    thread = thread_of(loaded_history(6))
+
+    result = await summarize_history(context_with(llm), thread, [])
+
+    summary = result.thread.compaction_summary
+    assert summary is not None
+    # Four turns replaced, two kept: eight messages, m1 through m8.
+    assert "m1, m2, m3, m4, m5, m6, m7, m8" in summary
+    assert "context_retrieve" in summary
+    # And the kept turns are not offered, because they are still in the prompt --
+    # a ref to something the model can already read is a tool call bought for
+    # nothing.
+    assert "m9" not in summary
+
+
+async def test_the_block_says_the_opposite_when_the_turns_have_no_refs():
+    """The honest fallback, and the reason it survived rather than being deleted.
+
+    A `ThreadContext` assembled by hand carries no `_seq` -- every other test in
+    this file, and `evals/harness.py` until a case gets a thread. A header that
+    promised refs there would cost the model a tool call to discover they do not
+    resolve, which is the exact failure the original sentence was written to avoid.
+    """
+    llm = ScriptedLLM(CLEAN_SUMMARY)
+
+    result = await summarize_history(context_with(llm), thread_of(history_of(6)), [])
+
+    assert result.thread.compaction_summary == SUMMARY_BLOCK_NO_REFS + CLEAN_SUMMARY
+    assert "context_retrieve" not in SUMMARY_BLOCK_NO_REFS
+
+
+async def test_the_refs_reach_the_prompt_and_the_seq_does_not():
+    """Both halves of the same plumbing, checked where they land.
+
+    `_seq` is ours: it travels on the message so the ref can be derived from it,
+    and `for_provider` strips it on the way out. Asserting only the first would
+    pass with an unknown field in every history message on the wire.
+    """
+    llm = ScriptedLLM(CLEAN_SUMMARY)
+    result = await summarize_history(
+        context_with(llm), thread_of(loaded_history(6)), []
+    )
+
+    sent = for_provider(build_context(result.thread))
+    rendered = json.dumps(sent, ensure_ascii=False)
+
+    assert "m1, m2" in rendered
+    assert "_seq" not in rendered
+    assert all("_seq" not in message for message in sent["messages"])
+
+
+async def test_a_ref_in_the_header_is_not_a_defect_in_the_summary():
+    """The split Unit 49 rests on, asserted so it cannot be closed by tidying.
+
+    `domain/summary` refuses any digit, and `m1` is a digit. It is legal here only
+    because the gate runs on the model's text before the header is joined to it --
+    so the same characters are a refusal in one string and an address in the other.
+    Merging the two checks would make the block refuse itself.
+    """
+    llm = ScriptedLLM(CLEAN_SUMMARY)
+    thread = thread_of(loaded_history(6))
+
+    result = await summarize_history(context_with(llm), thread, [])
+
+    summary = result.thread.compaction_summary
+    assert summary is not None
+    assert defects_in(CLEAN_SUMMARY) == ()
+    # The joined block would not pass the gate, and does not have to.
+    assert defects_in(summary) != ()
+
+
+def test_the_summarizer_is_never_asked_to_write_a_ref():
+    """The corollary. A prompt asking for `m3` would ask for a guaranteed refusal."""
+    assert "context_retrieve" not in SUMMARIZER_PROMPT
+    assert "m1" not in SUMMARIZER_PROMPT
+
+
+def test_the_header_grows_with_the_turns_and_the_size_guard_counts_it():
+    """It stopped being a constant, so the guard has to read the one in play.
+
+    A hundred replaced turns is roughly four hundred characters of refs, which on a
+    short thread is the difference between a summary that shrinks the context and
+    one that grows it. Measuring the relationship rather than a figure: the test
+    survives a reworded header and fails a header the guard stopped reading.
+    """
+    text = "a summary"
+    short = summary_block_header(("m1", "m2"))
+    long = summary_block_header(tuple(f"m{n}" for n in range(1, 41)))
+    assert len(long) > len(short)
+
+    # Sized from the short header rather than hardcoded, so the test measures the
+    # relationship and survives a reworded block.
+    replaced = [{"role": "user", "content": "x" * (len(short) + len(text) + 1)}]
+
+    assert _usable(text, (), replaced, short) is True
+    # Same summary, same replaced turns, and only the header moved.
+    assert _usable(text, (), replaced, long) is False

@@ -57,14 +57,22 @@ one turn and is then gone. A bad summary cannot become a fact about the thread,
 which is a stronger guarantee than the design asked for and is what makes storing
 nothing the safe default rather than the lazy one.
 
-What is **not** available is retrieval within the turn: `context_retrieve` reads
-`agent_tool_call` and cannot name a `message` row. So the summary block says the
-turns are not retrievable here rather than inviting a call that cannot be served.
-A retrieval that can name a message row is the remaining half of layer 3, and
-persisting a summary on `conversation.summary` (with `summary_upto_message_id`
-and `summarizer_version`, which have had no writer since migration 007) is the
-work that makes a long thread cheap rather than merely possible. Both are owed
-and neither is here.
+What **is** available, since Unit 49, is retrieval within the turn. `context_retrieve`
+can name a `message` row, so the summary block lists the refs of the turns it
+replaced and invites the call rather than warning it off. That closes the gap this
+paragraph used to describe and it changes what a summary has to be: it no longer has
+to be sufficient, only to be a good enough index that the model knows *which* turn to
+ask for. A summary that drops a detail now costs a tool call rather than the detail.
+
+The refs come from `_seq`, which `store/conversations.history_for` puts on each
+loaded message and `context.for_provider` strips before the request goes out. A
+history assembled by hand carries none, and the header then falls back to the
+sentence that says the turns cannot be retrieved -- true of that thread, and the
+one thing a header must never do is promise a capability the turn does not have.
+
+Still owed: persisting a summary on `conversation.summary` (with
+`summary_upto_message_id` and `summarizer_version`, which have had no writer since
+migration 007) is what would make a long thread cheap rather than merely possible.
 """
 
 from __future__ import annotations
@@ -80,9 +88,10 @@ from app.agent.llm.base import ModelError, ToolCall
 from app.agent.prompts import (
     SUMMARIZER_PROMPT,
     SUMMARIZER_VERSION,
-    SUMMARY_BLOCK_HEADER,
     SUMMARY_REPAIR_INSTRUCTION,
+    summary_block_header,
 )
+from app.agent.results import format_message_ref
 from app.agent.tools.registry import ToolOutcome
 from app.domain import summary as rules
 from app.logging_setup import get_logger
@@ -216,6 +225,11 @@ async def summarize_history(
     if not split.summarize:
         return Compaction(thread, 0, reason=split.reason)
 
+    # Computed once, before the first attempt, because it is a term in the size
+    # guard `_usable` applies to every attempt -- deriving it inside the loop would
+    # let two attempts be judged against two different headers.
+    header = summary_block_header(message_refs_of(split.summarize))
+
     spent = Usage()
     model: str | None = None
     messages: list[dict[str, Any]] = [
@@ -253,7 +267,7 @@ async def summarize_history(
         text = completion.text.strip()
         defects = rules.defects_in(text)
 
-        if _usable(text, defects, split.summarize):
+        if _usable(text, defects, split.summarize, header):
             summarized = len(split.summarize) // 2
             log.info(
                 "compaction layer 2 replaced earlier turns with a summary",
@@ -262,6 +276,10 @@ async def summarize_history(
                     # nothing persists a summary yet -- see `prompts`.
                     "summarizer_version": SUMMARIZER_VERSION,
                     "turns_summarized": summarized,
+                    # Zero means the replaced turns are not fetchable back, which
+                    # is a different pass from one where they are: the same summary
+                    # is a complete loss in one case and an index in the other.
+                    "retrievable_messages": len(message_refs_of(split.summarize)),
                     "summary_chars": len(text),
                     "replaced_chars": _size_of(split.summarize),
                     "attempts": attempt + 1,
@@ -271,7 +289,7 @@ async def summarize_history(
                 replace(
                     thread,
                     history=split.kept,
-                    compaction_summary=SUMMARY_BLOCK_HEADER + text,
+                    compaction_summary=header + text,
                 ),
                 0,
                 summarized=summarized,
@@ -301,7 +319,7 @@ async def summarize_history(
     return Compaction(
         thread,
         0,
-        reason=_refusal(text, defects, split.summarize),
+        reason=_refusal(text, defects, split.summarize, header),
         usage=spent,
         usage_model=model,
     )
@@ -368,24 +386,48 @@ def _pairs_cleanly(prior: Sequence[Mapping[str, Any]]) -> bool:
     return True
 
 
+def message_refs_of(messages: Sequence[Mapping[str, Any]]) -> tuple[str, ...]:
+    """The `m` refs of the messages being replaced, in order. Pure.
+
+    Empty when the history was assembled by hand rather than loaded, and the header
+    reads that as "not retrievable" rather than as an empty list to print. Whole
+    messages rather than whole turns, so a follow-up that needs only the question can
+    fetch the question -- `history_for` pairs them adjacently, so `m3`/`m4` is one
+    exchange and the model can see that from the numbers.
+    """
+    return tuple(
+        format_message_ref(seq)
+        for seq in (message.get("_seq") for message in messages)
+        if isinstance(seq, int) and not isinstance(seq, bool)
+    )
+
+
 def _usable(
-    text: str, defects: tuple[rules.SummaryDefect, ...], replaced: Sequence[Mapping[str, Any]]
+    text: str,
+    defects: tuple[rules.SummaryDefect, ...],
+    replaced: Sequence[Mapping[str, Any]],
+    header: str,
 ) -> bool:
     """Three conditions, and the third is the one layer 1 also has.
 
     A summary no smaller than the turns it replaces makes the context larger, and
     growing the context is the direction that ends in the loop `max_compactions`
     exists to bound. Layer 1 guards the same way against a stub longer than the
-    body it stands in for; the arithmetic here counts the block header too,
-    because that ships with the summary and is not free.
+    body it stands in for; the arithmetic here counts the block header too, because
+    that ships with the summary and is not free -- and since Unit 49 the header
+    grows with the number of turns replaced, roughly four characters each, so it is
+    now a term that actually moves rather than a constant carried for honesty.
     """
     if not text or defects:
         return False
-    return len(SUMMARY_BLOCK_HEADER) + len(text) < _size_of(replaced)
+    return len(header) + len(text) < _size_of(replaced)
 
 
 def _refusal(
-    text: str, defects: tuple[rules.SummaryDefect, ...], replaced: Sequence[Mapping[str, Any]]
+    text: str,
+    defects: tuple[rules.SummaryDefect, ...],
+    replaced: Sequence[Mapping[str, Any]],
+    header: str,
 ) -> str:
     """Why the summary was not used, in words that name the right cause."""
     if not text:
@@ -396,7 +438,7 @@ def _refusal(
             f"repair: {rules.describe(defects)}"
         )
     return (
-        f"the summary is {len(SUMMARY_BLOCK_HEADER) + len(text)} characters against the "
+        f"the summary is {len(header) + len(text)} characters against the "
         f"{_size_of(replaced)} it would replace, so using it would grow the context"
     )
 

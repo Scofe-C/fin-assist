@@ -44,6 +44,8 @@ evaluations to re-run yet; when Block 08 lands, that stops being free.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+
 from app.domain.numeric_verify import CALC_OPERATORS
 
 PROMPT_VERSION = "chat@3"
@@ -442,14 +444,56 @@ not write any digit or any bracketed marker. Reply with the summary only.
 """
 
 # How the accepted summary is introduced where it lands in the prompt, as segment
-# [6]. One sentence, and it says two things the model needs and nothing it does
-# not: that these turns happened, and that they are not fetchable here. The second
-# half exists because the alternative -- silence -- invites a `context_retrieve`
-# call for a message row, which that tool cannot serve and which would cost a tool
-# call to learn.
-SUMMARY_BLOCK_HEADER = (
+# [6]. It says what the model needs and nothing it does not: that these turns
+# happened, that the words themselves can be fetched back, and that no figure in
+# them may be quoted without fetching it again.
+#
+# ## Two headers, because there are two truths
+#
+# Until Unit 49 there was one, and it ended "they cannot be retrieved during this
+# turn" -- true then, because `context_retrieve` read `agent_tool_call` and could
+# not name a `message` row. That half of layer 3 exists now, so the header names
+# the refs and invites the call. The old sentence is kept, as `SUMMARY_BLOCK_NO_REFS`,
+# for the case where the summarized messages carry no `_seq`: a `ThreadContext`
+# assembled by hand, which is every unit test and `evals/harness.py` until a case
+# gets a thread. That is not tidiness. A block promising refs it cannot serve would
+# cost a tool call to disprove, which is the exact failure the original sentence was
+# written to avoid, moved one layer along.
+#
+# ## Why the refs may carry digits and the summary may not
+#
+# `domain/summary.defects_in` runs on the model's text, before this header is joined
+# to it -- so `m3` here is not a defect and `m3` written *by the summarizer* still
+# is. That is the intended split rather than a hole in the gate: a digit in a summary
+# is an unsourced figure, while a digit here is an address this code computed from
+# `message.seq`. `SUMMARIZER_PROMPT` is therefore left alone; asking the summarizer
+# to name a ref would be asking it to fail its own gate.
+SUMMARY_BLOCK_NO_REFS = (
     "Earlier turns of this conversation have been summarized to make room. The "
     "summary below is all that remains of them in this context; they cannot be "
     "retrieved during this turn. Figures were deliberately left out -- call a tool "
     "for any number you need.\n\n"
 )
+
+
+
+def summary_block_header(refs: Sequence[str] = ()) -> str:
+    """The sentence introducing segment [6], given the refs of what it replaced.
+
+    Two claims and they are separable on purpose. That the turns happened is always
+    true; that they can be read back is true only when there are refs, so the empty
+    case falls through to the sentence that says the opposite. A header is prompt
+    copy the model acts on, and the one thing it must never do is describe a
+    capability this turn does not have.
+    """
+    if not refs:
+        return SUMMARY_BLOCK_NO_REFS
+    return (
+        "Earlier turns of this conversation have been summarized to make room. The "
+        "summary below is what remains of them in this context. The turns themselves "
+        f"are {', '.join(refs)}: call context_retrieve with one of those refs to read "
+        "back exactly what was said in it. Figures were deliberately left out of the "
+        "summary, and a message read back is not a source for one -- it is what "
+        "somebody said, not what a tool returned -- so call a tool for any number you "
+        "need.\n\n"
+    )

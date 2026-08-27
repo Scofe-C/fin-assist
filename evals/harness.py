@@ -258,6 +258,12 @@ async def run(case: Case, world: World, conn: Any, redis: Any) -> CaseRun:
     moved -- which happened one unit ago, when chat's went from 0.05 to 0.08 for a
     measured reason. The case's own figure is an assertion, checked after the fact.
     """
+    # No history, because no case has a thread yet -- `Case` has no field for one.
+    # The store takes the history so that `context_retrieve` can serve an `m` ref in
+    # regime A rather than only over Postgres, and the day a case gets a thread this
+    # argument and `ThreadContext.history` below are the *same* sequence. Passing one
+    # and not the other would give an eval a conversation the model can read and a
+    # summary that cannot name it, or the reverse.
     store = MemoryTurnStore()
     registry = default_registry(conn, redis, world.user_id, store, now=world.now)
     cat = catalogue()

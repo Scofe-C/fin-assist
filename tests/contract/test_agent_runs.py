@@ -23,6 +23,7 @@ from app.agent.tools.registry import Registry, ToolError, ToolOutcome, ToolSpec
 from app.domain.numeric_verify import ToolReceipt, verify
 from app.services.agent_runs import PostgresTurnStore, failures_payload
 from app.store import agent_runs as store
+from app.store import conversations
 
 pytestmark = pytest.mark.asyncio
 
@@ -461,3 +462,115 @@ async def test_the_llm_trace_round_trips_into_a_replayable_recording(
     turn = RecordedTurn.from_json(stored[0])
     assert turn.text == "BTC is at 61250.10"
     assert turn.usage.output_tokens == 34
+
+
+# -- reading a message back, which is the other half of layer 3 -----------------
+#
+# `m7` names a `message` row of this conversation. Only this tier can prove the
+# join is real: the in-memory source answers from a list and has no user column to
+# get wrong.
+
+
+async def a_thread(conn: AsyncConnection, *turns: tuple[str, str], user_id: int = USER_ID) -> int:
+    conversation_id = await conversations.open_conversation(conn, user_id=user_id)
+    for seq, (role, content) in enumerate(turns, start=1):
+        await conversations.append_message(
+            conn, conversation_id=conversation_id, seq=seq, role=role, content=content
+        )
+    return conversation_id
+
+
+async def test_a_message_is_readable_from_inside_the_turn_that_wrote_it(
+    conn: AsyncConnection,
+):
+    """The same argument `fetch` makes, and here it is load-bearing sooner.
+
+    The question the model is answering was written to `message` earlier in this
+    very transaction. A second connection would make the thread the model is in
+    partially invisible to a read about that thread -- and the missing row would be
+    the newest one, which is the one a follow-up is most likely to be about.
+    """
+    conversation_id = await a_thread(
+        conn, ("user", "what is bitcoin at?"), ("assistant", "BTCUSDT is at 61250.10")
+    )
+    ts = turn_store(conn, conversation_id=conversation_id)
+
+    retrieved = await ts.fetch_message(2)
+
+    assert retrieved is not None
+    assert retrieved.ref == "m2"
+    assert retrieved.role == "assistant"
+    assert retrieved.content == "BTCUSDT is at 61250.10"
+    assert await ts.message_refs() == ("m1", "m2")
+
+
+async def test_a_seq_this_thread_does_not_have_reads_nothing(conn: AsyncConnection):
+    conversation_id = await a_thread(conn, ("user", "hello"))
+    ts = turn_store(conn, conversation_id=conversation_id)
+
+    assert await ts.fetch_message(9) is None
+
+
+async def test_a_turn_with_no_conversation_has_no_messages(conn: AsyncConnection):
+    """`report_narrative` and `enrich_alert_narrative` open no `conversation` row.
+
+    `None` is the honest answer for them rather than a missing argument to fill in,
+    and the tool turns the empty tuple into a sentence saying there is no thread
+    here -- not an "available:" that trails off.
+    """
+    ts = turn_store(conn)
+
+    assert await ts.fetch_message(1) is None
+    assert await ts.message_refs() == ()
+
+
+async def test_another_users_thread_is_unreachable(conn: AsyncConnection):
+    """Defence in depth, and here the depth is doing more than mirroring `fetch`.
+
+    `fetch` is authorized by the run id being one this store opened. A message seq
+    is not that -- it arrives from *model output* -- so the scope has to be in the
+    `WHERE` clause. It cannot be the wrong thread either, since `seq` is unique only
+    within a conversation, but a ref that read across users on a mis-set
+    `conversation_id` would be the one failure this join exists to make impossible.
+    """
+    cur = await conn.execute(
+        "INSERT INTO app_user (id, email, password_hash, base_currency, timezone) "
+        "VALUES (2, 'other-thread@example.com', 'x', 'USD', 'UTC') RETURNING id",
+    )
+    other_user = (await cur.fetchone())["id"]
+    conversation_id = await a_thread(conn, ("user", "their question"), user_id=other_user)
+
+    intruder = turn_store(conn, conversation_id=conversation_id)
+
+    assert await intruder.fetch_message(1) is None
+    assert await intruder.message_refs() == ()
+    # And the owner can read exactly the same row, so the refusal above is the join
+    # and not an empty thread.
+    owner = turn_store(conn, user_id=other_user, conversation_id=conversation_id)
+    assert (await owner.fetch_message(1)) is not None
+
+
+async def test_every_role_is_readable_including_one_history_leaves_out(
+    conn: AsyncConnection,
+):
+    """`history_for` and `fetch_message` answer different questions.
+
+    The first builds a conversation a provider will accept, so it drops a question
+    whose turn published nothing. The second hands back what is at a ref. If it
+    filtered the same way, a ref would exist in the summary block and resolve to
+    nothing -- the one answer a retrieval must never give.
+    """
+    conversation_id = await a_thread(
+        conn,
+        ("user", "answered"),
+        ("assistant", "the answer"),
+        ("user", "withheld -- this turn published nothing"),
+    )
+    ts = turn_store(conn, conversation_id=conversation_id)
+
+    history = await conversations.history_for(conn, conversation_id=conversation_id)
+
+    assert [message["_seq"] for message in history] == [1, 2]
+    retrieved = await ts.fetch_message(3)
+    assert retrieved is not None
+    assert retrieved.content.startswith("withheld")

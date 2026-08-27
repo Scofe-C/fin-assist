@@ -297,6 +297,11 @@ async def _run_chat(
                     skillset_version=catalogue.version,
                     model=llm.model,
                     model_params=getattr(llm, "model_params", None),
+                    # The other scope `context_retrieve` reads, added in Unit 49.
+                    # It is the same id the history was loaded under, so a ref
+                    # named in the summary block resolves against the thread that
+                    # produced it and against no other.
+                    conversation_id=conversation_id,
                 )
                 # One object twice, as in `try_agent_turn.py`: the loop records
                 # through it and `context_retrieve` reads back out of it, over the

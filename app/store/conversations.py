@@ -194,8 +194,23 @@ async def next_seq(conn: AsyncConnection, *, conversation_id: int) -> int:
     return int(row["next"])
 
 
-async def history_for(conn: AsyncConnection, *, conversation_id: int) -> list[dict[str, str]]:
+async def history_for(conn: AsyncConnection, *, conversation_id: int) -> list[dict[str, Any]]:
     """Prior turns as provider-shaped messages, oldest first. Segment [8].
+
+    ## `_seq` travels with each message and never reaches the provider
+
+    Unit 49 gave compaction layer 3 the ref that names a `message` row, and a ref
+    is `m7` -- the seventh message of this conversation. So the seq has to arrive
+    with the message that carries it. It rides in the same mapping rather than in a
+    parallel tuple on `ThreadContext` for the reason this codebase gives every time
+    the question comes up: two containers indexed the same way are two facts that
+    can disagree, and layer 2 removes a *prefix* of this list, which is exactly the
+    operation that would desynchronise them.
+
+    The underscore is the existing convention, not a new one. `context._volatile`
+    marks a system block the same way and `for_provider` strips every `_`-prefixed
+    key on the way out, so the wire shape is unchanged and the marker cannot leak
+    into a request as an unknown field.
 
     ## Raw content, markers and all
 
@@ -235,7 +250,7 @@ async def history_for(conn: AsyncConnection, *, conversation_id: int) -> list[di
     """
     cur = await conn.execute(
         """
-        SELECT role, content
+        SELECT seq, role, content
           FROM message
          WHERE conversation_id = %s
            AND role IN ('user', 'assistant')
@@ -253,7 +268,76 @@ async def history_for(conn: AsyncConnection, *, conversation_id: int) -> list[di
         (conversation_id,),
     )
     rows = await cur.fetchall()
-    return [{"role": row["role"], "content": row["content"]} for row in rows]
+    return [
+        {"role": row["role"], "content": row["content"], "_seq": int(row["seq"])}
+        for row in rows
+    ]
+
+
+async def fetch_message(
+    conn: AsyncConnection, *, conversation_id: int, seq: int, user_id: int
+) -> dict[str, Any] | None:
+    """One message of this thread, read back by ref. Compaction layer 3.
+
+    The other half of layer 3. `context_retrieve` could name an `agent_tool_call`
+    row and nothing else, so a turn layer 2 had replaced with a summary was gone
+    for the rest of that turn -- the summary block said so outright rather than
+    inviting a call that could not be served. This is the statement that lets it be
+    served.
+
+    ## Scoped twice, and the second gate is the one that matters
+
+    `user_id` is joined even though `api/v1/chat._refuse_unresumable` has already
+    established that this caller owns this conversation. Same defence in depth as
+    `fetch_run` and `agent_runs.fetch_tool_call`, and here it is doing slightly more
+    than mirroring them: a ref arrives from *model output*, so the argument that a
+    wrong one must read nothing rather than read somebody else's thread is not
+    hypothetical. It cannot be a wrong thread either -- `seq` is unique only within
+    a conversation, so `m7` addresses nothing outside the one the source was built
+    for. That is the same structural authorization `t3` has, one scope up.
+
+    ## Every role, and no filtering
+
+    Unlike `history_for` this returns a `system` row and an unanswered `user` row
+    too. The two reads answer different questions: that one builds a conversation a
+    provider will accept, this one hands back what is at a ref the reader asked
+    for. Hiding a row here would mean a ref that exists and resolves to nothing,
+    which is the one answer a retrieval must never give -- `results.ResultSource`
+    already argues that an empty result and a wrong ref have to be distinguishable.
+    """
+    cur = await conn.execute(
+        """
+        SELECT m.seq, m.role, m.content
+          FROM message m
+          JOIN conversation c ON c.id = m.conversation_id
+         WHERE m.conversation_id = %s AND m.seq = %s AND c.user_id = %s
+        """,
+        (conversation_id, seq, user_id),
+    )
+    return await cur.fetchone()
+
+
+async def message_seqs(
+    conn: AsyncConnection, *, conversation_id: int, user_id: int
+) -> list[int]:
+    """Every seq that would resolve, for the message on one that does not.
+
+    The mirror of `agent_runs.tool_call_seqs`, and it exists for the reason that
+    one does: a model shown the refs that do exist corrects itself in one turn,
+    while a bare "not found" invites it to spend another tool call on the same
+    wrong ref.
+    """
+    cur = await conn.execute(
+        """
+        SELECT m.seq
+          FROM message m
+          JOIN conversation c ON c.id = m.conversation_id
+         WHERE m.conversation_id = %s AND c.user_id = %s
+         ORDER BY m.seq
+        """,
+        (conversation_id, user_id),
+    )
+    return [int(row["seq"]) for row in await cur.fetchall()]
 
 
 async def touch(conn: AsyncConnection, *, conversation_id: int) -> None:
