@@ -136,8 +136,8 @@ every turn to answer a question `ls` answers.
 
 ## 5. The sixteen components
 
-One line of responsibility each. A status names its gap and stops there; the detail
-behind it -- what is built, and what the rest is waiting on, area by area -- is
+One line of responsibility each. The status column is deliberately short: what is
+built, and what the rest is waiting on, area by area, is
 [status.md](docs/technical/status.md).
 
 | Component | Responsibility | Status |
@@ -153,7 +153,7 @@ behind it -- what is built, and what the rest is waiting on, area by area -- is
 | `outbox` | Transactional outbox; exactly-once-observable notification | built (two channels and two windows, sized independently) |
 | `report` | Deterministic facts plus regenerable narrative | partial (facts, narrative, surface, delivery, preferences and backfill all built; five facts carry a reason token because this build has no producer for them) |
 | `agent_tools` | Validate, call, serialize. No calculation | partial (four tools over data that exists, plus `context_retrieve` and `load_skill`, the two written-down exceptions to the result envelope. `get_instrument_history`, `get_news`, `get_user_preferences` and `search_instruments` remain) |
-| `agent_runtime` | Tool loop, budget, context assembly, compaction, replay, and the nine prompt segments | partial (loop, budget, context, replay regime A, verification, run persistence, all nine prompt segments, all three compaction layers, skill tiers 1 and 2 with tier 3 refused by the design, and three provider clients behind one unchanged seam, chosen per `trigger`. What is absent is **persistence** -- the summary lives for one turn, so a long thread is compressible rather than cheap) |
+| `agent_runtime` | Tool loop, budget, context assembly, compaction, replay, and the nine prompt segments | partial (loop, budget, context, replay regime A, verification, run persistence, all three compaction layers, skill tiers 1 and 2 with tier 3 refused by the design, and three provider clients behind one unchanged seam, chosen per `trigger`. What is absent is **persistence** -- the summary lives for one turn, so a long thread is compressible rather than cheap) |
 | `numeric_verify` | Check every number in model output against the tool transcript | partial (L1-L3 and both halves of the failure path; L4's async judge waits on Block 08. Two entry points, and `verify_within` is stricter than `verify` rather than a reuse of it) |
 | `evals` | Frozen, versioned evaluation across three regimes | partial (Regime 3 mode A built, and Regime 1 mostly built under other names. Regime 2 is blocked on the `arch` decision rather than on work; mode B, the rubric judge and the release pipeline are unbuilt) |
 | `web_api` | REST plus chat SSE; runs no scheduled work | partial (watchlist and rule creation remain. There is no edit and no delete on `txn`, and there will not be: on an append-only table a correction is a row. `account` is **not** append-only, which is why closing one is an `UPDATE`) |
