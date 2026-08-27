@@ -63,7 +63,7 @@ exposure", not "what should I buy".
 cp .env.example .env          # FINNHUB_API_KEY optional; crypto needs no key
 docker compose -f compose.dev.yml up -d
 curl localhost:8000/readyz    # Postgres, Redis and the migration head
-open http://localhost:3100    # the board
+open http://localhost:3000    # the board (WEB_UI_PORT if 3000 is taken)
 ```
 
 Offline, with no API key at all, add `--profile replay` to replay recorded ticks
