@@ -69,20 +69,15 @@ from app.store import lastprice
 class DataQualityOut(TypedDict):
     """The wire shape of `DataQuality`, declared beside the serializer.
 
-    Same convention and same reason as `services/chat.ChatAnswerOut`: a `TypedDict`
-    rather than a Pydantic model, so every DTO in this layer stays a frozen
-    dataclass with an `as_json()`, and the declaration sits in the file that
-    produces it. What it buys is that an endpoint returning a DTO puts a real schema
-    in `openapi.json` -- a handler annotated `-> dict` passes the drift gate and
-    still hands the frontend `unknown`.
+    A `TypedDict` rather than a Pydantic model, so every DTO in this layer stays a frozen
+    dataclass with an `as_json()`. What it buys is a real schema: a handler annotated
+    `-> dict` passes the drift gate and still hands a client `unknown`.
 
-    `coverage` is a **count string** ("2/3"), not a ratio. The frontend compares it
-    as a string on purpose, because parsing it would put a number parse outside
-    `lib/money.ts`.
+    `coverage` is a **count string** ("2/3") and not a ratio. A client compares it as a
+    string, because parsing it would put a number parse outside `lib/money.ts`.
 
-    `Quote` and `QuoteResult` have no declaration yet: no endpoint returns them, and
-    a wire type nothing reads is the contract 7a learned not to ship. Whichever
-    endpoint gets there first declares them here, this way.
+    `Quote` and `QuoteResult` have no declaration yet, because no endpoint returns them
+    and a wire type nothing reads is a contract with no reader.
     """
 
     coverage: str

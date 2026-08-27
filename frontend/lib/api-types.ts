@@ -905,17 +905,14 @@ export interface components {
          * AccountsOut
          * @description Every account, plus the vocabularies a form has to render controls for.
          *
-         *     `kinds` and `currencies` travel on the wire rather than being literals in the
-         *     component, which is the `choices` precedent from the preferences work and the same
-         *     argument `InstrumentsOut` makes for `kinds`: a hard-coded list in JSX is a list that
-         *     goes stale the day the closed set moves, and the staleness is invisible -- the form
-         *     keeps rendering and simply offers the wrong set.
+         *     `kinds` and `currencies` travel on the wire rather than being literals in a
+         *     component: a hard-coded list goes stale the day the closed set moves, and the
+         *     staleness is invisible, because the form keeps rendering and offers the wrong set.
          *
          *     `default_currency` is the user's own reporting currency, and it is here because the
          *     form has to preselect something. `account.base_currency` is NOT NULL with no default
-         *     and **nothing reads it yet**, so making somebody choose it from scratch would be
-         *     asking a question this build cannot act on; preselecting the currency they already
-         *     report in is the answer that is right whenever there is only one.
+         *     and nothing reads it yet, so making somebody choose from scratch asks a question this
+         *     build cannot act on.
          */
         AccountsOut: {
             /** Accounts */
@@ -1158,20 +1155,15 @@ export interface components {
          * DataQualityOut
          * @description The wire shape of `DataQuality`, declared beside the serializer.
          *
-         *     Same convention and same reason as `services/chat.ChatAnswerOut`: a `TypedDict`
-         *     rather than a Pydantic model, so every DTO in this layer stays a frozen
-         *     dataclass with an `as_json()`, and the declaration sits in the file that
-         *     produces it. What it buys is that an endpoint returning a DTO puts a real schema
-         *     in `openapi.json` -- a handler annotated `-> dict` passes the drift gate and
-         *     still hands the frontend `unknown`.
+         *     A `TypedDict` rather than a Pydantic model, so every DTO in this layer stays a frozen
+         *     dataclass with an `as_json()`. What it buys is a real schema: a handler annotated
+         *     `-> dict` passes the drift gate and still hands a client `unknown`.
          *
-         *     `coverage` is a **count string** ("2/3"), not a ratio. The frontend compares it
-         *     as a string on purpose, because parsing it would put a number parse outside
-         *     `lib/money.ts`.
+         *     `coverage` is a **count string** ("2/3") and not a ratio. A client compares it as a
+         *     string, because parsing it would put a number parse outside `lib/money.ts`.
          *
-         *     `Quote` and `QuoteResult` have no declaration yet: no endpoint returns them, and
-         *     a wire type nothing reads is the contract 7a learned not to ship. Whichever
-         *     endpoint gets there first declares them here, this way.
+         *     `Quote` and `QuoteResult` have no declaration yet, because no endpoint returns them
+         *     and a wire type nothing reads is a contract with no reader.
          */
         DataQualityOut: {
             /** Coverage */
@@ -1240,25 +1232,18 @@ export interface components {
          * HoldingOut
          * @description One holding's facts, or a stated refusal about the subject.
          *
-         *     `position` is `PositionRowOut` -- **the same shape `/v1/positions` serves**, not a
-         *     detail-page variant of it. That is deliberate and it is the whole reason this endpoint
-         *     is cheap: the row is picked out of the whole-portfolio valuation, so `weight` and
-         *     `cost_share` carry their portfolio-wide denominators and every figure on the detail
-         *     page is the identical object the list page rendered. A per-holding valuation would have
-         *     made those two shares 100% by construction while the list showed 12%, and the
-         *     frontend's five display renderings would have needed a second implementation to read a
-         *     second shape.
+         *     `position` is `PositionRowOut`, **the same shape `/v1/positions` serves** rather than
+         *     a detail-page variant: the row is picked out of the whole-portfolio valuation, so
+         *     `weight` and `cost_share` carry their portfolio-wide denominators and every figure
+         *     here is the object the list already rendered. A per-holding valuation would make
+         *     those two shares 100% by construction while the list showed 12%.
          *
-         *     `available` false always carries an `unavailable_kind` from `SCOPE_UNAVAILABLE_KINDS`
-         *     and a `position` of null. It is a **200**, not a 404, for the reason 7a and Unit 7b-2
-         *     both recorded: `check_openapi_drift` guards what a handler *declares*, so a refusal
-         *     living only in a `problem+json` body is absent from `openapi.json` and reaches the BFF
-         *     as `unknown` -- and the frontend would then be distinguishing two causes by reading
-         *     English prose, which this project forbids outright. The page still renders a not-found
-         *     state; it just gets a token to choose it with.
+         *     `available` false always carries an `unavailable_kind` from
+         *     `SCOPE_UNAVAILABLE_KINDS` and a `position` of null. It is a **200 and not a 404**, so
+         *     a client chooses its not-found state from a token rather than by reading prose.
          *
          *     `name` and `asset_class` come from `instrument` and survive a refusal of kind
-         *     `not_held_in_scope`: the instrument is real, and naming it is what lets the page say
+         *     `not_held_in_scope`: the instrument is real, and naming it is what lets a page say
          *     "AAPL is not held in this account" rather than "not found".
          */
         HoldingOut: {
@@ -1355,18 +1340,18 @@ export interface components {
         };
         /**
          * InstrumentWriteOut
-         * @description A 200 with a token, the shape every other write on this API already uses.
+         * @description A 200 with a token, the shape every other write on this API uses.
          *
          *     `instrument_id` is the identity of the thing that was **asked about**, so it is
-         *     present on `already_exists` as well -- a caller that collided still needs to know
-         *     what with. Which is why `backfill_enqueued` is a separate field rather than being
-         *     read off the id: "an instrument exists" and "this call scheduled its history" are
-         *     different claims, and only the second is about what just happened.
+         *     present on `already_exists` too -- a caller that collided still needs to know what
+         *     with. Which is why `backfill_enqueued` is its own field: "an instrument exists" and
+         *     "this call scheduled its history" are different claims, and only the second is about
+         *     what just happened.
          *
-         *     `streamed` says whether a tick alias was granted at all. `live_after_restart` is the
-         *     caveat that has to travel: the streamer reads its subscription list when it connects,
-         *     so a granted alias does nothing until that process reconnects, and a page that showed
-         *     a new holding with no price and no explanation would be reporting a defect.
+         *     `streamed` says whether a tick alias was granted. `live_after_restart` is the caveat
+         *     that has to travel: the streamer reads its subscription list when it connects, so a
+         *     granted alias does nothing until that process reconnects, and a page showing a new
+         *     holding with no price and no explanation would be reporting a defect.
          */
         InstrumentWriteOut: {
             /** Backfill Enqueued */
@@ -1450,24 +1435,19 @@ export interface components {
          * PnlOut
          * @description The P&L series and its contributions, or a stated refusal.
          *
-         *     `available` false always carries `unavailable_reason`, and the two are separate fields
-         *     because the reason is prose: a client must not parse it, and a client that had only the
-         *     prose would have to. The reason a range can be unavailable is not an error -- `1H` needs
-         *     minute bars, which cover only the instruments the streamer touches, and
-         *     `page-portfolio.md` says a range covering part of the portfolio is a partial sum and is
-         *     withheld rather than plotted.
+         *     `available` false always carries `unavailable_kind`, a token from
+         *     `UNAVAILABLE_KINDS`, and `unavailable_reason`, which is prose a client must not
+         *     parse. An unavailable range is not an error: a window covering part of the portfolio
+         *     would be a partial sum and is withheld rather than plotted.
          *
-         *     `withheld_days` counts the days inside the window that could not be stated at all. One
-         *     at the start of a year is a history that begins late; two hundred is a feed that is not
-         *     there, and the same field says both because the difference is the number.
+         *     `withheld_days` counts the days inside the window that could not be stated at all.
+         *     One at the start of a year is a history that begins late and two hundred is a feed
+         *     that is not there; the same field says both, because the difference is the number.
          *
-         *     `symbol` is the **scope**, echoed back as it is stored so a control can mark the segment
-         *     in force. `null` is the whole portfolio. It is not a filter and not a preference: it is
-         *     what every figure in this object is *about*, which is why an unknown one refuses rather
-         *     than falling back the way an unknown `range` does.
-         *
-         *     `unavailable_kind` is a member of `UNAVAILABLE_KINDS` whenever `available` is false and
-         *     `null` otherwise. It carries no prose; `unavailable_reason` is the diagnostic beside it.
+         *     `symbol` is the **scope**, echoed back as stored so a control can mark the segment in
+         *     force, and `null` is the whole portfolio. It is what every figure here is *about*,
+         *     which is why an unknown one refuses rather than falling back as an unknown `range`
+         *     does.
          */
         PnlOut: {
             /** Available */
@@ -1524,20 +1504,17 @@ export interface components {
          * PortfolioOut
          * @description A whole portfolio on the wire.
          *
-         *     Three of the totals are never null and three can be, and the split is not
-         *     arbitrary: `total_cost`, `total_realized` and `total_fees` come out of the
-         *     ledger and need no market, while `total_value` and `total_unrealized` need every
-         *     position priced. `coverage_by_cost` is null when a holding's currency has no
-         *     rate, because then `total_cost` is short by an amount nothing can state and the
-         *     ratio would read as full coverage.
+         *     `total_cost`, `total_realized` and `total_fees` come out of the ledger and need no
+         *     market, so they are never null. `total_value` and `total_unrealized` need every
+         *     position priced. `coverage_by_cost` is null when a holding's currency has no rate,
+         *     because `total_cost` is then short by an amount nothing can state and the ratio would
+         *     read as full coverage.
          *
-         *     There is deliberately **no partial sum** beside them. A field holding "the rows
-         *     we could price add up to X" would be read as the portfolio's value by a person
-         *     and, far worse, cited as one by a model -- this same object is a tool result, so
-         *     a partial sum is a figure that would pass `numeric_verify` inside a false
-         *     sentence. What a consumer gets instead is every row's own `market_value`, the
-         *     count in `data_quality.coverage`, and `coverage_by_cost`; a caller that wants to
-         *     own the partial sum has to do so explicitly.
+         *     There is deliberately **no partial sum**. A field holding "the rows we could price
+         *     add up to X" reads as the portfolio's value to a person and would be cited as one by
+         *     a model, since this object is also a tool result. A consumer gets every row's own
+         *     `market_value`, the count in `data_quality.coverage`, and `coverage_by_cost`; owning
+         *     a partial sum has to be explicit.
          */
         PortfolioOut: {
             /** As Of */
@@ -1652,24 +1629,21 @@ export interface components {
         };
         /**
          * PreferenceOut
-         * @description One preference, as `/settings` and nothing else reads it.
+         * @description One preference, as `/settings` reads it.
          *
          *     `value` is typed as the three shapes `domain.preferences.normalise` can produce
-         *     rather than as a free-form object. `pref_value` is `jsonb` and could hold
-         *     anything; typing it here is what stops `openapi.json` describing it as `{}` and
-         *     the frontend receiving `unknown`.
+         *     rather than as a free-form object. `pref_value` is `jsonb` and could hold anything;
+         *     typing it here is what stops the schema describing it as `{}`.
          *
-         *     `kind`, `choices` and both bounds travel with the value rather than being
-         *     mirrored in the frontend, because each is one decision and a second copy is a
-         *     second place to change it. The bounds are what a `maxLength` attribute is set
-         *     from: hard-coding 500 in a textarea means raising `MAX_GOALS_LENGTH` silently
-         *     truncates at the old figure with nothing said. What the frontend does mirror is
-         *     the *label* for each vocabulary member, which it has to -- a message key is not
-         *     something an API sends.
+         *     `kind`, `choices` and both bounds travel with the value rather than being mirrored by
+         *     a client, because each is one decision and a second copy is a second place to change
+         *     it. The bounds are what a `maxLength` attribute is set from: a hard-coded 500 in a
+         *     textarea means raising the real limit truncates at the old figure with nothing said.
+         *     A client does have to mirror the *label* for each vocabulary member, because a
+         *     message key is not something an API sends.
          *
-         *     Both bounds are `None` where they do not apply rather than 0 or a large number,
-         *     because "this key has no length limit" and "this key admits nothing" are
-         *     different claims and only one of them is true.
+         *     Both bounds are null where they do not apply rather than 0 or a large number, because
+         *     "no length limit" and "admits nothing" are different claims and only one is true.
          */
         PreferenceOut: {
             /** Attributable */
@@ -1713,19 +1687,15 @@ export interface components {
          * PreferencesFacts
          * @description What the reader had told this system when the period was frozen.
          *
-         *     Block 07 section 3.5's criterion is that a preference a *code* path can consume
-         *     affects `facts` while one only language can consume affects the prompt. This
-         *     section is both halves of that: `report_focus` is read here to decide two
-         *     fields, and the whole snapshot is what `report_narrative` builds its preference
-         *     block out of -- from the frozen document, never from a live read, so a
+         *     A preference a *code* path can consume affects `facts`; one only language can
+         *     consume affects the prompt. This section is both halves: `report_focus` is read here
+         *     to decide two fields, and the whole snapshot is what `report_narrative` builds its
+         *     preference block from -- out of the frozen document and never a live read, so a
          *     regenerated narrative is comparable against the delivered one.
          *
-         *     `snapshot` is `domain/preferences.to_snapshot` output, which is the same shape
-         *     `conversation.preference_snapshot` holds: one frozen preference snapshot shape
-         *     in the system rather than two. Typed as a loose mapping the way
-         *     `AlertsFired.by_rule` is, because the shape has an owner and it is not this
-         *     module -- `from_snapshot` reads it back and `tier_of` classifies it, so
-         *     `services/` never learns what makes a preference attributable.
+         *     `snapshot` is `domain/preferences.to_snapshot` output, the same shape
+         *     `conversation.preference_snapshot` holds, and is typed as a loose mapping because the
+         *     shape has an owner and it is not this module.
          */
         PreferencesFacts: {
             /** Focus Applied */
@@ -1739,16 +1709,15 @@ export interface components {
          * PreferencesOut
          * @description The five, and the ones that are not there.
          *
-         *     `missing` is separate from `preferences` and is not a per-card state, which is
-         *     this project's missing-is-not-zero rule applied to a list. A key with no stored
-         *     row is not a key whose value is a fallback: it is a user the startup step never
-         *     reached, which is a fact about the system rather than about the preference. It
-         *     reads as one banner rather than as five cards each inventing a sixth tier.
+         *     `missing` is a separate list rather than a per-card state: a key with no stored row
+         *     is not a key whose value is a fallback, it is a user the startup step never reached --
+         *     a fact about the system rather than about the preference. One banner, rather than
+         *     five cards each inventing a sixth tier.
          *
-         *     `proposals` is a third list rather than a state on a card, for the same reason
-         *     again: a proposed preference is not a version of the one in force. The active
-         *     row stands until somebody answers, and a shape that merged them would have to
-         *     invent a rendering for a preference the assistant has never been allowed to see.
+         *     `proposals` is a third list for the same reason. A proposed preference is not a
+         *     version of the one in force: the active row stands until somebody answers, and a
+         *     merged shape would need a rendering for a preference the assistant has never been
+         *     allowed to see.
          */
         PreferencesOut: {
             /** As Of */
@@ -1799,25 +1768,22 @@ export interface components {
          * ProposalOut
          * @description One unresolved proposal, as a card renders it.
          *
-         *     `current_value` travels beside `value` because a card that shows only what is
-         *     proposed cannot say what would change. "Add defence to your exclusions" reads
-         *     the same whether the list is empty or already holds four entries, and the
-         *     reader is being asked to approve the difference.
+         *     `current_value` travels beside `value`, because a card showing only what is proposed
+         *     cannot say what would change: "add defence to your exclusions" reads the same whether
+         *     the list is empty or already holds four entries, and the reader is approving the
+         *     difference.
          *
-         *     `id` is here and absent from `PreferenceOut`, which is the whole distinction
-         *     `api/v1/preferences.py` already argues: an active preference is addressed by
-         *     its key, and a proposal by its id, because a report read three weeks later may
-         *     carry a card whose key has since been answered by a different row.
+         *     `id` is here and absent from `PreferenceOut`: an active preference is addressed by
+         *     its key, a proposal by its id, because a report read three weeks later may carry a
+         *     card whose key has since been answered by a different row.
          *
-         *     No `tier`. `domain.preferences.tier_of` raises on a proposed entry and that
-         *     raise is a guard rather than an inconvenience -- a proposal has no rendering
-         *     among the five, because it is not in force and the assistant has never seen it.
+         *     **No `tier`.** A proposal has no rendering among the five, because it is not in force
+         *     and the assistant has never seen it -- `domain.preferences.tier_of` raises on one.
          *
-         *     `kind` and `choices` travel for the reason `PreferenceOut` gives about its own
-         *     bounds: the vocabulary is one decision and a second copy is a second place to
-         *     change it. Found by rendering the card -- without them it printed the stored token
-         *     `short_term` at a reader, because a closed-vocabulary value has a label and the
-         *     card had no way to know it was looking at one.
+         *     `kind` and `choices` travel for the reason `PreferenceOut`'s bounds do. Without them
+         *     a card printed the stored token `short_term` at a reader, because a
+         *     closed-vocabulary value has a label and the card had no way to know it was looking at
+         *     one.
          */
         ProposalOut: {
             /** Choices */
@@ -2037,17 +2003,16 @@ export interface components {
          * TxnListOut
          * @description One instrument's ledger, newest first, and never a refusal about the fold.
          *
-         *     This endpoint answers whatever `txn` holds. It cannot 422 and it deliberately does not
-         *     know how to: the rows it exists to display are precisely the rows that make the fold
-         *     refuse, so a shared failure mode would make the explanation unreachable exactly when it
-         *     is wanted.
+         *     It answers whatever `txn` holds and **cannot 422**: the rows it exists to display are
+         *     the rows that make the fold refuse, so a shared failure mode would make the
+         *     explanation unreachable exactly when it is wanted.
          *
-         *     It *can* refuse about the **subject**, with the same two kinds and the same spellings
-         *     `/v1/pnl` and `/v1/holdings/{symbol}` use, because "there is no such instrument" is one
-         *     fact however many endpoints are asked it.
+         *     It *can* refuse about the **subject**, with the two kinds `/v1/pnl` and
+         *     `/v1/holdings/{symbol}` use, because "there is no such instrument" is one fact
+         *     however many endpoints are asked it.
          *
-         *     `txns` is top-level for the reason the module docstring gives: a list nested inside an
-         *     object leaves the 32KB tool-result cap with nothing to trim.
+         *     `txns` is top-level, because a list nested inside an object leaves the 32KB
+         *     tool-result cap with nothing to trim.
          */
         TxnListOut: {
             /** Available */
@@ -2066,27 +2031,22 @@ export interface components {
          * @description One ledger row on the wire. Money is a string; absence is null.
          *
          *     `fold_effect` is a member of `domain/ledger.FOLD_EFFECTS` and `stops_the_fold` is
-         *     derived from it by the same module. Both are on the wire rather than derived in the
-         *     frontend, because `FOLDABLE_KINDS` is a backend fact and because the effect is **not a
-         *     property of the row**: whether a `buy` was applied depends on whether a later row
-         *     corrects it, so a frontend deriving it from `kind` and `reverses_txn_id` would be
-         *     computing the answer from the wrong two fields.
+         *     derived from it there. Both travel rather than being derived by a client, because the
+         *     effect is **not a property of the row**: whether a `buy` was applied depends on
+         *     whether a later row corrects it, so deriving it from `kind` and `reverses_txn_id`
+         *     computes the answer from the wrong two fields.
          *
-         *     Nine effects and a boolean, rather than one or the other. Two of the nine stop the
-         *     fold and they need two sentences: a kind nobody has written a rule for, and a
-         *     correction whose target is not in this ledger. `reduces_without_realizing` is not one
-         *     of those two -- it is a successful fold whose content is that a column did not move,
-         *     which is why the boolean cannot be inferred from the effect reading like bad news.
-         *     A matched correction stops nothing --
-         *     it and the row it names are simply gone from the figures, which is what `reversal` and
-         *     `reversed` say -- and `reverses_txn_id` beside them is what lets each one name the
-         *     other.
+         *     An effect **and** a boolean, rather than one of them. Two effects stop the fold and
+         *     need two sentences -- a kind nobody has written a rule for, and a correction whose
+         *     target is not in this ledger -- while `reduces_without_realizing` is a successful fold
+         *     whose content is that a column did not move. So the boolean cannot be inferred from
+         *     an effect reading like bad news. A matched correction stops nothing: it and the row
+         *     it names are gone from the figures, which is what `reversal` and `reversed` say, and
+         *     `reverses_txn_id` is what lets each name the other.
          *
-         *     `price` is null for the kinds the schema does not require it on -- `need_px` demands one
-         *     only for `buy` and `sell` -- and `split_ratio` is null for everything but a `split`. A
-         *     `dividend`'s `price` is the per-share cash amount rather than a price the share traded
-         *     at, which is the reading `domain/ledger` documents and which the demo fixture's own
-         *     guard once got wrong in the other direction.
+         *     `price` is null for the kinds `need_px` does not demand it on, and `split_ratio` is
+         *     null for everything but a `split`. A `dividend`'s `price` is the per-share cash amount
+         *     rather than a price the share traded at.
          */
         TxnRowOut: {
             /** Account Id */

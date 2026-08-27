@@ -174,24 +174,21 @@ async def ensure_all_defaults(conn: AsyncConnection) -> int:
 
 
 class PreferenceOut(TypedDict):
-    """One preference, as `/settings` and nothing else reads it.
+    """One preference, as `/settings` reads it.
 
     `value` is typed as the three shapes `domain.preferences.normalise` can produce
-    rather than as a free-form object. `pref_value` is `jsonb` and could hold
-    anything; typing it here is what stops `openapi.json` describing it as `{}` and
-    the frontend receiving `unknown`.
+    rather than as a free-form object. `pref_value` is `jsonb` and could hold anything;
+    typing it here is what stops the schema describing it as `{}`.
 
-    `kind`, `choices` and both bounds travel with the value rather than being
-    mirrored in the frontend, because each is one decision and a second copy is a
-    second place to change it. The bounds are what a `maxLength` attribute is set
-    from: hard-coding 500 in a textarea means raising `MAX_GOALS_LENGTH` silently
-    truncates at the old figure with nothing said. What the frontend does mirror is
-    the *label* for each vocabulary member, which it has to -- a message key is not
-    something an API sends.
+    `kind`, `choices` and both bounds travel with the value rather than being mirrored by
+    a client, because each is one decision and a second copy is a second place to change
+    it. The bounds are what a `maxLength` attribute is set from: a hard-coded 500 in a
+    textarea means raising the real limit truncates at the old figure with nothing said.
+    A client does have to mirror the *label* for each vocabulary member, because a
+    message key is not something an API sends.
 
-    Both bounds are `None` where they do not apply rather than 0 or a large number,
-    because "this key has no length limit" and "this key admits nothing" are
-    different claims and only one of them is true.
+    Both bounds are null where they do not apply rather than 0 or a large number, because
+    "no length limit" and "admits nothing" are different claims and only one is true.
     """
 
     key: str
@@ -210,16 +207,15 @@ class PreferenceOut(TypedDict):
 class PreferencesOut(TypedDict):
     """The five, and the ones that are not there.
 
-    `missing` is separate from `preferences` and is not a per-card state, which is
-    this project's missing-is-not-zero rule applied to a list. A key with no stored
-    row is not a key whose value is a fallback: it is a user the startup step never
-    reached, which is a fact about the system rather than about the preference. It
-    reads as one banner rather than as five cards each inventing a sixth tier.
+    `missing` is a separate list rather than a per-card state: a key with no stored row
+    is not a key whose value is a fallback, it is a user the startup step never reached --
+    a fact about the system rather than about the preference. One banner, rather than
+    five cards each inventing a sixth tier.
 
-    `proposals` is a third list rather than a state on a card, for the same reason
-    again: a proposed preference is not a version of the one in force. The active
-    row stands until somebody answers, and a shape that merged them would have to
-    invent a rendering for a preference the assistant has never been allowed to see.
+    `proposals` is a third list for the same reason. A proposed preference is not a
+    version of the one in force: the active row stands until somebody answers, and a
+    merged shape would need a rendering for a preference the assistant has never been
+    allowed to see.
     """
 
     as_of: str
@@ -345,25 +341,22 @@ async def record_seen(
 class ProposalOut(TypedDict):
     """One unresolved proposal, as a card renders it.
 
-    `current_value` travels beside `value` because a card that shows only what is
-    proposed cannot say what would change. "Add defence to your exclusions" reads
-    the same whether the list is empty or already holds four entries, and the
-    reader is being asked to approve the difference.
+    `current_value` travels beside `value`, because a card showing only what is proposed
+    cannot say what would change: "add defence to your exclusions" reads the same whether
+    the list is empty or already holds four entries, and the reader is approving the
+    difference.
 
-    `id` is here and absent from `PreferenceOut`, which is the whole distinction
-    `api/v1/preferences.py` already argues: an active preference is addressed by
-    its key, and a proposal by its id, because a report read three weeks later may
-    carry a card whose key has since been answered by a different row.
+    `id` is here and absent from `PreferenceOut`: an active preference is addressed by
+    its key, a proposal by its id, because a report read three weeks later may carry a
+    card whose key has since been answered by a different row.
 
-    No `tier`. `domain.preferences.tier_of` raises on a proposed entry and that
-    raise is a guard rather than an inconvenience -- a proposal has no rendering
-    among the five, because it is not in force and the assistant has never seen it.
+    **No `tier`.** A proposal has no rendering among the five, because it is not in force
+    and the assistant has never seen it -- `domain.preferences.tier_of` raises on one.
 
-    `kind` and `choices` travel for the reason `PreferenceOut` gives about its own
-    bounds: the vocabulary is one decision and a second copy is a second place to
-    change it. Found by rendering the card -- without them it printed the stored token
-    `short_term` at a reader, because a closed-vocabulary value has a label and the
-    card had no way to know it was looking at one.
+    `kind` and `choices` travel for the reason `PreferenceOut`'s bounds do. Without them
+    a card printed the stored token `short_term` at a reader, because a
+    closed-vocabulary value has a label and the card had no way to know it was looking at
+    one.
     """
 
     id: int

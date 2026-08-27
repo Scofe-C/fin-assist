@@ -255,19 +255,15 @@ class PrevPeriodFacts(TypedDict):
 class PreferencesFacts(TypedDict):
     """What the reader had told this system when the period was frozen.
 
-    Block 07 section 3.5's criterion is that a preference a *code* path can consume
-    affects `facts` while one only language can consume affects the prompt. This
-    section is both halves of that: `report_focus` is read here to decide two
-    fields, and the whole snapshot is what `report_narrative` builds its preference
-    block out of -- from the frozen document, never from a live read, so a
+    A preference a *code* path can consume affects `facts`; one only language can
+    consume affects the prompt. This section is both halves: `report_focus` is read here
+    to decide two fields, and the whole snapshot is what `report_narrative` builds its
+    preference block from -- out of the frozen document and never a live read, so a
     regenerated narrative is comparable against the delivered one.
 
-    `snapshot` is `domain/preferences.to_snapshot` output, which is the same shape
-    `conversation.preference_snapshot` holds: one frozen preference snapshot shape
-    in the system rather than two. Typed as a loose mapping the way
-    `AlertsFired.by_rule` is, because the shape has an owner and it is not this
-    module -- `from_snapshot` reads it back and `tier_of` classifies it, so
-    `services/` never learns what makes a preference attributable.
+    `snapshot` is `domain/preferences.to_snapshot` output, the same shape
+    `conversation.preference_snapshot` holds, and is typed as a loose mapping because the
+    shape has an owner and it is not this module.
     """
 
     snapshot: dict[str, Any]

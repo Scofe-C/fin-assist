@@ -83,17 +83,14 @@ class AccountRowOut(TypedDict):
 class AccountsOut(TypedDict):
     """Every account, plus the vocabularies a form has to render controls for.
 
-    `kinds` and `currencies` travel on the wire rather than being literals in the
-    component, which is the `choices` precedent from the preferences work and the same
-    argument `InstrumentsOut` makes for `kinds`: a hard-coded list in JSX is a list that
-    goes stale the day the closed set moves, and the staleness is invisible -- the form
-    keeps rendering and simply offers the wrong set.
+    `kinds` and `currencies` travel on the wire rather than being literals in a
+    component: a hard-coded list goes stale the day the closed set moves, and the
+    staleness is invisible, because the form keeps rendering and offers the wrong set.
 
     `default_currency` is the user's own reporting currency, and it is here because the
     form has to preselect something. `account.base_currency` is NOT NULL with no default
-    and **nothing reads it yet**, so making somebody choose it from scratch would be
-    asking a question this build cannot act on; preselecting the currency they already
-    report in is the answer that is right whenever there is only one.
+    and nothing reads it yet, so making somebody choose from scratch asks a question this
+    build cannot act on.
     """
 
     accounts: list[AccountRowOut]

@@ -119,18 +119,18 @@ class VenuesOut(TypedDict):
 
 
 class InstrumentWriteOut(TypedDict):
-    """A 200 with a token, the shape every other write on this API already uses.
+    """A 200 with a token, the shape every other write on this API uses.
 
     `instrument_id` is the identity of the thing that was **asked about**, so it is
-    present on `already_exists` as well -- a caller that collided still needs to know
-    what with. Which is why `backfill_enqueued` is a separate field rather than being
-    read off the id: "an instrument exists" and "this call scheduled its history" are
-    different claims, and only the second is about what just happened.
+    present on `already_exists` too -- a caller that collided still needs to know what
+    with. Which is why `backfill_enqueued` is its own field: "an instrument exists" and
+    "this call scheduled its history" are different claims, and only the second is about
+    what just happened.
 
-    `streamed` says whether a tick alias was granted at all. `live_after_restart` is the
-    caveat that has to travel: the streamer reads its subscription list when it connects,
-    so a granted alias does nothing until that process reconnects, and a page that showed
-    a new holding with no price and no explanation would be reporting a defect.
+    `streamed` says whether a tick alias was granted. `live_after_restart` is the caveat
+    that has to travel: the streamer reads its subscription list when it connects, so a
+    granted alias does nothing until that process reconnects, and a page showing a new
+    holding with no price and no explanation would be reporting a defect.
     """
 
     outcome: str
