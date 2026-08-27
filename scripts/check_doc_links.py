@@ -1,20 +1,24 @@
 """Every internal link between the tracked markdown files must resolve.
 
 `ARCHITECTURE.md` section 8 is an index: each row names a change and links to that
-row's own section in `docs/technical/dependencies.md`. There are ninety-nine of those, forty-five
-more that point within a file, and a handful into `docs/technical/units.md` and `README.md` -- and
-until this gate existed nothing checked any of them. Renaming a heading, or
-shortening a row, broke the link with no error and no failing test, and the reader
-who followed it landed at the top of a three-thousand-line file rather than at the
-paragraph the row promised.
+row's own section in `docs/technical/dependencies.md`. Most of the internal links in
+this repo are those rows, and until this gate existed nothing checked any of them.
+Renaming a heading, or shortening a row, broke the link with no error and no failing
+test, and the reader who followed it landed at the top of a four-thousand-line file
+rather than at the paragraph the row promised.
 
 That is this project's usual failure shape: a dead anchor still renders as a link,
 so the broken thing looks exactly like the working thing.
 
-Two things it deliberately does not check. External URLs are left alone, because a
-gate that makes network calls fails for reasons that are not ours. And it does not
-require a heading to be linked at all -- an unreferenced section is a section read
-on its own, not a defect.
+External URLs are left alone, because a gate that makes network calls fails for
+reasons that are not ours.
+
+A heading generally need not be linked at all -- an unreferenced section is a section
+read on its own. `dependencies.md` is the one exception, which is what `index_coverage`
+adds: that file's contract is one `##` per indexed row, so a section no row reaches is
+a section a reader cannot arrive at. Resolution and coverage are two halves of one
+rename. The first says the row still points at a heading; only the second notices that
+the heading moved and the row was left behind.
 
 Anchors resolve by GitHub's own slug rule, because that is what the reader's browser
 will do: take the heading's rendered text, lowercase it, drop everything that is not
@@ -79,6 +83,67 @@ def anchors(path: Path) -> set[str]:
     return {slug if n == 0 else f"{slug}-{n}" for slug, count in seen.items() for n in range(count)}
 
 
+# The index, and the one file it indexes. Section 8's rows are the index and every
+# `##` below is one row's section. Both are relative paths rather than literals so a
+# test can point the check at a pair it built.
+INDEX = "ARCHITECTURE.md"
+INDEXED = "docs/technical/dependencies.md"
+INDEX_SECTION = re.compile(r"^## 8\.\s")
+INDEX_SECTION_END = re.compile(r"^## 9\.\s")
+
+
+def index_rows() -> list[str]:
+    """The data rows of the index's section 8, in file order.
+
+    Counted from the header separator, so the header itself is not a row: the count
+    goes into the OK line and an index one longer than the table is a wrong claim.
+    """
+    lines = body_lines(REPO_ROOT / INDEX)
+    start = next((i for i, line in enumerate(lines) if INDEX_SECTION.match(line)), None)
+    if start is None:
+        return []
+    rest = lines[start + 1 :]
+    end = next((i for i, line in enumerate(rest) if INDEX_SECTION_END.match(line)), len(rest))
+    separator = next((i for i, line in enumerate(rest[:end]) if line.startswith("|--")), None)
+    if separator is None:
+        return []
+    return [line for line in rest[separator + 1 : end] if line.startswith("| ")]
+
+
+def index_coverage() -> int:
+    """Every `##` in the indexed file must be reached by exactly one index row."""
+    index, indexed = REPO_ROOT / INDEX, REPO_ROOT / INDEXED
+    if not index.exists() or not indexed.exists():
+        print(f"FAIL {INDEX} and {INDEXED} must both exist for the index to be checked")
+        return 1
+    rows = index_rows()
+    if not rows:
+        # Without this branch a missing table reports every section as an orphan,
+        # which reads as a hundred defects instead of the one that is really there.
+        print(f"FAIL {INDEX} has no section 8 table, so nothing indexes {INDEXED}")
+        return 1
+
+    target = re.escape(Path(INDEXED).name)
+    referenced: dict[str, int] = {}
+    for row in rows:
+        for anchor in re.findall(rf"{target}#([^)\s]+)", row):
+            referenced[anchor] = referenced.get(anchor, 0) + 1
+
+    failures = 0
+    for line in body_lines(indexed):
+        match = HEADING.match(line)
+        if match is None or len(match.group(1)) != 2:
+            continue
+        count = referenced.get(slugify(match.group(2)), 0)
+        if count != 1:
+            reached = "no row" if count == 0 else f"{count} rows"
+            print(f"FAIL {INDEXED} '## {match.group(2)}' is reached by {reached} of section 8")
+            failures += 1
+    if failures:
+        print(f"\n{failures} section(s) out of step with the index")
+    return failures
+
+
 def tracked_markdown() -> list[Path]:
     out = subprocess.run(
         ["git", "ls-files", "*.md"],
@@ -132,7 +197,13 @@ def main() -> int:
         print(f"\n{failures} dead link(s)")
         return 1
 
-    print(f"OK {checked} internal links across {len(files)} tracked markdown files")
+    if index_coverage():
+        return 1
+
+    print(
+        f"OK {checked} internal links across {len(files)} tracked markdown files, "
+        f"and every section of {INDEXED} is reached by exactly one index row"
+    )
     return 0
 
 

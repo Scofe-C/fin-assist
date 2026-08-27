@@ -140,7 +140,27 @@ def run_doc_links(root: Path, monkeypatch) -> int:
 
     monkeypatch.setattr(check_doc_links, "REPO_ROOT", root)
     monkeypatch.setattr(check_doc_links, "tracked_markdown", lambda: sorted(root.glob("*.md")))
+    # Index coverage is the other defence in this gate and has its own tests below.
+    # Stubbed here so a failure in one of these is a link that did not resolve, and
+    # so the empty-input test still runs over an empty directory.
+    monkeypatch.setattr(check_doc_links, "index_coverage", lambda: 0)
     return check_doc_links.main()
+
+
+def run_index_coverage(root: Path, monkeypatch, index: str, indexed: str) -> int:
+    import check_doc_links
+
+    write_md(root, "index.md", index)
+    write_md(root, "indexed.md", indexed)
+    monkeypatch.setattr(check_doc_links, "REPO_ROOT", root)
+    monkeypatch.setattr(check_doc_links, "INDEX", "index.md")
+    monkeypatch.setattr(check_doc_links, "INDEXED", "indexed.md")
+    return check_doc_links.index_coverage()
+
+
+def index_with(*anchors: str, heading: str = "## 8. Cross-block dependencies") -> str:
+    rows = "\n".join(f"| A change | A symbol | [why](indexed.md#{a}) |" for a in anchors)
+    return f"{heading}\n\n| Change | Also check | Why |\n|---|---|---|\n{rows}\n\n## 9. Glossary\n"
 
 
 def test_a_dot_in_a_heading_is_dropped_and_not_hyphenated():
@@ -194,6 +214,102 @@ def test_the_gate_fails_rather_than_passing_over_nothing(tmp_path: Path, monkeyp
     # A check that ran over no files must not print OK. This project's oldest defect,
     # and the reason every gate here carries an empty-input branch.
     assert run_doc_links(tmp_path, monkeypatch) == 1
+
+
+# -- check_doc_links: index coverage ------------------------------------------
+#
+# Resolution and coverage are two halves of one rename. Every test below is about
+# the half that notices a row was left behind rather than moved.
+
+
+def test_index_coverage_passes_when_every_section_has_its_row(tmp_path: Path, monkeypatch):
+    assert (
+        run_index_coverage(
+            tmp_path,
+            monkeypatch,
+            index_with("first", "second"),
+            "# Title\n\n## First\n\ntext\n\n## Second\n\ntext\n",
+        )
+        == 0
+    )
+
+
+def test_index_coverage_catches_a_section_no_row_reaches(tmp_path: Path, monkeypatch, capsys):
+    # The failure shape: a heading was reworded, its own row was updated, and the
+    # section that used to answer the other row is now unreachable prose.
+    assert (
+        run_index_coverage(
+            tmp_path,
+            monkeypatch,
+            index_with("first"),
+            "# Title\n\n## First\n\ntext\n\n## Second\n\ntext\n",
+        )
+        == 1
+    )
+    out = capsys.readouterr().out
+    assert "'## Second' is reached by no row" in out
+
+
+def test_index_coverage_catches_two_rows_sharing_one_section(tmp_path: Path, monkeypatch, capsys):
+    # One section per indexed row, so two rows on one section means one of them has no
+    # argument of its own -- and a reader following either lands on the other's answer.
+    assert (
+        run_index_coverage(
+            tmp_path, monkeypatch, index_with("first", "first"), "## First\n\ntext\n"
+        )
+        == 1
+    )
+    assert "reached by 2 rows" in capsys.readouterr().out
+
+
+def test_index_coverage_ignores_subsections(tmp_path: Path, monkeypatch):
+    # `###` is a section's own structure, not a row's target. A row may point at one,
+    # and an unreferenced one is not a defect.
+    assert (
+        run_index_coverage(
+            tmp_path,
+            monkeypatch,
+            index_with("first"),
+            "## First\n\ntext\n\n### A detail\n\ntext\n",
+        )
+        == 0
+    )
+
+
+def test_index_coverage_reads_only_section_8(tmp_path: Path, monkeypatch, capsys):
+    # The sharpest one: a link from anywhere else in the index does not make a section
+    # indexed. Section 7 cites `dependencies.md` in prose, so a slice that ran to the
+    # end of the file would report coverage the index does not really have.
+    index = "## 7. Delivery plan\n\nSee [it](indexed.md#first).\n\n" + index_with(
+        "second", heading="## 8. Cross-block dependencies"
+    )
+    assert run_index_coverage(tmp_path, monkeypatch, index, "## First\n\n## Second\n") == 1
+    assert "'## First' is reached by no row" in capsys.readouterr().out
+
+
+def test_index_coverage_fails_when_the_table_is_gone(tmp_path: Path, monkeypatch, capsys):
+    # Without its own branch this reports every section as an orphan, which reads as a
+    # hundred defects instead of the one that is really there.
+    assert run_index_coverage(tmp_path, monkeypatch, "## 8. Nothing\n", "## First\n") == 1
+    assert "no section 8 table" in capsys.readouterr().out
+
+
+def test_index_coverage_fails_when_a_file_is_absent(tmp_path: Path, monkeypatch):
+    import check_doc_links
+
+    monkeypatch.setattr(check_doc_links, "REPO_ROOT", tmp_path)
+    monkeypatch.setattr(check_doc_links, "INDEX", "gone.md")
+    monkeypatch.setattr(check_doc_links, "INDEXED", "also-gone.md")
+    assert check_doc_links.index_coverage() == 1
+
+
+def test_the_shipped_index_reaches_every_section():
+    # The gate over the real pair, so a rename in either file fails here as well as in
+    # check_all.py -- the same reason check_no_float_money is run over its own source.
+    import check_doc_links
+
+    assert check_doc_links.index_coverage() == 0
+    assert len(check_doc_links.index_rows()) > 100
 
 
 # -- check_skills -------------------------------------------------------------
