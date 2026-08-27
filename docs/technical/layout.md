@@ -9,7 +9,35 @@ Build status per entry: **built** is implemented and exercised by tests,
 **partial** exists but is incomplete with the gap named, **planned** is designed
 with no code.
 
-Present-day layout with planned additions marked.
+## At a glance
+
+```
+app/
+  agent/       the tool loop, budget, context, verification, the model client
+  api/         FastAPI app, health endpoints, /metrics, /v1/chat and its SSE
+               framing, fourteen read-only resources -- positions, accounts,
+               pnl, holdings, txn, alerts, reports, preferences, instruments
+               and venues -- and ten writes
+  domain/      pure functions, zero I/O, import-linter enforced -- the ledger fold,
+               valuation, the alert machine, both staleness tables
+  health/      liveness, readiness, heartbeat, exec probes
+  providers/   external market data adapters, both the websocket and the REST half
+  services/    streamer, worker, job runtime, ingestion, alerts, outbox, DTOs
+  store/       Postgres and Redis access
+migrations/    28 Alembic migrations
+schemas/       JSON Schema for alert rules
+scripts/       CI gates, the local check runner, and the developer tools that are
+               deliberately not gates: the fixture captures, the portfolio seeder,
+               and logs.py, which reads the whole stack as one timeline
+tests/         unit (no I/O, property-based over the ledger), contract (needs
+               Postgres and Redis), eval (regime 3 mode A) and e2e (needs the
+               whole stack, opt-in)
+frontend/      Next.js App Router -- seven routes and two BFF routes
+evals/         the frozen world, the case format and the golden cases
+fixtures/      recorded provider frames, synthetic ticks, and the demo portfolio
+```
+
+## Every file
 
 ```
 app/
