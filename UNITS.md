@@ -150,6 +150,10 @@ none is what an OpenAI-compatible endpoint does:
 
 - `arguments` arrives as a JSON **object**, not a string. A decoder written from the
   DeepSeek client would call `json.loads` on a dict and fail on every tool call.
+- `num_predict` is a hard stop and reports `done_reason: "length"` -- the one value
+  that maps to `max_tokens` and makes `Completion.truncated` true. Recorded because
+  the output ceiling is also what `context_budget` subtracts, so a server that ignored
+  it would make that subtraction meaningless.
 - `done_reason` is `"stop"` even on the round that asked for tools, so there is no
   tool-call reason to branch on and `wants_tools` has to read the calls.
 - a tool result goes back identified by `tool_name`, because there is no
@@ -218,6 +222,25 @@ reach earns its keep.
 The compose default was verified separately, because a shipped default nobody has
 reached is a claim rather than a setting: `docker compose exec web-api` fetching
 `http://host.docker.internal:11434/api/version` answers `{"version":"0.18.2"}`.
+
+**And compaction was driven on this provider rather than left reachable in
+principle**, which is the same distinction the reachability fix was about. A thread of
+eight synthetic turns assembling to 22,569 estimated tokens, against the
+`threshold_for(client)` of 20,480 that the driver now computes: layer 1 had nothing,
+layer 2 summarized six turns, history went from 16 messages to 4, and the summary
+passed the gate -- digit-free, marker-free, and still carrying what mattered ("cares
+only about US equities... one alert on NVDA is armed but not close to firing"). The
+turn then completed in 19.1s, the summarizer's 30,076 input tokens inside the run's
+total, and the truncation guard stayed quiet because the compacted prompt was well
+inside the window.
+
+Two things that run also showed. On a longer history the same model put a timestamp
+into the summary -- `2026`, `-08`, `-26` -- and `domain/summary` refused it, twice,
+naming every fragment; the pass reported no progress and the turn ended honestly. And
+the answer after a successful compaction was **withheld**, because the model wrote
+`[t6:symbols[0` -- a malformed ref naming a call that never happened. A 7B is worse at
+citation *machinery* than at citation *discipline*, and both times the machinery around
+it did its job.
 
 ### Seams, and one that had to become optional
 

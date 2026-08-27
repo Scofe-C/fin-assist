@@ -494,7 +494,8 @@ class OllamaClient:
 
     @property
     def context_budget(self) -> int | None:
-        """The largest prompt this client will accept, in `estimate_tokens` units.
+        """When the loop should compact, in `estimate_tokens` units -- which is not
+        the same as the largest prompt this client will accept.
 
         Two subtractions and one conversion, and every one of them is load-bearing.
 

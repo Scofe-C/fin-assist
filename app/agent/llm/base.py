@@ -143,7 +143,11 @@ class LLMClient(Protocol):
 
     @property
     def context_budget(self) -> int | None:
-        """The largest prompt this client will accept, in `estimate_tokens` units.
+        """The largest prompt the loop should assemble before compacting, in
+        `estimate_tokens` units.
+
+        Not the largest prompt this client will *accept*, which is strictly larger:
+        the budget leaves room for the answer and for the estimate being an estimate.
 
         `None` for a provider that decides its own context window and simply refuses
         or degrades when a prompt is too large -- which is both hosted ones, and is

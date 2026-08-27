@@ -5,6 +5,7 @@
     uv run python scripts/capture_ollama_fixture.py thinking
     uv run python scripts/capture_ollama_fixture.py unavailable
     uv run python scripts/capture_ollama_fixture.py truncated
+    uv run python scripts/capture_ollama_fixture.py output_ceiling
 
 THIS IS NOT A GATE, for a reason that differs from its two siblings. Those spend
 money; this one spends nothing and reaches no network. It is still not a gate,
@@ -43,6 +44,12 @@ answer never claimed is prose `numeric_verify` would check against a transcript.
 and all -- `{"error": "model failed to load..."}`. It is the recording that makes
 the degrade chain meaningful: on an 8GB card exactly one of these models is
 resident at a time.
+
+`output_ceiling` records the other half of the same window: `num_predict` really is
+a hard stop, `eval_count` comes back equal to it, and `done_reason` is `"length"` --
+the one value in `_DONE_TO_STOP_REASON` that maps to `max_tokens` and therefore to
+`Completion.truncated`. Nothing else in this directory covers it, and a stop reason
+with no recording is a branch nobody has seen fire.
 
 `truncated` is the important one, and it records a **silent** failure. Ollama
 truncates a prompt longer than `num_ctx` and returns 200 with no indication --
@@ -352,12 +359,42 @@ async def scenario_truncated() -> None:
     )
 
 
+async def scenario_output_ceiling() -> None:
+    num_predict = 64
+    body = {
+        "model": TOOL_MODEL,
+        "messages": [
+            {"role": "system", "content": SYSTEM},
+            {
+                "role": "user",
+                "content": "Write a 1500-word essay on portfolio diversification.",
+            },
+        ],
+        "stream": False,
+        "options": {"num_ctx": 4096, "num_predict": num_predict},
+    }
+    status, raw = await post(body)
+    write(
+        "chat_output_ceiling",
+        f"`num_predict` is a hard stop: eval_count comes back equal to it "
+        f"({num_predict}) and done_reason is 'length', which is the one value that "
+        "maps to max_tokens and makes Completion.truncated true. That mapping matters "
+        "twice over, because the output ceiling is also what `context_budget` "
+        "subtracts before deciding when to compact -- a ceiling the server ignored "
+        "would let a long answer shift the context anyway.",
+        body,
+        status,
+        raw,
+    )
+
+
 SCENARIOS = {
     "tool_call": scenario_tool_call,
     "parallel": scenario_parallel,
     "thinking": scenario_thinking,
     "unavailable": scenario_unavailable,
     "truncated": scenario_truncated,
+    "output_ceiling": scenario_output_ceiling,
 }
 
 

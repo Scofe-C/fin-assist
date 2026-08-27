@@ -132,6 +132,26 @@ def test_thinking_never_becomes_the_answer():
     assert thinking[:40] not in completion.text
 
 
+def test_the_output_ceiling_is_a_hard_stop_and_reads_as_truncated():
+    """`num_predict` is honoured exactly, and the reason it reports is the one that
+    makes `Completion.truncated` true.
+
+    That mapping is load-bearing twice. It stops a fragment being published as a
+    finished answer -- the defect `Completion.truncated` was added for -- and the
+    same ceiling is what `context_budget` subtracts before deciding when to compact.
+    A server that ignored `num_predict` would let a long answer shift the context past
+    the subtraction, so this recording is what says the subtraction means anything.
+    """
+    document = recording("chat_output_ceiling")
+    raw = document["response"]
+    assert raw["eval_count"] == document["request"]["options"]["num_predict"]
+    assert raw["done_reason"] == "length"
+
+    completion = from_response(raw, num_ctx=document["request"]["options"]["num_ctx"])
+    assert completion.stop_reason == "max_tokens"
+    assert completion.truncated
+
+
 # -- the truncation guard ------------------------------------------------------
 
 

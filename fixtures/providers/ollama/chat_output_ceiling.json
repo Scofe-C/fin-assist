@@ -1,0 +1,42 @@
+{
+  "_fixture": "Captured from a local Ollama /api/chat by scripts/capture_ollama_fixture.py. Do not hand-edit: the point of the file is that a real endpoint produced it.",
+  "_note": "`num_predict` is a hard stop: eval_count comes back equal to it (64) and done_reason is 'length', which is the one value that maps to max_tokens and makes Completion.truncated true. That mapping matters twice over, because the output ceiling is also what `context_budget` subtracts before deciding when to compact -- a ceiling the server ignored would let a long answer shift the context anyway.",
+  "captured_at": "2026-08-27T00:19:03.649193+00:00",
+  "provider": "ollama",
+  "endpoint": "http://localhost:11434/api/chat",
+  "http_status": 200,
+  "request": {
+    "model": "qwen2.5:7b",
+    "messages": [
+      {
+        "role": "system",
+        "content": "You are a personal finance assistant. Every number you write must come from a tool result in this conversation. If you need a figure, call a tool."
+      },
+      {
+        "role": "user",
+        "content": "Write a 1500-word essay on portfolio diversification."
+      }
+    ],
+    "stream": false,
+    "options": {
+      "num_ctx": 4096,
+      "num_predict": 64
+    }
+  },
+  "response": {
+    "model": "qwen2.5:7b",
+    "created_at": "2026-08-27T00:19:03.6474188Z",
+    "message": {
+      "role": "assistant",
+      "content": "To craft an essay on portfolio diversification, I'll first need to gather some relevant data and insights that can be used as supporting evidence throughout the piece. Let's start by calling up the necessary tools.\n\n**Tool Call:**\nHow many stocks are typically recommended in a diversified portfolio? What is the ideal number of assets"
+    },
+    "done": true,
+    "done_reason": "length",
+    "total_duration": 1921818100,
+    "load_duration": 242348300,
+    "prompt_eval_count": 58,
+    "prompt_eval_duration": 399667100,
+    "eval_count": 64,
+    "eval_duration": 1225334200
+  }
+}
