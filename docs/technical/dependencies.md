@@ -778,8 +778,9 @@ instead of returning one. The index is for the race; the pre-check is for the se
 
 This is the change that ripples furthest. Under pair removal the same `buy` is
 `increases_position` in a ledger nothing corrects and `reversed` in one where a later row names
-it, so `fold_effect(txn, *, pairing)` takes the ledger and **cannot default it**. `FOLD_EFFECTS`
-goes from six members to eight:
+it, so `fold_effect(txn, *, pairing)` takes the ledger and **cannot default it**. This change adds
+two members to `FOLD_EFFECTS`, which is a set that has grown since and whose current length is
+`domain/ledger`'s to state:
 
 - `reversal` -- matched; **`stops_the_fold` flipped to false**, which is the whole of this unit
   as a reader of the page experiences it.
