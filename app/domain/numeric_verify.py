@@ -59,20 +59,14 @@ CURRENCY = "$\u00a5\u20ac\u00a3\uffe5"
 # heuristic guess wrong and the reason it only ever warns.
 ENTITY_WINDOW = 24
 
-# No hedge tolerance, and the absence is deliberate rather than unfinished.
+# No hedge tolerance, deliberately. The spec widens tolerance to +/-5% for
+# approximation words and only for a value marked [est], while the same table says an
+# [est] value is not compared at all -- a tolerance that applies only where nothing is
+# compared can never fire.
 #
-# Block 04 asks for approximation words ("about", "close to") to widen tolerance
-# to +/-5%, and says the widening applies only to a value marked [est]. Those
-# two clauses cancel: the same table says an [est] value is *not compared at
-# all*. A tolerance that only applies where no comparison happens can never
-# fire, so implementing it would have produced a constant, a code path and a
-# test that together assert nothing.
-#
-# What is implemented instead is the half that does bite: [est] is refused
-# outright on money and on rates of return, so the escape hatch cannot be used
-# where being vague is the actual harm. A hedged number with no [est] is
-# checked strictly, which is the safe reading -- otherwise "about" would be a
-# word the model could write to opt out of verification.
+# What is implemented is the half that bites: [est] is refused outright on money and on
+# rates of return, and a hedged number with no [est] is checked strictly. Otherwise
+# "about" is a word the model could write to opt out of verification.
 
 
 @dataclass(frozen=True, slots=True)
@@ -369,21 +363,15 @@ _NON_FINANCIAL = (
     re.compile(f"{zh.CJK_TOP_N}\\s*\\d+\\s*[{zh.CJK_COUNTERS}\u5927]?"),  # qian 5 da
     re.compile(r"\b(?:past|last|next|previous)\s+\d+\s+\w+", re.IGNORECASE),
     re.compile(r"\btop\s+\d+", re.IGNORECASE),
-    # The hyphen is not decoration -- it is how the horizon of a risk figure is
-    # written. This pattern already admitted "1 day" and "1day", because `\s*`
-    # matches nothing, and refused "1-day" for no reason other than that a hyphen
-    # is neither a space nor absent. So "1-day 95% value-at-risk" had its 1 read
-    # out as a quantity the prose was taken to claim, and reported as fabricated.
-    # Same family as the two date defects below and the same cause: punctuation
-    # the pattern did not name.
+    # The hyphen is how the horizon of a risk figure is written. This pattern already
+    # admitted "1 day" and "1day" -- `\s*` matches nothing -- and refused "1-day", so
+    # "1-day 95% value-at-risk" had its 1 read as a quantity and reported as fabricated.
+    # An en dash is admitted too, being a different codepoint a model writing
+    # typographic prose produces.
     #
-    # An en dash is admitted too, because it is a different codepoint and a model
-    # writing typographic prose produces it.
-    #
-    # Masking a duration that *is* a claim -- "over a 250-day window" -- is the
-    # cost, and it is the cost this pattern already paid for the same words
-    # unhyphenated. That is the permissive direction this module argues for: a
-    # missed hallucination, never a blocked correct answer.
+    # Masking a duration that *is* a claim -- "over a 250-day window" -- is the cost,
+    # and it is the cost already paid for the same words unhyphenated: a missed
+    # hallucination, never a blocked correct answer.
     re.compile(
         r"\b\d+\s*[-\u2013]?\s*"
         r"(?:days?|weeks?|months?|years?|quarters?|hours?|minutes?)\b",
@@ -947,37 +935,24 @@ def _ambiguous_offsets(
 ) -> frozenset[int]:
     """Offsets where several refs make *different* claims about one number.
 
-    `split_annotations` records an offset into the cleaned text, so two markers
-    written back to back get the identical offset and `_attach` hands both to the
-    same number -- there is no consumption rule, and none would help, because the
-    grammar genuinely does not say which number the earlier marker was for. A model
-    asked for a marker "immediately after" its number writes this when it cites two
-    figures in one clause:
+    Two markers written back to back share an offset, so `_attach` hands both to the
+    same number, and no consumption rule would help: the grammar does not say which
+    number the earlier marker was for. A model citing two figures in one clause writes
 
         About $30,000 of the $100,000 total[t1:...market_value][t1:total_value]
 
-    and the first ref was then checked against 100,000 and reported as a
-    disagreement. A correct answer, withheld -- the same shape as the currency
-    marker above, one grammatical level up.
+    and the first ref was checked against 100,000 and reported as a disagreement.
 
-    The filter stays on **what the marker points at**, per `_bind`'s own rule, and
-    the observation is arithmetic rather than positional: two refs resolving to
-    *different* values cannot both be claims about one number, because a number has
-    one value. At most one is about it, and nothing says which, so the provenance is
-    ambiguous rather than wrong. The number reverts to the unannotated path where it
-    is still checked against the whitelist -- dropping a citation moves a number to
-    a different check, never past one, which is what makes this safe.
+    The observation is arithmetic rather than positional: two refs resolving to
+    *different* values cannot both be claims about one number. At most one is, nothing
+    says which, so the provenance is ambiguous rather than wrong and the number reverts
+    to the unannotated path -- a different check, never past one.
 
     Two exemptions, both load-bearing:
 
-    - **Refs that agree are kept.** Two tools reporting one figure is a real shape
-      and there is nothing ambiguous about it.
-    - **If any ref in the group does not resolve, the whole group is kept and
-      fails.** A fabricated citation is the thing this layer exists to catch, and
-      standing beside a disagreement must never become a way to be excused --
-      skipping the unresolvable one while judging ambiguity would drop it with the
-      rest and send the number to a whitelist that finds it. This is the rule
-      `_bind` states for a lone ref, applied to a group.
+    - **Refs that agree are kept.** Two tools reporting one figure is a real shape.
+    - **If any ref in the group does not resolve, the whole group is kept and fails.**
+      A fabricated citation must not be excused by standing beside a disagreement.
     """
     by_offset: dict[int, list[Annotation]] = {}
     for annotation in kept:
@@ -1364,32 +1339,25 @@ def verify_within(
 ) -> VerificationResult:
     """Check that `text` introduces no number absent from `source`.
 
-    Reports; never rewrites, exactly as `verify` does. Three ways to fail, and
-    they are three different mistakes:
+    Reports and never rewrites, as `verify` does. Three ways to fail, three different
+    mistakes:
 
-      a number not in `source`   the figure was invented, or re-rounded, or
-                                 rescaled -- all of which make the paragraph
-                                 disagree with the table above it
+      a number not in `source`   invented, re-rounded or rescaled -- each makes the
+                                 paragraph disagree with the table above it
       a provenance marker        there was no tool call, so `[t1:...]` points at
-                                 nothing and its presence means the model is
-                                 answering the wrong prompt
-      a directional phrase       the product boundary, on the one channel that
-                                 cannot be recalled
+                                 nothing and the model is answering the wrong prompt
+      a directional phrase       the product boundary, on the one channel that cannot
+                                 be recalled
 
     `numbers_annotated` is always zero and `annotation_coverage` is therefore
-    meaningless on this path rather than bad. Annotations are forbidden here, so
-    the ratio measures compliance with a rule that does not apply.
+    meaningless here rather than bad: annotations are forbidden, so the ratio measures
+    compliance with a rule that does not apply.
 
-    `channel` is the same idea applied to the boundary finding rather than the
-    figure one, and the two are separate parameters because they are different nouns
-    in different sentences -- see `directional_findings`.
-
-    `source_name` names the document in the finding, and it exists because that
-    finding does not stop here. `describe_failures` joins it verbatim into the one
-    correction message `run_turn` sends, so a caller grounding against a report's
-    figures table would be told to go and look at a "notification body" that was
-    never in the conversation. The default is Unit 28's noun, so the alert path's
-    bytes do not move.
+    `channel` and `source_name` are separate parameters because they appear as different
+    nouns in different sentences. `source_name` matters because the finding does not
+    stop here -- `describe_failures` joins it verbatim into the correction message, so a
+    caller grounding against a report's figures table would otherwise be told to look at
+    a "notification body" that was never in the conversation.
     """
     clean, annotations = split_annotations(text)
     numbers = extract_numbers(clean)

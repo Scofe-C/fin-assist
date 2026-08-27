@@ -73,28 +73,23 @@ from app.tracing import trace_id_of
 
 log = get_logger(__name__)
 
-# The reference bar to measure a drawdown against. Declared rather than
-# defaulted, because ARCHITECTURE.md requires a signature to say which
-# adjustment it expects.
+# The reference bar to measure a drawdown against. Declared rather than defaulted,
+# because a signature has to say which adjustment it expects.
 #
-# `raw` and not `back`: the live price arriving from a websocket is raw, and a
-# comparison is only meaningful between two prices on the same basis. The cost
-# is that a split falling between the reference bar and now reads as a crash.
-# The fix is not `back` here -- it is `fetch_prev_close` writing a reference
-# already adjusted for actions since, which is where corporate actions get
-# handled at all. Until that job exists, this is a documented hole rather than a
-# silent one, and it cannot bite the seeded crypto instrument.
+# `raw` and not `back`: a live websocket price is raw, and a comparison is only
+# meaningful between two prices on the same basis. The cost is that a split between the
+# reference bar and now reads as a crash, and the fix is not `back` here -- it is
+# `fetch_prev_close` writing a reference already adjusted. A documented hole until that
+# job exists, and it cannot bite the seeded crypto instrument.
 REFERENCE_ADJUST_KIND = "raw"
 
-# How late the first minute bar of the day may start before its `open` stops
-# being an opening price.
+# How late the first minute bar of the day may start before its `open` stops being an
+# opening price.
 #
-# The failure this exists for: a streamer started at 14:00 leaves the day's
-# earliest bar at 14:00, and using its open would measure the drawdown against
-# an arbitrary mid-session price while reporting it as the day's move. Nothing
-# about that row says it is not the open, so the guard has to come from the
-# clock. Erring tight is free -- refusing produces INSUFFICIENT_DATA, which is
-# the safe direction everywhere else in this file too.
+# A streamer started at 14:00 leaves the day's earliest bar at 14:00, and using its open
+# measures the drawdown against an arbitrary mid-session price while reporting it as the
+# day's move. Nothing about that row says it is not the open, so the guard comes from
+# the clock. Erring tight is free: refusing produces INSUFFICIENT_DATA.
 DAY_OPEN_MAX_LATENESS = timedelta(minutes=5)
 
 # One line per verdict, because the three are three different fixes and an
@@ -116,15 +111,13 @@ _SKIP_MESSAGES = {
 # job. Asserted at import rather than left to a test that might not be written.
 assert set(_SKIP_MESSAGES) == set(CAPABILITIES) - {EVALUATED}
 
-# Why a portfolio metric could not be read, when the reason is not one the
-# computation gave. `risk_model.METRIC_UNAVAILABLE_KINDS` covers every way the
-# calculation can decline; this covers the one way it can be missing without having
-# declined -- `compute_portfolio_metric` never ran for that day.
+# Why a portfolio metric could not be read, when the reason is not one the computation
+# gave. `risk_model.METRIC_UNAVAILABLE_KINDS` covers every way the calculation declines;
+# this is the one way it can be missing without having declined --
+# `compute_portfolio_metric` never ran for that day.
 #
-# Its own token rather than reuse of `insufficient_history`, which is the nearest
-# existing word and the wrong one: that says wait for a backfill, and this says go
-# and look at the job queue. Two fixes, two names -- the rule this codebase has
-# now applied to vol estimates, portfolio metrics and alert capability alike.
+# Its own token rather than `insufficient_history`, the nearest existing word and the
+# wrong one: that says wait for a backfill, this says look at the job queue.
 NO_METRIC_ROW = "not_computed"
 
 
@@ -185,17 +178,15 @@ async def evaluate(
             result = _bump(result, unsupported=1)
             continue
 
-        # Per target, because the trading day is a property of the *exchange*
-        # and not of this loop. It used to be `moment.date()` computed once at
-        # the top: a UTC date, wrong for a US session after 20:00 ET, and a bare
-        # `.date()` where `ingest_poll` normalises with `.astimezone(UTC)` first.
-        # It reaches further than the notification cap it was documented as
-        # feeding -- `alert_engine` rolls the day over on it and zeroes
-        # `fire_count_today`, and `outbox.dedup_key` hashes it.
+        # Per target, because the trading day is a property of the *exchange* and not
+        # of this loop, and it reaches further than the notification cap:
+        # `alert_engine` rolls the day over on it and zeroes `fire_count_today`, and
+        # `outbox.dedup_key` hashes it. A UTC `.date()` here is wrong for a US session
+        # after 20:00 ET.
         #
-        # Computed after the capability check rather than before, because
-        # `trading_day_of` raises on an exchange the capture cannot answer for,
-        # and that refusal has already been turned into a verdict inside `_read`.
+        # Computed after the capability check, because `trading_day_of` raises on an
+        # exchange the capture cannot answer for and `_read` has already turned that
+        # refusal into a verdict.
         reading = await _read(conn, client, target, spec, moment)
         if reading is None:
             result = _bump(result, unsupported=1)
@@ -577,24 +568,17 @@ async def _queue_enrichment(
 ) -> None:
     """Queue the narrative job for a mail that was just written.
 
-    On the same connection, so it is in the same transaction as the state write,
-    the `alert_event` append and the outbox row. The enrichment job exists if and
-    only if the mail does -- which is the property that makes this worth doing
-    here rather than in a periodic sweep looking for un-enriched rows.
+    On the same connection, so the enrichment job exists if and only if the mail does --
+    which is why this is here rather than in a periodic sweep for un-enriched rows.
 
-    The first reactive enqueue in the codebase; every other kind is periodic.
-    Two things about the arguments are decisions rather than defaults:
+    `idempotency_key` is the outbox id and not None. A NULL key is how an event-driven
+    job usually enqueues, but NULL never conflicts, so a replayed evaluation would queue
+    a second job writing the same paragraph into the same row. The outbox row is already
+    the unit of exactly-once here.
 
-    `idempotency_key` is the outbox id and not None. `store/jobs.enqueue`
-    documents a NULL key as how an event-driven job enqueues at all, and two
-    contract tests exercise it with this very kind -- but NULL never conflicts,
-    so a replayed evaluation would queue a second job to write the same
-    paragraph into the same row. The outbox row is already the unit of
-    exactly-once here, so its id is the honest key.
-
-    `trading_day` is NULL, which `store/jobs.is_kind_done` filters on -- so this
-    kind can never be another job's prerequisite. That is correct and not a
-    limitation: nothing may ever wait on a step that is allowed to be skipped.
+    `trading_day` is NULL, which `store/jobs.is_kind_done` filters on, so this kind can
+    never be another job's prerequisite: nothing may wait on a step allowed to be
+    skipped.
     """
     await job_store.enqueue(
         conn,
@@ -666,29 +650,23 @@ async def _read(
 ) -> Reading | None:
     """Compute the severity for one target, or say why it cannot be computed.
 
-    None (as opposed to a Reading carrying `severity=None`) means this rule type
-    is not implemented, which is a gap in our code rather than in the data. It
-    must not be reported as INSUFFICIENT_DATA: that state says "the market data
-    is missing" and would send an operator to look at the feed.
+    `None`, as opposed to a `Reading` carrying `severity=None`, means this rule type is
+    not implemented -- a gap in the code and not in the data, which must not be reported
+    as INSUFFICIENT_DATA because that sends an operator to look at the feed.
 
-    Every such check happens first, before a single read. Capability does not
-    depend on data, so letting the two interleave would classify one rule two
-    ways: a `day_open` rule on a session-based exchange came back `unsupported`
-    when a price happened to be in Redis and INSUFFICIENT_DATA when it did not,
-    and the second answer sends somebody to fix a feed that was never the
-    problem. Ask what this code can do, then ask what the data supports.
+    **Every capability check happens first, before a single read.** Interleaving them
+    classifies one rule two ways: a `day_open` rule came back `unsupported` when a price
+    happened to be in Redis and INSUFFICIENT_DATA when it did not.
     """
     kind = spec.get("type")
     ref = spec.get("ref")
-    # One call, and the three branches it replaces were the whole capability
-    # decision written out here in a function that also does I/O. `/alerts` has
-    # to render the same verdict, and a verdict a page cannot reach is a verdict
-    # the page has to re-derive -- which is how the worker and the UI end up
-    # disagreeing about whether a rule is being evaluated at all.
-    # Coverage is asked for the UTC date rather than for the trading day, and it
-    # has to be: `trading_day_of` walks back through `sessions()`, so a day the
-    # capture cannot answer for would raise here instead of producing a verdict a
-    # page can render.
+    # One call rather than the capability decision written out in a function that also
+    # does I/O: `/alerts` has to render the same verdict, and a verdict a page cannot
+    # reach is one the page re-derives.
+    #
+    # Coverage is asked for the UTC date rather than the trading day, and has to be:
+    # `trading_day_of` walks back through `sessions()`, so a day the capture cannot
+    # answer for would raise here instead of producing a renderable verdict.
     verdict = evaluability(kind, ref, market_clock.covers(target.exchange, moment.date()))
     if verdict != EVALUATED:
         log.warning(
@@ -844,17 +822,14 @@ def _mail_payload(target, decision, reading: Reading, rule: Rule) -> dict:
     }
 
 
-# How each metric reads to a person. Two fields and both are needed: a metric is
-# not always a percentage, and a metric name is not always a sentence.
+# How each metric reads to a person. Two fields, because a metric is not always a
+# percentage and a metric name is not always a sentence.
 #
-# The unit is the part that cannot be guessed. `top1_weight` is a share of the
-# portfolio and reads as 31%; `hhi` is a Herfindahl index and 0.19 is the number
-# people quote, so rendering it as 19% is simply wrong; `avg_pairwise_corr` is a
-# coefficient and a correlation of "68%" is a category error. Multiplying by 100
-# because it happens to be right for the first metric somebody wired up is how a
-# unit becomes a bug -- and it is exactly why Block 07 section 1.3 chose
-# `hysteresis_abs` over a percentage band in the first place: these figures are
-# not all ratios of the same thing.
+# **The unit cannot be guessed.** `top1_weight` is a share and reads as 31%; `hhi` is a
+# Herfindahl index and 0.19 is the number people quote, so 19% is simply wrong;
+# `avg_pairwise_corr` is a coefficient and a correlation of "68%" is a category error.
+# These figures are not all ratios of the same thing, which is also why
+# `hysteresis_abs` is absolute rather than a percentage band.
 _METRIC_RENDERING = {
     "avg_pairwise_corr": (False, "Average pairwise correlation"),
     "es95_1d": (True, "Expected shortfall (95%, 1 day)"),
@@ -907,22 +882,16 @@ def _metric_mail_payload(
 ) -> dict:
     """The trend mail. Template only, and complete at write time.
 
-    `observed` and `threshold` are the **un-normalised** numbers, and that is the
-    one interesting decision here. The engine stores the normalised pair -- an `lt`
-    rule negates both sides so that larger is always worse -- which is right for
-    `alert_state.last_notified_metric`, where a stored value and a threshold have to
-    stay directly comparable. It is wrong for a sentence: telling somebody their
-    average correlation is -0.30 because the rule was written with `lt` would be a
-    number they cannot reconcile with anything else they can see.
+    `observed` and `threshold` are the **un-normalised** numbers. The engine stores the
+    normalised pair -- an `lt` rule negates both sides so larger is always worse -- which
+    is right for `alert_state.last_notified_metric`, where a stored value and a threshold
+    stay comparable, and wrong for a sentence: an average correlation reported as -0.30
+    because the rule used `lt` is a number nobody can reconcile. So both pairs are passed
+    separately rather than one being recovered by re-reading the comparator.
 
-    So the normalised pair goes to the state machine and the real pair goes to the
-    reader, and the two are passed separately rather than one being recovered from
-    the other by re-reading the comparator at the point of rendering.
-
-    There is no symbol, no exchange and no currency, because there is no
-    instrument. The drawdown renderer prints all three and cannot be reused; a
-    branch inside it would have been four `if instrument is None` checks in a
-    function whose whole body is one sentence and a table.
+    No symbol, exchange or currency, because there is no instrument. The drawdown
+    renderer prints all three and cannot be reused: a branch inside it would be four
+    `if instrument is None` checks in a body of one sentence and a table.
     """
     label = _METRIC_RENDERING[metric][1]
     direction = "below" if is_falling(comparator) else "above"
@@ -994,43 +963,32 @@ async def acknowledge_alert(
 ) -> Acknowledgement:
     """FIRING -> ACKED for one alert. The first write on this API.
 
-    Three properties, and each of them is a decision rather than a detail.
+    **Idempotent because the domain says so, not because this function checks.**
+    `acknowledge` returns `from_state=None` for a state already ACKED and this appends an
+    `alert_event` only on a transition, so pressing twice produces one row. `alert_event`
+    is append-only and has no correcting record, so a second row would be an audit log
+    asserting two acknowledgements where a reader pressed once.
 
-    **It is idempotent because the domain says so, not because this function
-    checks.** `acknowledge` returns `from_state=None` for a state that is already
-    ACKED, and this appends an `alert_event` only when it transitioned -- so
-    pressing the button twice produces one row. At-least-once delivery is a
-    project invariant and `alert_event` is append-only, so a second row would be
-    an audit log asserting two acknowledgements where a reader pressed once, and
-    there is no correcting record for an audit table.
+    **The state write is a compare-and-set against the state just read.** The evaluator
+    is the other writer and holds a snapshot from the top of its loop. Losing the race is
+    not an error -- the ack was aimed at something no longer true -- so the outcome is
+    reported rather than retried.
 
-    **The state write is a compare-and-set against the state we just read.** The
-    evaluator is the other writer and it holds a snapshot from the top of its
-    loop; see `store/alerts.upsert_state`. Losing the race here is not an error:
-    the state moved under us, so the ack was aimed at something that is no longer
-    true, and the outcome is reported rather than retried.
-
-    **`trace_id` comes from the request.** `alert_event.trace_id` is NOT NULL so
-    that one `X-Trace-Id` greps out the whole chain, and an acknowledgement is a
-    hop in that chain like any other. Minting a fresh one here would break the
-    link between the mail a reader received and the button they pressed because of
-    it.
+    **`trace_id` comes from the request.** An acknowledgement is a hop in the chain one
+    `X-Trace-Id` greps out, and minting a fresh one breaks the link between the mail a
+    reader received and the button they pressed because of it.
     """
     current = await alert_store.status_of(conn, alert_rule_id, instrument_id)
     if current is None:
-        # Never evaluated, so there is no state to move and emphatically no
-        # `OK` to invent. `NOT_FIRING` is the honest answer and its reason says
-        # which of the two it is.
+        # Never evaluated, so there is no state to move and no `OK` to invent.
+        # `NOT_FIRING` is the honest answer and its reason says which of the two.
         #
-        # The UTC date here is **not** the trading-day stand-in that Unit 26a-2
-        # removed from `evaluate`, and must not be copied as one. `Status`
-        # requires the field; this branch runs only where no state row exists, so
-        # the value is never persisted and never compared against a stored day.
-        # It cannot disagree with the evaluator, because there is nothing for it
-        # to disagree with. Computing it properly would mean loading the
-        # instrument to reach its exchange, and letting an acknowledgement fail
-        # because a capture reached its horizon, both for a field that says
-        # nothing.
+        # The UTC date here is **not** a trading-day stand-in and must not be copied as
+        # one. `Status` requires the field, this branch runs only where no state row
+        # exists, so the value is never persisted and never compared against a stored
+        # day. Computing it properly would mean loading the instrument to reach its
+        # exchange, and letting an acknowledgement fail because a capture reached its
+        # horizon, for a field that says nothing.
         return Acknowledgement(
             outcome="not_firing",
             status=Status(trading_day=datetime.now(UTC).date()),
@@ -1091,13 +1049,10 @@ async def acknowledge_alert(
 # The read: one producer, two consumers
 # ---------------------------------------------------------------------------
 #
-# `GET /v1/alerts` and the agent's `get_alert_status` tool read the same thing,
-# so they read the same function. `services/market.get_alert_status` narrows this
-# result rather than issuing its own query, because a rule-first page read beside
-# a state-first tool read would be two producers of "what are my alerts" -- the
-# shape ARCHITECTURE's cross-block table already tracks four times, most recently
-# with `data_quality.stale` reporting an empty list while a quote for the same
-# instrument called the price stale.
+# `GET /v1/alerts` and the agent's `get_alert_status` tool read the same function.
+# `services/market.get_alert_status` narrows this result rather than issuing its own
+# query, because a rule-first page read beside a state-first tool read would be two
+# producers of "what are my alerts".
 
 # `outbox.state` is passed through unmapped: four values, four renderings. Folding
 # them into a boolean would lose the two a reader most needs, because a mail that

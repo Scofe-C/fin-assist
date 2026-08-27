@@ -87,18 +87,10 @@ FACTS_VERSION = "1.2.0"
 # renamed, every historical report silently starts saying alerting was never on.
 ALERT_OBSERVER_KIND = "evaluate_alerts"
 
-# Coverage is a ratio here and it is **not** `services/market.DataQuality.coverage`,
-# which is a count string like "2/3" that the frontend compares as a string. Two
-# fields, one name, unrelated meanings -- `ARCHITECTURE.md` section 8 already has a
-# row about exactly this collision. Four places because a coverage figure is read
-# as a percentage and eight would be noise.
-#
-# It is measured over the period's **sessions**, not its calendar days. The first
-# version divided by calendar days and was useless: `domain/series` carries a close
-# forward over weekends and across gaps of up to seven days, so the ratio sat at
-# 1.0000 for a month that was missing a fortnight of bars. `page-reports.md` calls
-# the coverage header this page's most important element and states it as "N of 21
-# trading days" -- a figure that cannot fall below one is not that.
+# Coverage is a ratio here and **not** `services/market.DataQuality.coverage`, which
+# is a count string the frontend compares as a string. Two fields, one name, unrelated
+# meanings. Four places because a coverage figure reads as a percentage and eight would
+# be noise. `_data_quality` says why the denominator is sessions rather than days.
 COVERAGE_PLACES = Decimal("1E-4")
 
 # How many attribution rows a weekly report carries at each end of the **signed**
@@ -106,18 +98,18 @@ COVERAGE_PLACES = Decimal("1E-4")
 # point 5). One schema, an optional length, not two schemas.
 WEEKLY_ATTRIBUTION_ENDS = 5
 
-# Every reason a facts section can be absent. Composed by splat rather than
-# restated, so a token added to one of the two domain tuples cannot go missing
-# here -- and a test asserts the composition rather than the literal list.
+# Every reason a facts section can be absent. Composed by splat rather than restated,
+# so a token added to either domain tuple cannot go missing here, and a test asserts the
+# composition rather than the literal list.
 #
-# Pairs that must never be collapsed, each because the fix differs:
-#   not_implemented           write the code
+# None of these may be collapsed, because each names a different fix:
+#   not_implemented                 write the code
 #   not_applicable_to_period_kind   nothing to do; the schema says so on purpose
-#   metric_not_computed       look at the job queue
-#   insufficient_history      wait for data
-#   no_benchmark              waiting never helps; there is no source
-#   no_prior_period           wait, or backfill
-#   facts_version_incomparable  nothing, ever -- section 2.2's A/B rule
+#   metric_not_computed             look at the job queue
+#   insufficient_history            wait for data
+#   no_benchmark                    waiting never helps; there is no source
+#   no_prior_period                 wait, or backfill
+#   facts_version_incomparable      nothing, ever
 FACT_UNAVAILABLE_KINDS: tuple[str, ...] = (
     *risk_model.METRIC_UNAVAILABLE_KINDS,
     *performance.TWR_UNAVAILABLE_KINDS,
@@ -408,20 +400,17 @@ async def build_facts(
 def _focus_of(snapshot: Mapping[str, Any]) -> str | None:
     """The `report_focus` this document may be shaped by, or `None`.
 
-    `None` for three different situations, and none of them is a failure: no
-    `report_focus` row, a row on a default tier, or a value outside the vocabulary.
-    All three mean the same thing to a caller -- state what a report of this period
-    kind states -- and section 2.2 point 5's defaults stand.
+    `None` for three situations and none is a failure: no row, a row on a default tier,
+    or a value outside the vocabulary. All three mean state what a report of this period
+    kind states.
 
-    **A default is not a preference**, which is the rule Unit 30a made structural
-    and the reason this is the one gate here. `DEFAULTS["report_focus"]` is
-    `"risk"`, so admitting a default tier would make every weekly report in the
-    system risk-focused on behalf of a user who never said anything -- silently
-    overturning a decision section 2.2 took on the merits.
+    **A default is not a preference**, which is the one gate here: `DEFAULTS` makes
+    `report_focus` `"risk"`, so admitting a default tier would make every weekly report
+    risk-focused on behalf of a user who never said anything.
 
-    It goes through `domain/` rather than reading `source`, `status` and `seen_at`
-    off the mapping: `tier_of` is the only classifier, which is exactly why the
-    document stores the row instead of a tier this module computed.
+    Classified by `domain/tier_of` rather than by reading `source`, `status` and
+    `seen_at` off the mapping, which is why the document stores the row rather than a
+    tier this module computed.
     """
     entry = next(
         (item for item in prefs.from_snapshot(snapshot) if item.key == "report_focus"),
@@ -535,20 +524,17 @@ def _data_quality(
 ) -> DataQualityFacts:
     """What the document is built from, stated before any figure is read.
 
-    **Coverage is over sessions, not calendar days.** The distinction is the whole
-    usefulness of the figure: `domain/series` carries a close forward across
-    weekends and over gaps of up to seven days, so a calendar-day ratio reads 1.0000
-    for a month missing a fortnight of bars. `page-reports.md` calls the coverage
-    header this page's most important element and writes it as "N of 21 trading
-    days"; a ratio that cannot fall below one would make that header a decoration.
+    **Coverage is over sessions, not calendar days.** `domain/series` carries a close
+    forward across weekends and over gaps of up to seven days, so a calendar-day ratio
+    reads 1.0000 for a month missing a fortnight of bars -- and the coverage header is
+    written as "N of 21 trading days", which a ratio that cannot fall below one would
+    make a decoration.
 
-    `stale_instruments` is unavailable on **every** report, not only on backfilled
-    ones as section 2.5 anticipated, and the reason is that a frozen staleness list
-    has nothing to refer to. Facts value a period that has ended, at settled
-    closes; there is no current price anywhere in the document. A `[]` frozen in
-    July would read to a reader in September as "everything was fresh", which is a
-    claim nobody made. Staleness is a property of a live quote and this document
-    contains none.
+    `stale_instruments` is unavailable on **every** report, not only backfilled ones,
+    because a frozen staleness list has nothing to refer to: facts value a period that
+    has ended, at settled closes, and there is no current price anywhere in the
+    document. A `[]` frozen in July reads in September as "everything was fresh", which
+    is a claim nobody made.
     """
     stated = {point.day for point in pnl.points}
     covered = sum(1 for day in session_days if day in stated)
@@ -745,18 +731,14 @@ def _attribution_length(
 def _trim_weekly(rows: list[AttributionRow]) -> list[AttributionRow]:
     """The five best and the five worst contributors, in the order they arrived.
 
-    By **signed** contribution, not by the magnitude ranking the rows arrive in.
-    `domain/series` sorts contributions by absolute size, which is right for a chart
-    answering "what moved the number today"; taking the head and tail of that list
-    gives the five biggest movers and the five *smallest*, while section 2.2 point 5
-    asks for the five best and the five worst.
+    By **signed** contribution, not by the magnitude ranking the rows arrive in:
+    `domain/series` sorts by absolute size, so head-and-tail of that list gives the five
+    biggest movers and the five *smallest*. On a week of small steady losses that drops
+    every detractor and keeps two holdings that barely moved -- precisely the week a
+    reader wants the detractors for.
 
-    The difference is not cosmetic. On a week where the losses were small and steady,
-    slicing a magnitude ranking drops every detractor and keeps two holdings that
-    barely moved -- which is precisely the week a reader wants the detractors for.
-
-    Emitted in arrival order, so one ranking rule governs the list a reader sees
-    whichever period kind produced the report.
+    Emitted in arrival order, so one ranking rule governs the list whichever period kind
+    produced the report.
     """
     if len(rows) <= WEEKLY_ATTRIBUTION_ENDS * 2:
         return rows
@@ -771,17 +753,15 @@ def _risk_facts(
 ) -> RiskFacts:
     """The stored metrics, each carrying its own absence.
 
-    Read from `portfolio_metric` rather than recomputed. The stored row is the one
-    `evaluate_trend_alerts` fired on, and recomputing against a `daily_bar` table
-    that has since been backfilled would produce a report whose risk figures
-    disagree with the alert mail the reader already received.
+    Read from `portfolio_metric` rather than recomputed: the stored row is the one
+    `evaluate_trend_alerts` fired on, and recomputing against a since-backfilled
+    `daily_bar` would give a report whose risk figures disagree with the alert mail the
+    reader already received.
 
-    Three absences and they are three different things:
+    Three absences, three different things:
       a row with a value            the figure
       a row with a reason           that reason -- the metric declined, and why
       no row at all                 `metric_not_computed` -- the job did not run
-    `store/portfolio_metric`'s module docstring exists for exactly that split and
-    this is where it reaches a reader.
     """
 
     def figure(name: str) -> Figure:
@@ -792,15 +772,15 @@ def _risk_facts(
             return unavailable(str(stored.unavailable_reason))
         return serialize(stored.value)
 
-    # Section 2.2 point 5: a one-day value at risk is too noisy to be worth stating
-    # over a week. Its own token, because "we chose not to" and "we could not" send
-    # a reader to completely different places.
+    # A one-day value at risk is too noisy to be worth stating over a week. Its own
+    # token, because "we chose not to" and "we could not" send a reader to different
+    # places.
     #
-    # Section 3.5 is what can overturn it, and only that: the figure was withheld
-    # on a judgement about what is worth a reader's attention, so a reader who has
-    # said they read these for risk has answered the question the judgement was
-    # standing in for. `metric_not_computed` and a stored refusal are untouched --
-    # a preference cannot conjure a row that no job wrote.
+    # An attributable `report_focus` is the only thing that overturns it: the figure was
+    # withheld on a judgement about what is worth a reader's attention, and a reader who
+    # says they read these for risk has answered that question. `metric_not_computed`
+    # and a stored refusal are untouched -- a preference cannot conjure a row no job
+    # wrote.
     withheld_by_period = period.kind == "weekly" and focus != "risk"
     var95: Figure = (
         unavailable("not_applicable_to_period_kind")
@@ -822,16 +802,15 @@ async def _alerts_facts(
 ) -> AlertsFired | Unavailable:
     """What alerting did, or the statement that it was not watching.
 
-    **`available: false` is not `fired: 0`**, and this is the third independent
-    place this codebase has had to say so. Zero is a measurement; unavailable is
-    the absence of one, and a narrative that reads the first as "a quiet month" is
-    right, while reading the second that way is a hallucination.
+    **`available: false` is not `fired: 0`.** Zero is a measurement and unavailable is
+    the absence of one, so a narrative reading the first as "a quiet month" is right and
+    reading the second that way is a hallucination.
 
     The claim is evidence rather than a caller's assertion. A flag passed in by the
-    enqueuer would be right for backfill and wrong for the case that actually
-    matters: a scheduled report for a week the queue slept through would declare
-    `available: true, fired: 0` and look exactly like a quiet week. Asking the job
-    log instead makes it a fact about what ran.
+    enqueuer is right for backfill and wrong for the case that matters: a scheduled
+    report for a week the queue slept through would declare `available: true, fired: 0`
+    and look exactly like a quiet week. Asking the job log makes it a fact about what
+    ran.
     """
     observed_from = await job_store.earliest_done_at(conn, ALERT_OBSERVER_KIND)
     start = datetime.combine(period.start, time.min, tzinfo=UTC)
@@ -1048,26 +1027,20 @@ def _line(label: str, value: str, *, width: int = 30) -> str:
 def render_facts(facts: Mapping[str, Any]) -> str:
     """One period's figures, as the text a reader and a checker share.
 
-    Pure, and deliberately not a template file: this is the only string in the
-    system that is at once a prompt input, a verification whitelist and an email
-    body, so it is built by code a test can walk rather than by a file somebody
-    could edit without noticing which of the three they had changed.
+    Not a template file: this is the only string that is at once a prompt input, a
+    verification whitelist and an email body, so it is built by code a test can walk
+    rather than by a file somebody could edit without noticing which of the three they
+    changed.
 
-    **Every withheld section still appears**, carrying its reason in words. That is
-    the missing-is-not-zero rule surviving the trip from `facts` into prose, and it
-    is also what lets `report@1` ask for the withheld figures to be named: the
-    reasons are inside the whitelist, so saying them is grounded.
+    **Every withheld section still appears**, carrying its reason in words -- so the
+    prompt can ask for withheld figures to be named and saying them is grounded.
 
-    **`preferences` is the one section this does not print, and that is a decision
-    rather than an omission.** This string is the model's whole user message, the
-    whitelist its output is checked against *and* the mail body, so printing the
-    block would put a reader's stated goals into every notification email and would
-    whitelist any figure inside them. The narrative reaches the snapshot the other
-    way, as system segment [5], which is where context belongs and where the
-    per-entry provenance is already rendered. The consequence is accepted and
-    tested: a number inside free-text `goals` is not in this table, so a summary
-    quoting it is withheld whole -- which is the right outcome, since the check
-    cannot tell a copied goal from an invented figure.
+    **`preferences` is the one section this does not print.** Printing it would put a
+    reader's stated goals into every notification email and whitelist any figure inside
+    them. The narrative reaches the snapshot as system segment [5] instead. The
+    consequence is accepted and tested: a number inside free-text `goals` is not in this
+    table, so a summary quoting it is withheld whole, which is right -- the check cannot
+    tell a copied goal from an invented figure.
     """
     period = facts["period"]
     quality = facts["data_quality"]

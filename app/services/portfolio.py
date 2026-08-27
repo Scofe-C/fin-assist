@@ -47,18 +47,14 @@ DEFAULT_BASE_CURRENCY = "USD"
 
 # -- the wire shape -------------------------------------------------------------
 #
-# Declared here, beside the `as_json()` that produces it, for the reasons
-# `services/chat.ChatAnswerOut` records: a `TypedDict` keeps every DTO in this layer
-# a frozen dataclass, and it is what puts a real schema in `openapi.json` so
-# `openapi-typescript` can type the board instead of handing it `unknown`.
+# Declared beside the `as_json()` that produces it, so every DTO here stays a frozen
+# dataclass and `openapi.json` still gets a real schema for `openapi-typescript`.
 #
-# The declaration and the serializer can still drift, and the drift is quiet in the
-# dangerous direction: FastAPI validates a response against the declared type and
-# **drops** keys it does not know about. That is a boundary editing its own output,
-# which this project forbids of `numeric_verify` and has no more business happening
-# here. `tests/unit/test_portfolio_wire.py` therefore asserts key-set equality at
-# both levels rather than that the response merely validates -- the row shape is
-# nested, so a top-level check would leave nineteen fields unguarded.
+# The two can drift, quietly and in the dangerous direction: FastAPI validates a
+# response against the declared type and **drops** keys it does not know about -- a
+# boundary editing its own output. `tests/unit/test_portfolio_wire.py` asserts key-set
+# equality at **both** levels, because the row shape is nested and a top-level check
+# would leave nineteen fields unguarded.
 
 
 class PositionRowOut(TypedDict):
@@ -701,22 +697,19 @@ async def _session_pnl(
 ) -> PnlResult:
     """`1D`: one UTC day of minutes, for the newest session that can actually be drawn.
 
-    **Which session is a data question, not a calendar one.** The answer is the newest day
-    on which *every* held instrument has minute bars -- a day the calendar calls a session
-    but nothing collected is not a day this can draw, and deriving it from a trading
-    calendar would need `market_clock`, which does not exist. It also cannot be "yesterday":
-    measured, the consolidated tape refuses a window whose end is yesterday once the day has
-    rolled over in UTC, so yesterday's equity minutes are routinely not collectable yet.
+    **Which session is a data question, not a calendar one**: the newest day on which
+    *every* held instrument has minute bars. A day the calendar calls a session but
+    nothing collected is not a day this can draw, and it cannot be "yesterday" either --
+    measured, the consolidated tape refuses a window ending yesterday once the day has
+    rolled over in UTC.
 
-    **And it walks back past a session it cannot state.** `txn` carries a trade date and no
+    **It walks back past a session it cannot state.** `txn` carries a trade date and no
     time, so a session containing a transaction has an unknowable quantity at minute
-    granularity -- `domain.intraday_series` raises rather than guessing. Refusing outright
-    would be defensible; walking back to the newest statable session is more use, and the
-    session drawn is on the wire so nothing is silent about which day it is.
+    granularity and `domain.intraday_series` raises rather than guessing. The session
+    drawn goes on the wire, so nothing is silent about which day it is.
 
-    The FX rate is the session's, one per currency, because `fx_rate` publishes daily. Stated
-    in `intraday_series`' docstring rather than hidden: a foreign holding's intraday line
-    moves with its price and the currency is held flat.
+    The FX rate is the session's, one per currency, because `fx_rate` publishes daily: a
+    foreign holding's intraday line moves with its price and the currency is held flat.
     """
     held_ids = sorted({txn.instrument_id for txns in by_account.values() for txn in txns})
     coverage = await bar_store.minute_bar_days(conn, held_ids)
@@ -729,17 +722,13 @@ async def _session_pnl(
     def gaps(session: date) -> set[str] | None:
         """Which held instruments have no minute bars on `session`.
 
-        `None` means the day is **not a candidate at all**, because nothing was held on it.
-        That is a third answer rather than an empty set, and the distinction is not
-        theoretical: a day before the first purchase has no holdings, so every holding
-        trivially has a bar, so an empty set said "fully covered" and this drew 1,440 points
-        of zero for a portfolio that did not exist yet. A flat zero line is exactly what
-        "missing is not zero" forbids, and the test that caught it was checking something
-        else entirely.
+        `None` means the day is **not a candidate at all**, because nothing was held on
+        it -- a third answer rather than an empty set. A day before the first purchase
+        has no holdings, so every holding trivially has a bar, so an empty set said
+        "fully covered" and drew 1,440 points of zero for a portfolio that did not exist.
 
-        Only instruments actually held count. A position sold to zero in 2024 must not veto
-        every session for want of a minute bar -- the same rule `domain/series` applies per
-        day, where zero quantity needs no price.
+        Only instruments actually held count: a position sold to zero must not veto every
+        session for want of a minute bar.
         """
         positions = series_domain.positions_on(by_account, session)
         wanted = {i for i, p in positions.items() if p.quantity != 0}
@@ -1042,23 +1031,18 @@ async def get_window_pnl(
 ) -> PnlResult:
     """The same series over an arbitrary `[start, end]` rather than a named range.
 
-    `get_period_pnl` answers the six windows a chart offers, and it derives `start`
-    by subtracting a day count from `end`. A report period is neither -- July is
-    July, not "the last 31 days" -- so this is the entry point Block 07 section 2
-    reads through.
+    A report period is not one of the six windows a chart offers -- July is July, not
+    "the last 31 days" -- so a report reads through here.
 
     **It does not clamp to the first transaction, and that is the whole difference.**
-    `get_period_pnl` moves `start` forward to the first trade date because a run of
-    zeros ahead of the first purchase reads as a portfolio that was flat rather
-    than absent, which is a *chart* decision. A report must not: clamping would put
-    the opening purchase's flow on the opening day, where the return chain treats
-    it as capital that was already there. `facts.period.partial` is the field that
-    tells a reader what the leading zeros mean, and it exists so this function does
-    not have to lie about the window it was asked for.
+    `get_period_pnl` moves `start` forward because leading zeros read as a portfolio that
+    was flat rather than absent, which is a *chart* decision. Clamping in a report would
+    put the opening purchase's flow on the opening day, where the return chain treats it
+    as capital that was already there; `facts.period.partial` is what tells a reader what
+    the leading zeros mean.
 
-    One implementation, two entry points. A second series function would be free to
-    disagree with the chart, which is exactly the disagreement `ARCHITECTURE.md`
-    section 3 is built to make impossible.
+    One implementation, two entry points, because a second series function would be free
+    to disagree with the chart.
     """
     if end < start:
         raise ValueError(f"a window ends after it starts: {start} .. {end}")
@@ -1390,20 +1374,17 @@ async def get_holding(
 ) -> HoldingResult:
     """Everything the ledger and the feed know about one instrument's position.
 
-    **The row is picked out of the whole portfolio's valuation rather than computed for one
-    instrument.** See `_value_whole_portfolio`: two fields on it are shares of
-    portfolio-wide denominators, and the point of one calculation with three consumers is
-    that the detail page and the list page cannot disagree, because they are the same
-    object.
+    **The row is picked out of the whole portfolio's valuation rather than computed for
+    one instrument**, because two of its fields are shares of portfolio-wide
+    denominators -- see `_value_whole_portfolio`. The detail page and the list page
+    cannot disagree, being the same object.
 
-    Raises `ledger.UnfoldableTxnError`, uncaught, exactly as `get_portfolio` does -- the
-    page renders the same fold-failure replacement `/holdings` renders, and
-    `get_holding_txns` is what still answers underneath it.
+    Raises `ledger.UnfoldableTxnError` uncaught, as `get_portfolio` does;
+    `get_holding_txns` is what still answers underneath the replacement.
 
-    `data_quality` is scoped to **this** holding rather than passed through from the
-    portfolio: a reader on AAPL's page does not want to be told that two of ten positions
-    are unpriced when AAPL is one of the eight that are. `stale` and `simulated` are
-    filtered to this symbol for the same reason, and `coverage` reads `1/1` or `0/1`.
+    `data_quality` is scoped to **this** holding rather than passed through: a reader on
+    AAPL's page should not be told two of ten positions are unpriced when AAPL is one of
+    the eight that are. `coverage` therefore reads `1/1` or `0/1`.
     """
     instrument = await _resolve_scope_symbol(conn, symbol)
     if instrument is None:
@@ -1493,26 +1474,19 @@ async def get_holding_txns(
     """One instrument's ledger, newest first, with what the fold does to each row.
 
     No fold and no prices, so this answers in every state the page can be in -- including
-    the one it exists for, where the figures above it have been replaced because a row in
-    here has no rule.
+    the one it exists for, where the figures above it were replaced because a row in here
+    has no rule.
 
-    An instrument that exists and has no rows under this scope refuses rather than
-    answering an empty list, and the two are genuinely different: an empty list says "this
-    holding's ledger is empty", which for a symbol held in another account is false.
+    An instrument that exists with no rows under this scope **refuses** rather than
+    answering an empty list: an empty list says the ledger is empty, which for a symbol
+    held in another account is false.
 
-    ## The pairing is computed here, over the rows this page is showing
-
-    `fold_effect` needs the ledger and not just the row: the same `buy` reads as
-    `increases_position` where nothing corrects it and `reversed` where a later row names
-    it. The pairing is taken over the rows just read, which is the correct scope because a
-    correction is written into its target's own account and instrument -- enforced by
-    `services/ledger.reverse_transaction` deriving both from the target rather than
-    accepting them. So narrowing to one account or reading every account gives the same
-    verdict for every row either read returns.
-
-    A hand-written row that broke that rule -- a correction pointing across instruments,
-    which only the seed can produce -- reads here as `unmatched_reversal`. That is the
-    honest answer for this page: the row it names is not in front of the reader.
+    **The pairing is computed here, over the rows this page is showing.** `fold_effect`
+    needs the ledger and not just the row, and these rows are the correct scope because a
+    correction is written into its target's own account and instrument -- so one account
+    or every account gives the same verdict. A hand-written row breaking that rule reads
+    as `unmatched_reversal`, which is the honest answer here: the row it names is not in
+    front of the reader.
     """
     instrument = await _resolve_scope_symbol(conn, symbol)
     if instrument is None:
@@ -1776,26 +1750,22 @@ async def _return_series(
 ) -> tuple[dict[int, list[tuple[date, Decimal]]], dict[int, str]]:
     """Log returns per instrument over the window, and which series each came from.
 
-    **`back` is asked for first, and it is the only series a return may be built from
-    where one exists.** `domain/risk_model` says why in more detail: a raw series carries a
-    discontinuity at every split and every ex-dividend date, so NVDA's real 10:1 becomes a
-    -90% day and takes the sigma, every z score and every correlation with it. That module
-    is handed numbers and cannot check which series produced them, so the check is here.
+    **`back` is asked for first and is the only series a return may be built from where
+    one exists.** A raw series carries a discontinuity at every split and ex-dividend
+    date, so a real 10:1 becomes a -90% day and takes the sigma, every z score and every
+    correlation with it. `domain/risk_model` is handed numbers and cannot check which
+    series produced them, so the check is here.
 
-    **Where no `back` series exists the `raw` one is used, and the substitution is
-    reported.** This is the decision ARCHITECTURE left to "whoever writes the first `back`
-    reader", and it is the first of the two options it names rather than the second. The
-    alternative -- writing `back` rows for crypto -- would assert a re-adjustment nobody
-    performed, which section 6 forbids outright. Falling back is safe *here* for a reason
-    specific to what is missing: the instruments without a `back` series are the crypto
-    ones, they have no corporate actions, so their raw returns are their adjusted returns.
-    That is an identity rather than an approximation.
+    **Where no `back` series exists the `raw` one is used and the substitution is
+    reported.** Writing `back` rows for crypto instead would assert a re-adjustment
+    nobody performed. The fallback is safe for a reason specific to what is missing: the
+    instruments without a `back` series are the crypto ones, they have no corporate
+    actions, so their raw returns are their adjusted returns -- an identity rather than
+    an approximation.
 
-    What makes it honest is saying so. The symbols come back so the caller can put them on
-    the wire, because a reader comparing an equity's sigma with a pair's is entitled to
-    know the two were built from differently-provenanced series -- the same rule that gave
-    `PricePoint` a `provider` beside its `source`, after dropping it once turned an entire
-    board of fixture prices into prices labelled live.
+    The symbols come back so the caller can put them on the wire, because a reader
+    comparing an equity's sigma with a pair's is entitled to know the two were built from
+    differently-provenanced series.
     """
     if not instrument_ids:
         return {}, {}
@@ -1844,28 +1814,24 @@ async def get_risk_metrics(
 ) -> RiskMetricsResult:
     """Volatility, the latest move and the portfolio block, for one scope.
 
-    `as_of` defaults to yesterday in UTC rather than today, through
-    `ingest_poll.settled_utc_day`. Two reasons, and the second is the one that would
-    otherwise be a defect: a bar for today does not exist until the session closes, so a
-    window ending today is a window whose last point is missing for every equity; and
-    Unit 20 already fixed this rule for the P&L series, where mixing a settled close with
-    a live tick put two kinds of figure in one series.
+    `as_of` defaults to yesterday in UTC through `ingest_poll.settled_utc_day`, because a
+    bar for today does not exist until the session closes -- a window ending today is one
+    whose last point is missing for every equity, and mixing a settled close with a live
+    tick puts two kinds of figure in one series.
 
-    Deliberately **not** the bar poller's rule any more. Since Unit 26b that one is
-    `market_clock.last_settled_session`, asked per instrument -- and a portfolio spans
-    venues, so there is no exchange here to ask it about. Venue-agnostic and one day
-    conservative is the honest answer for a scope that is not a venue.
+    Deliberately **not** the bar poller's rule, which is
+    `market_clock.last_settled_session` asked per instrument. A portfolio spans venues, so
+    there is no exchange here to ask; venue-agnostic and one day conservative is the
+    honest answer for a scope that is not a venue.
 
-    **The weights come from the portfolio's own valuation, not from a second one.** That is
-    what makes a concentration here agree with the weights `/holdings` renders --
-    `_value_whole_portfolio` is the same call the board and the detail page make. It also
-    means `weights` is withheld exactly when the board withholds it, all-or-nothing, and
+    **The weights come from the portfolio's own valuation, not a second one**, so a
+    concentration here agrees with the weights `/holdings` renders. It also means
+    `weights` is withheld exactly when the board withholds it, all-or-nothing, and
     `portfolio_risk` reports `weights_withheld` rather than computing a concentration of
     whichever part of the money happened to have a price.
 
-    An unfoldable ledger raises, as everywhere else on this path: `get_portfolio` does the
-    same, and a risk block computed over a silently smaller position set would be a set of
-    figures about a portfolio the user does not have.
+    An unfoldable ledger raises, as everywhere on this path: a risk block over a silently
+    smaller position set is a set of figures about a portfolio the user does not have.
     """
     moment = now or datetime.now(UTC)
     end = as_of or ingest_poll.settled_utc_day(moment)
