@@ -71,9 +71,15 @@ A defect note earns its place only when it guards a specific expression **in the
 same file**, and the line that survives names the consequence and the guard, never
 the incident.
 
-Two exceptions, both because something else reads the text. The 28 route docstrings
-under `app/api/v1/` are the API documentation, baked into tracked `openapi.json` and
-`frontend/lib/api-types.ts`, so editing one is an API change and needs both
-regenerated. And fourteen files in `scripts/` pass `description=__doc__`, three as
+Two exceptions, both because something else reads the text.
+
+**Anything `openapi.json` carries is API documentation**, so editing it is an API
+change and needs `openapi.json` and `frontend/lib/api-types.ts` regenerated. That is
+28 route docstrings under `app/api/v1/` **and 35 component-schema descriptions**,
+which are response-model docstrings living in `services/` -- so this constraint is not
+confined to the API package, and `check_openapi_drift.py` without `--write` is what
+says whether a comment edit touched one.
+
+**Fourteen files in `scripts/` pass `description=__doc__`**, three as
 `__doc__.splitlines()[0]`, so deleting one of those module docstrings makes `--help`
 raise.
