@@ -5,59 +5,41 @@ report's core value and the narrative is an increment on it -- a `facts_ready`
 report with no prose is a readable report, which is why `report.status` has that
 value at all.
 
-## Why this is a service and not `domain/facts.py`
+A service rather than `domain/facts.py` because `facts` is a serialized document, and
+every wire and jsonb shape here is built by a `services/*.as_json()`. `domain/`
+returns dataclasses of `Decimal`, and could not take these inputs anyway: `PnlResult`,
+`StoredMetric` and `PeriodEvent` are all in packages import-linter forbids it. The
+arithmetic with no I/O in it is `domain/performance.py` and `domain/report_period.py`.
 
-The unit's approved plan put the assembler in `domain/`. It cannot go there. Its
-inputs are `PnlResult` (`app.services`), `StoredMetric` and `PeriodEvent`
-(`app.store`), and both import-linter contracts in `pyproject.toml` forbid
-`app.domain` from importing either package. Passing thirty loose primitives to
-dodge the type imports would produce a signature nobody could call correctly and
-would strand the reason tokens away from the code that emits them.
+**Every section is present, and an absent one says why.** A section this build cannot
+compute carries `{"available": false, "reason": "<token>"}`, never `0`, never an
+omitted key, never a placeholder. Missing-is-not-zero applied to a schema, and also
+the version-safe choice: adding a real value later is a **minor** bump and stays A/B
+comparable, while changing a field's semantics forces a **major** one and destroys
+comparability across every report already written.
 
-The positive argument is the stronger one: every wire and jsonb shape in this
-codebase is built by a `services/*.as_json()`. `domain/` returns dataclasses of
-`Decimal` and never a serialized document. `facts` is a serialized document. The
-arithmetic that has no I/O in it lives in `domain/performance.py` and
-`domain/report_period.py`, and this module loads, calls, and serializes -- the
-same three steps every other service here performs.
+Five sections ship unavailable, each with its own blocker rather than one shared
+excuse:
 
-## Every section is present, and an absent one says why
-
-`facts_version 1.0.0` carries **every** section of section 2.1's schema. A section
-this build cannot compute carries `{"available": false, "reason": "<token>"}` --
-the exact shape section 2.5 already specifies for a backfilled `alerts` block --
-and never `0`, never an omitted key, never a placeholder.
-
-That is the project's missing-is-not-zero rule applied to a schema rather than to
-a figure, and it also happens to be the version-safe choice: adding a real value
-later is a **minor** bump and stays A/B comparable, while shipping a field whose
-semantics later change forces a **major** one and destroys comparability across
-every report already written.
-
-Five sections ship unavailable in 1.0.0 and each has its own blocker, not one
-shared excuse:
-
-- `benchmark` and `risk_context` -- nothing here computes a benchmark comparison;
-  both are unconditional literals. Since Unit 34 that is a code gap and not a data
-  one: `SPY` carries an `alpaca` alias and three years of both adjustment series.
-  The same reason `beta_vs_benchmark` has no evaluator.
-- `risk.max_drawdown` -- not implemented in `risk_model`; it has no consumer until
+- `benchmark` and `risk_context` -- nothing computes a benchmark comparison, and both
+  are unconditional literals. A code gap and not a data one: `SPY` carries an `alpaca`
+  alias and three years of both adjustment series. Same reason `beta_vs_benchmark` has
+  no evaluator.
+- `risk.max_drawdown` -- not implemented in `risk_model`, and it has no consumer until
   the `drawdown-diagnosis` skill.
-- `value.mwr` -- needs a root finder for the internal rate of return, which
-  section 5 still lists as an open question with untested boundary cases.
-- `pnl.fx_effect` -- `valuation` still lacks realized P&L at each transaction's
-  own rate, which is the decomposition this field is the visible half of.
+- `value.mwr` -- needs a root finder for the internal rate of return, whose boundary
+  cases are an open question.
+- `pnl.fx_effect` -- `valuation` still lacks realized P&L at each transaction's own
+  rate, which is the decomposition this field is the visible half of.
 - `data_quality.stale_instruments` -- see the note on `_data_quality`.
 
-## `dividends` and `fees` are memo lines
-
-`pnl.total` is `realized + unrealized_change`. It is **not**
-`realized + unrealized_change + dividends - fees`: `ledger._dividend` adds
-`quantity * price - fee` straight into `realized_pnl` and `_sell` subtracts the
-fee from it, so both figures are already inside `realized`. They are printed
-because a reader wants to know what a period paid out and what it cost, and
-adding them to anything double-counts. Anything rendering these owes that
-sentence to whoever reads the output.
+**`dividends` and `fees` are memo lines.** `pnl.total` is
+`realized + unrealized_change` and **not** `... + dividends - fees`:
+`ledger._dividend` adds `quantity * price - fee` straight into `realized_pnl` and
+`_sell` subtracts the fee from it, so both are already inside `realized`. They are
+printed because a reader wants to know what a period paid out and what it cost, and
+adding them to anything double-counts. Anything rendering these owes that sentence to
+whoever reads the output.
 """
 
 from __future__ import annotations
@@ -691,26 +673,20 @@ def _attribution(
 ) -> list[AttributionRow]:
     """Which holdings moved the number, ranked, with their weight and own return.
 
-    Weekly reports carry the five best and five worst contributors; monthly carry
-    every row (section 2.2 point 5). One schema with an optional length rather than
-    two schemas, which is that section's own instruction.
-
-    `focus` is section 3.5's other half: a reader who has said they read these for
-    performance gets the untrimmed list on a weekly too. Keyword-only and defaulting
-    to `None` so that every caller who does not have an attributable preference --
-    which is every caller that existed before Unit 30c -- gets the period-kind rule
-    unchanged.
+    Weekly reports carry the five best and five worst contributors and monthly carry
+    every row -- one schema with an optional length rather than two. `focus` gives the
+    untrimmed list on a weekly to a reader who has said they read these for
+    performance, and is keyword-only defaulting to `None` so a caller with no
+    attributable preference gets the period-kind rule unchanged.
 
     `contribution` comes from the series and `return` is the instrument's **market**
-    return over the window -- two different questions, and the second is deliberately
-    not a return on the position. A position opened mid-period has no single
-    denominator, so a position return would be undefined exactly where a reader most
-    wants a number.
+    return over the window, deliberately not a return on the position: a position
+    opened mid-period has no single denominator, so that figure would be undefined
+    exactly where a reader most wants one.
 
     A holding sold inside the period is absent, because `domain/series` ranks
-    unrealised contribution and a sold holding moved the realised figure instead.
-    Not a gap in the document: `positions.closed` carries it with its realised
-    result.
+    unrealised contribution. Not a gap: `positions.closed` carries it with its
+    realised result.
     """
     weights = performance.attribution_weights(
         inputs.by_account, inputs.instruments, inputs.closes, inputs.rates, base_currency, days

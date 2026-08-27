@@ -1,14 +1,8 @@
 """Check every number in model prose against the tool transcript.
 
-This is the guardrail Block 04 makes a hard gate before chat reaches a user,
-and the shape of it is fixed by one rule from ARCHITECTURE.md: **a check that
-mutates output is not a check.** Nothing here edits a number, a verdict or a
-sentence into agreement. It reports, and the caller fails the run. A patched
-answer keeps the reasoning that produced the wrong one, so the artefact
-contradicts itself while the provenance badge asserts a check that did not
-really pass.
-
-## The four layers, and which of them is here
+The guardrail Block 04 makes a hard gate before chat reaches a user. Nothing here
+edits a number, a verdict or a sentence into agreement -- it reports, and the caller
+fails the run, per ARCHITECTURE.md's **a check that mutates output is not a check**.
 
     L0  tool receipts    every tool call is recorded with its result
     L1  number whitelist every number in the text traces to a tool value
@@ -16,41 +10,28 @@ really pass.
     L3  entity binding   [t1:path] points at a record whose symbol matches
                          the entity the sentence is about
 
-L1-L3 are here. L0 is not, and the reason is worth stating because it looked
-like a missing dependency: this module is pure, and L0 as written in the plan
-is a database row in `agent_tool_call`. The guardrail does not need that row.
-It runs in flight, inside the turn, where the loop is still holding every tool
-result in memory -- so what L0 contributes is the *auditable* copy, the one
-`context_retrieve` reads later and the one a post-hoc review trusts. Same
-values, two lifetimes. The caller in `services/` passes the transcript in;
-`domain/` reads no table, and import-linter enforces that.
+L1-L3 are here. L0 is a durable row in `agent_tool_call` and is not a dependency:
+this runs in flight, where the loop still holds every tool result in memory, and the
+row is the auditable copy. ARCHITECTURE.md section 7 states that split.
 
-## Where it is honestly blind
+**Where it is honestly blind**, because the failure of a verifier is believing it
+covers more than it does:
 
-Stated here rather than in a README, because the failure of a verifier is
-believing it covers more than it does:
+  attribution     "MSFT fell 3.2%" when 3.2% was AAPL's. Both numbers are in the
+                  whitelist. Caught by L3 only when the model annotated; unannotated
+                  it passes, and the proximity heuristic warns without blocking.
+  causation       "it fell 3.2% because of weak earnings". The number is right and
+                  the because is invented. Nothing here can see it.
+  paraphrase      a number written in a form the extractor does not know. Regex
+                  scanning is a fixed grammar against an open one.
 
-  attribution     "MSFT fell 3.2%" when 3.2% was AAPL's. Both numbers are in
-                  the whitelist. Caught by L3 only when the model annotated;
-                  unannotated, it passes. The proximity heuristic below flags
-                  it as `suspicious` and never blocks.
-  causation       "it fell 3.2% because of weak earnings". The number is
-                  right and the because is invented. Nothing here can see it.
-  paraphrase      a number written as prose in a form the extractor does not
-                  know. Regex scanning is a fixed grammar against an open one.
+The first is why the annotation-coverage metric exists: it measures how often the
+model annotates unprompted, which decides whether annotations can be made mandatory.
 
-The first is why the annotation-coverage metric exists: it measures how often
-the model annotates unprompted, which is what decides whether annotations can
-later be made mandatory. Measure before mandating.
-
-## Why false positives are the expensive failure
-
-A verifier that blocks good answers gets switched off, and a switched-off
-verifier catches nothing at all. So the whitelist is deliberately permissive
--- every legitimate way to render a tool value is accepted, dates and ordinals
-and durations are stripped before extraction, and the proximity heuristic
-warns rather than fails. Missing a hallucination costs one bad sentence that
-the async judge may still catch. Blocking a correct one costs the feature.
+**False positives are the expensive failure.** A verifier that blocks good answers
+gets switched off, and a switched-off verifier catches nothing, so the whitelist is
+deliberately permissive and the proximity heuristic warns rather than fails. Missing
+a hallucination costs one bad sentence; blocking a correct one costs the feature.
 """
 
 from __future__ import annotations
@@ -211,25 +192,19 @@ class VerificationResult:
 def harvest(receipts: Sequence[ToolReceipt]) -> dict[Decimal, list[str]]:
     """Every value a narrative could legitimately quote, mapped to its paths.
 
-    The paths are kept because L3 needs to know *which record* a value came
-    from, and because a failure that says "3.2 is not in the transcript" is
-    less useful than one that can also say what was.
+    The paths are kept because L3 needs to know *which record* a value came from.
 
-    What counts as quotable is decided structurally rather than by a per-tool
-    field list, which would couple this module to every tool's schema. Two
-    rules do most of the work:
+    Quotable is decided structurally rather than by a per-tool field list, which would
+    couple this to every tool's schema, and two rules do most of the work:
 
-      booleans are not numbers, even though Python says `isinstance(True, int)`.
-      Letting `True` through would put 1 in the whitelist for every flag in
-      every result, and 1 is a number narratives say constantly.
+      booleans are not numbers, though Python says `isinstance(True, int)`. `True`
+      would put 1 in the whitelist for every flag in every result.
 
-      timestamps are not quantities. `as_of` is an ISO string; harvesting it
-      would whitelist the year, the month and the day, so a hallucinated "2026"
-      would verify against the clock.
+      timestamps are not quantities. Harvesting an ISO `as_of` would whitelist the
+      year, so a hallucinated "2026" would verify against the clock.
 
-    Everything else is admitted, including identifiers and counts. That is the
-    permissive direction on purpose: an id in the whitelist can only cause a
-    missed hallucination, never a blocked correct answer.
+    Everything else is admitted, identifiers and counts included: an id in the
+    whitelist can only cause a missed hallucination, never a blocked correct answer.
     """
     values: dict[Decimal, list[str]] = {}
 
@@ -431,25 +406,15 @@ _NON_FINANCIAL = (
     # the claim silently becomes 0.2 rather than disappearing.
     re.compile(rf"\b(?:{_EN_MONTH})\b\.?\s+\d{{1,2}}(?:st|nd|rd|th)?\b", re.IGNORECASE),
     re.compile(rf"\b\d{{1,2}}(?:st|nd|rd|th)?\s+(?:{_EN_MONTH})\b", re.IGNORECASE),
-    # A bare four-digit year. The guards either side are not decoration: `\b`
-    # alone treats a decimal point as a boundary, so "1900.01" had its leading
-    # four digits masked as a year and the verifier went on to check the
-    # remaining "01" against the transcript. Every price and portfolio value
-    # between 1900 and 2099 was affected. A property test found it; none of the
-    # hand-written cases used a number in that range, and none would have.
+    # A bare four-digit year. Both guards are load-bearing and pull in opposite
+    # directions, so they are stated as one rule: a digit after the separator makes it
+    # a number, no digit makes it a year.
     #
-    # The trailing guard asks whether a **digit** follows the separator, not
-    # whether a separator follows at all, and that distinction is the whole defect
-    # it used to have. As `(?![\d.,])` it excluded a year followed by any "." or
-    # "," -- so "the window ends Aug 18, 2026." was never masked, its year was read
-    # as a quantity, and a correct answer was withheld because 2026 disagreed with
-    # the figure the nearest citation pointed at. A year ending a sentence or a
-    # clause is the ordinary way to write one, so this was not an exotic shape; it
-    # was punctuation deciding whether the rule applied at all.
-    #
-    # Both requirements are real and they stop conflicting once stated this way:
-    # "1900.01" and "1950,000" have a digit after the separator and are numbers,
-    # while "2026." and "2026," do not and are years.
+    # `\b` alone treats a decimal point as a boundary, which masked "1900.01" down to
+    # "01" -- every price and portfolio value between 1900 and 2099. And a trailing
+    # guard of `(?![\d.,])` excluded a year followed by any "." or ",", so "ends Aug
+    # 18, 2026." kept its year as a quantity and withheld a correct answer. A year
+    # ending a clause is the ordinary way to write one.
     re.compile(f"(?<![\\d.,{re.escape(CURRENCY)}])" + r"(?:19|20)\d{2}(?!\d)(?![.,]\d)"),
 )
 
@@ -845,32 +810,20 @@ def _reads_as_money(text: str, number: TextNumber) -> bool:
 def entities_near(text: str, number: TextNumber, known: Iterable[str]) -> list[str]:
     """Entity names mentioned near a number, within its own line.
 
-    The line boundary is not tidiness: without it this withheld a wholly correct
-    answer. A second provider writes structured lists where the first wrote prose,
-    and the last figure of a record sits a few characters before the *next*
-    record's heading:
-
-        - Portfolio weight: 68.9%[t1:positions.0.weight]
-
-        **BTCUSDT (Bitcoin)**
-
-    Every citation there is right. But "AAPL" was two hundred characters back,
-    outside the window, while "BTCUSDT" was inside it -- so L3 read a correctly
-    cited number as attributed to the wrong instrument and blocked the run. The
+    The line boundary is not tidiness. In a structured list the last figure of one
+    record sits a few characters before the *next* record's heading, so an unclipped
+    window put "BTCUSDT" beside a correctly cited AAPL weight and blocked the run. The
     heading of the next section is not what the sentence is about.
 
-    Clipping can only ever *remove* an entity from consideration, so it cannot
-    invent a **blocking** finding: the annotated check tests
-    `nearby and owner not in nearby`, and a shorter list is emptier, never wronger.
+    Clipping can only *remove* an entity, so it cannot invent a **blocking** finding:
+    the annotated check tests `nearby and owner not in nearby`, and a shorter list is
+    emptier rather than wronger.
 
-    It can add a *warning*, and that is worth saying rather than glossing.
+    It can add a *warning*, which is worth saying rather than glossing.
     `_proximity_warning` wants exactly one nearby name and returns early on two, so
-    narrowing a two-entity window down to one enables a branch that used to be
-    skipped. The warning it then emits is the correct one -- one name beside a value
-    that belongs to another record is precisely what that heuristic is for -- and it
-    never blocks. But "clipping only removes findings" would be the tidier sentence
-    and the false one, and this module has already had to correct a docstring that
-    claimed more than the arithmetic did.
+    narrowing a window enables a branch that used to be skipped. The warning is the
+    correct one and never blocks -- but "clipping only removes findings" would be the
+    tidier sentence and the false one.
     """
     line_start = text.rfind("\n", 0, number.start) + 1
     line_end = text.find("\n", number.end)
@@ -947,50 +900,32 @@ def _bind(
 ) -> tuple[Annotation, ...]:
     """Which of the markers `_attach` bound to this number are about it?
 
-    `_attach` binds a marker to the nearest preceding number with no bound on the
-    distance, and that is deliberately loose -- measured against real traffic, a
-    fifth of well-formed markers sit one space after their number rather than
-    flush against it, so demanding adjacency would discard them. What the
-    looseness costs is that a marker written for something that is *not* a
-    quantity walks backwards and steals the last number it finds, and the number
-    is then checked against a citation that was never about it. Every
-    verification failure on record is that shape:
+    `_attach` binds a marker to the nearest preceding number with no distance bound,
+    which is deliberately loose: a fifth of well-formed markers sit one space after
+    their number rather than flush against it. The cost is that a marker written for
+    something that is not a quantity steals the last number it finds, which is the
+    shape of every verification failure on record:
 
         BTCUSDT is trading at 61340[t1:quotes.0.price] USD[t1:quotes.0.currency]
 
-    A correct answer, withheld, because the marker on "USD" was read as a second
-    claim about 61340. The model was doing the right thing -- citing where the
-    currency came from -- and the grammar has no way to say it.
+    A correct answer withheld, because the marker on "USD" read as a second claim
+    about 61340. So the filter is on **what the marker points at**, not on distance:
 
-    So the filter is on what the marker points at, not on how far away it sits:
+    - a `ref` resolving to a non-numeric leaf is not a claim about a number, and the
+      number reverts to the unannotated path, where the whitelist still checks it.
+      Dropping a citation moves a number to a *different* check, never past one.
+    - a `ref` that does not resolve is kept and fails. That is a fabricated citation,
+      and "it did not resolve" must never be a way to be excused.
 
-    - a `ref` resolving to a non-numeric leaf (a currency code, an `as_of`) is
-      not a claim about a number, and the number reverts to the unannotated
-      path, where it is still checked against the whitelist. Dropping a citation
-      can only move a number to a *different* check, never past one.
-    - a `ref` that does not resolve at all is kept and fails. That is a
-      fabricated citation, which is the thing this layer exists to catch, and
-      "it did not resolve" must never be a way to be excused.
+    `est` is the one kind where distance is consulted, and only as a tiebreak: because
+    `est` switches comparison off, a word-separated one is dropped **only when the
+    number already carries a surviving citation**. Without that condition, "Around 7
+    holdings[est] look unusual" loses the marker that excuses its 7 and the correct
+    answer is withheld.
 
-    `est` is the one kind where distance is consulted, and only as a tiebreak.
-    Because `est` switches comparison off, a stolen one excuses a number it was
-    not written for -- so a word-separated `est` is dropped **when the number
-    already carries a surviving citation**, which is the case where it is
-    demonstrably about something else.
-
-    The condition is not decoration. Dropping a word-separated `est`
-    unconditionally reintroduces exactly the defect this function exists to
-    remove: "Around 7 holdings[est] look unusual" is a correct qualitative
-    sentence, the marker is what excuses the 7 from comparison, and dropping it
-    sends a number that was never in any tool result to the whitelist and
-    withholds the answer. With the condition, that sentence keeps its `est` --
-    there is nothing else vouching for the 7 -- while `"worth 82586.03[t1:...]
-    today[est]"` loses the stray one and is checked against its ref.
-
-    Nor is `calc` given a distance rule at all, which is the sharper asymmetry:
-    dropping an `est` can only ever tighten the check, while dropping a `calc`
-    sends a derived value to a whitelist that cannot reach it and fails a correct
-    answer.
+    `calc` gets no distance rule at all, which is the sharper asymmetry: dropping an
+    `est` can only tighten the check, while dropping a `calc` sends a derived value to
+    a whitelist that cannot reach it.
     """
     kept = [a for a in attached if a.kind != "est" and _cites_a_number(a, receipts)]
     ambiguous = _ambiguous_offsets(kept, receipts)

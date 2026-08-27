@@ -1,36 +1,22 @@
 """What the user holds, and what it is worth. All the I/O for `domain/ledger` and
 `domain/valuation`, and the boundary conversion those two cannot do themselves.
 
-Block 03's `services/portfolio.py` lists seven functions. Five are here now, and the
-order they arrived in was set by data rather than by design: this module shipped with
-`get_portfolio` alone because `daily_bar` held a single seeded row, and
-`get_period_pnl` and `get_risk_metrics` each landed with the bars they needed. Their
-signatures were deliberately **not** written in advance to raise
-`NotImplementedError`, because that would have put names into the API surface that
-the tool layer then has to explain to a model.
+Five of Block 03's seven functions. Signatures are deliberately **not** written ahead
+of the data to raise `NotImplementedError`, because that puts names into the API
+surface the tool layer then has to explain to a model -- which is why `get_bars` is
+absent rather than stubbed: no page and no tool asks for a raw bar series.
 
-`get_bars` is still absent for that reason and not by oversight: no page and no tool
-asks for a raw bar series, and an endpoint whose wire shape nothing reads is the
-contract Unit 7a learned not to ship.
+The conversion lives here because `domain` may not import `app.store`, so it cannot
+take a `store.Instrument` or a psycopg row. It defines `Txn`, `InstrumentRef` and
+`PricePoint` and this module builds them, which is what keeps `fold_positions` and
+`value_positions` testable with literals -- no database, no fixtures, no event loop.
 
-## Why the conversion lives here and not in `domain/`
-
-`domain` may not import `app.store`, so it cannot take a `store.Instrument` or a
-psycopg row. It defines `Txn`, `InstrumentRef` and `PricePoint` and this module
-builds them. That is four short mappings, and what it buys is that `fold_positions`
-and `value_positions` are testable with literals -- no database, no fixtures, no
-event loop -- which is why the ledger's property tests can run two hundred examples
-in under a second.
-
-## The DTO's row list is top-level for a structural reason
-
+**The DTO's row list is top-level for a structural reason.**
 `Registry._drop_until_it_fits` enforces the 32KB tool-result cap by finding the
-longest **top-level** list-valued key and binary-searching how many items fit. A
-`positions` list nested inside a `portfolio` object would leave the cap with
-nothing to trim: it would set `truncated: true` with `omitted_count: 0` and a note
-asking the service to return less. That is a cap that does not cap, and the
-failure it is supposed to prevent is a model inventing the rest of a clipped JSON
-document.
+longest **top-level** list-valued key. A `positions` list nested inside a `portfolio`
+object leaves the cap nothing to trim: `truncated: true` with `omitted_count: 0`, a
+cap that does not cap, against the failure of a model inventing the rest of a clipped
+JSON document.
 """
 
 from __future__ import annotations
@@ -340,27 +326,22 @@ async def get_portfolio(
 ) -> PortfolioResult:
     """Fold the ledger, price it, and report what could not be priced.
 
-    `account_id` scopes the fold to one account; `None` is every account, which is the
-    combined view and the default. The combined view **folds each account separately
-    and sums**, which is not the same as folding every transaction together -- average
-    cost belongs to the account holding the shares, so a sale realizes against that
-    account's average and not against a blend with an untouched tranche somewhere else.
-    `domain/ledger.merge_positions` documents the difference and a test asserts the two
-    disagree, because "concatenate and fold once" is the implementation somebody will
+    `account_id` scopes the fold to one account and `None` is the combined view, which
+    **folds each account separately and sums**. Not the same as folding every
+    transaction together: average cost belongs to the account holding the shares, so a
+    sale realizes against that account's average rather than a blend with an untouched
+    tranche elsewhere. `domain/ledger.merge_positions` carries the argument and a test
+    asserts the two disagree, because concatenate-and-fold-once is what somebody will
     reach for and it reports a realized figure that happened in no account.
 
-    `as_of` bounds the *ledger*, not the prices: it answers "what did I hold on
-    that date", valued at the latest price available. Block 03's design has
-    `as_of` also switching the price source to `daily_bar` for a historical date,
-    and that half needs the bars this unit does not fetch -- so a past `as_of`
-    gives a past holding at today's price, which is a real answer to a different
-    question and is why the tool layer refuses the argument rather than accepting
-    it and quietly meaning something else.
+    `as_of` bounds the *ledger*, not the prices: it answers what was held on that date,
+    valued at the latest price available. Switching the price source to `daily_bar` for a
+    historical date is the unbuilt half, which is why the tool layer refuses the argument
+    rather than quietly meaning something else.
 
-    Raises `ledger.UnfoldableTxnError` if the ledger contains a transaction with
-    no folding rule. Deliberately not caught: a portfolio that silently omitted a
-    `transfer_in` would be wrong in the user's favour or against it with no way to
-    tell which, and the tool layer turns this into a message the model can relay.
+    Raises `ledger.UnfoldableTxnError` on a transaction with no folding rule, and
+    deliberately does not catch it: a portfolio silently omitting a `transfer_in` is
+    wrong in one direction or the other with no way to tell which.
     """
     result, _ = await _value_whole_portfolio(
         conn,
@@ -572,27 +553,21 @@ RESOLUTIONS = (DAILY_RESOLUTION, MINUTE_RESOLUTION)
 SESSION_LOOKBACK = 10
 DEFAULT_RANGE = "1M"
 
-# Why a window could not be answered, as a closed set.
+# Why a window could not be answered, as a closed set. `unavailable_reason` stays the
+# prose diagnostic a client must never parse; this is the token it keys its copy off.
 #
-# `unavailable_reason` stays the prose diagnostic and a client must never parse it; this
-# is the token a client keys its copy off. Same split as `StatusToken.TokenKind`, and it
-# exists because the frontend was choosing its sentence by testing `value == 1H or value
-# == 1D` -- backend knowledge re-derived in JSX, which is wrong the moment a third reason
-# exists and unreachable by any test while it lives in a component.
-#
-# **The two intraday members are deliberately not one member.** `1D` is a *data* refusal:
+# **The two intraday members are deliberately not one.** `1D` is a *data* refusal --
 # measured, Alpaca serves 1-minute bars on the consolidated tape for any window ending
 # before today, so those bars are collectable and this is not-collected-yet. `1H` is a
-# *design* refusal that survives any backfill -- an hour only has meaning for a market
-# trading in it, so at portfolio scope it is one holding moving while a shut exchange's
-# rows sit frozen, and for a US equity the trailing hour is precisely the window
-# `feed=sip` refuses and that this project will not silently answer from IEX instead. One
-# sentence for both collapses not-collected-yet into cannot-be-collected, which is the
-# missing-versus-zero mistake applied to a refusal.
+# *design* refusal that survives any backfill: an hour only means anything for a market
+# trading in it, and for a US equity the trailing hour is the window `feed=sip` refuses
+# and this project will not answer from IEX instead. One sentence for both collapses
+# not-collected-yet into cannot-be-collected.
 #
 # The two members about a *subject* are named separately below, because a second endpoint
-# now refuses for the same two reasons and two spellings of one concept is the shape this
-# module has already been bitten by four times.
+# refuses for the same two reasons and two spellings of one concept is the shape this
+# module has already been bitten by. See `dependencies.md`, "A range, a scope, or any
+# other reason a window is withheld".
 SCOPE_UNAVAILABLE_KINDS = (
     # An instrument this deployment has never had. A data defect or a typo.
     "unknown_symbol",

@@ -1,34 +1,27 @@
 """The minute alert evaluation. All the I/O the state machine is not allowed.
 
-The shape is deliberately flat: load what the rules need, ask
-`domain/alert_engine.decide` one question per (rule, instrument), write the
-answer. Nothing here decides anything -- if a branch in this file looks like
-policy, it belongs in `domain/`.
+Deliberately flat: load what the rules need, ask `domain/alert_engine.decide` one
+question per (rule, instrument), write the answer. Nothing here decides anything -- a
+branch in this file that looks like policy belongs in `domain/`.
 
-## One transaction
+**One transaction.** The state write, the `alert_event` append and the `outbox` insert
+all run on the connection the job runner handed us, so they commit with the job being
+marked done. That is the whole reason Postgres is the outbox: there is no moment at
+which an alert that fired exists and the mail that will be sent does not.
 
-The state write, the `alert_event` append and the `outbox` insert all happen on
-the connection the job runner handed us, so they commit with the job being
-marked done. That is the whole reason Postgres is the outbox: an alert that
-fired and a mail that will be sent cannot end up disagreeing, because there is
-no moment at which one exists and the other does not.
-
-## What "cannot be computed" covers here
-
-Four separate conditions all arrive at the engine as `severity=None`, and none
-of them may fall back to a number:
+**Every way "cannot be computed" arises here**, each reaching the engine as
+`severity=None` and none of them falling back to a number:
 
   * Redis has no last price (cold Redis, or the key aged out)
   * the last price is older than `staleness.alert_max_age_seconds(exchange)`
   * there is no reference bar before today
-  * more than `staleness.REFERENCE_MAX_MISSED_SESSIONS` sessions have traded
-    since the reference bar
+  * more than `staleness.REFERENCE_MAX_MISSED_SESSIONS` sessions have traded since
+    the reference bar
   * `ref='day_open'` and no minute bar has been written for today yet
   * `ref='day_open'` and the first bar we have starts too late to be an open
 
 Each carries its own `unavailable_reason` into `alert_event.reason`, because
-"INSUFFICIENT_DATA" on its own tells an operator nothing about which of them to
-go and fix.
+`INSUFFICIENT_DATA` alone tells an operator nothing about which one to go and fix.
 """
 
 from __future__ import annotations
@@ -324,34 +317,26 @@ async def evaluate_trend(
 ) -> EvaluationResult:
     """Evaluate every portfolio-scoped alert once, for one trading day.
 
-    The daily sibling of `evaluate`, and deliberately a second function rather than
-    a branch inside the first. Block 01 section 7 splits them by dependency chain:
-    the minute job needs nothing and must stay that way, while this one cannot run
-    until `daily_bars` and `compute_portfolio_metric` have. Folding them together
-    would make the every-minute path check a pile of preconditions 1440 times a day
-    for inputs that change once.
+    The daily sibling of `evaluate`, and a second function rather than a branch inside
+    it: the minute job needs no prerequisites and must stay that way, while this one
+    cannot run until `daily_bars` and `compute_portfolio_metric` have. Folding them
+    would make the every-minute path check those preconditions 1440 times a day for
+    inputs that change once.
 
-    What it does *not* do differently is the state machine. `decide` is the same
-    call with the same `Rule`, and that is the second dividend of keying the FSM on
-    `condition_met_since` rather than on a counter: "sustained three days" is
-    `sustain_seconds: 259200` and needs no new semantics. A counter would have
-    forced two meanings of "how long".
+    The state machine is not different. `decide` is the same call with the same `Rule`,
+    which is the dividend of keying the FSM on `condition_met_since` rather than on a
+    counter: "sustained three days" is `sustain_seconds: 259200` and needs no new
+    semantics.
 
-    ## Reading the day, not the latest row
+    **The metric is read for `trading_day` specifically.** `metric_store.latest` exists
+    and is wrong here -- a threshold crossed last Tuesday and not since is not a
+    threshold crossed today, and the newest row would make a stalled
+    `compute_portfolio_metric` look like a steady signal.
 
-    The metric is read for `trading_day` specifically. `metric_store.latest` exists
-    and is wrong here: a threshold crossed last Tuesday and not since is not a
-    threshold crossed today, and reading the newest row would make a stalled
-    `compute_portfolio_metric` look like a steady signal -- freezing nothing and
-    mailing about a number nobody recomputed.
-
-    ## Two absences, and neither is zero
-
-    A metric can be missing two ways and they are recorded apart, because the fix
-    differs: no row at all means the computation never ran for this day, and a row
-    with a NULL value carries its own reason for declining. Both produce a
-    `Reading` with `severity=None`, which freezes the machine and notifies nobody --
-    the same treatment a cold Redis gets in `_read`.
+    **Two absences, and neither is zero.** No row at all means the computation never
+    ran for this day; a row with a NULL value carries its own reason for declining. Both
+    produce a `Reading` with `severity=None`, which freezes the machine and notifies
+    nobody, as a cold Redis does in `_read`.
     """
     moment = now or datetime.now(UTC)
     trace_id = trace_id_of(traceparent)
