@@ -43,7 +43,9 @@ DEFAULT_REDIS = "redis://localhost:6379/15"
 
 
 async def main(argv: list[str]) -> int:
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     ap.add_argument("--world", default="demo-2026-08")
     ap.add_argument("--tool", action="append", help="repeatable; default is every read tool")
     ap.add_argument("--db", default=DEFAULT_DB)

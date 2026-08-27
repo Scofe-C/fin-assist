@@ -155,7 +155,9 @@ def _display(path: Path) -> str:
 
 
 def main(argv: list[str]) -> int:
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     ap.add_argument("provider", choices=("binance", "finnhub"))
     ap.add_argument("--symbols", nargs="+", default=None)
     ap.add_argument("--frames", type=int, default=40)

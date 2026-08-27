@@ -171,7 +171,9 @@ Status here comes from the exit code alone and `check_skills.py` exits 0 when
 
 def main() -> int:
     _utf8_streams()
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     ap.add_argument(
         "--fast",
         action="store_true",

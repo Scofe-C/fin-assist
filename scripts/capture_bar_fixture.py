@@ -247,7 +247,9 @@ async def run(target: str) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     parser.add_argument("target", choices=("binance_rest", "frankfurter", "alpaca", "all"))
     args = parser.parse_args(argv)
     return asyncio.run(run(args.target))

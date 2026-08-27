@@ -400,7 +400,9 @@ def _display(path: Path) -> str:
 
 
 def main(argv: list[str]) -> int:
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     ap.add_argument("scenario", choices=tuple(SCENARIOS))
     ap.add_argument("--model", default="gemini-3.7-flash")
     ap.add_argument(

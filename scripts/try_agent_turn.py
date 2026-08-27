@@ -212,7 +212,9 @@ def _report(result, question: str) -> None:
 
 
 def main(argv: list[str]) -> int:
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     ap.add_argument("question", nargs="?", default="How is BTCUSDT doing today?")
     ap.add_argument("--trigger", default="chat", choices=("chat", "report", "eval"))
     args = ap.parse_args(argv)

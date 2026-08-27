@@ -203,7 +203,9 @@ def parse_sessions(args: argparse.Namespace) -> list[date]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--session", help="one UTC date, e.g. 2026-08-17")
     group.add_argument(

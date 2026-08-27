@@ -200,7 +200,9 @@ async def _summary(conn: AsyncConnection, instrument_ids: list[int]) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     ap.add_argument("--years", type=int, default=3)
     ap.add_argument("--symbols", nargs="+", default=None, help="provider symbols; default all")
     ap.add_argument("--extend-partitions", action="store_true")

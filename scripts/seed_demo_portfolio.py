@@ -292,7 +292,9 @@ async def seed(*, show_only: bool, data_file: Path = DATA_FILE) -> int:
 
 
 def main(argv: list[str]) -> int:
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     ap.add_argument(
         "--show",
         action="store_true",
