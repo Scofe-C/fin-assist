@@ -18,7 +18,7 @@ is not part of a clone.
 
 ## Units that predate this file
 
-Ten units ran before this file existed and have no entry below. What they built is
+Seven units ran before this file existed and have no entry below. What they built is
 in `ARCHITECTURE.md` section 1 and in [layout.md](layout.md); why is in the
 untracked working notes.
 
@@ -29,10 +29,10 @@ untracked working notes.
 - Unit 4 -- `QuoteProvider` plus two real websocket clients and captured fixtures
 - Unit 5 -- alert state machine, outbox, MailHog, the walking-skeleton acceptance
 - Unit 6a -- tool loop, budget, context assembly, replay regime A
-- Unit 6b -- `numeric_verify` tiers 1 to 3, pure, with no caller yet
-- Unit 6c -- verification wired into the turn, the first real run store, and the
-  chat system prompt that asks for annotations
-- Unit 11 -- daily bars, FX, and a larger simulated portfolio
+
+Units 6b, 6c and 11 were on that list until their findings turned out to be held
+only by `ARCHITECTURE.md` section 7, which is not where a unit's record belongs.
+They have entries below.
 
 ## Contents
 
@@ -83,6 +83,7 @@ untracked working notes.
 - [Unit 14: the sum nothing computed, and a defect 67 passing tests could not see](#unit-14-the-sum-nothing-computed-and-a-defect-67-passing-tests-could-not-see)
 - [Unit 13: the account dimension, and a split that applied twice](#unit-13-the-account-dimension-and-a-split-that-applied-twice)
 - [Unit 12: the design foundation, and the collapse a test could not see](#unit-12-the-design-foundation-and-the-collapse-a-test-could-not-see)
+- [Unit 11: daily bars, FX, and a price tier seconds could not measure](#unit-11-daily-bars-fx-and-a-price-tier-seconds-could-not-measure)
 - [Unit 7b-2: the board, and what only rendering it could settle](#unit-7b-2-the-board-and-what-only-rendering-it-could-settle)
 - [Unit 10: the seam held, and the invariant did not](#unit-10-the-seam-held-and-the-invariant-did-not)
 - [Unit 9: every verification failure on record was one defect, and it was ours](#unit-9-every-verification-failure-on-record-was-one-defect-and-it-was-ours)
@@ -90,6 +91,8 @@ untracked working notes.
 - [Unit 7a: the surface, and what a real client changed](#unit-7a-the-surface-and-what-a-real-client-changed)
 - [Unit 6e: the provider, and what only running it could tell us](#unit-6e-the-provider-and-what-only-running-it-could-tell-us)
 - [Unit 6d: the seam that keeps reappearing](#unit-6d-the-seam-that-keeps-reappearing)
+- [Unit 6c: verification wired into the turn, and the seam three columns died at](#unit-6c-verification-wired-into-the-turn-and-the-seam-three-columns-died-at)
+- [Unit 6b: numeric_verify with no caller, and two checks that looked like passes](#unit-6b-numeric_verify-with-no-caller-and-two-checks-that-looked-like-passes)
 
 ## Unit 49: the message a summary stands in for, and a compaction layer that only ran where nobody needed it
 
@@ -1133,6 +1136,94 @@ table and `txn` has no account column), the allocation bar, and three chart
 templates with no data source. `--fg-subtle` measured 2.56:1 light and 3.45:1 dark
 against the page, recorded as a decision to take rather than made in passing.
 
+## Unit 11: daily bars, FX, and a price tier seconds could not measure
+
+**Built** `providers/binance_rest.py` and `frankfurter.py`; `store/bars` with
+`upsert_daily_bars`, `daily_closes` and `latest_daily`, plus `store/fx.upsert_rates`
+and `services/partitions.py`, which collapses three copies of the same partition
+query; `services/ingest_poll.py` and the `daily_bars` and `daily_fx` jobs; the
+`daily_close` price tier; and migration 019's nine further instruments, taking the
+demo ledger from eight rows to twenty-eight and ten positions.
+
+Four decisions worth keeping. Klines are decoded by index out of a twelve-element
+array, with two independent pagination guards -- a maximum page count and a next
+window start that must strictly advance. FX always asks with the **foreign**
+currency as base (`?base=EUR&symbols=USD`), because `store/fx` is keyed on
+`(base, quote)` and the reverse query returns nothing, which reads as missing seed
+data rather than as a wrong question. The daily upsert overwrites the **whole row**,
+unlike `minute_bar`'s column-wise merge, because a settled day's bar arrives
+complete in one call. And `through` is always `today_utc - 1`.
+
+**Found** `scheduler.tick()` had never written `trading_day`, so `is_kind_done`
+could never match; `Periodic` gained an optional `trading_day` callback.
+
+**Seconds are the wrong axis for a close.** Yesterday's close is twenty-four hours
+old measured in seconds and would be refused outright, so `staleness.freshness`
+became a ladder: a close takes the day rule `CLOSE_MAX_AGE_DAYS = 14` and reads
+`stale`, never `fresh`. `for_display` with `on_stale='flag'` prices the row anyway;
+`for_alerting` excludes it. `valuation._price_for`'s refusal branch now **reads the
+verdict** instead of recomputing seconds, because a label saying stale beside a value
+of `None` is worse than a missing number. The hole the plan had not predicted:
+`last_close` had no age bound at all, so a stale `minute_bar` left behind by a
+stopped streamer **outranked** the close and was then refused at 3600s, defeating
+the reason the tier exists. An old bar now ranks *below* the close rather than being
+dropped, since the third tier has to print some price.
+
+**`coverage_by_cost` lied, and that was a new clone's default state.** It is
+`valued_cost / total_cost`, and a holding with no exchange rate is absent from
+**both**, so the two absences cancel and the ratio is exactly 1: full coverage,
+printed inside a banner naming what it could not cover. `fx_rate` has no seed row
+and `daily_fx` is a daily bucket, so a fresh checkout sits in that window for up to
+a day. It returns `None` now, at the cost of a second banner sentence, since the
+original wording's grammar promises a number and `fmtPct(null)` would put a dash
+there. The choice lives in `lib/board.bannerKey` rather than in the component,
+because vitest here is node-only.
+
+**Three tests passed for unrelated reasons**, the same shape as Unit 8's six: the FX
+skip test assumed every shipped instrument is USD, and three store tests read
+`fx_rate` through `DISTINCT ON`, which the first real poll overwrote. They build
+their own state now, under the ISO 4217 reserved code `XTS`.
+
+**None of the demo ledger's eight crypto trade prices was possible.** Three years of
+real bars made it one SQL question (`t.price BETWEEN b.low AND b.high`): BTCUSDT was
+recorded at 58,200 on a day whose real range was 121,066 to 124,197, and SOLUSDT at
+168 on a day of 84.36 to 88.09. The prices had been written to match
+`fixtures/ticks/dev.jsonl`, which is itself invented, so two fictions corroborated
+each other and review could not see it. Each instrument is now bought twice, once
+near a 2025 high and once near a 2026 low, both inside that day's real range -- which
+gave the ledger its first realized loss. `tests/contract/test_demo_fixture.py` guards
+it and says what it did not check: no daily bars is a **skip**, not a pass, and a bar
+missing for one day fails as a backfill hole rather than quietly narrowing coverage.
+
+**Migration 016's seeded reference price blocked the poller that should have replaced
+it.** That row is dated yesterday, which is exactly `through`, so `latest_daily` read
+unscoped answered "yesterday is already stored" and a new clone's first nightly run
+fetched nothing at all. `latest_daily` takes a `src` now, because a price consumer
+wants the best close there is while a poller wants how far **its own** history
+reaches, and one read was answering both. `ARCHITECTURE.md` had claimed the poller
+overwrote the seed row on its first run; only the backfill script ever did, so the
+claim had been verified through a code path that was not the one it described.
+
+Live: with real dailies replacing that seeded 61250.10 -- which sat far enough below
+spot that a 5% drawdown was unreachable -- `btc-drawdown-dev` armed for real and
+fired on a 5.02% move within two minutes of the backfill, one mail, the first time
+that path had run end to end on data nobody hand-wrote. Ten rows all priced, total
+158,254.80, BTCEUR valued at 1293.32 USD. Stopping the streamer and moving `now`
+forward two hours dropped only BTCUSDT to `daily_close`, still priced, while the
+other nine correctly printed a last-known price and time; twenty days on, the close
+passed fourteen days and went `unavailable`.
+
+**Left** Alpaca, whose key was already in `.env`: it is what makes the second tier
+real on the equity rows and the precondition for Unit 12's value curve. Until then
+the equity half of the demo ledger cannot be price-checked at all, and is marked
+UNCHECKED in the fixture header. `total_cost` is itself that shortened sum while
+sitting in a field that always answers, and `total_realized` and `total_fees` are
+summed unconverted -- recorded rather than fixed, because doing it properly needs
+each transaction's own rate. One warn from a real turn was a markdown list ordinal,
+`"1"` read as a number to check, which only lowers displayed coverage; masking it
+belongs with `_NON_FINANCIAL`. And whether Gemini's `total_input_tokens` already
+includes cached tokens is still unsettled.
+
 ## Unit 7b-2: the board, and what only rendering it could settle
 
 **Built** `GET /v1/positions` declared as a `PortfolioOut` `TypedDict` so
@@ -1276,3 +1367,113 @@ byte-identical either way, which is why nothing caught it.
 **Left** No content addressing and no hash column: that is what layer 2 needs,
 because a summary refers to `message` rows across runs, and this unit ships none of
 it.
+
+## Unit 6c: verification wired into the turn, and the seam three columns died at
+
+**Built** A producer for the `verify` hook, the first concrete `TurnStore`, migration
+017, and the chat system prompt -- which `app/` had never had:
+`ThreadContext.system_prompt` was passed in by the caller and the only value that had
+ever existed was a placeholder inside a test.
+
+**Found** Exploration corrected the unit's own premise. `TurnContext.verify`, the
+one-shot repair branch and `_append_repair` were all written in Unit 6a. What was
+missing was three narrow things: nobody *supplied* the callable, `TurnStore` had no
+concrete implementation, and **the hook's signature could not carry the answer
+back**. It took `Sequence[ToolOutcome]`, which drops the `ToolCall`, so a receipt had
+neither the tool name nor the ordinal that `[t1:...]` refers to; and it returned
+`str | None`, which drops the verdict entirely. That, not inattention, is why all
+three verification columns had no writer.
+
+`agent_run.outcome` was `NOT NULL` with no default, so **no row could be inserted
+before the turn ended** -- while `begin_run` has to return an id for
+`agent_tool_call` to reference. Every other part of the table was designed for
+open-then-close: `started_at` defaults to `now()` and `finished_at` is nullable.
+Nobody had found it because migrations 007 to 011 are all DDL and nothing had ever
+written the table. `core.py`'s own docstring had described "a row with no outcome and
+no finished_at" as a state to avoid -- right about the cause and wrong about the
+representation, because that row is the only honest record of a process killed
+mid-turn, and forbidding it prevents nothing except counting. Migration 017 makes the
+column nullable with a partial index, and argues the two alternatives in place:
+writing once at the end leaves a crashed run with no trace, and a placeholder outcome
+lands every crash inside some real value.
+
+Two choices that look contradictory and are not. The verifier reads
+`outcome.payload`, which is truncated and is what the model actually saw, while the
+database stores `outcome.stored`, which is complete: verifying against `stored` would
+treat a number the model never received as sourced, recording a guess as evidence.
+And `verification_failures` is wider than `verification_passed` -- warn-level
+findings are written while the answer still returns, because that column is a trend
+indicator and an unrecorded warning cannot be counted.
+
+The budget interaction was caught in review rather than in production. The repair
+retry is charged against `max_tool_calls` and `violated()` trips on `>=`, so spending
+the last slot ends the *next* checkpoint as `budget_exceeded` -- reporting a tuning
+problem where a verification failure had happened, and those two send an operator to
+different places. `Budget.can_afford_round_trip` asks first.
+
+The prompt matters more than it looks. With no instruction asking for annotations,
+`annotation_coverage` is structurally zero and **L2 and L3 never fire in
+production**, however good the unit tests are. Its operator list is generated from
+`CALC_OPERATORS` rather than typed, and the asymmetry is worth stating: an operator
+the evaluator accepts and the prompt omits is merely unused, while one the prompt
+offers and the evaluator refuses is a repair loop that is guaranteed to happen and
+that the user pays for.
+
+**Left** `llm/real.py` still unwritten, because no provider had been chosen; the SSE
+endpoint deferred to Block 06.
+
+## Unit 6b: numeric_verify with no caller, and two checks that looked like passes
+
+**Built** `numeric_verify` tiers L1 to L3 as pure functions with no caller at all:
+harvest the numbers a tool transcript contains, extract the ones model prose states,
+bind each to whatever its marker points at, and compare within a tolerance the text's
+own precision decides. Plus `app/domain/zh_numerals.py`, so a Chinese numeral in
+prose is a number rather than punctuation.
+
+**The tolerance model is the real difficulty**, and it comes from the precision the
+text promised rather than from a fixed epsilon: `3.2%` and `3.25%` are two different
+claims about a stored `-0.0324`, and only one of them is true. One decimal place at
+the ten-thousand or hundred-million scale means precision to the thousand, so the
+places count subtracts the exponent -- otherwise a sentence that is correct and
+rounded gets rejected.
+
+**Found** Two defects, both by tests rather than by reading the code.
+
+A property test failed on `price=1900.01`. The mask for a bare four-digit year ate
+the `1900`, and the verifier compared the remaining `01` against the transcript, so
+**every price and every portfolio value between 1900 and 2099** was affected. No
+hand-written case used a number in that range and none ever would. Fixed with
+lookaround on both sides, forbidding an adjacent decimal point, digit or currency
+symbol.
+
+The neighbouring-entity heuristic had never fired once. `harvest()` built its paths
+with dots (`t1.quotes.0.price`) while the annotation grammar uses a colon
+(`t1:quotes.0.price`), so every path failed to parse, every owner came back `None`,
+and **"no finding" looked exactly like "the check passed"** -- missing is not zero,
+one layer in. Both sides use the annotation grammar now, with an assertion.
+
+Two judgements about the spec rather than the implementation. **L0 is not a
+dependency**: the spec reads as though L1 needs the `agent_tool_call` table, and it
+does not -- the guardrail runs in flight, where the loop still holds every
+`ToolOutcome`, and the durable row is the auditable copy. And the spec's **hedge
+tolerance contradicted itself**: it widened tolerance to 5% for "about" and
+"approximately" and only for `[est]`, while the same table said `[est]` is not
+compared at all. A tolerance that applies only where nothing is compared can never
+fire. What shipped is the half with teeth -- `[est]` is refused outright on an amount
+or a return, and a hedged number carrying no `[est]` is checked strictly, or "about"
+becomes a word the model can write to escape verification.
+
+Getting the Chinese numeral table past the ASCII gate is its own small decision.
+`\uXXXX` escapes plus a romanisation column, all confined to one module; every
+codepoint checked against its Unicode name, and re-checked by a test, because the
+failure mode of an escape is one wrong digit that still parses and silently means
+another character. Putting the table under `schemas/` as a data file was considered
+and refused: it would have passed the gate only because `schemas/` is not in
+`SOURCE_ROOTS`, which is an omission rather than a decision, and a table placed to
+route around a gate is the decay the gate exists to prevent.
+
+**Left** Three blind spots, written into the module docstring rather than left
+implicit: attribution error, since an unannotated number passes with only a
+warn-level neighbour heuristic; invented causation, where every number checks out and
+the because-clause is fiction, which is entirely invisible here; and paraphrase,
+which is a fixed grammar against an open one.
