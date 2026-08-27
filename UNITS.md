@@ -7,6 +7,7 @@ status; this is the record behind it. Newest first, in the order the units ran.
 Nothing here is a rule. The rules live in `ARCHITECTURE.md` section 6, and the
 per-change checks in its section 8; this file is why they say what they say.
 
+- [Unit 48: a local model, and a truncation nothing in the response admits to](#unit-48-a-local-model-and-a-truncation-nothing-in-the-response-admits-to)
 - [Unit 47: compaction layer 2, and the cap that made it unreachable](#unit-47-compaction-layer-2-and-the-cap-that-made-it-unreachable)
 - [Unit 46: the card stack, and a button behind a condition that could never be true](#unit-46-the-card-stack-and-a-button-behind-a-condition-that-could-never-be-true)
 - [Unit 45: a second turn on one thread, and three tests that proved nothing until they did](#unit-45-a-second-turn-on-one-thread-and-three-tests-that-proved-nothing-until-they-did)
@@ -75,6 +76,150 @@ and 4, and why is in `docs/LESSONS.md`.
 - Unit 6c -- verify() in run_turn, the first real TurnStore, and the chat system
   prompt that asks for annotations
 - Unit 11 -- daily bars, FX, and a bigger simulated portfolio
+
+## Unit 48: a local model, and a truncation nothing in the response admits to
+
+`LLM_PROVIDER=ollama` puts a Qwen running on this machine on any turn. The point is
+cost: every prompt change, every compaction experiment and every scratchpad driver
+until now has been billed to a hosted provider, and the local one is free.
+
+It is the third provider and the first that is not a service, which is where the work
+was. Gemini and DeepSeek differ from each other in details; this one differs in the
+shape of the problem -- no credential, no list price, no vendor, and instead a card
+with a fixed amount of memory.
+
+### The failure that made it a client rather than an adapter
+
+**Ollama truncates a prompt longer than `num_ctx` and returns 200 with nothing to say
+about it.** `done_reason` is `"stop"`, there is no error field, and the only evidence
+anywhere in the response is that `prompt_eval_count` stopped exactly at the ceiling.
+
+Found by probing rather than by reading: a canary word placed at the very start of a
+long prompt, and the model asked to repeat it.
+
+    15,000 chars   prompt_eval 2,453   canary returned
+    150,000        prompt_eval 8,192   canary gone, answered "accounts"
+    300,000        prompt_eval 8,192   canary gone
+    300,000 at num_ctx 32,768          prompt_eval 32,768, canary still gone
+
+So the server's default window here is **8,192** -- a quarter of what
+`DEFAULT_COMPACT_THRESHOLD` permits a prompt to be -- and what truncation drops is the
+**front**: the system prompt, the tool contract, the rule that numbers come from
+tools. A model reading half a prompt invents the other half, which is the failure
+ARCHITECTURE section 6 already names for a truncated JSON document, arriving through
+the prompt instead.
+
+The answer is two halves, and `fixtures/providers/ollama/chat_truncated.json` records
+the case both are for: `num_ctx` goes on every request, and a response whose
+`prompt_eval_count` reached it is refused with `TruncatedPrompt`. The provider's own
+count is exact where `estimate_tokens` is a guess, so the check is a comparison of two
+numbers. It is a `ModelError` rather than `ModelUnavailable` because every model in the
+chain has the same window or a smaller one -- degrading would send the same oversized
+prompt somewhere it truncates sooner.
+
+### Three shapes the recordings settled
+
+Everything in `fixtures/providers/ollama/` came from a real local server, through a
+capture script that imports nothing from `app/agent/llm/` -- the circularity rule the
+other two capture scripts already state. Three of the shapes are this API's own and
+none is what an OpenAI-compatible endpoint does:
+
+- `arguments` arrives as a JSON **object**, not a string. A decoder written from the
+  DeepSeek client would call `json.loads` on a dict and fail on every tool call.
+- `done_reason` is `"stop"` even on the round that asked for tools, so there is no
+  tool-call reason to branch on and `wants_tools` has to read the calls.
+- a tool result goes back identified by `tool_name`, because there is no
+  `tool_call_id` field -- the correspondence between a call and its result is
+  **positional**, which `chat_parallel_fan_out.json` records being accepted.
+
+And a fourth that is a correctness risk rather than a shape: qwen3 answers with a
+`thinking` field beside `content`, and the recorded reasoning quotes the price. Text
+that quotes a figure the answer never claimed is text `numeric_verify` would go
+looking for in a transcript, so `thinking` never reaches `Completion.text` and a test
+asserts the recording still contains the number that makes that concrete.
+
+### What a card with 8GB decides
+
+Two constants come out of measurement rather than preference.
+
+**`num_ctx` is 16,384**, because that is the largest window that keeps a 7B at Q4
+wholly on the GPU. Reading `size_vram` off `/api/ps`:
+
+    num_ctx    resident   in VRAM
+     4,096       4.9GB      100%
+     8,192       5.3GB      100%
+    16,384       6.3GB      100%
+    32,768       8.7GB       76%   -- a fifth of the layers on the CPU
+
+The models declare 32,768 and it works; what the spill costs is generation speed for
+the rest of the session. The arithmetic that follows is worth stating: bytes-over-four
+over-counts this tokenizer by about 1.7x (42,700 characters, estimated at 10,675
+tokens, really evaluated as 6,327), so a prompt at the 30,000 compact threshold is
+around 17,600 real tokens -- just past the window. That case is now a loud refusal
+instead of a silent cut.
+
+**`qwen3:14b` is known but is not in the default chain.** 9.3GB against 8GB. It is also
+what produced `model_unavailable.json`: a 500 whose body is one string, `model failed
+to load`, mapped to `ModelUnavailable` so the chain degrades. On one card exactly one
+model is resident at a time, which is what makes the degrade chain here the ordinary
+path rather than an exotic one.
+
+### Live verification, and what a 7B is measurably worse at
+
+Three real turns through `scripts/try_agent_turn.py`, against the running stack.
+
+- **cold**, `qwen2.5:7b`: `budget_exceeded` at 45,016ms, zero tokens. The load alone
+  outran chat's wall budget (run 11987).
+- **warm**, same model and question: `completed` in 12.8s, one tool call, verification
+  **passed**, cost `0`, and the answer carried `[t1:quotes.0.price]` (run 11988). A 7B
+  running locally follows the annotation grammar.
+- **warm, two tools**: `completed` in 15.4s, verification passed -- with
+  `annotation_coverage` at **0.33**, one citation on three figures (run 11989). L1
+  still grounded every number, because it reads the transcript; what a low coverage
+  costs is L2 and L3, which only fire on an annotated number.
+- `qwen3:8b` on the same two-tool question: `budget_exceeded` at 45,015ms after three
+  tool calls (run 11990). Its reasoning pass does not fit chat's budget on this card,
+  which is why the 7B leads the chain.
+
+That last pair is the honest summary of a local model: it is free, it works, and it
+reaches less of the verification stack than a hosted one does.
+
+### Seams, and one that had to become optional
+
+`Provider.key_field` is now `str | None`, and `None` is a real answer rather than a
+gap. The obvious alternative -- an empty `key_field` -- goes through
+`settings.require_secret`, whose whole job is to refuse an empty value **naming the
+variable**, so a keyless provider written that way fails at startup telling somebody to
+set a variable that does not exist. What it declares instead is `settings_field`, plus
+`options` for anything else the constructor needs off `Settings`.
+
+`budget.PRICING` carries zero for these models, which looks like the mistake the table's
+own comment refuses for Gemini's free tier and is the opposite of it: a free tier is a
+discount on a priced service, and a local model has no list price at all. The
+consequence is written where it will be read -- **for this provider `max_cost_usd`
+cannot bind**, and `max_wall_ms` is what does.
+
+`TRIGGER_PROVIDERS` gains nothing. A provider whose cold start can be half a minute
+must not be any trigger's default, which is the argument already in that table about
+DeepSeek and `alert_enrich`; `resolve` puts explicit configuration first, so naming it
+is how it is used.
+
+### What this unlocks, and what is deliberately not here
+
+Replay **mode B** -- a real model against a frozen database -- has been unbuilt partly
+because every run costs money. It does not any more. That is Block 08's work and not
+this unit's, but it is the reason this one is worth more than the sum of its files.
+
+Not here: any change to `MODEL_SAFE_USER`. This is the first provider whose data
+question answers yes, and structurally rather than contractually -- the request never
+leaves the machine. Relaxing the one constant that decides whose data may reach a model
+is a decision to take on its own, and today it would change nothing, because every
+driver already runs as the seeded user.
+
+Also not here: automated tests that call the local model. CI has no GPU, no Ollama and
+no network, and a local model is not deterministic -- so the tests replay the
+recordings, exactly as they do for the two hosted providers, and the live model is what
+a person drives.
 
 ## Unit 47: compaction layer 2, and the cap that made it unreachable
 

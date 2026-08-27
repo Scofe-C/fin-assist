@@ -2212,8 +2212,111 @@ re-pasted to switch. Its data terms answered **in writing** in `.env.example`
 beside the key, per the product boundary above: paid is not the same as safe.
 And the per-round question -- what the client keeps between rounds and whether
 it must be resent -- answered by a **captured pair**, not by reading the
-documentation, because the two providers configured today give opposite answers
-and both were measured
+documentation, because the two hosted providers give opposite answers and both
+were measured
+
+### A provider with no credential
+
+Unit 48 added a third and it has no key, which broke two of those four in ways
+worth naming rather than patching.
+
+`Provider.key_field` is `str | None`, and `None` is a real answer rather than an
+omission. The obvious alternative -- an empty `key_field` -- routes through
+`settings.require_secret`, whose entire job is to refuse an empty value naming
+the variable, so a keyless provider written that way fails at startup telling
+somebody to set `OLLAMA_API_KEY`, which does not exist. What it declares instead
+is `settings_field`, the setting that stands in for a credential, plus `options`
+for anything else the constructor needs off `Settings`. `build_client` branches
+once on which of the two is present and raises if neither is, so a provider
+registered with nothing to construct from fails in the factory rather than at the
+one call site.
+
+The data-terms rule still applies and the answer is the interesting part. The
+question ARCHITECTURE.md asks of a provider -- does it commit not to train on our
+inputs, and not to have them read by humans -- is answered here **structurally**:
+the model runs on this machine and the request does not leave it, so there is no
+commitment to obtain and nobody to obtain it from. It is the first provider for
+which the answer is yes. That does not by itself make a real portfolio safe to
+send: the rule is one constant, `llm/factory.MODEL_SAFE_USER`, and relaxing it is
+a decision to take on its own rather than a side effect of adding a client.
+
+### The two tables a local model breaks
+
+**`PRICING` at zero, which is the opposite of the mistake it looks like.** The
+entries for the hosted models carry list price even where the tier is free of
+charge, and the comment there says why: a free tier is a discount on a priced
+service, so zero would make `max_cost_usd` unable to trip and leave the first
+expensive month with no graph. A model on this machine has no list price at all
+-- no bill can arrive, no tier can end, and the real cost is electricity and a
+card already bought. So zero is the honest number, an imputed one would be a
+figure on no price list in the one table whose job is reviewability, and the
+consequence is stated where it will be read: **for this provider `max_cost_usd`
+is not a limit**, and `max_wall_ms` is the one that binds.
+
+Priced entries rather than absent ones, because `cost_of` raises
+`UnknownModelError` and `Budget` prices the whole fallback chain before the run
+opens. A missing row is a provider that cannot start.
+
+**`TRIGGER_PROVIDERS` gains nothing.** A cold model load is 4.5-5.6s with the
+weights in the file cache and up to 33.5s off disk, against chat's 45,000ms --
+and `qwen3:8b` spent the entire budget on a two-tool question while
+`qwen2.5:7b` finished the same one in 15.4s. A provider that cannot finish inside
+a trigger's budget must not be its default, which is the argument already written
+into that table about DeepSeek and `alert_enrich`. `resolve` puts explicit
+configuration ahead of every trigger, so `LLM_PROVIDER=ollama` is how it is used
+and nothing has to be re-tuned to use it.
+
+### A context window that is ours to set, and a truncation nothing admits to
+
+This is the one failure that makes the client a client rather than an adapter.
+
+Ollama truncates a prompt longer than `num_ctx` and returns **200** with no
+indication: `done_reason` is `"stop"`, there is no error field, and the only
+evidence anywhere in the response is that `prompt_eval_count` stopped exactly at
+the ceiling. `fixtures/providers/ollama/chat_truncated.json` records it with a
+canary at the very start of the prompt, absent from the answer -- because what
+gets dropped is the **front**, which is the system prompt, the tool contract and
+the rule that numbers come from tools. It is the failure ARCHITECTURE section 6
+already names for a truncated JSON document, arriving through the prompt.
+
+Two halves, and neither works alone:
+
+- **send `num_ctx` on every request.** The server's default here is 8,192, which
+  is a quarter of what `DEFAULT_COMPACT_THRESHOLD` permits a prompt to be, so
+  leaving it unset truncates prompts this build considers well within budget.
+- **refuse a response whose `prompt_eval_count` reached it**, with
+  `TruncatedPrompt`. The provider's own count is exact where `estimate_tokens` is
+  not, so the check compares two numbers instead of guessing at tokenization. It
+  is a `ModelError` and never `ModelUnavailable`: every model in the chain has the
+  same window or smaller, so degrading sends the same oversized prompt to
+  something that cuts it sooner.
+
+The value of `num_ctx` is a VRAM decision and is measured rather than chosen.
+On an 8GB card with a 7B at Q4: 16,384 keeps the model wholly on the GPU at 6.3GB
+resident, and 32,768 needs 8.7GB and leaves a fifth of the layers on the CPU for
+the rest of the session. Hence the 16,384 default -- and the arithmetic that
+follows from it, which is that a prompt at the top of the compact budget (30,000
+estimated, about 17,600 real, since bytes-over-four over-counts this tokenizer by
+roughly 1.7x) is just past the window. That case is a loud refusal, and the ways
+out are a larger window at the cost of the spill, or a lower compact threshold for
+this provider.
+
+One blind spot, written down because it is invisible otherwise: if a future
+Ollama reports only newly-evaluated tokens when it reuses a cached prefix, a
+truncated prompt would come back under the ceiling. That is a missed detection
+rather than a false alarm, and the recording is what to re-take if the field's
+meaning moves.
+
+### What a local model is measurably worse at
+
+Not a seam, but the reason to keep the hosted providers configured. On the same
+two-tool question, `qwen2.5:7b` completed and verified -- and its
+`annotation_coverage` was 0.33, one citation on three figures, where the hosted
+models routinely carry one per number. `numeric_verify` still passed it, because
+L1 found every figure in the transcript; what a low coverage costs is L2 and L3,
+which only fire on an annotated number. A local model is a development surface in
+a second sense, then: not only what it may be sent, but how much of the
+verification stack its output actually reaches.
 
 ## A provider's request or response shape
 

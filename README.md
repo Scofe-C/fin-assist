@@ -520,12 +520,25 @@ Designed in full, not yet implemented:
   -- a summary has no transcript to be checked against, so every number in one is
   unsourced by construction. What is not in is persistence: the summary lives for one
   turn, `message` stays the record, and `conversation.summary` still has no writer. So a
-  long thread is compressible but not yet cheap. **Both providers are
+  long thread is compressible but not yet cheap. **Both hosted providers are
   demo surfaces only**, for unrelated reasons and neither of them the price:
   Google's terms say unpaid content is used to improve its products and may be
   read by human reviewers, and DeepSeek -- which has no free tier at all -- says
   in its privacy policy that inputs train its models. So both drivers run as the
   seeded user and never a real portfolio.
+
+  Since Unit 48 there is a third: `LLM_PROVIDER=ollama` runs a Qwen on the machine
+  itself, with no key and no bill, which is what makes trying a prompt change cost
+  nothing. It is also the first provider whose data question answers yes -- the
+  request never leaves the box -- though that on its own does not move
+  `MODEL_SAFE_USER`, which is a decision of its own. What it cost to add was one
+  measured failure: Ollama silently truncates a prompt longer than its context
+  window and answers 200 from whatever survived, dropping the *front* -- the system
+  prompt. So the client sends `num_ctx` on every request and refuses a response
+  whose own token count reached it. A local model is weaker in a way worth knowing
+  too: a two-tool question completed and verified, with one citation on three
+  figures where a hosted model carries one per number, and it is the citations that
+  L2 and L3 of `numeric_verify` need to fire at all.
 - **The rail's status block.** The nav rail's footer is designed to show streamer
   liveness, last tick age and the worker heartbeat, and none of the three has an
   HTTP surface a server component can read -- `/metrics` is Prometheus text, not
@@ -940,8 +953,8 @@ turn), `FINNHUB_API_KEY` (the equities feed, which the default stack starts) or
 `SESSION_SECRET`, which belongs to the cookie session Block 06 describes and has
 no reader until that lands.
 
-**Switching provider is one variable.** `LLM_PROVIDER` is `gemini` (the default)
-or `deepseek`, each with its own key -- `LLM_API_KEY` from
+**Switching provider is one variable.** `LLM_PROVIDER` is `gemini` (the default),
+`deepseek` or `ollama`. The two hosted ones each have their own key -- `LLM_API_KEY` from
 [Google AI Studio](https://aistudio.google.com/apikey),
 `DEEPSEEK_LLM_API_KEY` from
 [DeepSeek](https://platform.deepseek.com/api_keys) -- because they are separate
@@ -957,8 +970,20 @@ model and it is checked against the provider before anything opens a socket, so
 variables instead of dying on its first request. Every entry also needs a price in
 `agent/budget.py`, or degrading to it ends the turn it was meant to save.
 
-**Neither provider may be pointed at a real portfolio, and paying does not change
-that.** Gemini's free tier is excluded by Google's terms for the Unpaid Services;
+**`ollama` is the local one and needs no key.** It reaches a model running on the
+machine, so what it needs instead is an address and a context window:
+`OLLAMA_BASE_URL` (which differs per *process* -- a shell reaches `localhost`, a
+container reaches the host, and `compose.dev.yml` sets that) and `OLLAMA_NUM_CTX`.
+The second is not decoration. Ollama silently truncates a prompt longer than its
+context window -- 200, no error, and the part it drops is the front, which is the
+system prompt -- so the client sends the window explicitly and refuses any response
+whose own `prompt_eval_count` reached it. 16,384 is the default because it is the
+largest window that keeps a 7B model wholly in VRAM on an 8GB card; a bigger card
+can raise it. Expect a cold model load of a few seconds to half a minute, which is
+why no *trigger* defaults to it: naming it in `LLM_PROVIDER` is how it is used.
+
+**Neither hosted provider may be pointed at a real portfolio, and paying does not
+change that.** Gemini's free tier is excluded by Google's terms for the Unpaid Services;
 DeepSeek has no free tier at all and is excluded anyway, because its privacy policy
 says inputs train their models and the opt-out it offers is a consumer-product
 setting with no verified API equivalent. The rule is about the provider's

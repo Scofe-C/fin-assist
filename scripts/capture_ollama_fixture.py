@@ -153,7 +153,11 @@ def write(
         "response": raw,
     }
     path = OUT / f"{name}.json"
-    path.write_text(json.dumps(document, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    # `newline=""` rather than `write_text`, which translates to the platform's line
+    # ending -- on Windows that writes CRLF into a file `.gitattributes` normalizes
+    # back to LF, so every capture would show as modified the moment it was taken.
+    with path.open("w", encoding="utf-8", newline="") as handle:
+        handle.write(json.dumps(document, indent=2, ensure_ascii=False) + "\n")
     print(f"wrote {path.relative_to(REPO_ROOT)}  ({status})")
 
 

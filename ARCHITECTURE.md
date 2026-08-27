@@ -265,6 +265,8 @@ app/
     llm/gemini.py      Gemini over the Interactions API                    built
     llm/deepseek.py    DeepSeek over chat-completions; stateless between
                        rounds                                              built
+    llm/ollama.py      a Qwen on this machine: no key, no price, and the one
+                       provider whose context window is ours to set        built
     llm/factory.py     which provider answers, the chain check, and
                        MODEL_SAFE_USER                                     built
     tools/registry.py  registration, sorted definitions, the 32KB cap      built
@@ -371,7 +373,8 @@ tests/
 fixtures/ticks/        hand-written ticks for offline replay; ten
                        instruments                                         built
 fixtures/portfolio/    the simulated demo ledger, loaded by a script       built
-fixtures/providers/    frames captured from the live endpoints           partial
+fixtures/providers/    frames captured from the live endpoints, plus the local
+                       model's -- including the silent truncation        partial
 frontend/
   styles/tokens.css    every colour in both modes, the radii, the two fonts,
                        --cat-1..8 and --grid. The one file a hex may appear
@@ -456,7 +459,7 @@ One line of responsibility each.
 | `outbox` | Transactional outbox; exactly-once-observable notification | built (two channels and two windows, sized independently. A narrative arriving after its mail is dropped and logged rather than forced -- the design's one otherwise-silent failure mode) |
 | `report` | Deterministic facts plus regenerable narrative | partial (facts, narrative, surface, delivery, preferences and backfill all built; five facts carry a reason token because this build has no producer for them. Block 07 section 2 is closed) |
 | `agent_tools` | Validate, call, serialize. No calculation | partial (four tools over data that exists, plus `context_retrieve` and `load_skill`, the two written-down exceptions to the result envelope. `get_instrument_history`, `get_news`, `get_user_preferences` and `search_instruments` remain) |
-| `agent_runtime` | Tool loop, budget, context assembly, compaction, replay, and the nine prompt segments | partial (loop, budget, context, replay regime A, verification, run persistence, all three compaction layers, three-tier skill loading with tier 3 refused by the design, and two provider clients behind one unchanged seam, chosen per `trigger`. Segment [8] has a producer since Unit 45, so a thread takes more than one turn; layer 2 replaces the earlier ones since Unit 47, billed to the same run and refused outright if the summary carries a number. What is absent is **persistence** -- the summary lives for one turn, so a long thread is compressible rather than cheap -- and the half of layer 3 that would let `context_retrieve` name a `message` row) |
+| `agent_runtime` | Tool loop, budget, context assembly, compaction, replay, and the nine prompt segments | partial (loop, budget, context, replay regime A, verification, run persistence, all three compaction layers, three-tier skill loading with tier 3 refused by the design, and **three** provider clients behind one unchanged seam, chosen per `trigger` -- two hosted and, since Unit 48, a local Qwen through Ollama, which has no key, no price and a context window this side has to set. Segment [8] has a producer since Unit 45, so a thread takes more than one turn; layer 2 replaces the earlier ones since Unit 47, billed to the same run and refused outright if the summary carries a number. What is absent is **persistence** -- the summary lives for one turn, so a long thread is compressible rather than cheap -- and the half of layer 3 that would let `context_retrieve` name a `message` row) |
 | `numeric_verify` | Check every number in model output against the tool transcript | partial (L1-L3, the tolerance model, a `channel` on the boundary finding, and both halves of the failure path; L4's async judge waits on Block 08. Two entry points, and `verify_within` is stricter than `verify` rather than a reuse of it) |
 | `evals` | Frozen, versioned evaluation across three regimes | partial (Regime 3 mode A built: a frozen world, a loader that refuses an unknown assertion key, three golden cases and seven tests about the harness itself. Regime 1 is mostly built under other names. Regime 2 is blocked on the `arch` decision rather than on work; mode B, the rubric judge and the release pipeline are unbuilt) |
 | `web_api` | REST plus chat SSE; runs no scheduled work | partial (fourteen read-only resources and ten writes -- the correction, and the account create and close. Watchlist and rule creation remain. There is still no edit and no delete on `txn`, and there will not be: on an append-only table a correction is a row. `account` is **not** append-only, which is why closing one is an `UPDATE` and why the two tables answer that question differently) |
@@ -731,6 +734,15 @@ proxy for it. Adding a provider means answering that question in writing before
 its first turn, and the answer belongs in `.env.example` beside its key, because
 that is where somebody about to paste a credential will read it.
 
+Unit 48 added the first provider whose answer is **yes**, and it is yes
+structurally rather than contractually: a Qwen running under a local Ollama never
+leaves the machine, so there is no commitment to obtain and nobody to obtain it
+from. That does not by itself move `MODEL_SAFE_USER`. Relaxing the one constant
+that decides whose data may reach a model is a decision to take on its own, with
+its own review, rather than something that arrives attached to a client -- and
+today it would change nothing, because every driver already runs as the seeded
+user.
+
 ### Engineering boundaries
 
 No Celery, no TimescaleDB, no `pg_partman`, no ECharts, no Tremor, no third
@@ -967,7 +979,7 @@ section instead.
 | **Anything that publishes a turn's prose** | The gate lives in `core._finish`, so every exit passes it, not in the one branch where the model stopped asking for tools. One `_withhold`; the stop reason is **composed, never replaced** | [why](DEPENDENCIES.md#anything-that-publishes-a-turns-prose) |
 | The model or its fallback chain | `budget.PRICING` must hold every entry; `LLMClient.fallbacks` puts the rest of the chain on the seam so `Budget` prices it before the run opens; and whatever the client keeps **per round** has to survive the switch | [why](DEPENDENCIES.md#the-model-or-its-fallback-chain) |
 | **A model call outside a user's own request** | Whose data it sends: `llm/factory.MODEL_SAFE_USER` and `may_reach_model`, refused **before** the client is built, at every driver. Every driver that answers a request pins `DEMO_USER = 1` off it. Also `_append_repair`'s closing sentence and `verify_within`'s `source_name` -- both named a channel the new pipeline does not have | [why](DEPENDENCIES.md#a-model-call-outside-a-users-own-request) |
-| Adding an LLM provider | `KNOWN_MODELS` and `DEFAULT_MODELS`, checked against `budget.PRICING` by `tests/unit/test_llm_factory.py`; a `PROVIDERS` entry naming its credential field; its data terms in writing in `.env.example`; and the per-round question answered by a **captured pair** | [why](DEPENDENCIES.md#adding-an-llm-provider) |
+| **Adding an LLM provider** | `KNOWN_MODELS` and `DEFAULT_MODELS`, checked against `budget.PRICING` by `tests/unit/test_llm_factory.py`; a `PROVIDERS` entry naming its credential field -- or `settings_field` where there is **no credential**, never an empty `key_field`; its data terms in writing in `.env.example`; the per-round question answered by a **captured pair**; and, for a provider whose **context window is ours to set**, `num_ctx` on every request plus a refusal when `prompt_eval_count` reaches it | [why](DEPENDENCIES.md#adding-an-llm-provider) |
 | A provider's request or response shape | Capture before decoding, and capture the shape you are about to rely on rather than the one that is easy to get; `fixtures/providers/` | [why](DEPENDENCIES.md#a-providers-request-or-response-shape) |
 | **A compaction pass that costs anything** | `agent/summarize.py`: layer 1 **first** and a pass does one thing, so the loop re-measures between them. `Compaction.usage` and `usage_model` travel back and `run_turn` charges them **before** reading `made_progress` -- the refused paths spend real tokens. The hook is inside the wall deadline. `domain/summary` is the gate and is stricter than `numeric_verify` on purpose; a failing summary is **refused, never edited**, after one repair. `KEEP_LAST_TURNS` protects the antecedent of a follow-up, and whole pairs only. `SUMMARIZER_VERSION` is a fifth version number with no column yet | [why](DEPENDENCIES.md#a-compaction-pass-that-costs-anything) |
 | **A second turn on one thread** | `domain/threads.MAX_TURNS` and the three `RESUME_REFUSALS`; a **NULL** recorded version refuses rather than matching. `services/preferences.resume_thread` is a sibling of `open_thread` and calls `preferences_of` **unchanged**. The refusal is a **4xx before the first byte**, not an SSE event, and it opens **no** `agent_run` row. `next_seq` derives the question's seq and the answer's is that **plus one** -- `history_for` finds a reply at exactly `seq + 1`. History is **raw** content, carries only answered turns, and is **not** a whitelist for `numeric_verify`. `_progress_json` owns the id, not `core.Progress` | [why](DEPENDENCIES.md#a-second-turn-on-one-thread) |
