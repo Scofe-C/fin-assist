@@ -83,7 +83,7 @@ from typing import TYPE_CHECKING, Any
 
 from app.agent.budget import Usage
 from app.agent.compaction import Compaction, compact_tool_results, refs_from
-from app.agent.context import ThreadContext
+from app.agent.context import THIS_TURN, ThreadContext
 from app.agent.llm.base import ModelError, ToolCall
 from app.agent.prompts import (
     SUMMARIZER_PROMPT,
@@ -159,6 +159,27 @@ def eligible_turns(
     would be a second fact that can disagree with the first, and this one cannot:
     the ids come from the transcript the loop is holding.
 
+    ## Two things this turn puts in `history`, and only one of them has a tool block
+
+    `core._append_round` appends the model's tool blocks, and `_this_turn_starts_at`
+    finds them by id. It also folds the **question being asked** in ahead of them --
+    `_folded`, so that round two does not lose it -- and a repair message can follow
+    with no tool block at all. Neither of those carries an id, so neither was
+    excluded, and the boundary landed one message too late.
+
+    The consequence was not a wrong summary; it was no summary. `prior` came back
+    odd, `_pairs_cleanly` refused, and layer 2 reported "the loaded history is not
+    the alternating pairs this layer knows how to replace" -- a true sentence about
+    the wrong list. Which meant layer 2 ran **only at the turn's first checkpoint**,
+    before any tool call: exactly the case Unit 47 verified and the opposite of the
+    case that matters, since a context goes over the threshold *because* tool results
+    arrived. Unit 49 found it by driving compaction at a later checkpoint, which it
+    had a reason to do because a summarized turn had finally become fetchable.
+
+    So `core` marks what it appends with `THIS_TURN` and this function trims it. A
+    mark is a fact; the parity it replaces was an inference that held for one
+    appended message and broke at two.
+
     ## Whole pairs, and a shape that is asserted rather than trusted
 
     `history_for` returns adjacent `user`/`assistant` pairs and leaves out any
@@ -172,7 +193,7 @@ def eligible_turns(
     worst kind to trade a guess for.
     """
     refs = refs_from(transcript)
-    prior = list(thread.history[: _this_turn_starts_at(thread.history, refs)])
+    prior = _thread_history(thread, refs)
 
     if not _pairs_cleanly(prior):
         return Eligible(
@@ -373,6 +394,28 @@ def _this_turn_starts_at(
             if identifier is not None and str(identifier) in refs:
                 return index
     return len(history)
+
+
+def _thread_history(
+    thread: ThreadContext, refs: Mapping[str, Any]
+) -> list[Mapping[str, Any]]:
+    """The thread's earlier turns: `history` minus everything this turn put there.
+
+    Two cuts, because this turn appends two shapes. The tool rounds are found by id
+    and cut by index; the question and any repair carry no id and are found by their
+    mark.
+
+    Trimming a trailing run rather than filtering throughout. A mark in the middle
+    could only come from `history` being assembled wrong, and filtering would remove
+    one half of a pair -- leaving an odd list and a refusal that blames the shape of
+    the history, which is the exact misdirection this function was changed to stop.
+    Left where it is, the message is summarized like any other and the pairs check
+    still guards the shape.
+    """
+    prior = list(thread.history[: _this_turn_starts_at(thread.history, refs)])
+    while prior and prior[-1].get(THIS_TURN):
+        prior.pop()
+    return prior
 
 
 def _pairs_cleanly(prior: Sequence[Mapping[str, Any]]) -> bool:

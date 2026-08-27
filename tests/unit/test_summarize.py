@@ -21,7 +21,13 @@ from typing import Any
 
 from app.agent.budget import Budget, Usage, preset_for
 from app.agent.compaction import KEEP_LAST_ROUNDS
-from app.agent.context import EnvironmentContext, ThreadContext, build_context, for_provider
+from app.agent.context import (
+    THIS_TURN,
+    EnvironmentContext,
+    ThreadContext,
+    build_context,
+    for_provider,
+)
 from app.agent.core import TurnContext
 from app.agent.llm.base import Completion, ModelError, ToolCall
 from app.agent.prompts import (
@@ -557,3 +563,104 @@ def test_the_header_grows_with_the_turns_and_the_size_guard_counts_it():
     assert _usable(text, (), replaced, short) is True
     # Same summary, same replaced turns, and only the header moved.
     assert _usable(text, (), replaced, long) is False
+
+
+# -- the boundary after this turn has appended something ----------------------
+#
+# Every test above drives layer 2 at the turn's **first** checkpoint, where
+# `history` is exactly what the driver loaded. That is the case Unit 47 verified
+# and it is the case that does not matter: a context goes over the threshold
+# *because* tool results arrived, so the checkpoint that fires in production is a
+# later one, and at a later one `core` has already folded the question in.
+#
+# Unit 49 found it live -- gemini, a sixty-turn thread, two tool calls, and layer 2
+# refusing with "the loaded history is not the alternating user/assistant pairs
+# this layer knows how to replace". A true sentence about the wrong list.
+
+
+def question_of(text: str = "and what did I pay for it?") -> dict[str, Any]:
+    """The current question as `core._folded` puts it into history."""
+    return {"role": "user", "content": text, THIS_TURN: True}
+
+
+def test_the_question_this_turn_is_asking_is_not_part_of_the_thread():
+    """The regression, at the level where it lives.
+
+    Six loaded turns plus the folded question is thirteen messages. Before the mark
+    that made `prior` odd, `_pairs_cleanly` refused, and layer 2 reported a
+    malformed history rather than summarizing four turns.
+    """
+    history = [*loaded_history(6), question_of()]
+    transcript = transcript_of("tu1")
+    thread = thread_of([*history, *round_of("tu1")], user_message="")
+
+    split = eligible_turns(thread, transcript)
+
+    assert split.reason is None
+    assert len(split.summarize) == (6 - KEEP_LAST_TURNS) * 2
+    # And the question is still there afterwards -- it is kept, not replaced.
+    assert any(m.get(THIS_TURN) for m in split.kept)
+
+
+def test_a_repair_message_is_this_turns_too():
+    """`_append_repair` appends with no tool block, and may be the only thing appended.
+
+    A verification repair happens after the model has stopped calling tools, so
+    there is no later round whose id could mark the boundary. Two appended messages
+    is also what broke the parity rule the mark replaced: one made the count odd,
+    two made it even again and would have had layer 2 summarize the question and
+    the repair as though they were a prior turn.
+    """
+    history = [
+        *loaded_history(6),
+        question_of(),
+        {"role": "user", "content": "Verification failed: ...", THIS_TURN: True},
+    ]
+
+    split = eligible_turns(thread_of(history, user_message=""), [])
+
+    assert split.reason is None
+    assert len(split.summarize) == (6 - KEEP_LAST_TURNS) * 2
+    assert all(not m.get(THIS_TURN) for m in split.summarize)
+
+
+def test_only_a_trailing_run_is_trimmed():
+    """Trimming from the end, not filtering throughout, and the difference is visible.
+
+    A marked message among the loaded turns could only come from `history` being
+    assembled wrong, and it stays where it is: `prior` still has to pair cleanly and
+    still does, so the message is summarized like any other. Filtering throughout
+    would instead remove one half of a pair, leave an odd list, and turn a bug in
+    `core` into layer 2 reporting a malformed history -- which is precisely the
+    misdirection this whole boundary change was fixing.
+    """
+    history = loaded_history(6)
+    history[2] = {**history[2], THIS_TURN: True}
+
+    split = eligible_turns(thread_of([*history, question_of()], user_message=""), [])
+
+    assert split.reason is None
+    assert len(split.summarize) == (6 - KEEP_LAST_TURNS) * 2
+    assert any(m.get(THIS_TURN) for m in split.summarize)
+
+
+async def test_layer_2_runs_at_a_later_checkpoint_and_the_refs_survive_it():
+    """The whole thing, end to end, in the shape production actually takes.
+
+    A tool round has happened, the question has been folded in, and the context is
+    over the threshold. Layer 1 has nothing old enough to clear -- one round, and
+    two are always kept -- so layer 2 runs, and the block it writes names the refs
+    of the turns it replaced. Before the mark this asserted nothing: the pass
+    refused and `compaction_summary` stayed `None`.
+    """
+    llm = ScriptedLLM(CLEAN_SUMMARY)
+    thread = thread_of(
+        [*loaded_history(6), question_of(), *round_of("tu1")], user_message=""
+    )
+
+    result = await summarize_history(context_with(llm), thread, transcript_of("tu1"))
+
+    summary = result.thread.compaction_summary
+    assert summary is not None
+    assert "m1, m2, m3, m4, m5, m6, m7, m8" in summary
+    assert result.summarized == 6 - KEEP_LAST_TURNS

@@ -64,6 +64,20 @@ from app.domain import preferences as prefs
 # cannot be ignored and can be tested.
 SYSTEM_PROMPT_TOKEN_TARGET = 1500
 
+# Marks a message this turn put into `history`, as opposed to one the driver
+# loaded out of `message`. Stripped by `context.for_provider` like every other
+# underscore key, so it never reaches a provider.
+#
+# It exists because folding is lossy in one direction that matters. Once the
+# question is in `history` nothing downstream can tell it from a prior turn, and
+# `summarize.eligible_turns` has to: it replaces *the thread's* earlier turns and
+# must not replace the question being asked. It inferred that from parity until
+# Unit 49 -- a loaded history is always an even number of alternating pairs, so an
+# odd count meant a folded question -- and inferring it at all is why layer 2 was
+# reachable only at the turn's first checkpoint. Marking it is a fact; counting is
+# a guess that happens to be right in the case somebody tested.
+THIS_TURN = "_this_turn"
+
 # Minute precision. See the module docstring.
 _ENV_TIME_FORMAT = "%Y-%m-%dT%H:%MZ"
 

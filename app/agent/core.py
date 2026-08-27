@@ -88,7 +88,13 @@ from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 from app.agent.budget import Budget, BudgetSpec
-from app.agent.context import AssembledPrompt, ThreadContext, build_context, for_provider
+from app.agent.context import (
+    THIS_TURN,
+    AssembledPrompt,
+    ThreadContext,
+    build_context,
+    for_provider,
+)
 from app.agent.llm.base import Completion, LLMClient, ModelError, ToolCall
 from app.agent.tools.registry import Registry, ToolOutcome
 from app.agent.verification import describe_failures
@@ -645,6 +651,7 @@ def _append_round(
     )
 
 
+
 def _folded(thread: ThreadContext) -> tuple[Mapping[str, Any], ...]:
     """History with the current question folded in, before anything is appended.
 
@@ -658,7 +665,10 @@ def _folded(thread: ThreadContext) -> tuple[Mapping[str, Any], ...]:
     """
     if not thread.user_message:
         return tuple(thread.history)
-    return (*thread.history, {"role": "user", "content": thread.user_message})
+    return (
+        *thread.history,
+        {"role": "user", "content": thread.user_message, THIS_TURN: True},
+    )
 
 
 def _append_repair(
@@ -686,6 +696,10 @@ def _append_repair(
                     f"{failure}\n"
                     f"{instruction}"
                 ),
+                # This turn's, like the question above it. A repair arrives when
+                # the model has stopped calling tools, so there may be no tool
+                # round after it to mark the boundary any other way.
+                THIS_TURN: True,
             },
         ),
         user_message="",
