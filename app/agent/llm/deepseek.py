@@ -452,6 +452,12 @@ class DeepSeekClient:
         return list(self._trace)
 
     @property
+    def context_budget(self) -> int | None:
+        """None: DeepSeek owns its own context window and says so when a prompt is too
+        large. See `LLMClient.context_budget` for the provider that does not."""
+        return None
+
+    @property
     def model_params(self) -> dict[str, Any]:
         """What `agent_run.model_params` records.
 

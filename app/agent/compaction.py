@@ -61,7 +61,7 @@ from typing import TYPE_CHECKING, Any
 
 from app.agent.budget import Usage
 from app.agent.context import AssembledPrompt, ThreadContext, for_provider
-from app.agent.llm.base import ToolCall
+from app.agent.llm.base import LLMClient, ToolCall
 from app.agent.results import format_ref
 from app.agent.tools.registry import ToolOutcome
 
@@ -155,6 +155,34 @@ def estimate_tokens(prompt: AssembledPrompt) -> int:
     """
     blob = json.dumps(for_provider(prompt), sort_keys=True, ensure_ascii=False)
     return len(blob.encode("utf-8")) // _BYTES_PER_TOKEN
+
+
+def threshold_for(client: LLMClient, default: int = DEFAULT_COMPACT_THRESHOLD) -> int:
+    """The token estimate above which this turn must compact, for this client.
+
+    `default` unless the client owns a smaller ceiling of its own, which is the one
+    thing `LLMClient.context_budget` exists to say. A local model's window is set by
+    us and enforced by the server *silently*, so its client refuses a response whose
+    prompt reached it -- and if the driver went on compacting at 30,000 while that
+    refusal fired at about 27,300, the turn would die before either layer ever ran.
+    Compaction would be unreachable code on that provider.
+
+    `min` rather than "whatever the client says", because the default is also a
+    ceiling: it exists to leave room for an answer inside a much larger window, and a
+    client with a big context does not stop that being a good idea.
+
+    Read with `getattr`, and that is not laxity. `LLMClient` is a structural Protocol
+    with a *default* for this member, exactly as it has for `fallbacks` -- and a
+    default in a Protocol is not inherited by the classes that satisfy it, because
+    none of them subclass it. So a client that declares nothing has no ceiling of its
+    own, which is the same answer the two hosted ones give explicitly and the right
+    one for every test double. The alternative was found the hard way: an attribute
+    read straight off the client turned a fake with three members into a turn that
+    died mid-flight, ten seconds into a contract test, with an AttributeError nowhere
+    near the seam it came from.
+    """
+    budget = getattr(client, "context_budget", None)
+    return default if budget is None else min(default, budget)
 
 
 def refs_from(

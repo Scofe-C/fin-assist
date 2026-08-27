@@ -146,6 +146,20 @@ DEFAULT_MODELS = ("qwen2.5:7b", "qwen3:8b")
 # threshold for this provider.
 DEFAULT_NUM_CTX = 16_384
 
+# How many real tokens one `estimate_tokens` unit is worth, as a fraction written in
+# tenths so the arithmetic stays integer.
+#
+# `estimate_tokens` counts UTF-8 bytes over four across the whole assembled prompt,
+# JSON punctuation included, and this tokenizer is more efficient than that: 42,700
+# characters estimated at 10,675 came back as 6,327 evaluated, a ratio of 0.593.
+# Rounded **up** to 0.6, because the direction that is safe is over-estimating how
+# many real tokens an estimate stands for -- that compacts earlier rather than later,
+# and later is a refused turn.
+#
+# Not a general truth about tokenizers. It is a measurement of these models on this
+# text, and it exists only to convert one ceiling into the units the loop compares in.
+_REAL_PER_ESTIMATE_TENTHS = 6
+
 # Output ceiling, mirroring the other two clients' `MAX_OUTPUT_TOKENS`. `-1` is
 # Ollama's "until the model stops", which is exactly the unbounded generation the
 # other providers' ceilings exist to prevent.
@@ -327,11 +341,25 @@ def from_response(raw: Mapping[str, Any], *, num_ctx: int = DEFAULT_NUM_CTX) -> 
     truncated prompt leaves an answer written without the instructions.
     """
     evaluated = _int(raw.get("prompt_eval_count"))
+    generated = _int(raw.get("eval_count"))
     if evaluated >= num_ctx:
         raise TruncatedPrompt(
             f"ollama evaluated {evaluated} prompt tokens against a num_ctx of "
             f"{num_ctx}, so the front of the prompt -- the system prompt and the "
             "tool contract -- was silently dropped. Compact the context or raise "
+            "OLLAMA_NUM_CTX"
+        )
+    if evaluated + generated > num_ctx:
+        # The second silent cut, and the first guard cannot see it: the window holds
+        # the prompt *and* the generation, so a prompt that fitted can still push the
+        # front out while the answer is being written. Measured at `num_ctx` 4,096
+        # with a 3,638-token prompt and a 1,537-token answer -- a sum of 5,175, and
+        # `done_reason: "stop"` as though nothing had happened.
+        raise TruncatedPrompt(
+            f"ollama evaluated {evaluated} prompt tokens and generated {generated} "
+            f"against a num_ctx of {num_ctx}, so the context shifted while the answer "
+            "was being written and the model lost the front of the prompt part way "
+            "through. Compact the context, lower the output ceiling, or raise "
             "OLLAMA_NUM_CTX"
         )
 
@@ -463,6 +491,29 @@ class OllamaClient:
     @property
     def trace(self) -> list[dict[str, Any]]:
         return list(self._trace)
+
+    @property
+    def context_budget(self) -> int | None:
+        """The largest prompt this client will accept, in `estimate_tokens` units.
+
+        Two subtractions and one conversion, and every one of them is load-bearing.
+
+        The window holds the prompt **and** the generation -- measured: with
+        `num_ctx` 4,096 a 3,638-token prompt and a 1,537-token answer came back
+        `done_reason: "stop"` and a sum of 5,175, which means the context shifted
+        mid-answer and the model lost the front of the prompt while writing. So the
+        room a prompt may occupy is `num_ctx - MAX_OUTPUT_TOKENS`, not `num_ctx`.
+
+        Then into estimate units, because that is what `count_tokens` gives the loop.
+
+        Without this the provider would compact **never**: the guard fires at 16,384
+        real tokens, which is about 27,600 estimated, and `DEFAULT_COMPACT_THRESHOLD`
+        is 30,000 -- so a growing context would hit the refusal before it ever
+        reached the threshold, and both compaction layers would be unreachable code
+        on this provider. That is exactly the failure Unit 47 found one layer down,
+        and it would have arrived here through a constant in a different file.
+        """
+        return (self._num_ctx - MAX_OUTPUT_TOKENS) * 10 // _REAL_PER_ESTIMATE_TENTHS
 
     @property
     def model_params(self) -> dict[str, Any]:

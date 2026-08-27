@@ -141,6 +141,28 @@ class LLMClient(Protocol):
         """
         return ()
 
+    @property
+    def context_budget(self) -> int | None:
+        """The largest prompt this client will accept, in `estimate_tokens` units.
+
+        `None` for a provider that decides its own context window and simply refuses
+        or degrades when a prompt is too large -- which is both hosted ones, and is
+        why this defaults to the answer they give.
+
+        It exists for the one provider whose window **this side sets**. A local
+        Ollama truncates a prompt longer than `num_ctx` silently, so the client
+        refuses such a response; without a budget on the seam, the driver would go
+        on compacting at a threshold above the point where the refusal fires, and
+        compaction would never run on that provider at all. That is the failure Unit
+        47 named one layer down -- a layer nothing can reach -- so the number that
+        decides when to compact has to be able to come from whoever owns the ceiling.
+
+        In estimate units rather than real tokens because `count_tokens` is what the
+        loop compares against, and the conversion between the two is the client's
+        business: it is the thing that knows its own tokenizer.
+        """
+        return None
+
     async def complete(
         self,
         *,

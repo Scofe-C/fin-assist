@@ -61,10 +61,7 @@ from redis.asyncio import Redis  # noqa: E402
 
 from app.agent import skills  # noqa: E402
 from app.agent.budget import preset_for  # noqa: E402
-from app.agent.compaction import (  # noqa: E402
-    DEFAULT_COMPACT_THRESHOLD,
-    estimate_tokens,
-)
+from app.agent.compaction import estimate_tokens, threshold_for  # noqa: E402
 from app.agent.context import EnvironmentContext, ThreadContext  # noqa: E402
 from app.agent.core import TurnContext, run_turn  # noqa: E402
 from app.agent.llm.factory import build_client  # noqa: E402
@@ -170,7 +167,7 @@ async def one_turn(question: str, *, trigger: str) -> int:
             budget_spec=preset_for(trigger),
             trigger=trigger,
             count_tokens=estimate_tokens,
-            compact_threshold=DEFAULT_COMPACT_THRESHOLD,
+            compact_threshold=threshold_for(client),
             compact=compact_context,
             verify=verify_answer,
         )

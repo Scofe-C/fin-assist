@@ -2279,7 +2279,7 @@ gets dropped is the **front**, which is the system prompt, the tool contract and
 the rule that numbers come from tools. It is the failure ARCHITECTURE section 6
 already names for a truncated JSON document, arriving through the prompt.
 
-Two halves, and neither works alone:
+Three parts, and none of them works alone:
 
 - **send `num_ctx` on every request.** The server's default here is 8,192, which
   is a quarter of what `DEFAULT_COMPACT_THRESHOLD` permits a prompt to be, so
@@ -2290,6 +2290,28 @@ Two halves, and neither works alone:
   is a `ModelError` and never `ModelUnavailable`: every model in the chain has the
   same window or smaller, so degrading sends the same oversized prompt to
   something that cuts it sooner.
+- **refuse one where `prompt_eval_count + eval_count` exceeded it.** The window
+  holds the prompt *and* the generation, so a prompt that fitted can still push the
+  front out while the answer is being written -- measured at `num_ctx` 4,096 with a
+  3,638-token prompt and a 1,537-token answer, `done_reason: "stop"`, sum 5,175.
+  The first guard cannot see this one, and it is the same silent loss arriving
+  later.
+
+**The threshold that decides when to compact has to come from whoever owns the
+ceiling.** Work the numbers against each other: the guard fires at 16,384 real
+tokens, `DEFAULT_COMPACT_THRESHOLD` is 30,000 *estimated* ones, and this tokenizer
+is more efficient than bytes-over-four by a measured 0.593 -- so the refusal sits
+at about 27,300 estimated, **below** the threshold. Left alone, a growing context
+would hit the refusal before it ever reached the point where compaction runs, and
+both compaction layers would be unreachable code on this provider. That is Unit
+47's own lesson arriving through a constant in another file.
+
+So `LLMClient.context_budget` is on the seam: `None` for a provider that owns its
+own window, and estimate-units for the one whose window this side sets.
+`compaction.threshold_for(client)` is the `min` both drivers pass, the budget
+subtracts `MAX_OUTPUT_TOKENS` before converting because the window is shared, and
+the relationship -- compaction starts strictly before the guard can fire -- is
+pinned by a test rather than by this paragraph.
 
 The value of `num_ctx` is a VRAM decision and is measured rather than chosen.
 On an 8GB card with a 7B at Q4: 16,384 keeps the model wholly on the GPU at 6.3GB
@@ -2317,6 +2339,13 @@ L1 found every figure in the transcript; what a low coverage costs is L2 and L3,
 which only fire on an annotated number. A local model is a development surface in
 a second sense, then: not only what it may be sent, but how much of the
 verification stack its output actually reaches.
+
+The sharper case is run 12137. Asked how the portfolio was doing, the same model
+wrote a per-holding table with a `[calc:pct(...)]` citation on every row and paired
+each expression with the **next row's** value. Eight recomputations disagreed, the
+repair round ran, and the answer was withheld. That is the check doing exactly what
+it is for -- and it is also a failure mode worth expecting from a small model, which
+assembles a long list of citations less reliably than it writes one.
 
 ## A provider's request or response shape
 

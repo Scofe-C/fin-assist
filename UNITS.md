@@ -117,6 +117,30 @@ numbers. It is a `ModelError` rather than `ModelUnavailable` because every model
 chain has the same window or a smaller one -- degrading would send the same oversized
 prompt somewhere it truncates sooner.
 
+**And there is a second silent cut the first guard cannot see.** The window holds the
+prompt *and* the generation, so a prompt that fitted can still push the front out while
+the answer is being written. Measured: `num_ctx` 4,096, a 3,638-token prompt, a
+1,537-token answer, `done_reason: "stop"` -- a sum of 5,175 and nothing anywhere saying
+the model lost its instructions half way through writing. So the guard is on the
+**sum**, and the room a prompt may occupy is `num_ctx - MAX_OUTPUT_TOKENS`.
+
+### The layer this nearly made unreachable, which is last unit's lesson again
+
+The guard fires at 16,384 real tokens. `DEFAULT_COMPACT_THRESHOLD` is 30,000 in
+`estimate_tokens` units, and this tokenizer is more efficient than bytes-over-four by a
+measured 0.593 -- so 16,384 real is about 27,300 estimated, *below* the threshold. A
+growing context on this provider would have hit the refusal before it ever reached the
+point where compaction runs, and **both compaction layers would have been unreachable
+code** -- including the layer 2 built the week before, whose own unit record is about
+exactly this failure. Reintroduced by a constant in a different file.
+
+So the ceiling is on the seam. `LLMClient.context_budget` is `None` for a provider that
+owns its own window -- both hosted ones -- and the number of estimate-units for the one
+whose window this side sets; `compaction.threshold_for(client)` is the `min` the drivers
+now pass. On this box that is 20,480 estimated against a guard at 27,300, and the
+relationship has a test in the shape `test_layer_2_is_reachable_at_the_cap` already
+had.
+
 ### Three shapes the recordings settled
 
 Everything in `fixtures/providers/ollama/` came from a real local server, through a
@@ -180,9 +204,20 @@ Three real turns through `scripts/try_agent_turn.py`, against the running stack.
 - `qwen3:8b` on the same two-tool question: `budget_exceeded` at 45,015ms after three
   tool calls (run 11990). Its reasoning pass does not fit chat's budget on this card,
   which is why the 7B leads the chain.
+- **"How is my portfolio doing?"**, one tool: the model wrote a per-holding table with
+  a `[calc:pct(...)]` citation on each row -- and paired every expression with the
+  *next row's* value. `numeric_verify` rejected eight of them, the repair round ran, and
+  the answer was **withheld** (run 12137, `verification_passed = false`, coverage 0.32).
+  Nothing wrong happened here: a model produced confidently wrong figures and the check
+  that exists for exactly that did not let them out.
 
-That last pair is the honest summary of a local model: it is free, it works, and it
-reaches less of the verification stack than a hosted one does.
+Those last two are the honest summary of a local model: it is free, it works, it reaches
+less of the verification stack than a hosted one does, and the part of the stack it does
+reach earns its keep.
+
+The compose default was verified separately, because a shipped default nobody has
+reached is a claim rather than a setting: `docker compose exec web-api` fetching
+`http://host.docker.internal:11434/api/version` answers `{"version":"0.18.2"}`.
 
 ### Seams, and one that had to become optional
 

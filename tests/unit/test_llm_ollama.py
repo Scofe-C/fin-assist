@@ -27,11 +27,14 @@ import httpx
 import pytest
 
 from app.agent.budget import PRICING, Usage, cost_of
+from app.agent.compaction import DEFAULT_COMPACT_THRESHOLD, threshold_for
 from app.agent.llm.base import ModelError, ModelUnavailable
+from app.agent.llm.gemini import GeminiClient
 from app.agent.llm.ollama import (
     DEFAULT_MODELS,
     DEFAULT_NUM_CTX,
     KNOWN_MODELS,
+    MAX_OUTPUT_TOKENS,
     OllamaClient,
     TruncatedPrompt,
     from_response,
@@ -155,10 +158,84 @@ def test_a_prompt_that_reached_the_ceiling_is_refused():
 
 
 def test_a_prompt_under_the_ceiling_is_not_refused():
-    """The guard is a comparison, not a suspicion: one token under and it stays quiet."""
+    """The guard is a comparison, not a suspicion: room to spare and it stays quiet."""
     raw = dict(recording("chat_truncated")["response"])
-    raw["prompt_eval_count"] = 4095
+    raw["prompt_eval_count"] = 4000
     assert from_response(raw, num_ctx=4096).stop_reason == "end_turn"
+
+
+def test_a_context_that_shifted_while_answering_is_refused_too():
+    """The second silent cut, which the first guard cannot see.
+
+    The window holds the prompt *and* the generation, so a prompt that fitted can
+    still push the front out while the answer is being written. Measured on this box:
+    `num_ctx` 4,096, a 3,638-token prompt, a 1,537-token answer, `done_reason: "stop"`
+    -- a sum of 5,175 and nothing anywhere saying the model lost its instructions
+    half way through writing.
+    """
+    raw = dict(recording("chat_truncated")["response"])
+    raw["prompt_eval_count"] = 3638
+    raw["eval_count"] = 1537
+
+    with pytest.raises(TruncatedPrompt, match="shifted"):
+        from_response(raw, num_ctx=4096)
+
+    # And the same prompt with a short answer is fine, which is what makes this about
+    # the sum rather than about the prompt.
+    raw["eval_count"] = 100
+    assert from_response(raw, num_ctx=4096).stop_reason == "end_turn"
+
+
+def test_compaction_happens_before_the_guard_can_fire():
+    """The relationship that keeps both compaction layers reachable on this provider.
+
+    The guard refuses at `num_ctx` real tokens; the loop compacts at
+    `threshold_for(client)` estimated ones. If the second were the larger, a growing
+    context would hit the refusal first and neither layer would ever run -- which is
+    Unit 47's "a layer nothing can reach", arriving through a constant in another
+    file. The assertion is the inequality, in the units the loop actually compares in.
+
+    It also has to leave room for the answer: the window is shared, so the budget
+    subtracts the output ceiling before converting.
+    """
+    client = OllamaClient("http://localhost:11434")
+    guard_fires_at = DEFAULT_NUM_CTX * 10 // 6  # the same conversion, in estimate units
+    budget = client.context_budget
+    assert budget is not None
+    assert budget < guard_fires_at, (
+        f"compaction would start at {budget} estimated tokens and the truncation "
+        f"guard fires at about {guard_fires_at}, so the turn dies before it compacts"
+    )
+    assert threshold_for(client) == budget
+    # Room for a full-length answer inside the window, or the shift guard fires on a
+    # prompt the compaction threshold called acceptable.
+    assert budget * 6 // 10 + MAX_OUTPUT_TOKENS <= DEFAULT_NUM_CTX
+
+
+def test_a_client_that_declares_no_ceiling_keeps_the_default():
+    """A Protocol default is not inherited by the classes that satisfy it.
+
+    None of the clients subclasses `LLMClient`, so `context_budget`'s default body
+    reaches none of them, and a test double with three members has no such attribute
+    at all. Reading it straight off the client killed a turn mid-flight in a contract
+    test, ten seconds from the seam that caused it. "No ceiling of its own" is a real
+    answer here, and it is the same one the hosted clients give.
+    """
+
+    class Minimal:
+        model = "whatever"
+        fallbacks = ()
+
+    assert threshold_for(Minimal()) == DEFAULT_COMPACT_THRESHOLD  # type: ignore[arg-type]
+
+
+def test_a_hosted_client_keeps_the_default_threshold():
+    """`context_budget` is None for a provider that owns its own window, and `min`
+    then leaves the default alone -- so adding this seam changed nothing for the two
+    clients that were already there."""
+    assert threshold_for(GeminiClient("k", models=("gemini-3.5-flash",))) == (
+        DEFAULT_COMPACT_THRESHOLD
+    )
 
 
 def test_the_guard_is_a_model_error_and_therefore_ends_the_turn():
@@ -360,7 +437,7 @@ async def test_a_model_that_is_not_pulled_names_the_fix():
         await client.complete(system=[], messages=[], tools=[])
 
 
-async def test_a_server_error_is_retried_once_and_then_raised():
+async def test_a_server_error_is_retried_once_and_the_retry_answers():
     client = OllamaClient(
         "http://localhost:11434",
         models=("qwen2.5:7b",),

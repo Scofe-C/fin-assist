@@ -181,6 +181,13 @@ class ReplayLLMClient:
         return ()
 
     @property
+    def context_budget(self) -> int | None:
+        """None. A replay has no context window at all -- there is no model to fill
+        one -- and a budget here would make a recorded run compact at a threshold the
+        run being replayed did not use."""
+        return None
+
+    @property
     def turns_served(self) -> int:
         return self._index
 
