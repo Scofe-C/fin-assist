@@ -229,6 +229,88 @@ pnpm dev / build / lint
 pnpm gen:api                            # openapi.json -> TypeScript types
 ```
 
+## Loading a demo portfolio
+
+Load a simulated portfolio for the seeded demo user:
+
+```bash
+uv run python scripts/seed_demo_portfolio.py          # idempotent; run it twice
+uv run python scripts/seed_demo_portfolio.py --show   # fold and print, write nothing
+```
+
+Then fetch the prices it is valued against:
+
+```bash
+uv run python scripts/backfill_daily_bars.py --years 3   # keyless; ~1100 bars per coin
+```
+
+Not optional in practice, though nothing fails without it. The nightly `daily_bars`
+job reaches back a week, so until this has run the daily history is a week deep: the
+third display tier has little to fall back on when the streamer stops, and
+`tests/contract/test_demo_fixture.py` -- which checks every recorded trade price
+against the day it claims to have happened on -- **skips** rather than passes.
+
+The trades live in `fixtures/portfolio/demo_txns.jsonl`, one per line, hand-written
+and invented -- **no real portfolio goes through the free model tier**. The crypto
+prices are values those instruments really traded at on those dates, checked by the
+test above; the equities have no daily source until Alpaca, so theirs are unchecked. A data file
+plus a loader rather than a fourth seed migration, because `txn` is append-only: a
+migration's `downgrade` would have to `DELETE FROM txn` and so would be the first
+thing to break the invariant its own table exists to hold.
+
+Reports for the periods that closed before this system existed:
+
+```bash
+uv run python scripts/backfill_reports.py --user 1 --dry-run      # the plan, no writes
+uv run python scripts/backfill_reports.py --user 1 --months 12    # figures only, free
+uv run python scripts/backfill_reports.py --user 1 --months 12 --narrative
+```
+
+Nothing needs it -- `agent_report` writes each week and month as it closes -- but a
+clone's archive is empty until a period ends, and the whole history has always been
+computable: `txn` carries the real `trade_date` and `daily_bar` reaches three years
+back. `--narrative` is opt-in because it spends about $0.02 a report.
+
+**It sends no mail on any path**, and that is not a flag: the `outbox` row for a
+report is written by `agent_report`, a job this script does not run. Nobody wants
+twelve emails at once.
+
+Then ask a question that needs them:
+
+```bash
+uv run python scripts/try_agent_turn.py "what do I hold and what is my unrealized P&L?"
+```
+
+## Reading the logs
+
+Every service logs one JSON object per line with `trace_id` as a top-level field.
+`scripts/logs.py` reads them all back as a single timeline, ordered by each
+record's own timestamp rather than by the order Docker happened to receive it:
+
+```bash
+uv run python scripts/logs.py                       # last 15m, every service
+uv run python scripts/logs.py --errors              # WARNING and above
+uv run python scripts/logs.py --trace d82b0a1b0638  # one chain, every process
+uv run python scripts/logs.py --service worker --since 2h
+uv run python scripts/logs.py --grep outbox --since 24h
+```
+
+`--trace` is the one that matters, and it is the skeleton-acceptance criterion
+made cheap. One id follows an alert from the scheduler enqueueing the evaluation,
+through the state transition, to the mail leaving thirty seconds later in a
+*different job* -- which is how you can see that the send is logged under the
+evaluation's traceparent and not its own. That was a real defect, found by hand,
+and this is what checks it stayed fixed.
+
+Two things it deliberately does rather than the tidier alternative. Logs are
+bounded in `compose.dev.yml` (10MB x 5 per service) because Docker's `json-file`
+default carries no rotation options at all and the file grows until the disk
+does -- measured at 3-4MB a day across this stack. And a line that is not our JSON
+is **shown**, not dropped: four of the nine services are third-party images that
+log plain text, and a tool that kept only what it could parse would hide
+postgres reporting its own errors. Lines stating no level at all are excluded from
+`--errors` and counted in the footer, so their absence is visible.
+
 ## Stack
 
 | Layer | Choice |
