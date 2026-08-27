@@ -402,6 +402,22 @@ def _retrieved_message(message: RetrievedMessage) -> Mapping[str, Any]:
     a field that is always `false` -- is deliberate: a retrieval that ever *is*
     evidence would have to add a value here rather than remove a key, and adding is
     the change somebody notices.
+
+    ## The size cap, and why the argument next door does not apply here
+
+    `_retrieved` spends a bullet on the top-level splat being what makes
+    `_drop_until_it_fits` work: it looks for the longest top-level **list**, and a
+    nested body has none, so an over-cap retrieval would come back over-cap with
+    `omitted_count: 0`. This body has no list at all, so it sits in exactly that
+    position -- a `content` over `MAX_RESULT_BYTES` would be reported as truncated
+    and not be.
+
+    It is unreachable rather than handled, and the bound is on the writers rather
+    than here. A `user` row is capped at 2000 characters by `ChatRequest.question`;
+    an `assistant` row is capped by the provider's `MAX_OUTPUT_TOKENS`, the largest
+    of which is 16,384 and none of which produces 32KB of ASCII prose. If either
+    bound moves -- a longer question field, or a provider whose ceiling is raised --
+    this is the second place to look, because nothing here would say so.
     """
     return {
         "ref": message.ref,

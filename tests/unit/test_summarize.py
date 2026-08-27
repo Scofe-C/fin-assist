@@ -664,3 +664,55 @@ async def test_layer_2_runs_at_a_later_checkpoint_and_the_refs_survive_it():
     assert summary is not None
     assert "m1, m2, m3, m4, m5, m6, m7, m8" in summary
     assert result.summarized == 6 - KEEP_LAST_TURNS
+
+
+async def test_the_refs_survive_a_layer_1_pass():
+    """The case with the most history to lose, and it fails silently if it breaks.
+
+    A long thread with three or more tool rounds compacts twice: layer 1 clears the
+    oldest round, `run_turn` re-measures, and only then does layer 2 summarize. So
+    layer 2 runs on a history layer 1 has already rewritten -- and `_seq` lives in
+    those mappings.
+
+    If layer 1 rebuilt untouched messages as `{"role", "content"}` instead of
+    leaving them alone, `_seq` would be gone by the second pass,
+    `message_refs_of` would return `()`, and `summary_block_header` would fall
+    back to the sentence saying the turns cannot be retrieved. No error and no
+    failing test: the capability would simply not be there, in the thread that
+    needs it most. It holds because `_result_blocks` only matches messages
+    carrying this turn's `tool_result` blocks, and a loaded message has string
+    content -- a structural property, so it is asserted rather than trusted.
+    """
+    # Bulky, because layer 1 declines to replace a body smaller than its own stub --
+    # `round_of`'s `"{}"` is, so a test built on it would exercise the refusal.
+    def bulky(call_id: str) -> list[dict[str, Any]]:
+        rounds = round_of(call_id)
+        rounds[1]["content"][0]["content"] = json.dumps({"quotes": ["x" * 40] * 40})
+        return rounds
+
+    transcript = transcript_of("tu1", "tu2", "tu3")
+    thread = thread_of(
+        [
+            *loaded_history(6),
+            question_of(),
+            *bulky("tu1"),
+            *bulky("tu2"),
+            *bulky("tu3"),
+        ],
+        user_message="",
+    )
+    ctx = context_with(ScriptedLLM(CLEAN_SUMMARY))
+
+    # Pass one: layer 1 has three rounds and keeps two, so it clears the oldest and
+    # returns without spending a model call.
+    first = await compact_context(ctx, thread, transcript)
+    assert first.cleared == 1
+    assert first.summarized == 0
+    assert first.thread.compaction_summary is None
+
+    # Pass two, on layer 1's output: nothing left to clear, so layer 2 runs.
+    second = await compact_context(ctx, first.thread, transcript)
+    assert second.summarized == 6 - KEEP_LAST_TURNS
+    summary = second.thread.compaction_summary
+    assert summary is not None
+    assert "m1, m2, m3, m4, m5, m6, m7, m8" in summary
