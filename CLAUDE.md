@@ -50,3 +50,30 @@ are untracked working notes, so the rules a clone must not break are restated in
 - UI strings live in `frontend/messages/{en,zh}.json`, never inline. That directory
   is the one place non-ASCII belongs; everything else stays ASCII per
   `scripts/check_ascii_source.py`.
+
+## Comments
+
+Source says what it does. Why it is that way is `ARCHITECTURE.md` and
+`docs/technical/`. **At most one why-line per docstring, under 100 characters.**
+
+Per paragraph, first match wins:
+
+| | The paragraph | Do |
+|---|---|---|
+| 1 | Is provenance for a literal here -- a measurement, the command that re-derives it, units | keep verbatim |
+| 2 | Says nearly what `ARCHITECTURE.md` or a file under `docs/technical/` says | one line naming that heading |
+| 3 | Narrates a past event -- a unit number, "used to", a symptom | delete; `docs/technical/units.md` is its tracked home |
+| 4 | Is a counterfactual about code visible right here | one line |
+| 5 | Says what it does, its arguments, its return, what it raises | keep, minus the rhetoric |
+| 6 | Is a cross-reference, a `##` heading inside a docstring, or a restatement of the next line | delete |
+
+A defect note earns its place only when it guards a specific expression **in the
+same file**, and the line that survives names the consequence and the guard, never
+the incident.
+
+Two exceptions, both because something else reads the text. The 28 route docstrings
+under `app/api/v1/` are the API documentation, baked into tracked `openapi.json` and
+`frontend/lib/api-types.ts`, so editing one is an API change and needs both
+regenerated. And fourteen files in `scripts/` pass `description=__doc__`, three as
+`__doc__.splitlines()[0]`, so deleting one of those module docstrings makes `--help`
+raise.
