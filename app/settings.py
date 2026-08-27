@@ -1,19 +1,16 @@
 """Process configuration. Missing required values fail at startup, by name.
 
-Two tiers of "required", split on purpose:
+Two tiers of "required":
 
-  required at boot   DATABASE_URL / REDIS_URL -- no role (web-api, streamer,
-                     worker, migrate) can run without them, so their absence
-                     should blow up the instant the process starts.
+  required at boot   DATABASE_URL / REDIS_URL. No role can run without them, so
+                     their absence blows up the instant the process starts.
 
-  required at use    provider keys, SMTP credentials, LLM key -- only the code
-                     paths that actually call out need them. Making these
-                     boot-required forces every developer to invent fake keys
-                     just to bring compose up, which trains people to ignore
-                     the check. So they fail loudly in require_secret()
-                     instead, naming the same env var.
+  required at use    provider keys, SMTP credentials, LLM key. Only the paths that
+                     call out need them, so they fail in require_secret() naming the
+                     same env var -- otherwise compose cannot come up without fake
+                     keys, which trains people to ignore the check.
 
-See the Configuration section of README.md and .env.example.
+See docs/technical/operations.md and .env.example.
 """
 
 from __future__ import annotations
@@ -54,13 +51,11 @@ class Settings(BaseSettings):
     # fails by name.
     llm_api_key: str = ""
     deepseek_llm_api_key: str = ""
-    # Declared and read by nothing, deliberately. It belongs to the browser cookie
-    # session in Block 06, whose only authentication surface today is the internal
-    # token below -- the BFF holds that server-side and there is one user. Kept
-    # rather than deleted because `.env.example` has documented it since Unit 1 and
-    # removing a variable a deployment may already have set is a bigger decision
-    # than leaving one unread; named here so a reader does not go looking for the
-    # caller. README no longer lists it as required, which it never was.
+    # Declared and read by nothing, deliberately: it belongs to a browser cookie
+    # session that does not exist yet, and the only authentication surface today is
+    # the internal token below. Named here so a reader does not go looking for the
+    # caller, and kept because removing a variable a deployment may already have set
+    # is a bigger decision than leaving one unread.
     session_secret: str = ""
     internal_api_token: str = ""
 
@@ -77,43 +72,34 @@ class Settings(BaseSettings):
     web_ui_port: int = 3000
 
     # Where a link in an outgoing mail points. Not a URL any process here fetches:
-    # it is the address a *recipient* pastes into a browser, so it has to be the
-    # published one, and inside compose the UI is `web-ui:3000` for nobody outside.
+    # it is what a *recipient* pastes into a browser, so it has to be the published
+    # address, and inside compose the UI is `web-ui:3000` for nobody outside.
     #
-    # Empty means "derive it", which is the `llm_provider` convention: a default
-    # expressed as an absence rather than as a repeated literal. The literal is
-    # what went wrong -- this field shipped defaulting to `http://localhost:3000`
-    # on a box whose `.env` says `WEB_UI_PORT=3100`, so every report mail written
-    # before this line carried a link to a port nothing listens on. Nothing failed;
-    # the mail was delivered and read, and only clicking it would have said so.
+    # Empty means "derive it", the `llm_provider` convention. A literal default here
+    # is what put a link to a port nothing listens on into every report mail on a box
+    # that had moved `WEB_UI_PORT` -- and nothing failed, because only clicking it
+    # would have said so.
     public_base_url: str = ""
 
     # -- the model --
-    # Which provider answers, for every kind of turn. Empty is the normal setting
-    # and means "the trigger decides" -- `agent.llm.factory.TRIGGER_PROVIDERS`
-    # holds that decision, because it needs to know which models each provider has
-    # and that is the client's business, not this file's.
+    # Which provider answers, for every kind of turn. Empty is the normal setting and
+    # means "the trigger decides": `agent.llm.factory.TRIGGER_PROVIDERS` holds that,
+    # because it needs to know which models each provider has.
     #
-    # Exactly the semantics `llm_model` below already carries for the chain, and it
-    # replaces a hard default that was measured wrong. Unit 24 set this to
-    # `deepseek` on a "Say hi" smoke test; Unit 25 ran one real three-tool risk
-    # question and the ranking inverted -- 115.0s and 16,824 output tokens against
-    # 8.9s and 1,565. A smoke test measures the connection, not the turn.
-    #
-    # Naming a provider here still works and still wins everywhere, which is how
-    # both stay usable. Both remain development and demo surfaces only -- see
-    # ARCHITECTURE.md, product boundaries, where paying is shown not to be the
-    # axis.
+    # A named provider here is honoured and wins on every trigger. There is
+    # deliberately no hard default, because ranking two providers needs a real turn
+    # rather than a smoke test -- see `dependencies.md`, "Which provider answers, and
+    # for which trigger". Every provider configured today is a development and demo
+    # surface; ARCHITECTURE.md's product boundaries say why paying is not the axis.
     llm_provider: Literal["", "gemini", "deepseek", "ollama"] = ""
-    # Empty means "whatever this provider ships as its default chain", which is
-    # what makes switching provider one variable instead of three. A named model
-    # here is honoured and checked against the provider, so a chain left pointing
-    # at the previous provider's models fails at startup rather than on the first
-    # request.
+    # Empty means "whatever this provider ships as its default chain", so switching
+    # provider is one variable rather than three. A named model is checked against the
+    # provider, so a chain left pointing at the previous one fails at startup rather
+    # than on the first request.
     #
-    # `thinking_level` and `max_output_tokens` are not settings: nothing varies
-    # them per deployment, they live as constants in the client, and both are
-    # recorded in `agent_run.model_params` either way.
+    # `thinking_level` and `max_output_tokens` are constants in the client instead:
+    # nothing varies them per deployment, and both reach `agent_run.model_params`
+    # either way.
     llm_model: str = ""
     # Tried in order when the one before is rate limited. A comma-separated
     # string rather than a list because pydantic-settings wants JSON for a
@@ -121,28 +107,22 @@ class Settings(BaseSettings):
     # thing people get wrong once each.
     llm_fallback_models: str = ""
 
-    # Where a local Ollama is listening, and how much context to ask it for.
+    # Where a local Ollama is listening. Not behind `require_secret`, because a local
+    # model has no credential -- which is what makes it a third provider rather than a
+    # third key.
     #
-    # Not a secret and therefore not behind `require_secret`: a local model has no
-    # credential, which is the whole of what makes it the third provider rather
-    # than a third key. It still gets a setting rather than a constant, because the
-    # address genuinely differs per process -- from a developer's shell the server
-    # is on `localhost`, and from inside a container it is on the host, which on
-    # Docker Desktop is `host.docker.internal`. `compose.dev.yml` sets that; this
-    # default is the one a shell wants.
+    # A setting rather than a constant because the address differs per process: from a
+    # shell the server is on `localhost`, and from inside a container it is on the
+    # host, which on Docker Desktop is `host.docker.internal`. `compose.dev.yml` sets
+    # that; this default is the one a shell wants.
     ollama_base_url: str = "http://localhost:11434"
-    # The context window every request asks for, and the ceiling the client refuses
-    # a truncated answer against.
+    # The context window every request asks for, and the ceiling the client refuses a
+    # truncated answer against.
     #
-    # A setting rather than a constant, unlike `max_output_tokens`, because it is
-    # the one knob a different card really does change: the KV cache is VRAM, and
-    # `app/agent/llm/ollama.py` carries the measured table -- 16,384 is the largest
-    # window that keeps a 7B model wholly in VRAM on 8GB, and 32,768 spills a fifth
-    # of it onto the CPU. A larger card raises this; a smaller one lowers it.
-    #
-    # That module also explains why leaving it to the server's own default is the
-    # failure this provider is most likely to have: measured at 8,192 here, which
-    # silently cuts a prompt this build considers well within budget.
+    # A setting rather than a constant, unlike `max_output_tokens`, because the KV
+    # cache is VRAM and this is the one knob a different card changes. The measured
+    # table, and why leaving it to the server's own default silently cuts a prompt
+    # this build considers well within budget, are in `app/agent/llm/ollama.py`.
     ollama_num_ctx: int = 16_384
 
     # -- optional --
@@ -159,14 +139,12 @@ class Settings(BaseSettings):
     heartbeat_stale_factor: int = Field(default=3, ge=2, le=10)
 
     # -- streamer --
-    # Default 'none': the streamer runs with no feed at all rather than
-    # failing to start, which is what lets every other service be brought up
-    # and exercised before a provider exists.
+    # Default 'none': the streamer runs with no feed rather than failing to start, so
+    # every other service can be brought up before a provider exists.
     #
-    # These name the feed, not the stored provenance: STREAM_SOURCE=finnhub
-    # runs a provider whose name -- and so whose instrument_alias.src and
-    # Tick.src -- is finnhub_ws, because a finnhub_rest path against the same
-    # instruments follows later.
+    # These name the feed, not the stored provenance. STREAM_SOURCE=finnhub runs a
+    # provider whose name -- and so whose instrument_alias.src and Tick.src -- is
+    # finnhub_ws, because a finnhub_rest path against the same instruments follows.
     stream_source: Literal["none", "replay", "finnhub", "binance"] = "none"
     stream_replay_path: str = ""
     # 'once' keeps the recorded timestamps and stops at the end of the file;
@@ -179,38 +157,30 @@ class Settings(BaseSettings):
     # Bars are written when their minute is over, so this only decides how
     # soon after the boundary that happens.
     stream_flush_interval_seconds: int = Field(default=5, ge=1, le=60)
-    # Which streamer instances this deployment runs, read by **web-api only** and
-    # by nothing that streams. A streamer knows which one it is from its own
-    # STREAM_SOURCE; /metrics has to enumerate processes it is not, and web-api
-    # deliberately carries no STREAM_* environment of its own.
+    # Which streamer instances this deployment runs, read by **web-api only** and by
+    # nothing that streams: a streamer knows which one it is from its own
+    # STREAM_SOURCE, while /metrics has to enumerate processes it is not.
     #
-    # A declaration rather than an observation, and the difference is the point.
-    # Scanning `hb:streamer*` would make the label set a function of live Redis
-    # state, so a dead instance whose TTL expired would vanish from the metric --
-    # and, more importantly, nothing could then pin the label set against
-    # compose. This default is the tracked declaration, which is why the test
-    # that compares it to the streamer services in compose.dev.yml can exist.
+    # A **declaration, not an observation**. Scanning `hb:streamer*` would make the
+    # label set a function of live Redis state, so a dead instance whose TTL expired
+    # would vanish from the metric -- and nothing could pin the label set against
+    # compose, which is what the test comparing this default to compose.dev.yml does.
     #
-    # Comma-separated for `model_chain`'s reason: pydantic-settings wants JSON for
-    # a complex type, and STREAM_INSTANCES=["a","b"] in a .env is a thing people
-    # get wrong once each.
+    # Comma-separated for `model_chain`'s reason: pydantic-settings wants JSON for a
+    # complex type, and STREAM_INSTANCES=["a","b"] in a .env is a thing people get
+    # wrong once each.
     stream_instances: str = "binance,finnhub"
 
     @property
     def model_chain(self) -> tuple[str, ...]:
         """The configured chain, or empty when nothing was configured.
 
-        One list rather than two settings to read, because every caller wants
-        the whole chain: the client walks it on a rate limit, `Budget` has to
-        find a price for every entry, and `model_params` records it.
-
-        Empty is a real answer and not a missing one -- it means "this deployment
-        named no model", and `agent.llm.factory` substitutes the chosen provider's
-        default. Resolving that here would need settings to know what models each
-        provider has, which is the client's business.
-
-        Fallbacks are ignored when no primary is named. A chain is a unit: half a
-        configured chain plus half a default one is a combination nobody chose.
+        One list rather than two settings, because every caller wants the whole chain:
+        the client walks it on a rate limit, `Budget` prices every entry, and
+        `model_params` records it. Empty is a real answer -- `agent.llm.factory`
+        substitutes the provider's default. Fallbacks are ignored when no primary is
+        named, because half a configured chain plus half a default one is a
+        combination nobody chose.
         """
         if not self.llm_model:
             return ()
@@ -221,10 +191,9 @@ class Settings(BaseSettings):
     def declared_streamers(self) -> tuple[str, ...]:
         """The streamer instances /metrics should enumerate.
 
-        Empty is a real answer: a deployment running no streamer exports no
-        streamer series, which is not the same as exporting zeros. It is also the
-        one thing this property cannot distinguish from a misconfiguration, so the
-        default is populated and a test pins it against compose.
+        Empty is a real answer -- no streamer exports no series, which is not the same
+        as exporting zeros -- and also the one thing this cannot tell from a
+        misconfiguration, so the default is populated and a test pins it to compose.
         """
         return tuple(name.strip() for name in self.stream_instances.split(",") if name.strip())
 
@@ -240,11 +209,9 @@ class Settings(BaseSettings):
 def report_base_url(settings: Settings) -> str:
     """The base URL a mail's recipient clicks, resolved.
 
-    A function rather than a field default, because the default depends on another
-    field and pydantic-settings evaluates defaults before the instance exists. A
-    `model_validator` could write it back, but then `public_base_url` would hold a
-    derived value that looks configured -- and the whole failure this exists to
-    prevent was a configured-looking literal that nobody had configured.
+    A function rather than a field default: the default depends on another field, and
+    a `model_validator` writing it back would leave `public_base_url` holding a
+    derived value that looks configured -- which is the failure this prevents.
     """
     return settings.public_base_url or f"http://localhost:{settings.web_ui_port}"
 
