@@ -4476,17 +4476,20 @@ while every replayable trace in this repository was written by `gemini-3.5-flash
 assertion against a figure three times wrong is worse than none. A recording that
 names no model is refused rather than priced by guess.
 
-**A trace is authored, not harvested, and the toolset is why.** Only five
-`agent_run` rows are at the current `toolset_version`; twenty-eight are at 6, which
-changed `get_risk_metrics`'s result *shape*, and a trace's `[tN:path]` markers
-ground against today's shape. Worse, the numbers in a harvested trace belong to the
-afternoon it ran -- two of those five report the same portfolio's herfindahl index
-as 0.16983727 and 0.16987977, minutes apart. So a case takes its **shape** from a
+**A trace is authored, not harvested, and the toolset is why.** `toolset_version`
+moves and old `agent_run` rows never migrate, so most stored runs ground against a
+tool shape that is no longer current. Version 6 changed `get_risk_metrics`'s result
+*shape*, and a trace's `[tN:path]` markers resolve against whatever shape was live
+when it ran. On 2026-08-27, with the current version at 8, the distribution was 8
+rows at 8, 29 at 7, 28 at 6, 4 at 5 and 28 with none recorded -- the shape of that
+spread is the point, not the figures. Worse, the numbers in a harvested trace belong
+to the afternoon it ran: two runs minutes apart reported the same portfolio's
+herfindahl index as 0.16983727 and 0.16987977. So a case takes its **shape** from a
 real run and its **figures** from `scripts/show_eval_world.py`, which prints what
 the world's own tools return.
 
 **Traces are ASCII-escaped.** `evals/` is scanned by `check_ascii_source.py` and
-`.json` is in its suffix list; two of the five real recordings carry an em dash and
-a right single quote. "Make the fixture readable" is the obvious next edit and it
-breaks the gate.
+`.json` is in its suffix list, so a model answer carrying an em dash or a right
+single quote has to be written with `ensure_ascii=True`. "Make the fixture
+readable" is the obvious next edit and it breaks the gate.
 

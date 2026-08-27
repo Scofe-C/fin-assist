@@ -372,7 +372,7 @@ postgres reporting its own errors. Lines stating no level at all are excluded fr
 
 ### Engineering gates
 
-`uv run python scripts/check_all.py` runs fifteen checks in about 70 seconds and
+`uv run python scripts/check_all.py` runs sixteen checks in about 70 seconds and
 reports `PASS` / `FAIL` / `SKIP` as three distinct outcomes:
 
 | Gate | Enforces |
@@ -1024,7 +1024,7 @@ Development uses MailHog as the mail sink, so no real mail is ever sent.
 app/
   agent/       the tool loop, budget, context, verification, the model client
   api/         FastAPI app, health endpoints, /metrics, /v1/chat and its SSE
-               framing, thirteen read-only resources -- positions, accounts,
+               framing, fourteen read-only resources -- positions, accounts,
                pnl, holdings, txn, alerts, reports, preferences, instruments
                and venues -- and ten writes
   domain/      pure functions, zero I/O, import-linter enforced -- the ledger fold,
