@@ -1920,6 +1920,25 @@ string means it summarizes nothing rather than handing the provider a conversati
 begins mid-exchange -- a failure that arrives as a provider rejection with nothing local
 to explain it.
 
+**Which list that check runs on is a mark, never a count.** `core._folded` puts the
+question being asked into `history` so round two does not lose it, and `_append_repair`
+can add a second message with no tool block at all. `_this_turn_starts_at` finds this
+turn's messages by tool-block id, so neither of those was excluded and the boundary
+landed one message too late -- `prior` came back odd and the pairs check refused. Which
+meant layer 2 ran **only at a turn's first checkpoint**, before any tool call. That is
+the opposite of the checkpoint that fires: a context goes over the threshold *because*
+tool results arrived. Unit 47 verified the first checkpoint and could not have seen it;
+Unit 49 saw it live, on a sixty-turn thread, with the summariser reporting a malformed
+history that was not malformed.
+
+So `context.THIS_TURN` marks what `core` appends and `summarize._thread_history` trims a
+**trailing run** of it. Two properties to keep. A mark is a fact where parity was an
+inference -- it held for one appended message and at two would have summarized the
+question and its repair as though they were a prior turn. And the trim is trailing
+rather than a filter: a mark in the middle can only come from `history` being assembled
+wrong, and filtering would remove half a pair and produce a refusal blaming the shape of
+the history, which is the misdirection this change exists to remove.
+
 One summary per turn. A second pass would be summarizing a summary, and the only new
 material it could fold in is the turns that were deliberately kept.
 
@@ -1947,11 +1966,14 @@ guarantee: `message` remains the record, `build_context` re-derives, and a bad s
 lives for one turn instead of becoming a fact about the thread. When persistence lands,
 `SUMMARIZER_VERSION` gets its column and the first bound on the cap can relax.
 
-`context_retrieve` reads `agent_tool_call` and cannot name a `message` row, so a
-summarized turn is not fetchable inside the turn that summarized it. The block that
-carries the summary into the prompt says so rather than inviting a call that cannot be
-served -- `prompts.py`'s rule is that an instruction nothing enforces is a wish, and the
-same applies to a promise.
+What *is* built, since Unit 49, is the retrieval: `context_retrieve` names a `message`
+row and the summary block lists the refs of the turns it replaced. Its own row is
+[A message a model can read back](#a-message-a-model-can-read-back). One thing that
+changed here as a result: a summary no longer has to be sufficient, only a good enough
+index that the model knows which turn to ask for -- a dropped detail costs a tool call
+rather than the detail. What is still owed is granularity, and this is where it should
+be revisited: a summary that folds new turns into a stored one is the shape that stops
+re-reading the whole thread, and it needs persistence first.
 
 ---
 
@@ -3497,6 +3519,131 @@ landed leaves the card gone, no `key` in the redirect, and `outcome=unreachable`
 anyway ("nothing was changed"), which is why the branch is a copy problem before it is a
 code one, and `lib/server/preferences.ts` already names `status: 0` as the case where the
 API said nothing rather than the case where it refused.
+
+## A message a model can read back
+
+Compaction layer 3's other half, built in Unit 49. `context_retrieve` could name an
+`agent_tool_call` row and nothing else, so a turn layer 2 had replaced with a summary
+was gone for the rest of that turn -- and the summary block said so outright rather than
+inviting a call that could not be served.
+
+### Two scopes, one grammar, and no hash
+
+`results.py` predicted this would need *content* addressing, "because a summary
+references `message` rows across runs". It did not, and the prediction is rewritten
+rather than left standing. `m7` is the seventh message of this conversation: `message`
+already has a `seq`, `UNIQUE (conversation_id, seq)` already makes it a key, and the
+argument that made `t3` safe carries over one scope up without a word changed.
+
+That argument is the load-bearing one and it is worth restating, because it is the only
+authorization there is. An ordinal means nothing outside the scope the source was
+constructed against -- `t3` cannot leave its run and `m7` cannot leave its
+conversation -- so a ref the model invents can only ever miss inside the reader's own
+data. There is no id it could pass that would reach somebody else's. A hash would have
+bought a second numbering scheme, which the `t3` decision rejected, in exchange for
+addressing across threads that nothing wants.
+
+`parse_any_ref` is the one parser and it returns which scope it read; `parse_ref` and
+`parse_message_ref` narrow it for the two callers that must not be handed the other
+scope's ordinal. Three near misses are refused by name rather than guessed at: `"3"` is
+the number without the grammar, `"sha256:..."` is Block 04's original form, and
+`"t3:quotes.0.price"` is an *annotation* -- it shares the ordinal but means "the value at
+this path", which is a thing an answer cites and not a thing a retrieval asks for.
+
+### The seam has four methods, and the in-memory one answers all four
+
+`ResultSource` is `fetch`/`refs` over this turn's tool calls and
+`fetch_message`/`message_refs` over this conversation's messages. Both pairs on one
+Protocol, because the tool that reads them is one tool and a second seam would be a
+second object the driver has to construct consistently.
+
+**`MemoryTurnStore` takes the history.** This is the part most easily left out and it is
+the part `results.py`'s own docstring warns about: a Postgres-only `fetch_message` is a
+branch replay regime A can never exercise, so every message retrieval in an eval would
+take the "not found" path forever while the path that matters shipped untested. The
+driver passes the **same** sequence it put on `ThreadContext.history` -- one list read
+two ways, not a second copy of the conversation that could disagree with the prompt.
+
+`PostgresTurnStore` takes `conversation_id`, and it is optional on purpose: two of the
+three drivers that build it -- `report_narrative` and `enrich_alert_narrative` -- open no
+`conversation` row at all, so `None` is the honest answer and the tool turns the empty
+tuple into a sentence saying there is no thread here rather than an `available:` that
+trails off. Requiring it would have forced those two to invent a thread.
+
+### The seq travels on the message and never reaches a provider
+
+`store/conversations.history_for` writes `_seq` onto each loaded message and
+`context.for_provider` strips every `_`-prefixed key -- the `_volatile` convention,
+extended from system blocks to messages. It rides in the same mapping rather than in a
+parallel tuple on `ThreadContext` because layer 2 removes a **prefix** of that list,
+which is exactly the operation that desynchronises two containers indexed the same way.
+
+A history assembled by hand carries no `_seq`: every unit test, and `evals/harness.py`
+until a case gets a thread. `summary_block_header(())` then falls back to
+`SUMMARY_BLOCK_NO_REFS`, the sentence saying the turns cannot be retrieved. Keeping that
+branch is not tidiness -- a block promising refs it cannot serve costs a tool call to
+disprove, which is the failure the original sentence was written to avoid.
+
+### A retrieved message is context and never evidence
+
+The two scopes come back in **two shapes**, deliberately. A tool result is splatted at
+the top level with its `as_of` and its `data_quality`, because it is data. A message
+comes back as `ref`, `role`, `content` and `is_evidence: false`, with no envelope,
+because it is not: a message has no observation time -- it has a moment somebody typed
+it, which is a different claim and would be read as the first.
+
+**The flag is honest rather than aspirational, and that rests on two modules agreeing
+while neither names the other.** `verification.receipts_from` numbers *every* tool call
+of the turn into the whitelist, so a retrieval **is** a receipt. But
+`numeric_verify.harvest` admits a leaf only when the whole leaf parses as a number, and
+a sentence does not -- so a price inside retrieved prose is not whitelisted by being
+retrieved, and a model re-quoting it fails verification. Without that, an old answer
+could launder its own figures into the whitelist and a number would become a permanent
+fact with no `as_of`, which is the same failure `domain/summary` refuses one layer up.
+
+A property nothing checks is a property that stops being true, so
+`tests/unit/test_context_retrieve.py` asserts it in both directions **and** carries a
+control on the first scope. Without the control, "a retrieval grounds nothing" is a
+passing reading of the two adversarial tests -- and that reading would break `t`
+retrieval, whose entire purpose is that a cleared result is still a source.
+
+Naming the flag in the negative is deliberate. A retrieval that ever *is* evidence has
+to add a value here rather than remove a key, and adding is the change somebody notices.
+
+### Refs may carry digits; the summary may not
+
+`domain/summary.defects_in` refuses any digit, and `m3` is a digit. It is legal in the
+block only because the gate runs on the model's text **before** the header is joined to
+it -- so the same characters are a refusal in one string and an address in the other.
+`SUMMARIZER_PROMPT` is therefore untouched: asking the summarizer to name a ref would be
+asking it to fail its own gate.
+
+### The one line that makes it reach a user
+
+`conversation_id=conversation_id` where `api/v1/chat.py` builds the store. With that line
+set to `None` the entire suite passed and every `m` ref in production would have answered
+"no earlier conversation" -- a defence that exists and can never fire, which is Unit 46's
+button behind an impossible condition in a new place. Two contract tests over replay
+regime A kill that mutant, and they assert on `agent_tool_call.result` rather than on the
+answer, because the model is a recording and would say the same thing with an empty
+context.
+
+`TOOLSET_VERSION` moved 7 -> 8 with **no** new tool. A changed tool description sits at
+the very front of the cached prefix, so it is the same prefix-invalidating event a new
+tool is, and `domain/threads.resumable` consequently refuses a later turn on every thread
+opened under 7. That is the rule working; it is written down here so it is noted rather
+than discovered.
+
+### Observed, and not a defect
+
+A 7B given 116 refs picks one at random. On a sixty-turn thread the header lists every
+replaced message, so its usefulness degrades with length while the *summary* is what
+tells the model which ref to want -- a small model retrieved `m32`, got filler, and said
+honestly that the names were not there. That is a statement about summary quality rather
+than about this mechanism, and it points at the same place the granularity note above
+does: an incremental summary, once one is persisted.
+
+---
 
 ## A second turn on one thread
 

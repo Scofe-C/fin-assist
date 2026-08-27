@@ -514,13 +514,28 @@ Designed in full, not yet implemented:
   as a preference, because there is no such preference and the cost is already shown.
 - **The rest of the agent.** Four tools over data that already exists, plus
   `context_retrieve` and `load_skill`. `numeric_verify`'s L4 async judge waits on
-  Block 08's mode B, and so does the rubric judge. All three compaction layers are in as
-  of Unit 47: the summary is written by the same client the turn uses, billed to the same
-  run, and refused outright if it carries a digit, a Chinese numeral or a receipt marker
-  -- a summary has no transcript to be checked against, so every number in one is
-  unsourced by construction. What is not in is persistence: the summary lives for one
-  turn, `message` stays the record, and `conversation.summary` still has no writer. So a
-  long thread is compressible but not yet cheap. **Both hosted providers are
+  Block 08's mode B, and so does the rubric judge. All three compaction layers are in, and the
+  third of them only since Unit 49 -- Unit 47's record said "all three" when layer 3
+  could name a tool call and not a message, which meant a turn replaced by a summary
+  was unreadable for the rest of that turn. Layer 2 writes the summary with the same
+  client the turn uses, billed to the same run, and it is refused outright if it
+  carries a digit, a Chinese numeral or a receipt marker -- a summary has no
+  transcript to be checked against, so every number in one is unsourced by
+  construction. Layer 3 is what makes that survivable: the summary block lists the
+  turns it replaced as `m1, m2, ...` and `context_retrieve` reads any of them back.
+  A message comes back as prose marked `is_evidence: false`, so it restores what was
+  said and grounds no figure -- for a number the model calls a tool again.
+
+  Unit 49 also found layer 2 running only at a turn's **first** checkpoint. The
+  question being asked is folded into the history so round two does not lose it, and
+  the boundary that separates this turn from the thread was counting rather than
+  reading a mark -- so once a tool round had happened, compaction reported a
+  malformed history and summarized nothing. Which is the checkpoint that matters: a
+  context goes over the threshold *because* tool results arrived.
+
+  What is not in is persistence: the summary lives for one turn, `message` stays the
+  record, and `conversation.summary` still has no writer. So a long thread is
+  compressible but not yet cheap. **Both hosted providers are
   demo surfaces only**, for unrelated reasons and neither of them the price:
   Google's terms say unpaid content is used to improve its products and may be
   read by human reviewers, and DeepSeek -- which has no free tier at all -- says

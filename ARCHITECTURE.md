@@ -257,8 +257,9 @@ app/
     core.py            run_turn: the tool loop. Imports no driver, no
                        database                                            built
     budget.py          five limits, list-price cost accounting, pure       built
-    context.py         the nine prompt segments, the cache breakpoint, and the
-                       two channels segment [5] renders for                built
+    context.py         the nine prompt segments, the cache breakpoint, the two
+                       channels segment [5] renders for, and the two markers
+                       for_provider strips -- _volatile and THIS_TURN      built
     llm/base.py        the LLMClient seam: one protocol, narrow on
                        purpose                                             built
     llm/replay.py      replay regime A -- recorded responses, no model     built
@@ -279,10 +280,11 @@ app/
                        and `summary@`, which is not one of them              built
     compaction.py      layer 1, tool-result clearing, and the threshold a
                        client with its own ceiling narrows. Pure           built
-    summarize.py       layer 2, the reversible summary, and the hook that
-                       composes the two -- layer 1 first, always             built
-    results.py         the ResultSource seam context_retrieve reads
-                       through                                             built
+    summarize.py       layer 2, the reversible summary, the hook that composes
+                       the two -- layer 1 first, always -- and the boundary that
+                       is a mark rather than a parity                        built
+    results.py         the ResultSource seam context_retrieve reads through:
+                       two scopes, `t{seq}` and `m{seq}`, and one parser        built
     skills/            the loader, VERSION, and two of the four skills; under
                        app/ because the Dockerfile copies app/           partial
                        (tier 3 refused by the design; two skills blocked)
@@ -314,8 +316,9 @@ app/
     report.py          freeze, read back, append a narrative version, publish.
                        Both write-once rules live here                     built
     conversations.py   conversation + message, reading one run back,
-                       user_message_quoting, and the four reads a second turn
-                       needs -- thread_for, next_seq, history_for, touch    built
+                       user_message_quoting, the four reads a second turn
+                       needs -- thread_for, next_seq, history_for, touch -- and
+                       the two layer 3 reads a `m` ref resolves through     built
     users.py           base_currency, timezone and email                   built
     preferences.py     the active read, the startup defaults, seen_at,
                        set_from_form, and the proposal statements          built
@@ -459,8 +462,8 @@ One line of responsibility each.
 | `alert_engine` | The alert state machine, its rule evaluation, and what this build can evaluate at all | partial (the machine is complete and `ACKED` has a producer; one of four rule types is evaluated, on two of its four references, and `capability` says which of three reasons refuses the rest) |
 | `outbox` | Transactional outbox; exactly-once-observable notification | built (two channels and two windows, sized independently. A narrative arriving after its mail is dropped and logged rather than forced -- the design's one otherwise-silent failure mode) |
 | `report` | Deterministic facts plus regenerable narrative | partial (facts, narrative, surface, delivery, preferences and backfill all built; five facts carry a reason token because this build has no producer for them. Block 07 section 2 is closed) |
-| `agent_tools` | Validate, call, serialize. No calculation | partial (four tools over data that exists, plus `context_retrieve` and `load_skill`, the two written-down exceptions to the result envelope. `get_instrument_history`, `get_news`, `get_user_preferences` and `search_instruments` remain) |
-| `agent_runtime` | Tool loop, budget, context assembly, compaction, replay, and the nine prompt segments | partial (loop, budget, context, replay regime A, verification, run persistence, all three compaction layers, three-tier skill loading with tier 3 refused by the design, and **three** provider clients behind one unchanged seam, chosen per `trigger` -- two hosted and, since Unit 48, a local Qwen through Ollama, which has no key, no price and a context window this side has to set. Segment [8] has a producer since Unit 45, so a thread takes more than one turn; layer 2 replaces the earlier ones since Unit 47, billed to the same run and refused outright if the summary carries a number. What is absent is **persistence** -- the summary lives for one turn, so a long thread is compressible rather than cheap -- and the half of layer 3 that would let `context_retrieve` name a `message` row) |
+| `agent_tools` | Validate, call, serialize. No calculation | partial (four tools over data that exists, plus `context_retrieve` and `load_skill`, the two written-down exceptions to the result envelope -- and since Unit 49 `context_retrieve` answers in **two** shapes, because a `t` ref returns data and an `m` ref returns what somebody said. `get_instrument_history`, `get_news`, `get_user_preferences` and `search_instruments` remain) |
+| `agent_runtime` | Tool loop, budget, context assembly, compaction, replay, and the nine prompt segments | partial (loop, budget, context, replay regime A, verification, run persistence, all three compaction layers, three-tier skill loading with tier 3 refused by the design, and **three** provider clients behind one unchanged seam, chosen per `trigger` -- two hosted and, since Unit 48, a local Qwen through Ollama, which has no key, no price and a context window this side has to set. Segment [8] has a producer since Unit 45, so a thread takes more than one turn; layer 2 replaces the earlier ones since Unit 47, billed to the same run and refused outright if the summary carries a number, and **all** of layer 3 since Unit 49 -- `context_retrieve` names a `message` row by `m{seq}`, so the summary block lists what it replaced instead of warning the model off. Unit 49 also found layer 2 reachable only at a turn's *first* checkpoint, which is the one that does not fire in production. What is absent is **persistence** -- the summary lives for one turn, so a long thread is compressible rather than cheap) |
 | `numeric_verify` | Check every number in model output against the tool transcript | partial (L1-L3, the tolerance model, a `channel` on the boundary finding, and both halves of the failure path; L4's async judge waits on Block 08. Two entry points, and `verify_within` is stricter than `verify` rather than a reuse of it) |
 | `evals` | Frozen, versioned evaluation across three regimes | partial (Regime 3 mode A built: a frozen world, a loader that refuses an unknown assertion key, three golden cases and seven tests about the harness itself. Regime 1 is mostly built under other names. Regime 2 is blocked on the `arch` decision rather than on work; mode B, the rubric judge and the release pipeline are unbuilt) |
 | `web_api` | REST plus chat SSE; runs no scheduled work | partial (fourteen read-only resources and ten writes -- the correction, and the account create and close. Watchlist and rule creation remain. There is still no edit and no delete on `txn`, and there will not be: on an append-only table a correction is a row. `account` is **not** append-only, which is why closing one is an `UPDATE` and why the two tables answer that question differently) |
@@ -579,7 +582,18 @@ hue is the direction of money.
 - **The LLM never computes a number.** Every figure is produced by `domain/`,
   returned through a tool, and read by the model.
 - **Tools contain no calculation logic.** The single recorded exception is
-  `context_retrieve`, which reads the `agent_tool_call` table.
+  `context_retrieve`, which reads the `agent_tool_call` table and, since Unit 49,
+  the `message` table. Two scopes, one grammar: `t3` is the third tool call of this
+  turn and `m7` the seventh message of this conversation, and both are authorized
+  structurally rather than by a check -- an ordinal means nothing outside the scope
+  the source was constructed against, so a ref the model invents can only miss
+  inside the reader's own data. **A retrieved message is context and never
+  evidence.** It comes back as prose with `is_evidence: false`, and that flag is
+  honest rather than aspirational: `numeric_verify.harvest` admits a leaf only when
+  the whole leaf parses as a number, so a price inside a sentence is not
+  whitelisted by being retrieved and re-quoting it still fails verification. Two
+  modules agreeing, neither naming the other, which is why it is asserted in both
+  directions.
 - **Skill directories contain no `scripts/`.** A skill shipping its own script
   would bypass the tool layer and `numeric_verify` entirely. That rule was written
   into `scripts/check_skills.py` before Block 05 existed and was first *watched
@@ -602,7 +616,9 @@ hue is the direction of money.
   one.
 - **Compaction never modifies the `message` table.** `message` stores the
   conversation that actually happened; `build_context()` re-derives from it each
-  time.
+  time. Since Unit 49 layer 3 *reads* it, which is not the same permission: the
+  read is scoped by conversation **and** by user, because a message ref arrives
+  from model output rather than from a URL.
 - **Summaries never restate specific numbers**, or they become permanent "facts"
   with no `as_of`. Unit 47 gave that line its enforcer, and the enforcer is
   deliberately stricter than the one over answers: `domain/summary.defects_in`
@@ -831,7 +847,7 @@ first is what surfaced that early. **Replay regime A cannot be deferred to the
 end**: it is the precondition for putting chat in front of a user, or every
 subsequent model and prompt change ships unprotected.
 
-Execution is broken into review-gated units, Unit 1 through Unit 41, and every
+Execution is broken into review-gated units, Unit 1 through Unit 49, and every
 one of them is `done`. What each built, the defects it found and what it
 deliberately did not build is [UNITS.md](UNITS.md), one section per unit and
 **newest first**: the reverse of the order they were done in, so the most recent
@@ -983,6 +999,7 @@ section instead.
 | **Adding an LLM provider** | `KNOWN_MODELS` and `DEFAULT_MODELS`, checked against `budget.PRICING` by `tests/unit/test_llm_factory.py`; a `PROVIDERS` entry naming its credential field -- or `settings_field` where there is **no credential**, never an empty `key_field`; its data terms in writing in `.env.example`; the per-round question answered by a **captured pair**; and, for a provider whose **context window is ours to set**, `num_ctx` on every request, a refusal when `prompt_eval_count` reaches it **or when the sum with `eval_count` does**, and a `context_budget` on the seam so `compaction.threshold_for` compacts *before* that refusal can fire | [why](DEPENDENCIES.md#adding-an-llm-provider) |
 | A provider's request or response shape | Capture before decoding, and capture the shape you are about to rely on rather than the one that is easy to get; `fixtures/providers/` | [why](DEPENDENCIES.md#a-providers-request-or-response-shape) |
 | **A compaction pass that costs anything** | `agent/summarize.py`: layer 1 **first** and a pass does one thing, so the loop re-measures between them. `Compaction.usage` and `usage_model` travel back and `run_turn` charges them **before** reading `made_progress` -- the refused paths spend real tokens. The hook is inside the wall deadline. `domain/summary` is the gate and is stricter than `numeric_verify` on purpose; a failing summary is **refused, never edited**, after one repair. `KEEP_LAST_TURNS` protects the antecedent of a follow-up, and whole pairs only. `SUMMARIZER_VERSION` is a fifth version number with no column yet | [why](DEPENDENCIES.md#a-compaction-pass-that-costs-anything) |
+| **A message a model can read back** | `results.parse_any_ref` -- one grammar, two scopes, and an **ordinal** rather than a hash, because the scope is the whole of the authorization. **Four** methods on `ResultSource` and `MemoryTurnStore` answers all four, or regime A never runs the branch. `conversation_id` is **optional**: two drivers open no thread. `_seq` is written by `history_for` and stripped by `for_provider`; a history with none falls back to `SUMMARY_BLOCK_NO_REFS`. Two **shapes**, and `is_evidence: false` is honest only because `harvest` admits a whole-numeric leaf -- assert it in both directions **plus** a control on the `t` scope. The header may carry digits and the summary may not. `TOOLSET_VERSION` moves for a changed description | [why](DEPENDENCIES.md#a-message-a-model-can-read-back) |
 | **A second turn on one thread** | `domain/threads.MAX_TURNS` and the three `RESUME_REFUSALS`; a **NULL** recorded version refuses rather than matching. `services/preferences.resume_thread` is a sibling of `open_thread` and calls `preferences_of` **unchanged**. The refusal is a **4xx before the first byte**, not an SSE event, and it opens **no** `agent_run` row. `next_seq` derives the question's seq and the answer's is that **plus one** -- `history_for` finds a reply at exactly `seq + 1`. History is **raw** content, carries only answered turns, and is **not** a whitelist for `numeric_verify`. `_progress_json` owns the id, not `core.Progress` | [why](DEPENDENCIES.md#a-second-turn-on-one-thread) |
 | **A card the chat surface keeps** | `frontend/lib/chat-stack.ts`: the thread lives **in** the stored blob and `ChatClient.commit` is its only writer -- there is no second key. `cardState` is three answers and `cardStatus` is a **separate** question, because what to print depends on whether a trail is moving and on whether this page is the one that asked. Every refusal **drops its card and hands the question back**. A foreign `STACK_VERSION` is dropped **whole**. The card is the persisted form and therefore carries **no account scope** | [why](DEPENDENCIES.md#a-card-the-chat-surface-keeps) |
 | **A preference reaching a prompt** | Two channels: `context.CHANNELS` and `_CHANNEL_COPY`, whose key sets must match, and chat's two sentences are the **byte-identical default**. A report has no `conversation` row, so its snapshot is frozen in `facts` and read back from there, never live. `domain/preferences.ATTRIBUTABLE` and the five `TIERS`, whose key set must equal `context._TIER_PHRASE`'s. `proposed` is **not** a tier: it is excluded in `store/preferences.active_for`'s `WHERE`, and `tier_of` raises. The classification is `domain/` and the wording is `agent/`, so rewording is a `prompt_version` bump | [why](DEPENDENCIES.md#a-preference-reaching-a-prompt) |

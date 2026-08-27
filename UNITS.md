@@ -7,6 +7,7 @@ status; this is the record behind it. Newest first, in the order the units ran.
 Nothing here is a rule. The rules live in `ARCHITECTURE.md` section 6, and the
 per-change checks in its section 8; this file is why they say what they say.
 
+- [Unit 49: the message a summary stands in for, and a compaction layer that only ran where nobody needed it](#unit-49-the-message-a-summary-stands-in-for-and-a-compaction-layer-that-only-ran-where-nobody-needed-it)
 - [Unit 48: a local model, and a truncation nothing in the response admits to](#unit-48-a-local-model-and-a-truncation-nothing-in-the-response-admits-to)
 - [Unit 47: compaction layer 2, and the cap that made it unreachable](#unit-47-compaction-layer-2-and-the-cap-that-made-it-unreachable)
 - [Unit 46: the card stack, and a button behind a condition that could never be true](#unit-46-the-card-stack-and-a-button-behind-a-condition-that-could-never-be-true)
@@ -76,6 +77,143 @@ and 4, and why is in `docs/LESSONS.md`.
 - Unit 6c -- verify() in run_turn, the first real TurnStore, and the chat system
   prompt that asks for annotations
 - Unit 11 -- daily bars, FX, and a bigger simulated portfolio
+
+## Unit 49: the message a summary stands in for, and a compaction layer that only ran where nobody needed it
+
+Compaction layer 3's other half. `context_retrieve` could name an `agent_tool_call`
+row and nothing else, so a turn layer 2 had replaced with a summary was gone for the
+rest of that turn -- and the summary block said so outright rather than inviting a
+call that could not be served. It says the opposite now: it lists the refs of the
+turns it replaced.
+
+### The ordinal disproved the file's own prediction
+
+`results.py` ended by predicting that layer 2 would need **content** addressing,
+"because a summary references `message` rows across runs". It did not. `m7` is the
+seventh message of this conversation: `message` already has a `seq`, `UNIQUE
+(conversation_id, seq)` already makes it a key, and the argument that made `t3` safe
+carries over one scope up without a word changed -- an ordinal means nothing outside
+the scope the source was constructed against, so a ref the model invents can only
+ever miss inside the reader's own data. A hash would have bought a second numbering
+scheme, which is what the `t3` decision rejected, for addressing across threads that
+nothing wants. The paragraph is rewritten rather than left standing.
+
+### Two shapes, and one of them is not evidence
+
+A `t` ref returns data: splatted at the top level with its `as_of` and its
+`data_quality`. An `m` ref returns `ref`, `role`, `content` and `is_evidence: false`,
+with no envelope -- a message has no observation time, it has a moment somebody typed
+it, and dressing prose in an evidence envelope invites exactly the quotation
+`numeric_verify` would then refuse.
+
+That flag is honest rather than aspirational, and the reason is two modules agreeing
+while neither names the other. `verification.receipts_from` numbers **every** tool
+call of the turn into the whitelist, so a retrieval *is* a receipt -- but
+`numeric_verify.harvest` admits a leaf only when the whole leaf parses as a number,
+and a sentence does not. So a price inside retrieved prose never reaches the
+whitelist, and a model re-quoting its own earlier figure fails verification. Without
+that, an old answer could launder its own numbers into evidence and a figure would
+become a permanent fact with no `as_of` -- the same failure `domain/summary` refuses
+one layer up.
+
+A property nothing checks is a property that stops being true, so it is asserted in
+both directions **and** with a control on the first scope. The control is not
+padding: without it, "a retrieval grounds nothing" is a passing reading of the two
+adversarial tests, and that reading would break `t` retrieval, whose entire purpose
+is that a cleared result is still a source.
+
+### Layer 2 was reachable only at the checkpoint that never fires
+
+Found by driving the new capability rather than by reading anything. Sixty-turn
+thread, hosted model, two tool calls, context over the threshold -- and layer 2
+refused with "the loaded history is not the alternating user/assistant pairs this
+layer knows how to replace". The history was fine. The list was wrong.
+
+`core._folded` puts the question being asked into `history` so that round two does
+not lose it, and `_append_repair` can add a second message with no tool block at
+all. `_this_turn_starts_at` finds this turn's messages by tool-block id, so neither
+of those was excluded, `prior` came back odd, and the pairs check refused.
+
+The consequence was not a wrong summary. It was **no summary, at every checkpoint
+except the first** -- which is the opposite of the one that matters, because a
+context goes over the threshold *because* tool results arrived. Unit 47 verified the
+first checkpoint, where `history` is exactly what the driver loaded, and could not
+have seen this. Unit 49 saw it because a summarized turn had finally become worth
+fetching back.
+
+`context.THIS_TURN` marks what `core` appends and `summarize._thread_history` trims a
+trailing run of it. A mark is a fact where parity was an inference: it held for one
+appended message and at two would have summarized the question and its repair as
+though they were a prior turn, which is worse than refusing. The trim is trailing
+rather than a filter, because a mark in the middle can only come from `history`
+being assembled wrong and filtering would remove half a pair -- producing a refusal
+that blames the shape of the history, which is the misdirection being removed.
+
+### The one line that made it reach a user, and the mutant that found it untested
+
+`conversation_id=conversation_id`, where `api/v1/chat.py` builds the store. Set to
+`None`, every unit test, every contract test and every live run still passed
+identically, and every `m` ref in production would have answered "no earlier
+conversation". A defence that exists and can never fire is Unit 46's button behind
+an impossible condition, one unit later.
+
+Two contract tests over replay regime A now kill that mutant, and they assert on
+`agent_tool_call.result` rather than on the answer -- the model is a recording and
+would have said the same thing with an empty context. The recorded answer
+deliberately does **not** quote a figure out of the retrieved prose: that is what
+`numeric_verify` refuses, and having this test fail there would be the right refusal
+in the wrong place.
+
+### Two things that had to stay apart
+
+`MemoryTurnStore` takes the history. A Postgres-only `fetch_message` would have
+reproduced, in the module whose docstring warns against it, the exact defect that
+module exists to prevent: a branch regime A can never exercise, taking the "not
+found" path forever while the path that matters ships untested. The driver passes
+the same sequence it put on `ThreadContext.history` -- one list read two ways, not a
+second copy of the conversation that could disagree with the prompt.
+
+And the refs may carry digits while the summary may not. `domain/summary.defects_in`
+runs on the model's text before the header is joined to it, so `m3` is an address in
+one string and a refusal in the other. `SUMMARIZER_PROMPT` is untouched: asking the
+summarizer to name a ref would be asking it to fail its own gate.
+
+### Live verification
+
+Four runs, two providers, and the interesting ones are the two that did not go to
+plan.
+
+- **Local Qwen, sixty-turn thread.** Layer 2 replaced the earlier turns; the model
+  called `context_retrieve` with `m2`, recovered the planted fact, verified, and
+  completed at no cost. The retrieval path firing on a model with no idea it was
+  being tested is the whole point of the exercise.
+- **Local Qwen, second attempt.** It picked `m32` out of 116 refs, got filler back,
+  and said honestly that the names were not there. Recorded rather than fixed: the
+  header lists every replaced message, so its usefulness degrades with thread length
+  while the summary is what tells the model *which* ref to want. That is an
+  observation about summary quality, and it points at the incremental summary that
+  persistence would enable.
+- **Hosted model, before the boundary fix.** `budget_exceeded`, with compaction
+  reporting a malformed history. The defect above.
+- **Hosted model, after.** Fifty-eight turns summarized, 116 refs, 88,649 characters
+  down to 324; the model called `context_retrieve('m1')` and quoted the first message
+  of the thread back word for word; verified, completed.
+
+The probe that made the last one decisive is worth keeping: ask for **verbatim
+wording**. A summary can carry a name -- the hosted summarizer kept "Northgate
+Securities" and "Priya" in 297 characters -- so a planted fact is not proof that
+anything was retrieved. Nothing but the row itself can supply the exact words.
+
+### Deliberately not built
+
+Persistence, still. `conversation.summary`, `summary_upto_message_id` and
+`summarizer_version` have had no writer since migration 007 and still do. Layer 3
+changes what a summary has to be -- an index rather than a sufficient account, since
+a dropped detail now costs a tool call rather than the detail -- but it does not make
+a long thread cheap. That remains the next piece, and it is where the
+one-pass-over-the-whole-span decision should be revisited.
+
+---
 
 ## Unit 48: a local model, and a truncation nothing in the response admits to
 

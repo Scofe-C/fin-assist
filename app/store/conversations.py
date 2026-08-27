@@ -18,10 +18,14 @@ rather than each holding a copy of the grammar.
 ## `token_estimate` stays NULL
 
 The column exists for compaction layer 2, which re-derives a context from these
-rows and needs to know what it is spending. Layer 2 is not built. Writing a number
-now would put a value in a column nobody reads, computed by a rule layer 2 may not
-use -- and a wrong estimate is worse than an honest NULL, which is what "cannot be
-computed has its own representation" means applied to a column.
+rows and needs to know what it is spending. Layer 2 landed in Unit 47 and does not
+read it: `agent/compaction.estimate_tokens` measures the assembled prompt rather
+than summing a per-row estimate, because what decides a compaction is the size of
+what is about to be sent and not the size of what was stored. So the column still
+has no reader, and writing a number now would put a value in a column nobody reads
+computed by a rule nobody uses -- and a wrong estimate is worse than an honest
+NULL, which is what "cannot be computed has its own representation" means applied
+to a column.
 
 `updated_at` gets the opposite treatment for the opposite reason, and Unit 45 is
 where it had to. It is `NOT NULL DEFAULT now()` and had no `UPDATE` anywhere, which
@@ -35,8 +39,20 @@ has to tell the truth, so `touch` writes it.
 
 `title`, `summary`, `summary_upto_message_id` and `summarizer_version` are
 compaction layer 2's, named in Block 04 -- the reversible summary, whose hard part
-is that a summary must restate no number. They wait together, and none of them is
-an oversight this unit left behind.
+is that a summary must restate no number. Unit 47 built the summary and
+deliberately did not persist it: it lives for one turn, so a bad summary can never
+become a fact about the thread. What these columns would buy is a long thread
+being *cheap* rather than merely possible, and that is still owed.
+
+## What layer 3 reads here, since Unit 49
+
+`fetch_message` and `message_seqs`, below. `context_retrieve` could name an
+`agent_tool_call` row and nothing else, so a turn layer 2 had replaced with a
+summary was unreadable for the rest of that turn. It is readable now, by
+`m{seq}` -- which is why `history_for` carries the seq out with each message.
+Reading this table is not writing to it: section 6's rule that compaction never
+modifies `message` is untouched, and the read is scoped by user as well as by
+conversation because the ref arrives from model output.
 """
 
 from __future__ import annotations
