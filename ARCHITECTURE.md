@@ -161,8 +161,10 @@ built, and what the rest is waiting on, area by area, is
 
 ## 6. Invariants
 
-These hold across the whole codebase. Several are enforced by a gate; the rest
-are conventions that a reviewer should treat as blocking.
+These hold across the whole codebase. Several are enforced by a gate; the rest are
+conventions a reviewer should treat as blocking. Where a rule has a row in section 8,
+the argument behind it is in [dependencies.md](docs/technical/dependencies.md) and
+only the rule is stated here.
 
 ### Money and numbers
 
@@ -179,37 +181,32 @@ are conventions that a reviewer should treat as blocking.
 
 ### Missing is not zero
 
-**"Cannot be computed" always has a representation distinct from zero**, all the
-way to the rendered pixel. This has been independently required three times:
-`INSUFFICIENT_DATA` is not `OK`; `portfolio_metric.value = NULL` is not `0`;
-`alerts.available = false` is not `alerts.fired = 0`. The same discipline
-applies to test output -- `check_all.py` prints `SKIP` distinctly from `PASS` and
-says outright that a skipped check did not pass, after a swallowed exception
-once disguised a driver bug as a green run of fourteen skips.
+**"Cannot be computed" always has a representation distinct from zero**, all the way
+to the rendered pixel. Three independent instances: `INSUFFICIENT_DATA` is not `OK`;
+`portfolio_metric.value = NULL` is not `0`; `alerts.available = false` is not
+`alerts.fired = 0`. Test output as well -- `check_all.py` prints `SKIP` distinctly
+from `PASS` and says outright that a skipped check did not pass, after a swallowed
+exception once disguised a driver bug as a green run of fourteen skips.
 
-The dual of the rule, and the one that is easier to break: **a marker for
-"absent" must never be compared as if it were a value.** `NO_SEQ = -1` says the
-provider gave no ordering information, and comparing it arithmetically made "we
-cannot tell these two apart" indistinguishable from "these are the same tick" --
-which silently discarded 85% of a provider's trades, and with them the volume
-and `tick_count` of every bar those trades belonged to. A sentinel needs an
-explicit branch at every comparison site, in every language: the same fix had to
-land twice, once in Python and once in the Lua that Redis runs.
+The dual of the rule, and the half that is easier to break: **a marker for "absent"
+must never be compared as if it were a value.** `NO_SEQ = -1` says the provider gave
+no ordering information. Compared arithmetically it made "we cannot tell these two
+apart" read as "these are the same tick", which discarded 85% of a provider's trades
+and with them the volume and `tick_count` of every bar those trades belonged to. A
+sentinel needs an explicit branch at every comparison site, in every language: the
+same fix had to land twice, once in Python and once in the Lua that Redis runs.
 
-Related but distinct: **stale** is a display concept (grey it out, still show
-it), while `INSUFFICIENT_DATA` is an alerting state (freeze the state machine,
-notify nobody). Do not use one threshold table for both.
+**stale** is a display concept -- grey it out, still show it -- while
+`INSUFFICIENT_DATA` is an alerting state -- freeze the state machine, notify nobody.
+One threshold table cannot serve both.
 
-And the aggregate of many freshnesses is **the weakest of them, always**. A
-figure computed from several prices carries the oldest of those prices as its
-`as_of`, never the newest and never `now()`, or one live quote vouches for four
-settled closes. That rule is what makes an envelope trustworthy and it is also
-what makes it look broken: with crypto live and US equities at yesterday's
-close, the correct envelope sits on yesterday every night. So a page showing one
-says **which** claim it is making -- the oldest of a named set, and where the
-other end of that set is -- rather than quietly presenting a minimum as a fact
-about everything. The distinction is carried by structure, never by hue, because
-hue is the direction of money.
+**The aggregate of many freshnesses is the weakest of them, always.** A figure
+computed from several prices carries the oldest of them as its `as_of`, never the
+newest and never `now()`, or one live quote vouches for four settled closes. With
+crypto live and US equities at yesterday's close, the correct envelope sits on
+yesterday every night, so a page showing one says **which** claim it is making: the
+oldest of a named set, and where the other end of that set is. That distinction is
+carried by structure, never by hue, because hue is the direction of money.
 
 ### Time and adjustment
 
@@ -229,14 +226,13 @@ hue is the direction of money.
 
 - **Append-only tables**: `txn`, `alert_event`, `user_preference`,
   `report_narrative`, `agent_run`, `agent_tool_call`. Corrections are written as
-  reversing records; never `UPDATE` or `DELETE`. On `txn` that is now a product
-  feature rather than only a convention, and the rule the fold applies is
-  **removal in pairs**: the correcting row and the row it names are both dropped
+  reversing records; never `UPDATE` or `DELETE`. On `txn` the rule the fold applies
+  is **removal in pairs**: the correcting row and the row it names are both dropped
   and neither one's arithmetic is read, retroactively at every `as_of`, because a
-  transaction entered by mistake did not happen on any date. What is *not*
-  resolved is ambiguity -- a chain of corrections, or two rows correcting one --
-  because both have a plausible net answer that is wrong, and a wrong number with
-  a `frozenset` behind it is worse than a refusal.
+  transaction entered by mistake did not happen on any date. What is *not* resolved
+  is ambiguity -- a chain of corrections, or two rows correcting one -- because both
+  have a plausible net answer that is wrong, and a wrong number is worse than a
+  refusal.
 - **A new `DOMAIN` must not collide with a `pg_catalog` type name.** On
   collision `CREATE DOMAIN` still succeeds, but `pg_catalog` sits first in
   `search_path` and every referencing column silently gets the built-in type.
@@ -244,13 +240,13 @@ hue is the direction of money.
   `pg_catalog.money` and had to be renamed `amt`.
 - **Every external seam has a recorded fixture**, and CI makes no network access.
 - **A `src` column names a writer, not a guarantee about the whole row.** On
-  `minute_bar` the row is a column-wise merge, so `src` is the provider of the
-  most recent tick folded in and says nothing about where `open` or `tick_count`
-  came from. What keeps that honest is one writer per instrument at a time, not
-  the merge rule; a `COMMENT ON` records this where a reader of the schema will
-  meet it. A `DOMAIN` does not carry `NOT NULL`, so per-column nullability has
-  to be stated per column -- three of `minute_bar`'s four price columns were
-  nullable because a trailing `NOT NULL` bound only to the last one.
+  `minute_bar` the row is a column-wise merge, so `src` is the provider of the most
+  recent tick folded in and says nothing about where `open` or `tick_count` came
+  from. What keeps that honest is one writer per instrument at a time, not the merge
+  rule, and a `COMMENT ON` records it where a reader of the schema will meet it.
+- **A `DOMAIN` does not carry `NOT NULL`**, so nullability has to be stated per
+  column: three of `minute_bar`'s four price columns were nullable because a
+  trailing `NOT NULL` bound only to the last one.
 
 ### Jobs and delivery
 
@@ -271,24 +267,18 @@ hue is the direction of money.
 
 - **The LLM never computes a number.** Every figure is produced by `domain/`,
   returned through a tool, and read by the model.
-- **Tools contain no calculation logic.** The single recorded exception is
-  `context_retrieve`, which reads the `agent_tool_call` table and, since Unit 49,
-  the `message` table. Two scopes, one grammar: `t3` is the third tool call of this
-  turn and `m7` the seventh message of this conversation, and both are authorized
-  structurally rather than by a check -- an ordinal means nothing outside the scope
-  the source was constructed against, so a ref the model invents can only miss
-  inside the reader's own data. **A retrieved message is context and never
-  evidence.** It comes back as prose with `is_evidence: false`, and that flag is
-  honest rather than aspirational: `numeric_verify.harvest` admits a leaf only when
-  the whole leaf parses as a number, so a price inside a sentence is not
-  whitelisted by being retrieved and re-quoting it still fails verification. Two
-  modules agreeing, neither naming the other, which is why it is asserted in both
-  directions.
+- **Tools contain no calculation logic.** The one recorded exception is
+  `context_retrieve`, which reads the `agent_tool_call` and `message` tables. Two
+  scopes, one grammar: `t3` is the third tool call of this turn and `m7` the seventh
+  message of this conversation, and an ordinal is the authorization in itself,
+  because it means nothing outside the scope its source was built against. **A
+  retrieved message is context and never evidence** -- it comes back with
+  `is_evidence: false`, and the flag is honest because `numeric_verify.harvest`
+  admits a leaf only when the whole leaf parses as a number, so re-quoting a price
+  out of a retrieved sentence still fails verification.
 - **Skill directories contain no `scripts/`.** A skill shipping its own script
-  would bypass the tool layer and `numeric_verify` entirely. That rule was written
-  into `scripts/check_skills.py` before Block 05 existed and was first *watched
-  firing* in Unit 31 -- there had been no skills to fire it on, which is the same
-  shape as a defence with no test.
+  would bypass the tool layer and `numeric_verify` entirely.
+  `scripts/check_skills.py` enforces it.
 - **A skill restates no rule the prompt already carries.** The annotation grammar
   and the calc operator list live in the system prompt, and the operator list is
   built from `CALC_OPERATORS` so it cannot drift from the evaluator. A copy in a
@@ -298,60 +288,49 @@ hue is the direction of money.
   whose enforcing counterpart is `numeric_verify.mask_non_financial`.
 - **A check that mutates output is not a check.** `numeric_verify` fails the run
   and surfaces the failure; it never edits a number, a verdict or a sentence into
-  agreement, and neither does anything else on this boundary. A patched answer
-  keeps the reasoning that produced the wrong one, so the artefact contradicts
-  itself and the provenance badge asserts a check that did not really pass. The
-  same applies to the no-directional-output rule under product boundaries: it is
-  enforced by the run failing, not by rewriting a recommendation into a milder
-  one.
+  agreement, and neither does anything else on this boundary. A patched answer keeps
+  the reasoning that produced the wrong one, so the artefact contradicts itself and
+  the provenance badge asserts a check that did not really pass. The
+  no-directional-output rule under product boundaries works the same way: the run
+  fails, rather than a recommendation being rewritten into a milder one.
 - **Compaction never modifies the `message` table.** `message` stores the
   conversation that actually happened; `build_context()` re-derives from it each
-  time. Since Unit 49 layer 3 *reads* it, which is not the same permission: the
-  read is scoped by conversation **and** by user, because a message ref arrives
-  from model output rather than from a URL.
+  time. Layer 3 *reads* it, which is not the same permission: the read is scoped by
+  conversation **and** by user, because a message ref arrives from model output
+  rather than from a URL.
 - **Summaries never restate specific numbers**, or they become permanent "facts"
-  with no `as_of`. Unit 47 gave that line its enforcer, and the enforcer is
-  deliberately stricter than the one over answers: `domain/summary.defects_in`
-  refuses **any** digit, any Chinese numeral and any bracketed marker, reading
-  `extract_numbers` with `mask=False`. The masking that protects an answer --
-  `mask_non_financial`, which exists so a correct sentence is never withheld over a
-  timestamp -- is a hole in a summary, because a summary has no transcript to be
-  checked against and every number in one is unsourced by construction. A marker is
-  refused for a sharper reason than being noise: history returns to the prompt raw,
-  so a copied `[t1:...]` does not dangle in the next turn, it resolves to that
-  turn's first tool call. A summary that breaks the rule is **refused, never
-  edited** -- one repair attempt, then the compaction pass reports no progress.
-- **Within one thread the tool list, the skill index and the preference snapshot are frozen** --
-  prefix cache reuse, and zero instruction conflict. Unit 45 gave the first two an
-  enforcer, which they had never needed: a thread could not outlive a request, so there
-  was no second turn for a moved toolset to be observed by. `conversation` records what
-  a thread was opened under and `domain/threads.resumable` **refuses** a later turn if
-  either has moved -- Block 04's own reading of the rule, since a running process cannot
-  hold an older registry. A NULL recorded version refuses rather than matching, because
-  every row written before migration 028 has one. Freezing them is necessary
-  and not sufficient: the provider renders `tools` ahead of `system` and
-  `messages`, so tool definitions sit at the very front of the cached prefix and
-  are emitted in sorted order. A registry iterating a dict in insertion order
-  would change the prefix between two processes that registered the same tools in
-  a different sequence -- a cache miss with nothing in the diff to explain it.
+  with no `as_of`. The enforcer is `domain/summary.defects_in`, and it is
+  deliberately stricter than `mask_non_financial` over answers: it refuses **any**
+  digit, any Chinese numeral and any bracketed marker, reading `extract_numbers`
+  with `mask=False`. A summary has no transcript to be checked against, so every
+  number in one is unsourced by construction; and a copied `[t1:...]` does not
+  dangle in the next turn, it resolves to that turn's first tool call. A summary
+  that breaks the rule is **refused, never edited**.
+- **Within one thread the tool list, the skill index and the preference snapshot
+  are frozen**, for prefix cache reuse and zero instruction conflict.
+  `conversation` records what a thread was opened under and
+  `domain/threads.resumable` **refuses** a later turn if either has moved. Freezing
+  them is necessary and not sufficient: the provider renders `tools` ahead of
+  `system` and `messages`, so tool definitions sit at the very front of the cached
+  prefix and are emitted in **sorted** order. A registry iterating a dict in
+  insertion order would change the prefix between two processes that registered the
+  same tools in a different sequence -- a cache miss with nothing in the diff to
+  explain it.
 - **Holdings never go into a prompt**; they are reachable only through a tool.
   Two reasons: cache stability and correctness.
 - A preference with `source='default'` and `seen_at IS NULL` **must not be called
-  a user preference.** Enforced since Unit 30a by `domain/preferences.ATTRIBUTABLE`,
-  a closed set over five tiers, rather than by asking the prompt to remember it --
-  and the prompt carries one instruction saying what to do instead, because naming
-  the tier is not the same as declining to answer from it. A `proposed` preference
-  enters no prompt at all: that is an exclusion in `store/preferences.active_for`'s
-  `WHERE` clause, and `tier_of` raises if one ever reaches it. Unit 30b gave the two
-  default tiers their producer -- `seen_at` is written by a card being rendered --
-  and `/settings` displays the same verdict the prompt is built from, because both
-  read `tier_of` over `active_for` rather than each deciding for itself. Unit 30d-1
-  gave `proposed` its producer, and the rule that makes a model-written row safe is not
-  the status: it is that the **quote must be verbatim in a `user` message of that
-  conversation** or nothing is written at all. A preference the model believes it heard,
-  evidenced by a sentence the user never wrote, is the same class of failure as a
-  fabricated number -- and it is checked the same way, against the material the model
-  was given rather than against its confidence.
+  a user preference.** `domain/preferences.ATTRIBUTABLE`, a closed set over five
+  tiers, decides that, rather than the prompt being asked to remember it -- and the
+  prompt carries one instruction saying what to do instead, because naming the tier
+  is not the same as declining to answer from it. A `proposed` preference enters no
+  prompt at all, and `/settings` displays the same verdict the prompt is built from,
+  because both read `tier_of` over `store/preferences.active_for`. What makes a
+  model-written row safe is not its status but its evidence: the **quote must be
+  verbatim in a `user` message of that conversation** or nothing is written at all.
+  A preference the model believes it heard, evidenced by a sentence the user never
+  wrote, is the same class of failure as a fabricated number, and it is checked the
+  same way -- against the material the model was given rather than against its
+  confidence.
 - Every tool result carries top-level `as_of` and `data_quality` (coverage plus
   the stale list), and a hard 32KB size cap with `truncated: true` and
   `omitted_count`. Without the cap, a three-year history request returns hundreds
@@ -362,23 +341,22 @@ hue is the direction of money.
 - **A run that ran out of budget is not a short successful run.** Deadline and
   tool-budget exhaustion are recorded on `agent_run` as their own outcome, beside
   which stage degraded and why. This is "missing is not zero" applied to the agent
-  loop, and the failure it prevents is the one directly above: a truncated
-  transcript that reads as complete invites exactly the same invention as a
-  truncated JSON document.
+  loop, against the same failure as the rule above it: a truncated transcript that
+  reads as complete invites the same invention as a truncated JSON document.
 - **Prose is never streamed token by token, and no progress event carries a tool
   result.** The first half follows from verification running on a complete answer:
   a figure on screen before the check finishes is a figure already believed, and a
   correction afterwards is worse than a wait. The second is the free-tier boundary
   applied to the way out -- a channel that exists to say "fetching quotes" must not
   become a second path for the quotes.
-- **Four version numbers move independently**: `prompt_version`,
-  `toolset_version`, `skillset_version`, `facts_version`. `prompt_version` has
-  three namespaces that evolve separately: `chat@`, `report@`, `alert_enrich@`.
-  Since Unit 47 there is a fifth, `SUMMARIZER_VERSION` (`summary@`), and it is
-  deliberately not a `prompt_version` namespace: rewording the summarizer does not
-  invalidate a chat evaluation and rewording chat does not make an old summary
-  wrong. It has no column yet -- `conversation.summarizer_version` is where it goes
-  when a summary is first persisted -- so today it is logged with the pass.
+- **Five version numbers move independently**: `prompt_version`,
+  `toolset_version`, `skillset_version`, `facts_version` and `SUMMARIZER_VERSION`.
+  `prompt_version` has three namespaces that evolve separately -- `chat@`,
+  `report@`, `alert_enrich@` -- and `summary@` is deliberately not a fourth of
+  them: rewording the summarizer does not invalidate a chat evaluation and
+  rewording chat does not make an old summary wrong. `SUMMARIZER_VERSION` has no
+  column yet, and `conversation.summarizer_version` is where it goes when a summary
+  is first persisted, so today it is logged with the pass.
 
 ### Product boundaries
 
@@ -394,30 +372,29 @@ described. So every provider configured today is a development and demo surface,
 running as migration 012's seeded user, and `scripts/try_agent_turn.py` hard-codes
 that user rather than accepting one.
 
-**A driver nobody asked for cannot hard-code its user, so it checks it.** Every
-driver up to Unit 28 read a user id off a request and pinned it to `DEMO_USER = 1`,
-which made this rule structural. `enrich_alert_narrative` reads it off the alert
-that fired, and a notification body -- a symbol, a price, a drawdown -- is a
-portfolio described just as much as a tool result is. That turned a guarantee into
-a parameter, safe only for as long as there is one real user, and safe in a way
-nothing in this file or any test would have noticed changing. So the parameter is
-refused: `llm/factory.MODEL_SAFE_USER` is the one id whose data may reach a model,
-checked before the client is built, and it sits beside `TRIGGER_PROVIDERS` because
-every driver must import that module to obtain a client at all. It is the single
-line to relax when a provider commits in writing not to train on its inputs.
+**A driver nobody asked for cannot hard-code its user, so it checks it.** A driver
+answering a request reads a user id off it and pins it to `DEMO_USER = 1`.
+`enrich_alert_narrative` has no request: it reads the user off the alert that fired,
+and a notification body -- a symbol, a price, a drawdown -- is a portfolio described
+just as much as a tool result is. That turns a guarantee into a parameter, safe only
+for as long as there is one real user, and safe in a way nothing in this file or any
+test would have noticed changing. So the parameter is refused:
+`llm/factory.MODEL_SAFE_USER` is the one id whose data may reach a model, checked
+before the client is built, and it sits beside `TRIGGER_PROVIDERS` because every
+driver must import that module to obtain a client at all. It is the single line to
+relax when a provider commits in writing not to train on its inputs.
 `enrich_alert_narrative.ENRICHMENT_USER` is an alias of it, kept because this
 paragraph and its section 8 row both name that symbol in prose and no gate would
 catch either going stale.
 
-Unit 29b made the rule matter more than it did. A report's figures table is not a
-portfolio *described*; it **is** the portfolio -- opening and closing value,
-external flows, every holding's weight and period return, what opened and what
-closed -- and it is sent as the model's entire user message. So `report_narrative`
-refuses ahead of `build_client` for the same reason, and the test guarding it
-asserts an **absence**: no `agent_run` row, because a run opened is data prepared
-to be sent.
+A report makes the rule matter more. Its figures table is not a portfolio
+*described*; it **is** the portfolio -- opening and closing value, external flows,
+every holding's weight and period return, what opened and what closed -- and it is
+sent as the model's entire user message. So `report_narrative` refuses ahead of
+`build_client` for the same reason, and the test guarding it asserts an **absence**:
+no `agent_run` row, because a run opened is data prepared to be sent.
 
-**The axis is the provider's commitment, not the price.** This rule was originally
+**The axis is the provider's commitment, not the price.** The rule was originally
 written as "no real portfolio goes to an *unpaid* tier... a paid key removes the
 constraint; nothing else does", because the only provider was Gemini and there the
 two coincide: Google's terms for the free tier say content submitted to the Unpaid
@@ -426,29 +403,28 @@ reviewers may read, annotate, and process your API input and output", and, as an
 instruction rather than a disclosure: "Do not submit sensitive, confidential, or
 personal information to the Unpaid Services."
 
-Unit 10 disproved the general form. DeepSeek has **no** free tier -- the key under
-test is topped up with real money and carries a zero granted balance -- and it is
-still not safe for real data. Its privacy policy says Personal Data is used "to
-improve and develop the Services and to train and improve our technology, such as
-our machine learning models and algorithms", it states that DeepSeek "directly
-collect, process and store your Personal Data in People's Republic of China", and
-the opt-out it grants is an account setting on the consumer product with no
-verified API-level equivalent. Paying bought capacity, not a commitment.
+DeepSeek disproved the general form. It has **no** free tier -- the key under test
+is topped up with real money and carries a zero granted balance -- and it is still
+not safe for real data. Its privacy policy says Personal Data is used "to improve
+and develop the Services and to train and improve our technology, such as our
+machine learning models and algorithms", it states that DeepSeek "directly collect,
+process and store your Personal Data in People's Republic of China", and the opt-out
+it grants is an account setting on the consumer product with no verified API-level
+equivalent. Paying bought capacity, not a commitment.
 
 So the question to ask of a new provider is whether it commits not to train on our
-inputs and not to have them read by humans, and "is the key paid" is at best a
-proxy for it. Adding a provider means answering that question in writing before
-its first turn, and the answer belongs in `.env.example` beside its key, because
-that is where somebody about to paste a credential will read it.
+inputs and not to have them read by humans, and "is the key paid" is at best a proxy
+for it. Adding a provider means answering that question in writing before its first
+turn, and the answer belongs in `.env.example` beside its key, because that is where
+somebody about to paste a credential will read it.
 
-Unit 48 added the first provider whose answer is **yes**, and it is yes
-structurally rather than contractually: a Qwen running under a local Ollama never
-leaves the machine, so there is no commitment to obtain and nobody to obtain it
-from. That does not by itself move `MODEL_SAFE_USER`. Relaxing the one constant
-that decides whose data may reach a model is a decision to take on its own, with
-its own review, rather than something that arrives attached to a client -- and
-today it would change nothing, because every driver already runs as the seeded
-user.
+One provider's answer is **yes**, and it is yes structurally rather than
+contractually: a Qwen running under a local Ollama never leaves the machine, so
+there is no commitment to obtain and nobody to obtain it from. That does not by
+itself move `MODEL_SAFE_USER`. Relaxing the one constant that decides whose data may
+reach a model is a decision to take on its own, with its own review, rather than
+something that arrives attached to a client -- and today it would change nothing,
+because every driver already runs as the seeded user.
 
 ### Engineering boundaries
 
@@ -460,16 +436,16 @@ at least two real implementations behind it.
 
 ### Source language
 
-The codebase is English -- comments, docstrings, logs, test messages, gate
-output -- enforced by `scripts/check_ascii_source.py`. This is a gate rather than
-a convention for two reasons. Unenforced, "English by default" decays into a
-mix within months, and a mixed codebase is worse than either pure choice because
-you can never predict which language a given comment is in. And non-ASCII bytes
-in config files are a real, already-hit failure: import-linter and Alembic read
-ini-style config with `configparser`, which uses the *system* encoding -- GBK on
-a Chinese Windows box -- so a config with non-ASCII comments dies with a
-`UnicodeDecodeError` whose traceback points at the parser rather than the
-comment. Bilingual UI copy is an i18n feature and unrelated to this rule.
+The codebase is English -- comments, docstrings, logs, test messages, gate output --
+enforced by `scripts/check_ascii_source.py`. It is a gate rather than a convention
+for two reasons. Unenforced, "English by default" decays into a mix within months,
+and a mixed codebase is worse than either pure choice because you can never predict
+which language a given comment is in. And non-ASCII bytes in config files are a
+real, already-hit failure: import-linter and Alembic read ini-style config with
+`configparser`, which uses the *system* encoding -- GBK on a Chinese Windows box --
+so a config with non-ASCII comments dies with a `UnicodeDecodeError` whose traceback
+points at the parser rather than the comment. Bilingual UI copy is an i18n feature
+and unrelated to this rule.
 
 ## 7. Delivery plan
 
