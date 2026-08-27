@@ -5,12 +5,16 @@ so a trace can be **authored against facts**. Block 08 section 3.2 argues that a
 golden value must be produced by calling the same deterministic service rather
 than typed from memory; this is the smallest thing that satisfies that literally.
 
-Why authored rather than harvested. Only five `agent_run` rows in this repository
-are at the current `toolset_version`, and all five were recorded against live
-prices -- two of them report the same portfolio's herfindahl index as 0.16983727
-and 0.16987977, minutes apart. A harvested trace gives you the wire format and
-the failure *shape*; the numbers in it belong to the afternoon it ran. So a case
-takes the shape from a real run and the figures from here.
+Why authored rather than harvested. Measured over the 78 `agent_run` rows carrying
+an `llm_trace`: 28 at `toolset_version` 6, 19 at 7, 4 at 5, 27 with none recorded,
+and **none at all at the current one**. Every one of them was recorded against live
+prices -- two report the same portfolio's herfindahl index as 0.16983727 and
+0.16987977, minutes apart. A harvested trace gives you the wire format and the
+failure *shape*; the numbers in it belong to the afternoon it ran. So a case takes
+the shape from a real run and the figures from here.
+
+Stated per version rather than as "at the current version", which is what stood here
+and went false with no edit behind it.
 
     uv run python scripts/show_eval_world.py
     uv run python scripts/show_eval_world.py --world demo-2026-08 --tool get_positions
