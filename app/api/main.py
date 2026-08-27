@@ -1,7 +1,4 @@
-"""FastAPI application. Read-only REST plus chat SSE; runs no scheduled work.
-
-Health endpoints landed in Unit 1; `POST /v1/chat` and `GET /v1/chat/runs/{id}` in
-Unit 7a. The rest of `/v1/*` waits on Block 03's `services/`.
+"""FastAPI application. REST plus chat SSE; runs no scheduled work.
 
 Health contract:
   GET /healthz  always 200 {"status":"ok"}, checks no dependency -- liveness

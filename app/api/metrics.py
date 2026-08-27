@@ -1,13 +1,12 @@
 """GET /metrics -- Prometheus text exposition format, hand-rolled.
 
-No prometheus_client dependency. The format is a handful of lines of text and
-we export a fixed set of gauges; a library would add a dependency and an
-in-process registry to manage in exchange for nothing here.
+No `prometheus_client` dependency: the format is a handful of lines and the export is a
+fixed set of gauges, so a library would add a dependency and an in-process registry to
+manage in exchange for nothing.
 
-Everything exported is queried live rather than accumulated in memory. These
-are all gauges over database state, so there is no counter to lose across a
-restart, and a scrape reflects reality rather than what this process happened
-to observe.
+Everything is queried live rather than accumulated in memory. These are gauges over
+database state, so there is no counter to lose across a restart and a scrape reflects
+reality rather than what this process happened to observe.
 
 What is worth alerting on, and why each one exists:
 
