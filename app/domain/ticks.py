@@ -31,6 +31,13 @@ from decimal import Decimal
 # rule's own module, keeps Python and Lua reading from the same definition.
 NO_SEQ = -1
 
+# What the last-price guard did with a tick. A closed three, and the split between
+# the two refusals decides whether the bar accumulator sees it: see `verdict`.
+STORED = "stored"
+OUT_OF_ORDER = "out_of_order"
+DUPLICATE = "duplicate"
+TICK_VERDICTS = (STORED, OUT_OF_ORDER, DUPLICATE)
+
 MINUTE = timedelta(minutes=1)
 
 
@@ -147,13 +154,41 @@ def supersedes(candidate: Point, stored: Point | None) -> bool:
     and the count of rejections is a data-quality signal worth exporting -- it
     is the guard doing its job, visible.
     """
+    return verdict(candidate, stored) == STORED
+
+
+def verdict(candidate: Point, stored: Point | None) -> str:
+    """One of `TICK_VERDICTS`: what happens to this tick at the last-price guard.
+
+    `supersedes` is this function asked a yes/no question, so there is one rule
+    rather than two that can disagree.
+
+    The split between the two refusals is what lets the bar accumulator take a
+    tick the last price will not. **A distinct trade that arrived out of order is
+    still a trade**, and its high, low, count and quantity belong in its minute --
+    measured at 20% of the equities feed when they did not. A provable duplicate
+    is not, and folding one in would inflate `tick_count` past what happened.
+
+    Provable is the whole distinction. Only an identical `(as_of_ms, seq)` proves
+    it, and that needs a real sequence number on both sides: `NO_SEQ` marks an
+    absent ordering, so two unsequenced ticks in one millisecond cannot be shown
+    to be the same tick and are not called duplicates here either. `NO_SEQ`
+    against a real sequence at the same instant is refused but **not** proven --
+    it only arises when two providers feed one instrument, and the conservative
+    answer keeps the more informative record without claiming the trade did not
+    happen.
+    """
     if stored is None:
-        return True
+        return STORED
     if candidate.as_of_ms != stored.as_of_ms:
-        return candidate.as_of_ms > stored.as_of_ms
+        return STORED if candidate.as_of_ms > stored.as_of_ms else OUT_OF_ORDER
     if candidate.seq == NO_SEQ and stored.seq == NO_SEQ:
-        return True
-    return candidate.seq > stored.seq
+        return STORED
+    if candidate.seq > stored.seq:
+        return STORED
+    if candidate.seq == stored.seq and candidate.seq != NO_SEQ:
+        return DUPLICATE
+    return OUT_OF_ORDER
 
 
 @dataclass(frozen=True, slots=True)
@@ -181,19 +216,39 @@ class _OpenBar:
     src: str
     volume: Decimal | None
     volume_complete: bool
+    # The instants `open` and `close` came from. Needed because ticks no longer
+    # arrive in order: the last-price guard rejects a straggler and the bar takes
+    # it anyway, so "most recent tick folded in" and "most recent tick received"
+    # stopped being the same sentence.
+    open_ms: int
+    close_ms: int
 
     def add(self, tick: Tick) -> None:
+        # Order-independent, and the reason a straggler can be folded in at all:
+        # a trade that happened belongs in its minute's high, low, count and
+        # volume however late it arrives.
         self.high = max(self.high, tick.price)
         self.low = min(self.low, tick.price)
-        self.close = tick.price
-        # src tracks close, because they answer the same question: both
-        # describe the most recent tick folded in. It used to be set once when
-        # the bucket opened and never updated, which made this layer say
-        # "first provider" while the database upsert said "last provider" --
-        # two opposite rules for one field, in the two places that both
-        # produce it, and neither of them written down.
-        self.src = tick.src
         self.tick_count += 1
+        at = tick.as_of_ms
+        if at < self.open_ms:
+            # An earlier trade than the one that opened this bucket. Before
+            # stragglers were folded in this could not happen -- the guard
+            # admitted only monotonic ticks -- so `open` was set once and never
+            # revisited. It is now the earliest by timestamp, not the first
+            # received.
+            self.open = tick.price
+            self.open_ms = at
+        if at >= self.close_ms:
+            self.close = tick.price
+            self.close_ms = at
+            # src tracks close, because they answer the same question: both
+            # describe the most recent tick folded in. It used to be set once
+            # when the bucket opened and never updated, which made this layer
+            # say "first provider" while the database upsert said "last
+            # provider" -- two opposite rules for one field, in the two places
+            # that both produce it, and neither of them written down.
+            self.src = tick.src
         if tick.volume is None:
             # One tick without volume makes the bar's total unknowable, and an
             # unknown total must not be reported as a partial sum -- that would
@@ -262,6 +317,8 @@ class MinuteBarAccumulator:
                 src=tick.src,
                 volume=tick.volume,
                 volume_complete=tick.volume is not None,
+                open_ms=tick.as_of_ms,
+                close_ms=tick.as_of_ms,
             )
         else:
             existing.add(tick)

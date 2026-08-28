@@ -75,6 +75,14 @@ Three things about this pipeline are load-bearing:
 - **Minute bars merge column by column.** A restart across a minute boundary
   produces two disjoint half-bars. Both `DO NOTHING` and a whole-row overwrite lose
   half of one, and `high` is the column the alert engine's sustain check reads.
+- **The last-price guard returns three verdicts, not two.** A tick that loses the
+  race is either a distinct trade that arrived out of order or a provable repeat,
+  and only the second is kept out of the minute bar. Proving it needs an identical
+  `(timestamp, seq)`, so on a feed with no sequence numbers nothing is ever
+  provable -- which is why treating every refusal as a duplicate dropped 20% of the
+  US equity feed's ticks and 20.1% of its quantity, `high` included. Recovering
+  them made `open` and `close` order-aware: they are now the earliest and latest by
+  timestamp rather than the first and last received.
 - **Timestamps are stored as integer milliseconds.** Lexical order equals
   chronological order only when the text format is byte-identical across providers,
   which it never is.

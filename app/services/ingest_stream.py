@@ -26,7 +26,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 from app.domain.staleness import alert_max_age_seconds
-from app.domain.ticks import MinuteBarAccumulator, Tick
+from app.domain.ticks import DUPLICATE, STORED, MinuteBarAccumulator, Tick
 from app.health.stream_status import StreamStatus
 from app.logging_setup import get_logger
 from app.services.stream_sources import TickSource
@@ -66,10 +66,16 @@ INSTRUMENT_REFRESH = timedelta(seconds=60)
 @dataclass
 class Counters:
     accepted: int = 0
-    # Rejected by the CAS: older than, or identical to, what is already
-    # stored. Normal after a reconnect replays the tail of a stream. Sustained
-    # growth means a source is emitting out of order, which is worth seeing.
+    # Refused the last price and **distinct**: a trade that arrived after a later
+    # one. Normal, and it still reaches the bar. Sustained growth means a source is
+    # emitting out of order, which is worth seeing.
     rejected: int = 0
+    # Refused and **provably the same tick** -- an identical (timestamp, seq),
+    # which needs a real sequence number on both sides. Its own counter because it
+    # is the one refusal the bar does not take: folding it in would inflate
+    # `tick_count` past what happened. Zero on a feed with no sequence numbers,
+    # where duplication cannot be proven and is not claimed.
+    duplicates: int = 0
     # The quantity those rejections carried, because the count alone cannot say
     # how much. A rejected tick never reaches the bar accumulator, so this is the
     # size of `minute_bar.volume`'s understatement -- measured at 41.7% of volume
@@ -169,26 +175,39 @@ class TickPipeline:
             return
 
         ttl = alert_max_age_seconds(exchange) * TTL_FACTOR
-        stored = await lp_store.put(get_client(), tick, ttl)
+        outcome = await lp_store.put(get_client(), tick, ttl)
 
         # Arrival time, not tick.as_of: this feeds the "have we heard
         # anything lately" probe, and a source replaying old timestamps is
         # still a source that is talking to us.
         self._last_tick_at = now
 
-        if not stored:
+        if outcome == DUPLICATE:
+            # The only refusal that ends here. Not counted in `rejected` -- the
+            # outcomes are a partition, and one tick in two buckets would make any
+            # sum over them wrong.
+            self.counters.duplicates += 1
+            return
+        if outcome == STORED:
+            self.counters.accepted += 1
+        else:
             self.counters.rejected += 1
             if tick.volume is None:
                 self.counters.rejected_volume_unknown += 1
             else:
                 self.counters.rejected_volume += tick.volume
-            return
-        self.counters.accepted += 1
 
-        # Only accepted ticks reach the bar. The CAS has already established
-        # that a rejected tick is a duplicate or an out-of-order straggler,
-        # and folding one into a bar would inflate tick_count -- the field
-        # that is supposed to be a data-quality signal.
+        # Reached by STORED and by OUT_OF_ORDER, and that is the whole point of
+        # `verdict` returning three answers instead of two. The two questions are
+        # different: "should this move the last price" is no for a straggler,
+        # because a price that went backwards is wrong at every reader, while "did
+        # this trade happen in this minute" is yes, and its high, low, count and
+        # quantity belong in the bar -- `high` most of all, since that is the field
+        # the alert sustain check reads.
+        #
+        # Reusing one answer for the other dropped 20% of the equities feed's ticks
+        # and 20.1% of its quantity, measured over five minutes in session, on a
+        # feed where duplication can never be proven at all.
         #
         # The accumulator owns the late count; nothing here mirrors it. Two
         # counters for one event is two chances to be wrong about it.
@@ -254,6 +273,7 @@ class TickPipeline:
             last_tick_at=self._last_tick_at,
             accepted=self.counters.accepted,
             rejected=self.counters.rejected,
+            duplicates=self.counters.duplicates,
             rejected_volume=self.counters.rejected_volume,
             rejected_volume_unknown=self.counters.rejected_volume_unknown,
             late=self._acc.late_ticks,

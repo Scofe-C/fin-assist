@@ -148,23 +148,36 @@ async def test_a_replay_lands_in_both_stores(wired, tmp_path, redis_client):
     assert rows[0]["volume"] == Decimal("6")
 
 
-async def test_rejected_ticks_stay_out_of_the_bar(wired, tmp_path):
-    """tick_count is a data-quality signal; a redelivery must not inflate it."""
+async def test_only_a_provable_duplicate_stays_out_of_the_bar(wired, tmp_path):
+    """Two refusals, two answers, and this test is where they part.
+
+    `tick_count` is a data-quality signal, so a redelivery must not inflate it --
+    and until the guard returned three verdicts instead of two, keeping
+    redeliveries out meant keeping stragglers out with them. On a feed with no
+    sequence numbers that is every refusal: 20% of the equities feed's ticks and
+    20.1% of its quantity, measured over five minutes in session.
+
+    So the straggler lands and the duplicate does not. The 999.00 is the case that
+    matters most: it is the minute's true high, and `high` is the field the alert
+    sustain check reads, so dropping it understated the very number an alert
+    fires on.
+    """
     iid = wired
     path = write_replay(
         tmp_path,
         [
             rec(iid, 1, "100.00", 1),
-            rec(iid, 1, "100.00", 1),  # exact redelivery
+            rec(iid, 1, "100.00", 1),  # exact (timestamp, seq): provably the same tick
             rec(iid, 20, "105.00", 2),
-            rec(iid, 10, "999.00", 3),  # arrived out of order
+            rec(iid, 10, "999.00", 3),  # a distinct trade, arrived out of order
         ],
     )
     pipeline = await new_pipeline()
     async for tick in ReplayTickSource(path, mode="once"):
         await pipeline.ingest(tick)
 
-    assert (pipeline.counters.accepted, pipeline.counters.rejected) == (2, 2)
+    counters = pipeline.counters
+    assert (counters.accepted, counters.rejected, counters.duplicates) == (2, 1, 1)
     await pipeline.flush(now=LATER)
 
     from app.store.db import connection
@@ -172,8 +185,14 @@ async def test_rejected_ticks_stay_out_of_the_bar(wired, tmp_path):
     async with connection() as conn:
         cur = await conn.execute("SELECT * FROM minute_bar WHERE instrument_id=%s", (iid,))
         row = await cur.fetchone()
-    assert row["tick_count"] == 2
-    assert row["high"] == Decimal("105")  # the 999.00 straggler never landed
+
+    assert row["tick_count"] == 3, "the duplicate is excluded and the straggler is not"
+    assert row["high"] == Decimal("999"), "the straggler carried the minute's high"
+    assert row["close"] == Decimal("105"), (
+        "and it must not become the close: it is older than the 105.00 already folded in, "
+        "and a bar whose close ran backwards would be wrong at every reader of it"
+    )
+    assert row["open"] == Decimal("100"), "still the earliest by timestamp"
 
 
 async def test_an_unknown_instrument_is_counted_and_does_not_poison_the_batch(
@@ -288,7 +307,9 @@ async def test_status_counts_what_happened(wired, tmp_path):
 
     status = pipeline.status()
     assert status.source == "replay:test"
-    assert (status.accepted, status.rejected) == (1, 1)
+    # The repeat carries the same (timestamp, seq), so it is a provable duplicate
+    # and not a straggler. The outcomes are a partition: it is counted once.
+    assert (status.accepted, status.rejected, status.duplicates) == (1, 0, 1)
     assert status.last_tick_at is not None
 
 
@@ -344,3 +365,56 @@ async def test_an_accepted_tick_adds_nothing_to_the_rejected_quantity(wired, tmp
     assert pipeline.counters.rejected == 0
     assert pipeline.counters.rejected_volume == Decimal(0)
     assert pipeline.counters.rejected_volume_unknown == 0
+
+
+async def test_a_straggler_earlier_than_the_bucket_becomes_the_open(wired, tmp_path):
+    """`open` was set once when the bucket opened and never revisited, which was
+    correct while the guard admitted only monotonic ticks. It is not any more: the
+    earliest trade by timestamp is the open, whatever order it arrived in."""
+    iid = wired
+    path = write_replay(
+        tmp_path,
+        [
+            rec(iid, 30, "105.00", 2),
+            rec(iid, 5, "101.00", 3),  # older than the bucket's first arrival
+        ],
+    )
+    pipeline = await new_pipeline()
+    async for tick in ReplayTickSource(path, mode="once"):
+        await pipeline.ingest(tick)
+    await pipeline.flush(now=LATER)
+
+    from app.store.db import connection
+
+    async with connection() as conn:
+        cur = await conn.execute("SELECT * FROM minute_bar WHERE instrument_id=%s", (iid,))
+        row = await cur.fetchone()
+    assert row["open"] == Decimal("101"), "the earliest trade, not the first received"
+    assert row["close"] == Decimal("105"), "the latest trade, unchanged by the straggler"
+    assert row["tick_count"] == 2
+
+
+async def test_a_duplicate_moves_neither_the_bar_nor_the_last_price(wired, tmp_path, redis_client):
+    """The adversarial pair for the split. A provable repeat must change nothing
+    anywhere -- and it must not refresh the last price's TTL either, which is the
+    reason the guard refused it in the first place: a dead feed repeating itself
+    would otherwise look alive for as long as it kept doing so."""
+    iid = wired
+    path = write_replay(tmp_path, [rec(iid, 7, "102.00", 4), rec(iid, 7, "102.00", 4)])
+    pipeline = await new_pipeline()
+    async for tick in ReplayTickSource(path, mode="once"):
+        await pipeline.ingest(tick)
+    await pipeline.flush(now=LATER)
+
+    assert (pipeline.counters.accepted, pipeline.counters.duplicates) == (1, 1)
+    assert pipeline.counters.rejected == 0, "a duplicate is not a straggler"
+    assert pipeline.counters.rejected_volume == Decimal(0), (
+        "and its quantity is not a loss: the trade it repeats is already in the bar"
+    )
+
+    from app.store.db import connection
+
+    async with connection() as conn:
+        cur = await conn.execute("SELECT * FROM minute_bar WHERE instrument_id=%s", (iid,))
+        row = await cur.fetchone()
+    assert row["tick_count"] == 1

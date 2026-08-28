@@ -23,11 +23,16 @@ What is worth alerting on, and why each one exists:
                                         Redis keys the exec probe reads
   fin_stream_last_tick_age_seconds      a connected but silent feed; the
                                         heartbeat cannot see this
-  fin_stream_ticks_total                by outcome. Sustained growth in
-                                        rejected means a source is delivering
-                                        out of order; unknown_instrument
-                                        growing means a feed is subscribed to
-                                        something the ledger does not have
+  fin_stream_ticks_total                by outcome, and the outcomes are a
+                                        partition. `rejected` is a distinct
+                                        trade that lost the last-price race and
+                                        still reached the bar; `duplicate` is a
+                                        provable repeat and the only one that did
+                                        not. Sustained growth in rejected means a
+                                        source is delivering out of order;
+                                        unknown_instrument growing means a feed
+                                        is subscribed to something the ledger
+                                        does not have
   fin_stream_rejected_quantity          how much those rejections carried, which
                                         the count cannot say. A rejected tick
                                         never reaches the accumulator, so this
@@ -169,6 +174,11 @@ async def _stream_series(client, instances: tuple[str, ...]) -> tuple[Series, Se
                 ({**labels, "outcome": "unknown_instrument"}, status.unknown_instrument),
                 ({**labels, "outcome": "future_dated"}, status.future_dated),
             ]
+            # Omitted rather than zeroed on a record that predates the split, for
+            # the reason above: the outcomes are a partition, and a fabricated 0
+            # would make a sum over them add up while being wrong.
+            if status.duplicates is not None:
+                counts.append(({**labels, "outcome": "duplicate"}, status.duplicates))
             # Omitted rather than zeroed when the writer predates the field: a
             # streamer that has rejected nothing and one that cannot say are
             # different answers, and this series exists to size a known loss.

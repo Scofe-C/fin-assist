@@ -62,6 +62,7 @@ def status(source: str, **overrides) -> StreamStatus:
         "last_tick_at": datetime.now(UTC) - timedelta(seconds=3),
         "accepted": 10,
         "rejected": 0,
+        "duplicates": 0,
         "rejected_volume": Decimal(0),
         "rejected_volume_unknown": 0,
         "late": 0,
@@ -134,7 +135,7 @@ async def test_one_help_line_per_metric_however_many_instances_report():
     )
 
     assert len(ages) == 2, "both instances should report a tick age"
-    assert len(counts) == 10, "five outcomes per instance"
+    assert len(counts) == 12, "six outcomes per instance"
     for name in (
         "fin_heartbeat_age_seconds",
         "fin_stream_last_tick_age_seconds",
@@ -163,7 +164,7 @@ async def test_an_instance_with_no_tick_yet_reports_counts_but_no_age():
 
     ages, counts, _ = await _stream_series(client, TWO)
     assert ages == []
-    assert len(counts) == 5
+    assert len(counts) == 6
 
 
 @pytest.mark.asyncio

@@ -198,6 +198,14 @@ and with them the volume and `tick_count` of every bar those trades belonged to.
 sentinel needs an explicit branch at every comparison site, in every language: the
 same fix had to land twice, once in Python and once in the Lua that Redis runs.
 
+The same rule one step further out: **a refusal is not one answer either.** The
+last-price guard returns three verdicts, because "this tick loses" covers both a
+distinct trade that arrived out of order and a provable repeat, and only the second
+may be kept out of the minute bar. Collapsing them read "we cannot prove this is a
+duplicate" as "this is a duplicate" and discarded 20% of a feed's real trades along
+with their quantity -- the same shape as the sentinel above, one level up, and it
+survived that fix because it is a different comparison.
+
 **stale** is a display concept -- grey it out, still show it -- while
 `INSUFFICIENT_DATA` is an alerting state -- freeze the state machine, notify nobody.
 One threshold table cannot serve both.
@@ -613,7 +621,7 @@ section instead.
 | **A price in the demo ledger** | `tests/contract/test_demo_fixture.py`; every dated amount must be a price that instrument really traded at, read off `daily_bar`; the unverifiable set stays empty | [why](docs/technical/dependencies.md#a-price-in-the-demo-ledger) |
 | **An intraday series, or a second one** | `domain/series.intraday_series`: fold the ledger **once**, pick the session from the data, carry sparse minutes forward from the close strictly before it; `gaps()` answers `None` for a day that is not a candidate | [why](docs/technical/dependencies.md#an-intraday-series-or-a-second-one) |
 | **A second long-lived process of an existing kind** | `heartbeat.key`'s instance component and `heartbeat.STREAMER`; `stream_status.INSTANCES` / `instance_of` / `status_key`, with the instance in the **key** and never in the record -- while a field added *to* the record needs three states and no default, because a rollout has the streamer and the probe on different versions. Derive the identity from the setting that already picks the feed. `_runloop.run` takes the instance **and** validates `role in ROLES`, and it must reach `beat` and not only the caller's own publishing. The probe's argv stays the **kind**. `/metrics` enumerates `settings.declared_streamers` -- **declared, not scanned** -- with the loop **inside** the helpers | [why](docs/technical/dependencies.md#a-second-long-lived-process-of-an-existing-kind) |
-| **A minute-bar writer** | `upsert_minute_bars` is a column-wise merge, so one `src` per window -- and the premise is one writer **per instrument**, owned by `instrument_alias` and asserted by `tests/contract/test_instrument_aliases.py`. `scripts/backfill_minute_bars.py` refuses loudly. `tick_count` is the venue's own count | [why](docs/technical/dependencies.md#a-minute-bar-writer) |
+| **A minute-bar writer** | `upsert_minute_bars` is a column-wise merge, so one `src` per window -- and the premise is one writer **per instrument**, owned by `instrument_alias` and asserted by `tests/contract/test_instrument_aliases.py`. `scripts/backfill_minute_bars.py` refuses loudly. Ticks reach the accumulator out of order, so `open` and `close` are the earliest and latest **by timestamp**, not the first and last received | [why](docs/technical/dependencies.md#a-minute-bar-writer) |
 | **A series over time** | `domain/series.py`: fold **per account, as of every day**; the closes must be `raw`; a day that cannot be stated produces no point and is counted | [why](docs/technical/dependencies.md#a-series-over-time) |
 | **A range, a scope, or any other reason a window is withheld** | `services/portfolio.UNAVAILABLE_KINDS` and `lib/pnl-view.UNAVAILABLE_KINDS`, pinned by `tests/pnl-view.test.ts` against both message catalogues | [why](docs/technical/dependencies.md#a-range-a-scope-or-any-other-reason-a-window-is-withheld) |
 | **A read of `txn` for a person rather than for the fold** | `store/ledger.entries_for_instrument` and `LedgerEntry` -- a **second** read, ordered for display, returning every kind and every reversal | [why](docs/technical/dependencies.md#a-read-of-txn-for-a-person-rather-than-for-the-fold) |

@@ -115,6 +115,10 @@ class StreamStatus:
     last_tick_at: datetime | None
     accepted: int
     rejected: int
+    # `None` for a record written before the outcomes became a partition of three
+    # refusals rather than two. Not 0: on a sequenced feed a real 0 says a
+    # reconnect has never redelivered, which is a claim worth being able to make.
+    duplicates: int | None
     # `None` means the writer predates these fields. Not 0: a real zero and an
     # unpublished counter want opposite responses, and `/metrics` omits a series
     # it cannot read rather than exporting a figure nobody measured.
@@ -143,6 +147,7 @@ async def publish(client: Redis, status: StreamStatus, ttl_seconds: int, *, inst
         "started_at_ms": str(to_epoch_ms(status.started_at)),
         "accepted": str(status.accepted),
         "rejected": str(status.rejected),
+        "duplicates": str(status.duplicates or 0),
         # `normalize()` and the `'f'` travel together, or a large quantity leaves as
         # scientific notation and neither Prometheus nor `Decimal` reads it back.
         "rejected_volume": format((status.rejected_volume or Decimal(0)).normalize(), "f"),
@@ -209,6 +214,7 @@ async def read(client: Redis, instance: str) -> StreamStatus | None:
         last_tick_at=from_epoch_ms(int(last_tick_ms)) if last_tick_ms else None,
         accepted=int(stored.get("accepted", 0)),
         rejected=int(stored.get("rejected", 0)),
+        duplicates=_int_of(stored.get("duplicates")),
         rejected_volume=_decimal_of(stored.get("rejected_volume")),
         rejected_volume_unknown=_int_of(stored.get("rejected_volume_unknown")),
         late=int(stored.get("late", 0)),

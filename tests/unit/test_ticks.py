@@ -10,6 +10,7 @@ import pytest
 from app.domain.money import NotFiniteError, parse, serialize
 from app.domain.ticks import (
     NO_SEQ,
+    STORED,
     InvalidTickError,
     MinuteBarAccumulator,
     Point,
@@ -19,6 +20,7 @@ from app.domain.ticks import (
     minute_bucket,
     supersedes,
     to_epoch_ms,
+    verdict,
 )
 from tests.ordering_cases import CASES
 
@@ -102,11 +104,12 @@ def test_negative_volume_is_rejected():
     ids=[case[0] for case in CASES],
 )
 def test_supersedes_matches_the_case_table(label, stored, candidate, expected):
-    got = supersedes(
-        Point(*candidate),
-        Point(*stored) if stored is not None else None,
-    )
-    assert got is expected, label
+    cand = Point(*candidate)
+    prev = Point(*stored) if stored is not None else None
+    assert verdict(cand, prev) == expected, label
+    # Derived, not a second rule: whatever the table says, the yes/no question has
+    # exactly one answer and it is "did this move the last price".
+    assert supersedes(cand, prev) is (expected == STORED), label
 
 
 def test_supersedes_is_the_same_rule_the_lua_runs():

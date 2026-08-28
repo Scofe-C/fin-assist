@@ -13,7 +13,7 @@ from decimal import Decimal
 
 import pytest
 
-from app.domain.ticks import NO_SEQ, Point, Tick, from_epoch_ms, supersedes
+from app.domain.ticks import NO_SEQ, STORED, Point, Tick, from_epoch_ms, verdict
 from app.store import lastprice as lp
 from tests.ordering_cases import CASES
 
@@ -49,11 +49,11 @@ async def test_lua_and_python_agree_on_every_case(redis_client, label, stored, c
     if stored is not None:
         await lp.put(redis_client, tick_at(*stored, price="1.00"), TTL)
 
-    accepted = await lp.put(redis_client, tick_at(*candidate, price="2.00"), TTL)
+    got = await lp.put(redis_client, tick_at(*candidate, price="2.00"), TTL)
 
-    assert accepted is expected, f"lua disagreed: {label}"
+    assert got == expected, f"lua disagreed: {label}"
     assert (
-        supersedes(Point(*candidate), Point(*stored) if stored else None) is expected
+        verdict(Point(*candidate), Point(*stored) if stored else None) == expected
     ), f"python disagreed: {label}"
 
 
@@ -141,7 +141,7 @@ async def test_the_script_survives_a_flushed_script_cache(redis_client):
     """
     await lp.put(redis_client, tick_at(1_770_000_000_000, 1), TTL)
     await redis_client.script_flush()
-    assert await lp.put(redis_client, tick_at(1_770_000_000_001, 1), TTL) is True
+    assert await lp.put(redis_client, tick_at(1_770_000_000_001, 1), TTL) == STORED
 
 
 async def test_writes_at_the_same_instant_serialise_in_sequence_order(redis_client):
@@ -163,7 +163,7 @@ async def test_expiry_and_a_fresh_write_do_not_resurrect_the_old_ordering(redis_
     """
     await lp.put(redis_client, tick_at(1_770_000_000_000, 99), TTL)
     await redis_client.delete(lp.key(IID))
-    assert await lp.put(redis_client, tick_at(1_769_000_000_000, 1), TTL) is True
+    assert await lp.put(redis_client, tick_at(1_769_000_000_000, 1), TTL) == STORED
 
 
 async def test_ttl_is_derived_from_the_exchange_threshold():

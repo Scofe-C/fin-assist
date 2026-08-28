@@ -32,7 +32,7 @@ from typing import Any
 from redis.asyncio import Redis
 
 from app.domain.money import parse, serialize
-from app.domain.ticks import NO_SEQ, Point, Tick, from_epoch_ms
+from app.domain.ticks import DUPLICATE, NO_SEQ, OUT_OF_ORDER, STORED, Point, Tick, from_epoch_ms
 
 KEY_PREFIX = "lp:"
 
@@ -54,16 +54,34 @@ local cand_ms   = tonumber(ARGV[2])
 local cand_seq  = tonumber(ARGV[4])
 local no_seq    = {NO_SEQ}
 
+-- Return codes, mirroring domain.ticks.TICK_VERDICTS. Two refusals rather than
+-- one, because only a provable duplicate must be kept out of the minute bar; a
+-- distinct trade that arrived late still happened. Numbered so 1 stays "stored"
+-- and an old caller reading truthiness would break loudly on 2 rather than
+-- quietly treating a refusal as a write -- which is why `put` returns the token
+-- and never a bool.
+local R_DUPLICATE   = 0
+local R_STORED      = 1
+local R_OUT_OF_ORDER = 2
+
 if stored_ms then
   local s_ms  = tonumber(stored_ms)
   local s_seq = tonumber(redis.call('HGET', KEYS[1], 'seq')) or no_seq
-  if cand_ms < s_ms then return 0 end
+  if cand_ms < s_ms then return R_OUT_OF_ORDER end
   -- Both sequences absent means the provider gave no ordering information for
   -- either tick, so they cannot be shown to be the same tick and must not be
-  -- discarded. See domain.ticks.supersedes for what this cost when NO_SEQ was
+  -- discarded. See domain.ticks.verdict for what this cost when NO_SEQ was
   -- compared as an ordinary value.
   local both_unknown = cand_seq == no_seq and s_seq == no_seq
-  if cand_ms == s_ms and not both_unknown and cand_seq <= s_seq then return 0 end
+  if cand_ms == s_ms and not both_unknown and cand_seq <= s_seq then
+    -- Identical (timestamp, seq) with a real sequence on both sides is the only
+    -- shape that proves the same tick twice. A lower real seq at the same
+    -- instant, or NO_SEQ meeting a real seq, is refused without that claim.
+    if cand_seq == s_seq and cand_seq ~= no_seq then
+      return R_DUPLICATE
+    end
+    return R_OUT_OF_ORDER
+  end
 end
 
 redis.call('HSET', KEYS[1],
@@ -71,6 +89,10 @@ redis.call('HSET', KEYS[1],
 redis.call('EXPIRE', KEYS[1], ARGV[5])
 return 1
 """
+
+# The Lua returns a number; the rule is stated in tokens. Mapped here rather than
+# in the caller so the two implementations meet in one place.
+_VERDICT_BY_CODE = {0: DUPLICATE, 1: STORED, 2: OUT_OF_ORDER}
 
 _script: Any = None
 
@@ -113,8 +135,12 @@ class LastPrice:
         return Point(as_of_ms=to_epoch_ms(self.as_of), seq=self.seq)
 
 
-async def put(client: Redis, tick: Tick, ttl_seconds: int) -> bool:
-    """Store the tick if it is newer than what is there. True if stored.
+async def put(client: Redis, tick: Tick, ttl_seconds: int) -> str:
+    """Store the tick if it supersedes what is there. One of `TICK_VERDICTS`.
+
+    A token rather than a bool, because the caller has two questions and they
+    have different answers: whether to move the last price, and whether the bar
+    accumulator should see the tick. Only `DUPLICATE` answers no to both.
 
     The TTL is what stops a dead feed from leaving a price behind that looks
     current forever. It is set on every accepted write, so it tracks the last
@@ -131,7 +157,7 @@ async def put(client: Redis, tick: Tick, ttl_seconds: int) -> bool:
             str(ttl_seconds),
         ],
     )
-    return bool(int(result))
+    return _VERDICT_BY_CODE[int(result)]
 
 
 async def get(client: Redis, instrument_id: int) -> LastPrice | None:

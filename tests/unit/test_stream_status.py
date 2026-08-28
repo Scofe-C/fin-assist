@@ -45,6 +45,7 @@ def status(**overrides) -> StreamStatus:
         "last_tick_at": NOW - timedelta(seconds=5),
         "accepted": 10,
         "rejected": 0,
+        "duplicates": 0,
         "rejected_volume": Decimal(0),
         "rejected_volume_unknown": 0,
         "late": 0,
