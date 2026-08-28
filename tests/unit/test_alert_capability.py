@@ -22,6 +22,7 @@ from app.domain.alert_engine import (
     ALREADY_ACKNOWLEDGED,
     CAPABILITIES,
     EVALUATED,
+    EVALUATED_REFERENCES,
     NO_CALENDAR_FOR_DAY,
     NO_METRIC_EVALUATOR,
     NO_REFERENCE_EVALUATOR,
@@ -72,6 +73,7 @@ def test_the_one_evaluated_pairing_is_evaluated():
     """
     assert capability("drawdown_from_ref", "prev_close") == EVALUATED
     assert capability("drawdown_from_ref", "day_open") == EVALUATED
+    assert capability("drawdown_from_ref", "cost_basis") == EVALUATED
 
 
 @pytest.mark.parametrize("kind", ["vol_normalized_drop", "limit_proximity"])
@@ -145,13 +147,14 @@ def test_the_type_is_asked_about_before_the_reference():
     )
 
 
-@pytest.mark.parametrize("ref", ["cost_basis", "trailing_high_n", None, "nonsense"])
+@pytest.mark.parametrize("ref", ["trailing_high_n", None, "nonsense"])
 def test_an_unimplemented_reference_is_its_own_refusal(ref: str | None):
     """A different fix from a missing type: the type works, this reference does not.
 
-    `cost_basis` needs the ledger wired into the engine and `trailing_high_n` needs N
-    days of `daily_bar`. Both are collectable work; a missing type evaluator is a
-    module that does not exist.
+    `trailing_high_n` is the last one, and it is collectable work -- a missing type
+    evaluator is a module that does not exist. `cost_basis` left this list when the
+    account dimension landed, which is the same unit: it is the one reference whose
+    answer depends on which account the rule is about.
     """
     assert capability("drawdown_from_ref", ref) == (
         NO_REFERENCE_EVALUATOR
@@ -167,7 +170,7 @@ def test_capability_knows_nothing_about_calendars():
     and a verdict that moved with a captured artefact and today's date would stop
     being "what the code can do".
     """
-    for reference in ("prev_close", "day_open"):
+    for reference in EVALUATED_REFERENCES:
         assert capability("drawdown_from_ref", reference) == EVALUATED
 
 
@@ -187,7 +190,7 @@ def test_a_venue_with_no_calendar_is_a_different_refusal_from_a_horizon_reached(
 
 
 def test_the_reference_is_asked_about_before_the_calendar():
-    """`cost_basis` is refused on every venue, so no venue may be blamed for it.
+    """`trailing_high_n` is refused on every venue, so no venue may be blamed for it.
 
     Reaching the calendar test would report `reference_needs_clock` -- "get a
     calendar for this exchange" -- for a reference that would still be
@@ -195,9 +198,9 @@ def test_the_reference_is_asked_about_before_the_calendar():
     says wait for different work. This is the ordering `evaluability` exists to
     hold in one place instead of in both callers.
     """
-    assert evaluability("drawdown_from_ref", "cost_basis", NO_CALENDAR_FOR_EXCHANGE) == (
-        NO_REFERENCE_EVALUATOR
-    )
+    assert evaluability(
+        "drawdown_from_ref", "trailing_high_n", NO_CALENDAR_FOR_EXCHANGE
+    ) == NO_REFERENCE_EVALUATOR
     assert evaluability("vol_normalized_drop", None, NO_CALENDAR_FOR_EXCHANGE) == NO_TYPE_EVALUATOR
 
 

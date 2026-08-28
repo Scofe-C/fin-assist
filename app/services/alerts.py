@@ -61,6 +61,7 @@ from app.domain.alert_engine import (
     is_falling,
     normalise_metric,
 )
+from app.domain.ledger import fold_positions
 from app.domain.money import serialize
 from app.logging_setup import get_logger
 from app.services.market import DataQuality, DataQualityOut
@@ -68,6 +69,7 @@ from app.store import alerts as alert_store
 from app.store import bars as bar_store
 from app.store import jobs as job_store
 from app.store import lastprice, outbox
+from app.store import ledger as ledger_store
 from app.store import portfolio_metric as metric_store
 from app.tracing import trace_id_of
 
@@ -158,14 +160,14 @@ async def evaluate(
     targets = await alert_store.minute_rule_targets(conn)
     states = await alert_store.load_states(conn)
     result = EvaluationResult()
+    # One fold per (user, account, day) for the whole run, not one per rule.
+    costs = _AccountCost(conn)
 
     for target in targets:
         try:
             spec = _load_spec(target.spec_json)
             rule = _rule_from_spec(spec)
-            # Validated, not yet consumed: the fan-out and the cost_basis reference
-            # are what read it. A spec with no account is refused from here on.
-            _account_of(spec)
+            account_id = _account_of(spec)
         except (InvalidRuleError, ValueError, KeyError) as exc:
             # A rule row that cannot be read is a permanent problem with that
             # row, not with the evaluation. Skipping it keeps every other alert
@@ -190,7 +192,9 @@ async def evaluate(
         # Computed after the capability check, because `trading_day_of` raises on an
         # exchange the capture cannot answer for and `_read` has already turned that
         # refusal into a verdict.
-        reading = await _read(conn, client, target, spec, moment)
+        reading = await _read(
+            conn, client, target, spec, moment, account_id=account_id, costs=costs
+        )
         if reading is None:
             result = _bump(result, unsupported=1)
             continue
@@ -655,6 +659,38 @@ def _account_of(spec: dict) -> int | None:
     return int(account_id)
 
 
+class _AccountCost:
+    """Average cost per instrument for one account, folded once for the whole run.
+
+    The fold is identical work for every rule on the same account and the minute job runs
+    it once a minute -- the rule `domain/series.intraday_series` states one layer out.
+    """
+
+    def __init__(self, conn: AsyncConnection) -> None:
+        self._conn = conn
+        self._folds: dict[tuple[int, int, date], dict[int, Decimal]] = {}
+
+    async def avg_cost(
+        self, *, user_id: int, account_id: int, as_of: date, instrument_id: int
+    ) -> Decimal | None:
+        """This account's average cost, or None if it holds none of the instrument.
+
+        A flat position keeps a real `avg_cost`, so it is dropped here rather than left
+        for a caller to remember: comparing a live price against the average of a
+        position that was closed is a sentence about a holding that does not exist.
+        """
+        key = (user_id, account_id, as_of)
+        fold = self._folds.get(key)
+        if fold is None:
+            grouped = await ledger_store.txns_by_account(
+                self._conn, user_id=user_id, as_of=as_of, account_id=account_id
+            )
+            positions = fold_positions(grouped.get(account_id, []), as_of)
+            fold = {i: p.avg_cost for i, p in positions.items() if p.quantity != 0}
+            self._folds[key] = fold
+        return fold.get(instrument_id)
+
+
 def _decimal(value: object) -> Decimal:
     if value is None:
         raise InvalidRuleError("missing a required numeric field")
@@ -675,6 +711,9 @@ async def _read(
     target: alert_store.RuleTarget,
     spec: dict,
     moment: datetime,
+    *,
+    account_id: int | None,
+    costs: _AccountCost,
 ) -> Reading | None:
     """Compute the severity for one target, or say why it cannot be computed.
 
@@ -772,7 +811,26 @@ async def _read(
                 stored.price,
             )
 
-    else:
+    elif ref == "cost_basis":
+        if account_id is None:
+            raise InvalidRuleError("a cost_basis rule reached _read with no account")
+        # No FX. `avg_cost` is a quantity of the instrument's own currency and so is the
+        # last price, so this is the one drawdown path that never meets `FxConversion` --
+        # worth saying, because `services/portfolio` converts on the neighbouring read.
+        reference = await costs.avg_cost(
+            user_id=target.user_id,
+            account_id=account_id,
+            as_of=trading_day,
+            instrument_id=target.instrument_id,
+        )
+        if reference is None:
+            return unavailable(
+                f"account {account_id} holds no {target.display_symbol} as of "
+                f"{trading_day.isoformat()}, so it has no average cost",
+                stored.price,
+            )
+
+    elif ref == "day_open":
         # The day's open is the open of its *first* session. On a venue with a
         # lunch break the second session opens at a price that is nobody's
         # opening price, and before this the whole question was refused rather
@@ -796,6 +854,14 @@ async def _read(
                 f"in, too late for its open to be the day's open",
                 stored.price,
             )
+
+    else:
+        # Unreachable: `evaluability` admitted only `EVALUATED_REFERENCES` above. It
+        # raises rather than falling through because until this unit the `day_open` arm
+        # *was* the `else`, so adding a third reference would have been read as the
+        # second and produced a wrong number with no error. `domain/ledger._apply`
+        # records what that shape costs when the fallthrough does real work.
+        raise InvalidRuleError(f"no reader for reference {ref!r}")
 
     return Reading(
         at=moment,

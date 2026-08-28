@@ -677,3 +677,229 @@ async def test_recovery_from_insufficient_data_returns_to_pending(
     row = await state_of(conn)
     assert row["state"] == State.PENDING
     assert row["condition_met_since"] == started, "the sustain timer was reset by the outage"
+
+
+# -- cost_basis: the reference that depends on which account is asking ------------
+
+COST_BASIS_SPEC = {
+    "type": "drawdown_from_ref",
+    "account_id": 0,  # replaced per rule below
+    "ref": "cost_basis",
+    "threshold_pct": 0.20,
+    "sustain_seconds": 0,
+    "hysteresis_pct": 0.01,
+    "notify": {"channel": "email", "cooldown_minutes": 60, "max_per_trading_day": 1},
+}
+
+CHEAP_ACCOUNT = 2
+DEAR_ACCOUNT = 3
+
+
+async def cost_basis_rule(conn: psycopg.AsyncConnection, key: str, account_id: int) -> int:
+    """One cost_basis rule for one account, replacing the seeded rule for this test."""
+    cur = await conn.execute(
+        "INSERT INTO alert_rule (user_id, rule_key, version, is_current, spec) "
+        "VALUES (1, %s, 1, true, %s::jsonb) RETURNING id",
+        (key, json.dumps({**COST_BASIS_SPEC, "account_id": account_id})),
+    )
+    row = await cur.fetchone()
+    assert row is not None
+    return row["id"]
+
+
+async def buy(
+    conn: psycopg.AsyncConnection, account_id: int, qty: str, price: str
+) -> int:
+    cur = await conn.execute(
+        """
+        INSERT INTO txn (user_id, account_id, instrument_id, kind, trade_date,
+                         quantity, price, currency, source, external_id)
+        VALUES (1, %s, %s, 'buy', current_date - 10, %s, %s, 'USD', 'manual', %s)
+        RETURNING id
+        """,
+        (account_id, INSTRUMENT_ID, qty, price, f"cb-{account_id}-{qty}-{price}"),
+    )
+    row = await cur.fetchone()
+    assert row is not None
+    return row["id"]
+
+
+@pytest_asyncio.fixture
+async def two_costs(clean_alerts: psycopg.AsyncConnection) -> psycopg.AsyncConnection:
+    """The same instrument at two different average costs, one per account.
+
+    The seeded ledger is cleared for this instrument inside the transaction, for
+    `clean_alerts`' reason one table over: the numbers this test measures against have
+    to be its own, not whatever the demo fixture happens to hold today.
+    """
+    conn = clean_alerts
+    await conn.execute("UPDATE alert_rule SET is_current = false")
+    await conn.execute(
+        "DELETE FROM txn WHERE user_id = 1 AND instrument_id = %s", (INSTRUMENT_ID,)
+    )
+    await buy(conn, CHEAP_ACCOUNT, "1", "100")
+    await buy(conn, DEAR_ACCOUNT, "1", "200")
+    return conn
+
+
+async def states_by_rule(conn: psycopg.AsyncConnection) -> dict[int, str]:
+    cur = await conn.execute("SELECT alert_rule_id, state FROM alert_state")
+    return {r["alert_rule_id"]: r["state"] for r in await cur.fetchall()}
+
+
+@pytest.mark.asyncio
+async def test_two_accounts_holding_one_instrument_reach_two_verdicts(
+    two_costs: psycopg.AsyncConnection, redis_client: Redis
+):
+    """The whole reason the account dimension and this reference landed together.
+
+    With `prev_close` or `day_open` the reference is a price, so a rule fires at the same
+    instant under every account and the dimension is a label. Cost is folded per account,
+    so one price gives two answers: 90 against an average of 100 is a 10% drawdown and
+    against 200 it is 55%. At a 20% threshold exactly one of them fires, and which one is
+    the assertion -- both firing, or neither, would both be a fold that ignored the
+    account.
+    """
+    cheap = await cost_basis_rule(two_costs, "cb-cheap", CHEAP_ACCOUNT)
+    dear = await cost_basis_rule(two_costs, "cb-dear", DEAR_ACCOUNT)
+    t0 = datetime.now(UTC)
+    await push(redis_client, Decimal("90"), t0)
+    # Twice, for the reason every firing test here does it: the first evaluation records
+    # `condition_met_since` and the second is what finds the sustain window elapsed.
+    await alerts.evaluate(two_costs, redis_client, new_traceparent(), now=t0)
+    result = await alerts.evaluate(
+        two_costs, redis_client, new_traceparent(), now=t0 + timedelta(seconds=1)
+    )
+
+    # Both were read -- asserted, because "no row" below has to mean OK and not skipped.
+    assert result.evaluated == 2
+    states = await states_by_rule(two_costs)
+    assert states[dear] == State.FIRING.value
+    assert dear in states and cheap not in states, "OK writes no row; a transition does"
+
+
+@pytest.mark.asyncio
+async def test_an_account_holding_none_of_it_is_insufficient_data_not_a_total_loss(
+    two_costs: psycopg.AsyncConnection, redis_client: Redis
+):
+    """A closed position keeps a real `avg_cost`, and that is the trap.
+
+    Folding to zero quantity leaves an average behind, so comparing a live price against
+    it would report a drawdown about a holding that does not exist -- and at any price
+    below the old average it would fire. Missing is not zero, one layer in from where
+    this codebase usually states it.
+    """
+    await two_costs.execute(
+        "DELETE FROM txn WHERE user_id = 1 AND account_id = %s", (DEAR_ACCOUNT,)
+    )
+    rule_id = await cost_basis_rule(two_costs, "cb-empty", DEAR_ACCOUNT)
+    await push(redis_client, Decimal("1"), datetime.now(UTC))
+
+    result = await alerts.evaluate(two_costs, redis_client, new_traceparent())
+
+    assert result.insufficient == 1
+    states = await states_by_rule(two_costs)
+    assert states[rule_id] == State.INSUFFICIENT_DATA.value
+
+
+@pytest.mark.asyncio
+async def test_a_position_sold_out_has_no_average_cost_either(
+    two_costs: psycopg.AsyncConnection, redis_client: Redis
+):
+    """The sharper half, and the one deleting the rows does not reach.
+
+    An account with no transactions has no entry in the fold at all. An account that
+    bought and then sold the lot has one, with `quantity` at zero and a **real**
+    `avg_cost` still on it -- 200 here. Comparing a live price against that average
+    reports a drawdown about a holding that was closed, and at any price below it the
+    rule fires for ever. So the zero-quantity entry is dropped where the fold is read,
+    and this is the test that says so: removing the `quantity != 0` filter leaves the
+    no-transactions case passing and only breaks here.
+    """
+    await two_costs.execute(
+        """
+        INSERT INTO txn (user_id, account_id, instrument_id, kind, trade_date,
+                         quantity, price, currency, source, external_id)
+        VALUES (1, %s, %s, 'sell', current_date - 5, -1, 210, 'USD', 'manual', 'cb-out')
+        """,
+        (DEAR_ACCOUNT, INSTRUMENT_ID),
+    )
+    rule_id = await cost_basis_rule(two_costs, "cb-sold", DEAR_ACCOUNT)
+    t0 = datetime.now(UTC)
+    await push(redis_client, Decimal("1"), t0)
+
+    result = await alerts.evaluate(two_costs, redis_client, new_traceparent(), now=t0)
+
+    assert result.insufficient == 1
+    states = await states_by_rule(two_costs)
+    assert states[rule_id] == State.INSUFFICIENT_DATA.value
+
+
+@pytest.mark.asyncio
+async def test_a_reversed_buy_does_not_reach_the_reference_price(
+    two_costs: psycopg.AsyncConnection, redis_client: Redis
+):
+    """Removal in pairs, at the one reader that had never exercised it.
+
+    `reversal_pairs` drops the correcting row *and* the row it names, retroactively, so a
+    mistaken purchase never contributed to the average at any date. A reference price
+    that quietly included a reversed buy is wrong in a way no total would show -- both
+    accounts would still sum correctly.
+    """
+    mistake = await buy(two_costs, DEAR_ACCOUNT, "9", "1000")
+    # `_MIRROR_KIND` maps buy to sell, and `sign_out` requires the quantity be negative.
+    await two_costs.execute(
+        """
+        INSERT INTO txn (user_id, account_id, instrument_id, kind, trade_date,
+                         quantity, price, currency, source, external_id, reverses_txn_id)
+        VALUES (1, %s, %s, 'sell', current_date - 10, -9, 1000, 'USD', 'manual',
+                %s, %s)
+        """,
+        (DEAR_ACCOUNT, INSTRUMENT_ID, f"reverse:{mistake}", mistake),
+    )
+    rule_id = await cost_basis_rule(two_costs, "cb-reversed", DEAR_ACCOUNT)
+    # 195 against the honest average of 200 is 2.5% and stays OK. Against an average the
+    # reversed pair polluted -- 910 over 10 units -- it would be 79% and fire. So the
+    # assertion is a *quiet* rule, which is the direction that cannot pass by accident.
+    t0 = datetime.now(UTC)
+    await push(redis_client, Decimal("195"), t0)
+    await alerts.evaluate(two_costs, redis_client, new_traceparent(), now=t0)
+    result = await alerts.evaluate(
+        two_costs, redis_client, new_traceparent(), now=t0 + timedelta(seconds=1)
+    )
+
+    assert result.evaluated == 1, "the rule was read, so the quiet below is a verdict"
+    states = await states_by_rule(two_costs)
+    assert rule_id not in states, "OK writes no row"
+
+
+@pytest.mark.asyncio
+async def test_the_ledger_is_folded_once_per_account_for_the_whole_run(
+    two_costs: psycopg.AsyncConnection, redis_client: Redis
+):
+    """Two rules on one account is one fold, not two.
+
+    The minute job runs every minute over every rule, and the fold is identical work for
+    every rule on the same account -- the rule `domain/series.intraday_series` states one
+    layer out. Counted rather than trusted: a cache keyed on the wrong thing still
+    returns the right number and only costs money.
+    """
+    await cost_basis_rule(two_costs, "cb-one", DEAR_ACCOUNT)
+    await cost_basis_rule(two_costs, "cb-two", DEAR_ACCOUNT)
+    await push(redis_client, Decimal("90"), datetime.now(UTC))
+
+    folds = 0
+    original = alerts.ledger_store.txns_by_account
+
+    async def counting(*args, **kwargs):
+        nonlocal folds
+        folds += 1
+        return await original(*args, **kwargs)
+
+    alerts.ledger_store.txns_by_account = counting  # type: ignore[assignment]
+    try:
+        await alerts.evaluate(two_costs, redis_client, new_traceparent())
+    finally:
+        alerts.ledger_store.txns_by_account = original  # type: ignore[assignment]
+
+    assert folds == 1

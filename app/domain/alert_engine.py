@@ -383,8 +383,10 @@ def _renotify(rule: Rule, status: Status, reading: Reading) -> Decision:
 #                               `metric_threshold` needs `portfolio_metric`;
 #                               `limit_proximity` needs an A-share spot feed.
 #   * `no_reference_evaluator`  the type is evaluated, this *reference* is not.
-#                               `cost_basis` needs the ledger wired to the
-#                               engine, `trailing_high_n` needs N days of bars.
+#                               `trailing_high_n` is the only one left, and its
+#                               stated blocker -- N days of bars -- has expired:
+#                               `daily_bar` reaches back to 2023 in two adjustment
+#                               series. What remains is code.
 #   * `no_metric_evaluator`     the portfolio-scoped type is evaluated, this
 #                               *metric* is not. `beta_vs_benchmark` and
 #                               `benchmark_sigma_percentile` are the live cases:
@@ -454,7 +456,10 @@ CALENDAR_VERDICTS = {
 # skipped. Deriving the page's verdict from it would report a rule as evaluated
 # that the worker declines every minute.
 EVALUATED_RULE_TYPES = ("drawdown_from_ref", "metric_threshold")
-EVALUATED_REFERENCES = ("prev_close", "day_open")
+EVALUATED_REFERENCES = ("prev_close", "day_open", "cost_basis")
+# `cost_basis` is the one reference whose answer depends on **which account** the rule
+# is about, which is why the account dimension and this reference landed together: with
+# only the first two, a rule fires at the same instant under every account.
 
 # The metrics a `metric_threshold` rule can actually be about. Six of
 # `risk_model.PORTFOLIO_METRICS`' eight, and the two that are missing are missing
