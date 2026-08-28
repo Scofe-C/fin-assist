@@ -28,11 +28,20 @@ What is worth alerting on, and why each one exists:
                                         out of order; unknown_instrument
                                         growing means a feed is subscribed to
                                         something the ledger does not have
+  fin_stream_rejected_quantity          how much those rejections carried, which
+                                        the count cannot say. A rejected tick
+                                        never reaches the accumulator, so this
+                                        sizes `minute_bar.volume`'s
+                                        understatement; the
+                                        rejected_unknown_quantity label counts
+                                        the ticks that carried no quantity, so
+                                        the sum is not read as complete
 """
 
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from decimal import Decimal
 
 from app.health.heartbeat import ROLES, STREAMER, age
 from app.health.stream_status import read as read_stream_status
@@ -53,11 +62,24 @@ CONTENT_TYPE = "text/plain; version=0.0.4; charset=utf-8"
 _MISSING = None
 
 
-def _render(name: str, help_text: str, samples: list[tuple[dict[str, str], int]]) -> list[str]:
+def _text(value: int | Decimal) -> str:
+    """A quantity leaves as plain decimal digits, never scientific notation.
+
+    `normalize()` alone can produce `1E+3`, which Prometheus rejects and `Decimal`
+    would read back as a different string. The two travel together, as everywhere
+    else on a serialization boundary.
+    """
+    return str(value) if isinstance(value, int) else format(value.normalize(), "f")
+
+
+def _render(
+    name: str, help_text: str, samples: list[tuple[dict[str, str], int | Decimal]]
+) -> list[str]:
     if not samples:
         return []
     lines = [f"# HELP {name} {help_text}", f"# TYPE {name} gauge"]
-    for labels, value in samples:
+    for labels, raw in samples:
+        value = _text(raw)
         if not labels:
             lines.append(f"{name} {value}")
             continue
@@ -77,7 +99,7 @@ async def _default_partition_rows(conn) -> list[tuple[dict[str, str], int]]:
     return out
 
 
-Series = list[tuple[dict[str, str], int]]
+Series = list[tuple[dict[str, str], int | Decimal]]
 
 
 async def _heartbeat_ages(client, instances: tuple[str, ...]) -> Series:
@@ -112,7 +134,7 @@ async def _heartbeat_ages(client, instances: tuple[str, ...]) -> Series:
     return out
 
 
-async def _stream_series(client, instances: tuple[str, ...]) -> tuple[Series, Series]:
+async def _stream_series(client, instances: tuple[str, ...]) -> tuple[Series, Series, Series]:
     """(last tick age, tick counts) over every declared instance.
 
     Both empty when no declared instance has reported. One try around the whole
@@ -126,6 +148,7 @@ async def _stream_series(client, instances: tuple[str, ...]) -> tuple[Series, Se
     """
     ages: Series = []
     counts: Series = []
+    volumes: Series = []
     try:
         for instance in instances:
             status = await read_stream_status(client, instance)
@@ -146,9 +169,19 @@ async def _stream_series(client, instances: tuple[str, ...]) -> tuple[Series, Se
                 ({**labels, "outcome": "unknown_instrument"}, status.unknown_instrument),
                 ({**labels, "outcome": "future_dated"}, status.future_dated),
             ]
+            # Omitted rather than zeroed when the writer predates the field: a
+            # streamer that has rejected nothing and one that cannot say are
+            # different answers, and this series exists to size a known loss.
+            if status.rejected_volume is not None:
+                volumes.append(({**labels, "outcome": "rejected"}, status.rejected_volume))
+            if status.rejected_volume_unknown is not None:
+                volumes.append(
+                    ({**labels, "outcome": "rejected_unknown_quantity"},
+                     status.rejected_volume_unknown)
+                )
     except Exception:  # noqa: BLE001  metrics must never fail the scrape
-        return [], []
-    return ages, counts
+        return [], [], []
+    return ages, counts, volumes
 
 
 async def render() -> str:
@@ -198,11 +231,18 @@ async def render() -> str:
         await _heartbeat_ages(client, instances),
     )
 
-    tick_ages, tick_counts = await _stream_series(client, instances)
+    tick_ages, tick_counts, tick_volumes = await _stream_series(client, instances)
     lines += _render(
         "fin_stream_last_tick_age_seconds",
         "Seconds since the streamer last received a tick from its source.",
         tick_ages,
+    )
+    lines += _render(
+        "fin_stream_rejected_quantity",
+        "Quantity carried by ticks the last-price guard rejected, which never "
+        "reached a minute bar. `rejected_unknown_quantity` counts those that "
+        "carried no quantity at all, so the sum is not read as complete.",
+        tick_volumes,
     )
     lines += _render(
         "fin_stream_ticks_total",

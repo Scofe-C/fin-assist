@@ -10,6 +10,7 @@ a property of a compose file nobody diffs.
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 
 import pytest
 
@@ -60,6 +61,8 @@ def status(source: str, **overrides) -> StreamStatus:
         "last_tick_at": datetime.now(UTC) - timedelta(seconds=3),
         "accepted": 10,
         "rejected": 0,
+        "rejected_volume": Decimal(0),
+        "rejected_volume_unknown": 0,
         "late": 0,
         "unknown_instrument": 0,
         "future_dated": 0,

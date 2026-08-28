@@ -290,3 +290,57 @@ async def test_status_counts_what_happened(wired, tmp_path):
     assert status.source == "replay:test"
     assert (status.accepted, status.rejected) == (1, 1)
     assert status.last_tick_at is not None
+
+
+async def test_the_rejected_quantity_is_counted_and_the_unknown_half_kept_apart(
+    wired, tmp_path
+):
+    """Sizing the loss, not just counting it.
+
+    A rejected tick never reaches the accumulator, so its quantity never reaches
+    `minute_bar.volume`. The count alone cannot say how much: measured on one
+    recorded capture the rejections carried 41.7% of the volume against 31.2% of
+    the ticks, and 16 trades is not a rate. So the pipeline reports the quantity.
+
+    The unknown half is kept apart rather than summed as zero, for the reason
+    `minute_bar.volume` goes NULL on an unknown component: a sum that swallowed
+    them would understate the understatement.
+    """
+    iid = wired
+    path = write_replay(
+        tmp_path,
+        [
+            rec(iid, 20, "105.00", 2, volume="7"),
+            rec(iid, 10, "999.00", 3, volume="300"),  # older: rejected, carries 300
+            rec(iid, 11, "998.00", 4),               # older and no quantity at all
+            rec(iid, 12, "997.00", 5, volume="0.5"),  # older, fractional
+        ],
+    )
+    pipeline = await new_pipeline()
+    async for tick in ReplayTickSource(path, mode="once"):
+        await pipeline.ingest(tick)
+
+    counters = pipeline.counters
+    assert (counters.accepted, counters.rejected) == (1, 3)
+    assert counters.rejected_volume == Decimal("300.5"), "fractional, and not rounded"
+    assert counters.rejected_volume_unknown == 1, "not folded into the sum as a zero"
+
+    status = pipeline.status()
+    assert status.rejected_volume == Decimal("300.5")
+    assert status.rejected_volume_unknown == 1
+
+
+async def test_an_accepted_tick_adds_nothing_to_the_rejected_quantity(wired, tmp_path):
+    """The control. A counter that also counted accepted quantity would report a
+    loss on every healthy feed, which is the reading this series exists to refuse."""
+    iid = wired
+    path = write_replay(
+        tmp_path, [rec(iid, 1, "100.00", 1, volume="11"), rec(iid, 2, "101.00", 2, volume="13")]
+    )
+    pipeline = await new_pipeline()
+    async for tick in ReplayTickSource(path, mode="once"):
+        await pipeline.ingest(tick)
+
+    assert pipeline.counters.rejected == 0
+    assert pipeline.counters.rejected_volume == Decimal(0)
+    assert pipeline.counters.rejected_volume_unknown == 0

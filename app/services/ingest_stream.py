@@ -23,6 +23,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 
 from app.domain.staleness import alert_max_age_seconds
 from app.domain.ticks import MinuteBarAccumulator, Tick
@@ -69,6 +70,16 @@ class Counters:
     # stored. Normal after a reconnect replays the tail of a stream. Sustained
     # growth means a source is emitting out of order, which is worth seeing.
     rejected: int = 0
+    # The quantity those rejections carried, because the count alone cannot say
+    # how much. A rejected tick never reaches the bar accumulator, so this is the
+    # size of `minute_bar.volume`'s understatement -- measured at 41.7% of volume
+    # against 31.2% of ticks on one recorded capture, which is a sample of 16 and
+    # is why the running system needs to answer it.
+    rejected_volume: Decimal = Decimal(0)
+    # Kept apart rather than summed as zero: a provider that sends no quantity
+    # makes the total unknown, and `minute_bar.volume` already goes NULL for that
+    # reason. A sum that swallowed them would understate the understatement.
+    rejected_volume_unknown: int = 0
     unknown_instrument: int = 0
     # Stamped too far in the future to be believable. Kept apart from
     # `rejected` on purpose: rejected is the guard working normally, this one
@@ -167,6 +178,10 @@ class TickPipeline:
 
         if not stored:
             self.counters.rejected += 1
+            if tick.volume is None:
+                self.counters.rejected_volume_unknown += 1
+            else:
+                self.counters.rejected_volume += tick.volume
             return
         self.counters.accepted += 1
 
@@ -239,6 +254,8 @@ class TickPipeline:
             last_tick_at=self._last_tick_at,
             accepted=self.counters.accepted,
             rejected=self.counters.rejected,
+            rejected_volume=self.counters.rejected_volume,
+            rejected_volume_unknown=self.counters.rejected_volume_unknown,
             late=self._acc.late_ticks,
             unknown_instrument=self.counters.unknown_instrument,
             future_dated=self.counters.future_dated,

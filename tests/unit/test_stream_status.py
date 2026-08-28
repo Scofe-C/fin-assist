@@ -16,6 +16,7 @@ rather than hoped for.
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 
 import pytest
 
@@ -44,6 +45,8 @@ def status(**overrides) -> StreamStatus:
         "last_tick_at": NOW - timedelta(seconds=5),
         "accepted": 10,
         "rejected": 0,
+        "rejected_volume": Decimal(0),
+        "rejected_volume_unknown": 0,
         "late": 0,
         "unknown_instrument": 0,
         "future_dated": 0,
@@ -422,3 +425,56 @@ async def test_an_empty_set_round_trips_as_empty_and_not_as_absent():
     back = await read(client, "binance")
     assert back is not None
     assert back.exchanges == ()
+
+
+# -- the rejected quantity, added because the count alone could not size the loss --
+
+
+@pytest.mark.asyncio
+async def test_the_rejected_quantity_round_trips_without_scientific_notation():
+    """`normalize()` alone would emit `1E+4`, which neither Prometheus nor Decimal
+    reads back as the same number. A large quantity is the case that finds it."""
+    client = FakeRedis()
+    big = Decimal("10000")
+    await publish(client, status(rejected_volume=big), 60, instance="binance")
+    assert client.hashes[status_key("binance")]["rejected_volume"] == "10000"
+    back = await read(client, "binance")
+    assert back is not None
+    assert back.rejected_volume == big
+
+
+@pytest.mark.asyncio
+async def test_a_fractional_quantity_survives_as_itself():
+    """Crypto quantities are not integers. `qty` is numeric(38,18) and a counter
+    that rounded here would report a loss smaller than the one that happened."""
+    client = FakeRedis()
+    await publish(client, status(rejected_volume=Decimal("0.00000042")), 60, instance="binance")
+    back = await read(client, "binance")
+    assert back is not None
+    assert back.rejected_volume == Decimal("0.00000042")
+
+
+@pytest.mark.asyncio
+async def test_an_absent_quantity_reads_as_none_and_not_as_zero():
+    """The rollout case again, and here it matters more than for `exchanges`: a
+    zero would say this feed has lost nothing, which is the claim the series was
+    added to stop anybody making without measuring."""
+    client = FakeRedis()
+    await publish(client, status(), 60, instance="binance")
+    await client.hdel(status_key("binance"), "rejected_volume", "rejected_volume_unknown")
+    back = await read(client, "binance")
+    assert back is not None
+    assert back.rejected_volume is None
+    assert back.rejected_volume_unknown is None
+
+
+@pytest.mark.asyncio
+async def test_a_real_zero_reads_back_as_zero():
+    """The control. If absent and zero both came back `None` the distinction above
+    would be untestable and the series would go missing on a healthy feed."""
+    client = FakeRedis()
+    await publish(client, status(rejected_volume=Decimal(0)), 60, instance="binance")
+    back = await read(client, "binance")
+    assert back is not None
+    assert back.rejected_volume == Decimal(0)
+    assert back.rejected_volume_unknown == 0

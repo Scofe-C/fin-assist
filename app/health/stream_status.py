@@ -54,6 +54,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from decimal import Decimal
 
 from redis.asyncio import Redis
 
@@ -114,6 +115,11 @@ class StreamStatus:
     last_tick_at: datetime | None
     accepted: int
     rejected: int
+    # `None` means the writer predates these fields. Not 0: a real zero and an
+    # unpublished counter want opposite responses, and `/metrics` omits a series
+    # it cannot read rather than exporting a figure nobody measured.
+    rejected_volume: Decimal | None
+    rejected_volume_unknown: int | None
     late: int
     unknown_instrument: int
     future_dated: int
@@ -137,6 +143,10 @@ async def publish(client: Redis, status: StreamStatus, ttl_seconds: int, *, inst
         "started_at_ms": str(to_epoch_ms(status.started_at)),
         "accepted": str(status.accepted),
         "rejected": str(status.rejected),
+        # `normalize()` and the `'f'` travel together, or a large quantity leaves as
+        # scientific notation and neither Prometheus nor `Decimal` reads it back.
+        "rejected_volume": format((status.rejected_volume or Decimal(0)).normalize(), "f"),
+        "rejected_volume_unknown": str(status.rejected_volume_unknown or 0),
         "late": str(status.late),
         "unknown_instrument": str(status.unknown_instrument),
         "future_dated": str(status.future_dated),
@@ -165,6 +175,16 @@ async def publish(client: Redis, status: StreamStatus, ttl_seconds: int, *, inst
     await client.expire(key, ttl_seconds)
 
 
+def _decimal_of(raw: str | None) -> Decimal | None:
+    """`None` for an absent field. See StreamStatus on why that is not zero."""
+    return None if raw is None else Decimal(raw)
+
+
+def _int_of(raw: str | None) -> int | None:
+    """`None` for an absent field. See StreamStatus on why that is not zero."""
+    return None if raw is None else int(raw)
+
+
 def _exchanges_of(raw: str | None) -> tuple[str, ...] | None:
     """`None` for an absent field, `()` for a present empty one. See StreamStatus."""
     return None if raw is None else tuple(x for x in raw.split(",") if x)
@@ -189,6 +209,8 @@ async def read(client: Redis, instance: str) -> StreamStatus | None:
         last_tick_at=from_epoch_ms(int(last_tick_ms)) if last_tick_ms else None,
         accepted=int(stored.get("accepted", 0)),
         rejected=int(stored.get("rejected", 0)),
+        rejected_volume=_decimal_of(stored.get("rejected_volume")),
+        rejected_volume_unknown=_int_of(stored.get("rejected_volume_unknown")),
         late=int(stored.get("late", 0)),
         unknown_instrument=int(stored.get("unknown_instrument", 0)),
         future_dated=int(stored.get("future_dated", 0)),

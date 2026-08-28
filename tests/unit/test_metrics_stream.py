@@ -13,6 +13,7 @@ so this file can exist.
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 
 import pytest
 
@@ -61,6 +62,8 @@ def status(source: str, **overrides) -> StreamStatus:
         "last_tick_at": datetime.now(UTC) - timedelta(seconds=3),
         "accepted": 10,
         "rejected": 0,
+        "rejected_volume": Decimal(0),
+        "rejected_volume_unknown": 0,
         "late": 0,
         "unknown_instrument": 0,
         "future_dated": 0,
@@ -123,7 +126,7 @@ async def test_one_help_line_per_metric_however_many_instances_report():
         await beat(client, "streamer", 30, instance=instance)
         await publish(client, status(source), 30, instance=instance)
 
-    ages, counts = await _stream_series(client, TWO)
+    ages, counts, _ = await _stream_series(client, TWO)
     output = "\n".join(
         _render("fin_heartbeat_age_seconds", "h", await _heartbeat_ages(client, TWO))
         + _render("fin_stream_last_tick_age_seconds", "h", ages)
@@ -149,7 +152,7 @@ async def test_the_tick_series_carries_both_the_process_and_the_writer():
     client = FakeRedis()
     await publish(client, status("finnhub_ws"), 30, instance="finnhub")
 
-    ages, _ = await _stream_series(client, TWO)
+    ages, _, _ = await _stream_series(client, TWO)
     assert ages[0][0] == {"instance": "finnhub", "src": "finnhub_ws"}
 
 
@@ -158,7 +161,7 @@ async def test_an_instance_with_no_tick_yet_reports_counts_but_no_age():
     client = FakeRedis()
     await publish(client, status("binance", last_tick_at=None), 30, instance="binance")
 
-    ages, counts = await _stream_series(client, TWO)
+    ages, counts, _ = await _stream_series(client, TWO)
     assert ages == []
     assert len(counts) == 5
 
@@ -170,7 +173,7 @@ async def test_a_redis_outage_blanks_every_instance_together():
     difference between two instances when the real fact is that Redis is down."""
     client = BrokenRedis()
     assert await _heartbeat_ages(client, TWO) == []
-    assert await _stream_series(client, TWO) == ([], [])
+    assert await _stream_series(client, TWO) == ([], [], [])
 
 
 def test_the_declared_list_is_read_and_not_scanned():
