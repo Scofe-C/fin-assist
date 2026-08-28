@@ -66,8 +66,13 @@ REFERENCE = Decimal("100")
 BREACHED = Decimal("90")  # a 10% drawdown, past the 5% threshold below
 TTL = 300
 
+# `account_id` is required for every instrument-scoped type since Unit 51, and
+# `services/alerts._account_of` refuses a spec without one before any read. The value is
+# not resolved here: the page reads a rule without touching the account, and the
+# evaluator's fan-out narrows on it.
 DRAWDOWN_SPEC = {
     "type": "drawdown_from_ref",
+    "account_id": 3,
     "ref": "prev_close",
     "threshold_pct": 0.05,
     "sustain_seconds": 60,
@@ -75,7 +80,7 @@ DRAWDOWN_SPEC = {
     "notify": {"channel": "email", "cooldown_minutes": 60, "max_per_trading_day": 1},
 }
 DAY_OPEN_SPEC = {**DRAWDOWN_SPEC, "ref": "day_open"}
-COST_BASIS_SPEC = {**DRAWDOWN_SPEC, "ref": "cost_basis"}
+TRAILING_HIGH_SPEC = {**DRAWDOWN_SPEC, "ref": "trailing_high_n", "trailing_high_n": 20}
 VOL_SPEC = {
     "type": "vol_normalized_drop",
     "vol_estimator": "ewma",
@@ -277,7 +282,7 @@ async def test_day_open_is_evaluated_and_refused_in_the_same_read(clean, plus_an
 
 async def test_an_unimplemented_reference_is_refused_on_every_venue(clean, two_instruments):
     """And with its own token, because it is a different fix from a missing clock."""
-    await rule(clean, "cb", COST_BASIS_SPEC)
+    await rule(clean, "th", TRAILING_HIGH_SPEC)
     result = await alert_service.get_alerts(clean, TEST_USER)
 
     assert {a.capability for a in result.alerts} == {NO_REFERENCE_EVALUATOR}

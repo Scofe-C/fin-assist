@@ -489,8 +489,11 @@ async def test_a_reference_older_than_the_capture_is_refused_not_guessed(
 DAY_START = datetime(2026, 8, 5, 0, 0, tzinfo=UTC)
 MID_SESSION = DAY_START + timedelta(hours=2)
 
+# Migration 029's account, because this fixture replaces migration 016's rule and an
+# instrument-scoped spec without one is refused by `_account_of` before any read.
 DAY_OPEN_SPEC = {
     "type": "drawdown_from_ref",
+    "account_id": 3,
     "ref": "day_open",
     "threshold_pct": 0.05,
     "sustain_seconds": 60,

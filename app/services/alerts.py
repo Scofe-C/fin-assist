@@ -163,6 +163,9 @@ async def evaluate(
         try:
             spec = _load_spec(target.spec_json)
             rule = _rule_from_spec(spec)
+            # Validated, not yet consumed: the fan-out and the cost_basis reference
+            # are what read it. A spec with no account is refused from here on.
+            _account_of(spec)
         except (InvalidRuleError, ValueError, KeyError) as exc:
             # A rule row that cannot be read is a permanent problem with that
             # row, not with the evaluation. Skipping it keeps every other alert
@@ -625,6 +628,31 @@ def _rule_from_spec(spec: dict) -> Rule:
         max_per_trading_day=int(notify["max_per_trading_day"]),
         renotify_on_worsening_by=_decimal(renotify) if renotify is not None else None,
     )
+
+
+def _account_of(spec: dict) -> int | None:
+    """The account an instrument-scoped rule is about, or None for a portfolio rule.
+
+    Enforced here because **nothing validates `schemas/alert_rule.v2.json` at runtime**:
+    there is no jsonschema dependency, so that document is the contract and this is the
+    only copy that can refuse anything.
+
+    Absent is refused rather than read as "every account". The fan-out set is T1
+    intersected with what the account holds, so an absent account would make the
+    intersection silently the whole watchlist -- a marker for missing behaving as a
+    value, which is the failure this codebase has paid for twice.
+    """
+    kind = spec.get("type")
+    account_id = spec.get("account_id")
+    if not fans_out_over_instruments(kind):
+        if account_id is not None:
+            raise InvalidRuleError(
+                f"a portfolio-scoped rule spans accounts and carries no account_id: {kind!r}"
+            )
+        return None
+    if account_id is None:
+        raise InvalidRuleError(f"an instrument-scoped rule needs an account_id: {kind!r}")
+    return int(account_id)
 
 
 def _decimal(value: object) -> Decimal:
