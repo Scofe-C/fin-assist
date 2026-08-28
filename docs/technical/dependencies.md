@@ -1769,6 +1769,27 @@ wrote the record, `finnhub` is the process that published it. Putting the
 instance in the key is what makes it impossible to read a record somebody else
 wrote and believe it is yours.
 
+**A field added to a live record needs a third state, not a default.** The
+record gained `exchanges` when the equities probe started asking the calendar,
+and that is a field a running streamer writes and a redeployed probe reads --
+so for the length of a rollout the two disagree. The answer is not a default:
+`None` means the writer predates the field and the probe judges nothing, `()`
+means no venue constrains this source and the probe judges normally, and a tuple
+is a question for `market_clock`. Collapsing absent into empty would leave the
+check switched on against a record that cannot support it; collapsing empty into
+absent would switch the check off for the replay feed, which is the one the
+walking-skeleton acceptance drives. Same rule as "missing is not zero", applied
+to a wire format rather than to a figure.
+
+**Scope the set to the subscriptions, not to the database.** `active_exchanges`
+is every venue any active instrument sits on, and for the equities feed that
+includes CRYPTO -- continuous, so always open, so the in-session check would
+never fire. That reached a live container before it was caught; `TickPipeline`
+intersects with `aliases_for`, which *is* the subscription list, rather than
+running a second query whose `is_active` filter could drift from it. The
+measurement that caught it: the published field read `ARCX,CRYPTO,XNAS,XNYS` for
+a feed subscribed to thirteen instruments on two exchanges.
+
 **It has to reach the heartbeat, not only the caller's own publishing.** This is
 the one thing a green unit suite did not catch, and it was found by looking at a
 running container. The streamer threaded its instance into `stream_status.publish`

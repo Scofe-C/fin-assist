@@ -40,8 +40,8 @@ storing it: two fields that can disagree eventually do.
 | `migrate` | One-shot `alembic upgrade head`, runs before anything else | built |
 | `web-api` | FastAPI. REST plus chat SSE. Runs no scheduled work | partial (three answers to what a resource's identity is now coexist -- the natural key, a caller-supplied surrogate id and a row id -- and `user_preference` answers to two of them) |
 | `web-ui` | Next.js App Router. Thin BFF, no business logic | built (seven pages: the six of section 7's list plus `/settings`, which the brief never covered and `docs/blocks/06-frontend.md` counts instead. Nine `page.tsx` files -- the holdings detail and the two `/reports/[id]` sub-routes count with their page) |
-| `streamer-crypto` | WebSocket ingestion for the four crypto instruments, via Binance. Keyless | partial (proven live: 23k trades accepted, four minute bars a minute) |
-| `streamer-equities` | WebSocket ingestion for the eleven US equities, via Finnhub. Needs `FINNHUB_API_KEY` | partial (proven live inside a session, which is the only time it can be. One connection per key, so `capture_ws_fixture.py` cannot run beside it) |
+| `streamer-crypto` | WebSocket ingestion for the five crypto instruments, via Binance. Keyless | partial (proven live: 8.8M trades accepted over 46h, five minute bars a minute) |
+| `streamer-equities` | WebSocket ingestion for the thirteen US equities, via Finnhub. Needs `FINNHUB_API_KEY` | partial (proven live inside a session, which is the only time it can be -- and the probe now knows which times those are. One connection per key, so `capture_ws_fixture.py` cannot run beside it) |
 | `streamer-replay` | The same process over a recorded fixture. Behind `--profile replay`, and **not** one of the seven | built (the offline and no-key path, and what the walking-skeleton acceptance drives. Profiled rather than default because compose cannot express mutual exclusion with the live feeds) |
 | `worker` | Poller, alert engine, outbox sender, agent runs | partial (job runtime, alert evaluation on both rhythms, the first prerequisite chain, the outbox sender, and the agent runs `enrich_alert_narrative`, `agent_report` and `report_narrative` -- two of the three drivers running for somebody who did not ask. Plus `expire_stale_proposals` and `backfill_instrument`) |
 | `mailhog` | Development mail sink, never sends real mail | built |
@@ -70,10 +70,12 @@ probe from its own environment. `probe streamer-crypto` is therefore a usage
 error and not a second spelling -- pinned by `tests/unit/test_health_probe.py`,
 because a service spelling its own instance there would exit 2 on every check and
 flap for ever. The probe checks a heartbeat, plus the age of the last tick for a
-source whose `expects_continuous_ticks` says it promises one -- true for crypto at
-any hour, false for equities, where the heartbeat is the whole of it. Heartbeat
-alone cannot tell you the connection is alive but has produced nothing for 90
-seconds.
+source whose `expects_continuous_ticks` says it promises one -- now **both** feeds,
+because a market-hours source can be judged while its market is open and silenced
+outside it. `stream_status.market_open` is that second question, over the venues the
+source's own subscriptions sit on, and every reason it cannot be answered fails
+open. Heartbeat alone cannot tell you the connection is alive but has produced
+nothing for 90 seconds.
 
 ## 2. Data flow
 
@@ -610,7 +612,7 @@ section instead.
 | **A provider that needs a credential** | `rest_client(headers=...)`, one client per source; `ingest_poll.source_headers` returns `None` and never `{}` | [why](docs/technical/dependencies.md#a-provider-that-needs-a-credential) |
 | **A price in the demo ledger** | `tests/contract/test_demo_fixture.py`; every dated amount must be a price that instrument really traded at, read off `daily_bar`; the unverifiable set stays empty | [why](docs/technical/dependencies.md#a-price-in-the-demo-ledger) |
 | **An intraday series, or a second one** | `domain/series.intraday_series`: fold the ledger **once**, pick the session from the data, carry sparse minutes forward from the close strictly before it; `gaps()` answers `None` for a day that is not a candidate | [why](docs/technical/dependencies.md#an-intraday-series-or-a-second-one) |
-| **A second long-lived process of an existing kind** | `heartbeat.key`'s instance component and `heartbeat.STREAMER`; `stream_status.INSTANCES` / `instance_of` / `status_key`, with the instance in the **key** and never in the record. Derive the identity from the setting that already picks the feed. `_runloop.run` takes the instance **and** validates `role in ROLES`, and it must reach `beat` and not only the caller's own publishing. The probe's argv stays the **kind**. `/metrics` enumerates `settings.declared_streamers` -- **declared, not scanned** -- with the loop **inside** the helpers | [why](docs/technical/dependencies.md#a-second-long-lived-process-of-an-existing-kind) |
+| **A second long-lived process of an existing kind** | `heartbeat.key`'s instance component and `heartbeat.STREAMER`; `stream_status.INSTANCES` / `instance_of` / `status_key`, with the instance in the **key** and never in the record -- while a field added *to* the record needs three states and no default, because a rollout has the streamer and the probe on different versions. Derive the identity from the setting that already picks the feed. `_runloop.run` takes the instance **and** validates `role in ROLES`, and it must reach `beat` and not only the caller's own publishing. The probe's argv stays the **kind**. `/metrics` enumerates `settings.declared_streamers` -- **declared, not scanned** -- with the loop **inside** the helpers | [why](docs/technical/dependencies.md#a-second-long-lived-process-of-an-existing-kind) |
 | **A minute-bar writer** | `upsert_minute_bars` is a column-wise merge, so one `src` per window -- and the premise is one writer **per instrument**, owned by `instrument_alias` and asserted by `tests/contract/test_instrument_aliases.py`. `scripts/backfill_minute_bars.py` refuses loudly. `tick_count` is the venue's own count | [why](docs/technical/dependencies.md#a-minute-bar-writer) |
 | **A series over time** | `domain/series.py`: fold **per account, as of every day**; the closes must be `raw`; a day that cannot be stated produces no point and is counted | [why](docs/technical/dependencies.md#a-series-over-time) |
 | **A range, a scope, or any other reason a window is withheld** | `services/portfolio.UNAVAILABLE_KINDS` and `lib/pnl-view.UNAVAILABLE_KINDS`, pinned by `tests/pnl-view.test.ts` against both message catalogues | [why](docs/technical/dependencies.md#a-range-a-scope-or-any-other-reason-a-window-is-withheld) |

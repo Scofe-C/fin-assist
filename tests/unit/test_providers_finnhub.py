@@ -261,8 +261,12 @@ def test_a_provider_without_a_token_is_refused_at_construction():
         FinnhubQuoteProvider(token="")
 
 
-def test_silence_is_not_a_fault_but_the_socket_still_reconnects():
-    """The two questions the old single flag conflated. This provider answers
-    the health one with False; the lifecycle one belongs to the source that
-    wraps it."""
-    assert PROVIDER.expects_continuous_ticks is False
+def test_silence_is_a_fault_only_in_session_and_the_socket_still_reconnects():
+    """The two questions the old single flag conflated.
+
+    True since the probe asks the calendar: this socket does promise ticks, and
+    `stream_status.market_open` is what answers 16:00 ET rather than the provider
+    declaring no promise at all. The lifecycle question belongs to the source that
+    wraps it.
+    """
+    assert PROVIDER.expects_continuous_ticks is True

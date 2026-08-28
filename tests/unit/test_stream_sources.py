@@ -335,7 +335,7 @@ def test_a_websocket_source_always_reconnects_even_when_silence_is_expected():
     settings_module.get_settings.cache_clear()
 
     assert source.name == "finnhub_ws", "STREAM_SOURCE names the feed, src names the provenance"
-    assert source.expects_continuous_ticks is False
+    assert source.expects_continuous_ticks is True
     assert source.reconnects is True
 
 

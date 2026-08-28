@@ -56,6 +56,7 @@ def status(source: str, **overrides) -> StreamStatus:
     base = {
         "source": source,
         "expects_ticks": True,
+        "exchanges": ("XNAS", "XNYS"),
         "started_at": datetime.now(UTC) - timedelta(hours=1),
         "last_tick_at": datetime.now(UTC) - timedelta(seconds=3),
         "accepted": 10,

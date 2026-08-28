@@ -18,7 +18,7 @@ import sys
 from datetime import UTC, datetime
 
 from app.health.heartbeat import ROLES, STREAMER, age
-from app.health.stream_status import instance_of, read, tick_fault
+from app.health.stream_status import instance_of, market_open, read, tick_fault
 from app.settings import get_settings
 from app.store.redis import close_client, open_client
 
@@ -29,8 +29,8 @@ async def check(role: str) -> tuple[bool, str]:
     'The process is alive' and 'data is arriving' are separate failures with
     separate fixes, and a probe that only asks the first reports a streamer
     whose feed died an hour ago as healthy. So the streamer is also judged on
-    tick age -- but only where the source promises continuity; see
-    health.stream_status.
+    tick age -- where the source promises continuity, and, for a source whose
+    venues close, only while one of them is open. See health.stream_status.
 
     There is more than one streamer process, and this resolves which one it is
     from its OWN environment rather than from its argument. That is what keeps
@@ -72,9 +72,19 @@ async def check(role: str) -> tuple[bool, str]:
         return False, f"{label}: heartbeat stalled {stalled}s, limit {tolerance}s"
 
     if status is not None:
-        fault = tick_fault(status, datetime.now(UTC), settings.stream_tick_max_age_seconds)
+        # The calendar is read here rather than inside `tick_fault`, which stays pure
+        # so its branch table can be unit-tested without Redis or a clock.
+        now = datetime.now(UTC)
+        open_now, why = market_open(status.exchanges, now)
+        fault = tick_fault(
+            status, now, settings.stream_tick_max_age_seconds, open_now=open_now
+        )
         if fault is not None:
             return False, f"{label}: {fault}"
+        # A healthy verdict says which of the reasons it was, because "healthy"
+        # over a shut venue and "healthy" over a venue nobody can speak for are
+        # the same word for two situations, and only the second wants looking at.
+        return True, f"{label}: healthy, last beat {elapsed.total_seconds():.0f}s ago ({why})"
 
     return True, f"{label}: healthy, last beat {elapsed.total_seconds():.0f}s ago"
 

@@ -87,6 +87,7 @@ class TickPipeline:
     def __post_init__(self) -> None:
         self._acc = MinuteBarAccumulator()
         self._exchanges: dict[int, str] = {}
+        self._subscribed_exchanges: tuple[str, ...] = ()
         self._instruments_read_at: datetime | None = None
         self._last_tick_at: datetime | None = None
 
@@ -102,11 +103,32 @@ class TickPipeline:
             return
         async with connection() as conn:
             self._exchanges = await instrument_store.active_exchanges(conn)
+            # Scoped to what this source is subscribed to, and read from
+            # `aliases_for` -- the subscription list itself -- rather than from a
+            # second query whose `is_active` filter could drift from it. The
+            # unscoped set above is every venue in the database, which for the
+            # equities feed includes CRYPTO: continuous, so `market_open` would
+            # answer "in session" at 03:00 UTC and the check it exists to make
+            # would never fire. Measured on a live container before this line.
+            subscribed = await instrument_store.aliases_for(conn, self.source_name)
+        self._subscribed_exchanges = tuple(
+            sorted({self._exchanges[i] for i in subscribed.values() if i in self._exchanges})
+        )
         self._instruments_read_at = now
 
     @property
     def instrument_count(self) -> int:
         return len(self._exchanges)
+
+    @property
+    def exchanges(self) -> tuple[str, ...]:
+        """The venues this source's own subscriptions sit on, sorted and deduped.
+
+        Empty for a source that is not a provider `src` -- a replay -- which
+        `stream_status.market_open` reads as "no venue constrains this source"
+        rather than as unjudgeable.
+        """
+        return self._subscribed_exchanges
 
     # -- ingest ----------------------------------------------------------
 
@@ -212,6 +234,7 @@ class TickPipeline:
         return StreamStatus(
             source=self.source_name,
             expects_ticks=self.expects_ticks,
+            exchanges=self.exchanges,
             started_at=self.started_at,
             last_tick_at=self._last_tick_at,
             accepted=self.counters.accepted,

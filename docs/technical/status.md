@@ -86,6 +86,16 @@ the published schema. That is what caught a decoder defect which had been reject
 A replay source feeds a recorded fixture onto the current clock, so the whole stack
 behaves as though something is trading with no provider key and no network access.
 
+Both feeds are judged on tick age, not only on a heartbeat. A market-hours source
+could not be until the record said which venues it was subscribed to: outside a
+session silence is correct, and the only honest thing to do without that input was
+to check nothing. The record now carries the exchange set -- the source's own
+subscriptions, which is narrower than every venue in the database and has to be, or
+one crypto instrument in the set makes an equities feed look open at 03:00 UTC.
+Every reason the calendar cannot answer fails open, including the record being
+written by a streamer that predates the field, which is what makes adding it to a
+running stack safe.
+
 Daily bars and FX rates arrive by polling, through `ingest_poll`. Alpaca,
 Frankfurter and Binance's REST klines are all scheduled, and the database holds three years of daily bars in both
 adjustment series.
@@ -113,9 +123,6 @@ it decides whether a trade updates the official last price. This was a deferral
 rather than an oversight, and it is now testable: the first captured recording was
 all `BINANCE:BTCUSDT` taken out of hours, so the field could not appear in it,
 while `fixtures/ticks/trades_equity.jsonl` is AAPL during a session and carries it.
-
-**`stream_status` carries no venue.** One equities connection covers XNAS, XNYS and
-ARCX, and the record names none of them.
 
 **There is no `BarProvider` protocol**, so the three REST sources share no seam the
 way the two websocket feeds do.

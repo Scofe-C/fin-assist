@@ -19,41 +19,45 @@ the last writer's `source` field wins, so a probe reads a healthy record written
 by a process it was not asking about. `instance_of` is the only place a process
 name is derived, and it derives it from STREAM_SOURCE rather than accepting one.
 
-Two fields decide whether tick age is even a fault:
+Three fields decide whether tick age is even a fault:
 
-  expects_ticks   whether *this* source is supposed to produce a continuous
-                  stream. A one-shot replay finishing is success. A looping
-                  replay or a 24/7 crypto socket going quiet is not. Without
-                  this flag the probe cannot tell the two apart and has to
-                  either cry wolf or say nothing.
+  expects_ticks   whether *this* source is supposed to produce a stream at all.
+                  A one-shot replay finishing is success. A looping replay or a
+                  24/7 crypto socket going quiet is not. Without this flag the
+                  probe cannot tell the two apart and has to either cry wolf or
+                  say nothing.
+  exchanges       which venues constrain it, so a market-hours source can be
+                  judged only while one of them is open. Three states and absent
+                  is not empty: `None` is a record written before this field
+                  existed, `()` is a source no venue constrains, and a tuple is
+                  a question for market_clock. `market_open` is the reader.
   started_at      grace. At startup last_tick_at is legitimately absent, and
                   a probe that failed on absence would kill the container
                   before its first tick could arrive -- a restart loop caused
                   entirely by the health check.
 
-A market-hours source (US equities via Finnhub) needs a third input this record
-cannot carry: outside a session, silence is correct. market_clock exists as of
-Unit 26a and can answer it, so the blocker is no longer the calendar -- it is
-that StreamStatus is per *source* and names no exchanges, and one Finnhub
-connection covers XNAS, XNYS and ARCX at once. Teaching it would mean adding a
-field to a record that is already published to Redis, where a running streamer
-and a redeployed probe disagree for the length of a rollout. Until then such a
-source declares expects_ticks=False and is covered by the heartbeat alone.
-Claiming to check something we cannot check would be worse than the gap.
+The set is the source's own **subscriptions**, not every venue in the database.
+The unscoped read is `active_exchanges`, which for the equities feed includes
+CRYPTO -- continuous, therefore always open, therefore an equities probe that
+answers "in session" at 03:00 UTC and never fires. That shipped as far as a live
+container before it was caught, which is why `TickPipeline` intersects with
+`aliases_for`, the subscription list itself, rather than taking the wider set.
 
-Splitting one streamer into one per feed does NOT close that gap, and it would be
-easy to read it as having done so. The equities instance is now known to be
-equities-only, which is closer -- but one connection still covers three exchanges
-and this record still names none of them, so the missing input is unchanged.
+Every reason `market_open` cannot answer fails open, because a health check that
+goes red the day a committed calendar runs out would flap on every container at
+once -- and the field being absent is one of those reasons, which is what makes
+adding it to a live record safe: a probe deployed ahead of its streamer judges
+nothing rather than judging wrongly.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 
 from redis.asyncio import Redis
 
+from app.domain import market_clock
 from app.domain.ticks import from_epoch_ms, to_epoch_ms
 
 # The instances a streamer process can be, which is exactly the values STREAM_SOURCE
@@ -102,6 +106,10 @@ def instance_of(source: str) -> str:
 class StreamStatus:
     source: str
     expects_ticks: bool
+    # The venues this source's own subscriptions sit on, sorted. Three states, and
+    # absent is not empty: `None` is a record written before this field existed,
+    # `()` is a source no venue constrains (a replay), and a tuple asks the calendar.
+    exchanges: tuple[str, ...] | None
     started_at: datetime
     last_tick_at: datetime | None
     accepted: int
@@ -122,6 +130,10 @@ async def publish(client: Redis, status: StreamStatus, ttl_seconds: int, *, inst
     mapping: dict[str, str] = {
         "source": status.source,
         "expects_ticks": "1" if status.expects_ticks else "0",
+        # Sorted, so a set iterated in a different order does not rewrite the field
+        # on every beat and make the record look like it changed. Written even when
+        # empty, because a reader must be able to tell empty from absent.
+        "exchanges": ",".join(status.exchanges or ()),
         "started_at_ms": str(to_epoch_ms(status.started_at)),
         "accepted": str(status.accepted),
         "rejected": str(status.rejected),
@@ -153,6 +165,11 @@ async def publish(client: Redis, status: StreamStatus, ttl_seconds: int, *, inst
     await client.expire(key, ttl_seconds)
 
 
+def _exchanges_of(raw: str | None) -> tuple[str, ...] | None:
+    """`None` for an absent field, `()` for a present empty one. See StreamStatus."""
+    return None if raw is None else tuple(x for x in raw.split(",") if x)
+
+
 async def read(client: Redis, instance: str) -> StreamStatus | None:
     """Read one instance's published status, or None if it has published none.
 
@@ -167,6 +184,7 @@ async def read(client: Redis, instance: str) -> StreamStatus | None:
     return StreamStatus(
         source=stored.get("source", "unknown"),
         expects_ticks=stored.get("expects_ticks") == "1",
+        exchanges=_exchanges_of(stored.get("exchanges")),
         started_at=from_epoch_ms(int(stored["started_at_ms"])),
         last_tick_at=from_epoch_ms(int(last_tick_ms)) if last_tick_ms else None,
         accepted=int(stored.get("accepted", 0)),
@@ -178,16 +196,67 @@ async def read(client: Redis, instance: str) -> StreamStatus | None:
     )
 
 
-def tick_fault(status: StreamStatus, now: datetime, max_age_seconds: int) -> str | None:
+def market_open(exchanges: tuple[str, ...], now: datetime) -> tuple[bool | None, str]:
+    """Is any of these venues trading now -- and if that cannot be said, why not.
+
+    **Any**, not all: the question is whether this connection ought to be carrying
+    data, and one open venue is enough to make silence a fault. The three US
+    exchanges one Finnhub socket covers keep the same regular hours, so today the
+    two readings agree; `any` is the one that stays right if they stop agreeing.
+
+    `None` is "unjudgeable" and is returned for three different reasons, kept apart
+    in the message because they send an operator to three different places: the
+    field is absent (a probe ahead of its streamer, mid-rollout), no captured
+    calendar owns the venue, or the capture's horizon has passed. All three fail
+    open at the caller, because a health check that goes red the day a committed
+    calendar runs out would flap on every container at once.
+
+    An **empty** set is not one of them and does not fail open: it says no venue
+    constrains this source at all.
+    """
+    if exchanges is None:
+        return None, "record predates the exchange field"
+    if not exchanges:
+        # A replay is not market-hours bound: it produces ticks from a file on
+        # whatever schedule its mode says, so its silence is judgeable at any hour.
+        # This is the branch that keeps the walking skeleton's own feed checked.
+        return True, "no venue constrains this source"
+    day = now.astimezone(UTC).date()
+    unjudgeable: list[str] = []
+    for exchange in exchanges:
+        coverage = market_clock.covers(exchange, day)
+        if coverage != market_clock.COVERED:
+            unjudgeable.append(f"{exchange}: {coverage}")
+            continue
+        if market_clock.is_continuous(exchange):
+            return True, f"{exchange} trades continuously"
+        session = market_clock.session_containing(exchange, now)
+        if session is not None:
+            return True, f"{exchange} is in session"
+    if unjudgeable and len(unjudgeable) == len(exchanges):
+        return None, "; ".join(unjudgeable)
+    return False, f"no session at {', '.join(exchanges)}"
+
+
+def tick_fault(
+    status: StreamStatus,
+    now: datetime,
+    max_age_seconds: int,
+    *,
+    open_now: bool | None,
+) -> str | None:
     """Reason the feed is unhealthy, or None if it is fine or unjudgeable.
 
-    Pure so the branch table can be unit-tested without Redis. The three ways
-    this returns None are all "no fault", but for different reasons, and
-    conflating them is the mistake this function exists to prevent:
-    the source makes no continuity promise; not enough time has passed to
-    judge; ticks are arriving.
+    Pure so the branch table can be unit-tested without Redis, which is why the
+    calendar arrives as `open_now` rather than being read here. The five ways this
+    returns None are all "no fault", but for different reasons, and conflating them
+    is the mistake this function exists to prevent: the source makes no continuity
+    promise; its venues are shut, so silence is correct; whether they are shut
+    cannot be said; not enough time has passed to judge; ticks are arriving.
     """
     if not status.expects_ticks:
+        return None
+    if open_now is not True:
         return None
     if (now - status.started_at).total_seconds() <= max_age_seconds:
         return None
