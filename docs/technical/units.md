@@ -31,6 +31,7 @@ and in [layout.md](layout.md); why is in the untracked working notes.
 
 ## Contents
 
+- [Unit 50: three deferrals whose premises had expired, and a refusal that was one word for two facts](#unit-50-three-deferrals-whose-premises-had-expired-and-a-refusal-that-was-one-word-for-two-facts)
 - [Unit 49: the message a summary stands in for, and a compaction layer that only ran where nobody needed it](#unit-49-the-message-a-summary-stands-in-for-and-a-compaction-layer-that-only-ran-where-nobody-needed-it)
 - [Unit 48: a local model, and a truncation nothing in the response admits to](#unit-48-a-local-model-and-a-truncation-nothing-in-the-response-admits-to)
 - [Unit 47: compaction layer 2, and the cap that made it unreachable](#unit-47-compaction-layer-2-and-the-cap-that-made-it-unreachable)
@@ -88,6 +89,49 @@ and in [layout.md](layout.md); why is in the untracked working notes.
 - [Unit 6d: the seam that keeps reappearing](#unit-6d-the-seam-that-keeps-reappearing)
 - [Unit 6c: verification wired into the turn, and the seam three columns died at](#unit-6c-verification-wired-into-the-turn-and-the-seam-three-columns-died-at)
 - [Unit 6b: numeric_verify with no caller, and two checks that looked like passes](#unit-6b-numeric_verify-with-no-caller-and-two-checks-that-looked-like-passes)
+
+## Unit 50: three deferrals whose premises had expired, and a refusal that was one word for two facts
+
+**Built** An audit of everything outstanding, then the items in it that needed no
+decision. The equities probe judges tick age again: `expects_continuous_ticks` is
+True for Finnhub, and the new input is a separate question -- `stream_status.market_open`,
+read at the probe where "now" lives, so `tick_fault` stays pure.
+`/metrics` reports the quantity the last-price guard rejects, kept apart from the
+rejections that carried none. And the guard itself returns a closed three:
+`OUT_OF_ORDER` reaches the minute bar, `DUPLICATE` does not, and `supersedes` is
+derived from the verdict rather than being a second rule. Also the gates -- the
+unit and e2e rows read pytest's tally rather than its exit code, `tests/unit/conftest.py`
+makes that tier hermetic, and `--e2e` ran for the first time: 16 passed, 0 skipped.
+Eight `report_narrative` jobs that had gone `dead` under a payload the code has since
+fixed were re-driven, which is the only route there is -- `dead` is not undone by
+redeploying, and there is no product entry point for it: `facts_ready` 13 to 5,
+`published` 17 to 25.
+
+**Found** The refusal was one word for two facts, and it cost 20% of the US equity
+feed's ticks and 20.1% of its quantity, measured in session. Earning `DUPLICATE`
+needs an identical `(as_of_ms, seq)` with a real sequence number on both sides, so
+a feed that sends none has no duplicates at all -- the sentinel lesson one level
+up, which survived the fix to the sentinel because it lives in a different
+comparison. Recovering those ticks made `_OpenBar.add` wrong: `close` was set
+unconditionally and `open` once at bucket creation, correct only while the guard
+admitted monotonic ticks. Three comments justified the silent equities probe by
+`market_clock` not existing, four units after it landed. The probe's first version
+published every venue in the database, so CRYPTO made the equities record answer
+"in session" at any hour and the check could never have fired; `TickPipeline` now
+intersects with the subscription list itself. `Settings(_env_file=None)` isolates
+from the file and not from `os.environ`, so the unit tier was not hermetic. Eleven
+claims in the tracked documents no longer matched the code. And a 16-trade capture
+had predicted rejected ticks carry disproportionate volume at 1.34x; at scale it
+is 1.03x, so that was noise. And the mirror of the venue bug was sitting in the test
+fixture: `status()` hard-coded the two US equity venues while its default source is
+`binance`, so the test whose whole subject is that a silent feed must be caught was
+green by having the check switched off -- and only between 09:30 and 16:00 ET, which
+is when the work was verified in-container.
+
+**Left** A reconnect that redelivers a *sequenced* batch is still refused as
+duplicate and excluded from the bar -- the case that made splitting the verdict
+worth more than folding everything in. The audit's twelve pending decisions are
+untouched, and seven of them block work rather than opinion.
 
 ## Unit 49: the message a summary stands in for, and a compaction layer that only ran where nobody needed it
 
