@@ -59,10 +59,11 @@ class TickSource(Protocol):
                                  the process stopping, go round again?
 
     A websocket to a market that closes needs False for the first (silence at
-    16:00 ET is correct, and market_clock does not exist yet to say so) and
-    True for the second (a dropped socket must be redialled). One flag cannot
-    hold both, and collapsing them means a feed that reconnects loudly or one
-    that goes quiet forever while reporting itself healthy.
+    16:00 ET is correct) and True for the second (a dropped socket must be
+    redialled). One flag cannot hold both, and collapsing them means a feed that
+    reconnects loudly or one that goes quiet forever while reporting itself
+    healthy. False is a floor rather than the answer: `market_clock` can now say
+    when the venue is open, and silence inside a session is a fault.
     """
 
     name: str
@@ -319,7 +320,7 @@ class QuoteSourceAdapter:
         self.provider = provider
         self.name = provider.name
         # Health: inherited from the feed. Silence from a market that closes is
-        # not a fault, and market_clock does not exist yet to say when.
+        # not a fault; silence while it is open is one nothing checks yet.
         self.expects_continuous_ticks = provider.expects_continuous_ticks
         # Lifecycle: always. Every websocket ends eventually, and going round
         # again is the reconnect. This is the flag that idles a replay file and

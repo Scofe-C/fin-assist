@@ -59,11 +59,11 @@ class FinnhubQuoteProvider:
     # finnhub_rest. One string now, or a rename migration then.
     name = "finnhub_ws"
 
-    # Health, not lifecycle. US equity sessions close, and silence at 16:00 ET
-    # is correct rather than a fault; market_clock does not exist yet to say
-    # when that is, and claiming to check something we cannot check is worse
-    # than leaving the gap visible. The socket must still be redialled when it
-    # drops -- that is TickSource.reconnects, a separate flag.
+    # Health, not lifecycle. US equity sessions close, so silence at 16:00 ET is
+    # correct rather than a fault -- and False is now stricter than it needs to be:
+    # `market_clock.session_containing` can say when the venue is open, so silence
+    # *during* a session is a fault nothing currently detects. The socket must
+    # still be redialled when it drops -- that is TickSource.reconnects.
     expects_continuous_ticks = False
 
     def __init__(self, token: str) -> None:
