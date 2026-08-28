@@ -108,6 +108,7 @@
   "alerts.state.OK": "平静",
   "alerts.state.PENDING": "待确认",
   "alerts.state.RESOLVED": "已恢复",
+  "alerts.account.unresolved": "该账户已不存在",
   "alerts.subject.portfolio": "整个组合",
   "alerts.sustain.elapsed": "持续窗口已过，下一次评估尚未运行。",
   "alerts.sustain.remaining": "持续窗口还剩 {age}",

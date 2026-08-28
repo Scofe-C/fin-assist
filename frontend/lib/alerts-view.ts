@@ -528,6 +528,31 @@ export function subjectKey(row: AlertRow): string | null {
 }
 
 /**
+ * Which account a rule is about, as three answers rather than a string that may be empty.
+ *
+ * `none` is a portfolio-scoped rule: it spans every account, so there is nothing to name
+ * and the row already says so through `subjectKey`. `unresolved` is an `account_id` the
+ * server could not put a name to -- an account deleted out from under a rule -- and it is
+ * emphatically **not** `none`. Collapsing the two would render a broken reference as the
+ * widest possible claim, that the rule watches everything, which is the reading a reader
+ * has no way to question.
+ *
+ * The server sends both fields for this reason and the page must not recompute either.
+ */
+export type AccountLabel =
+  | { kind: "none" }
+  | { kind: "named"; name: string }
+  | { kind: "unresolved"; messageKey: string };
+
+export function accountLabel(row: AlertRow): AccountLabel {
+  if (row.account_id === null) return { kind: "none" };
+  if (row.account_name === null) {
+    return { kind: "unresolved", messageKey: "alerts.account.unresolved" };
+  }
+  return { kind: "named", name: row.account_name };
+}
+
+/**
  * A count that is genuinely absent versus genuinely zero.
  *
  * `fired_today` is `null` for a pair with no state row and `0` for one that has been

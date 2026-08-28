@@ -32,6 +32,7 @@ import {
   saysNoFurtherEvaluation,
   snapshotState,
   sortedAlerts,
+  accountLabel,
   subjectKey,
   sustainRemainingSeconds,
 } from "../lib/alerts-view";
@@ -64,6 +65,8 @@ function row(overrides: Partial<AlertRow> = {}): AlertRow {
     symbol: "BTCUSDT",
     exchange: "CRYPTO",
     currency: "USD",
+    account_id: 3,
+    account_name: "Crypto exchange",
     capability: "evaluated",
     state: "OK",
     state_before_insufficient: null,
@@ -535,6 +538,44 @@ describe("links carry the scope", () => {
       expect(parsed).not.toBeNull();
       expect(isSelected(r, parsed)).toBe(true);
     }
+  });
+});
+
+describe("which account a rule is about", () => {
+  it("is three answers, and the third is not the first", () => {
+    // A portfolio rule spans every account, so there is nothing to name. An `account_id`
+    // the server could not resolve is a broken reference. Rendering the second as the
+    // first would tell a reader the rule watches everything -- the widest claim
+    // available, from the least information.
+    expect(accountLabel(row())).toEqual({ kind: "named", name: "Crypto exchange" });
+    expect(accountLabel(row({ account_id: null, account_name: null }))).toEqual({
+      kind: "none",
+    });
+    expect(accountLabel(row({ account_name: null }))).toEqual({
+      kind: "unresolved",
+      messageKey: "alerts.account.unresolved",
+    });
+  });
+
+  it("names a key both catalogues carry", () => {
+    const label = accountLabel(row({ account_name: null }));
+    if (label.kind !== "unresolved") throw new Error("expected the unresolved answer");
+    for (const locale of ["en", "zh"]) {
+      const messages = JSON.parse(
+        readFileSync(new URL(`../messages/${locale}.json`, import.meta.url), "utf8"),
+      );
+      expect(messages[label.messageKey], `${locale} is missing the key`).toBeTruthy();
+    }
+  });
+
+  it("does not fall back to the portfolio stand-in", () => {
+    // `subjectKey` and `accountLabel` answer different questions and a row can want both:
+    // "whole portfolio" is about the *subject*, and an account is about the *rule*. A
+    // portfolio-scoped row prints the first and not the second, which is the one
+    // combination a `??` between them would get wrong.
+    const portfolio = row({ symbol: null, account_id: null, account_name: null });
+    expect(subjectKey(portfolio)).toBe("alerts.subject.portfolio");
+    expect(accountLabel(portfolio).kind).toBe("none");
   });
 });
 

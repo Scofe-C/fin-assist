@@ -484,6 +484,49 @@ reads capability **before** state -- reachable not by editing a rule (a new
 version is a new `alert_rule.id`, so no state) but by a **code** change leaving
 a row with its id intact
 
+## Which account a rule is about
+
+The account is a field of `alert_rule.spec` rather than a column, and that choice is
+what keeps the change small: one rule belongs to one account, so `(rule, instrument)`
+still identifies an alert. `alert_state` is not widened, `events_for`'s
+`IS NOT DISTINCT FROM` is unchanged, `alerts-view.parseSelection` keeps its grammar,
+and URLs written before the account existed keep resolving to the row they always did.
+The column shape was considered and rejected for the opposite reason: `metric_threshold`
+is about a portfolio that spans accounts, so the column would have to be nullable, and
+`NULL` would then mean both "spans every account" and "no account applies".
+
+**The schema is documentation and not a gate.** `schemas/alert_rule.v2.json` says the
+field is required for every instrument-scoped type and forbidden for `metric_threshold`,
+and nothing checks that at runtime: there is no `jsonschema` dependency in the project,
+and the five places that cite the schema are all prose. So `services/alerts._account_of`
+is the only copy that can refuse anything, and it refuses in both directions. A missing
+account is not "every account" -- the fan-out is about what one account holds, so an
+absent value would widen a rule silently. An account on a portfolio rule is refused too,
+because `portfolio_metric` has no account dimension and accepting one would put a figure
+under a heading naming a scope it was never narrowed to.
+
+**Existing rows get a new rule version, not an edited spec.** `alert_event.rule_version`
+references what fired, so editing the current version rewrites what past events were
+evaluated under. Migration 029 retires version 1 and inserts version 2 in full, which is
+026's precedent.
+
+The account was also **not** distributed by a loop, and the reason generalises: a rule
+fans out over the whole T1 watchlist and `alert_rule` carries no `instrument_id`, so
+"the account that holds the instrument" is not a single value for a rule. The seeded data
+lands in that ambiguity -- BTCUSDT is held by two accounts -- and a quantity tie-break
+would be the invented answer section 6 refuses for a chain of corrections.
+
+**Two fields on the wire, and the second is not decoration.** `account_id is None` says
+the rule is portfolio-scoped. An `account_id` that resolves to no name is a broken
+reference, and with one field it would render as the first -- telling a reader the rule
+watches every account, which is the widest available claim drawn from the least
+information. `frontend/lib/alerts-view.accountLabel` therefore returns three answers, and
+`frontend/tests/alerts-view.test.ts` pins that the third is not the first.
+
+Names come from `store/ledger.all_accounts` and never from `accounts_for`, which filters
+`is_active`. A closed account is still the account a rule is about; losing its name there
+would make a closed account indistinguishable from a deleted one.
+
 ## A chip, a state, or any other thing `/alerts` renders
 
 `frontend/lib/alerts-view.ts`, and `frontend/tests/alerts-view.test.ts` must

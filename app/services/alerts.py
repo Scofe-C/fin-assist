@@ -1193,6 +1193,14 @@ class AlertRow:
     symbol: str | None
     exchange: str | None
     currency: str | None
+    # Which account the rule is about, and **two** fields rather than one.
+    # `account_id is None` says the rule is portfolio-scoped, the same claim
+    # `symbol is None` makes. A name that failed to resolve is a different thing
+    # entirely, and with one field it would read as the first: an account deleted out
+    # from under a rule would present as "spans every account", which is the widest
+    # possible reading of a broken reference.
+    account_id: int | None
+    account_name: str | None
     capability: str
     state: str | None
     state_before_insufficient: str | None
@@ -1225,6 +1233,8 @@ class AlertRow:
             "symbol": self.symbol,
             "exchange": self.exchange,
             "currency": self.currency,
+            "account_id": self.account_id,
+            "account_name": self.account_name,
             "capability": self.capability,
             "state": self.state,
             "state_before_insufficient": self.state_before_insufficient,
@@ -1265,6 +1275,8 @@ class AlertRowOut(TypedDict):
     symbol: str | None
     exchange: str | None
     currency: str | None
+    account_id: int | None
+    account_name: str | None
     capability: str
     state: str | None
     state_before_insufficient: str | None
@@ -1379,6 +1391,8 @@ async def get_alerts(
     moment = now or datetime.now(UTC)
     rules = await alert_store.current_rules(conn, user_id)
     instruments = await alert_store.t1_instruments(conn, user_id)
+    account_rows = await ledger_store.all_accounts(conn, user_id=user_id)
+    accounts = {a.account_id: a.name for a in account_rows}
     states = await alert_store.states_for(conn, user_id)
     events = await alert_store.latest_events(conn, user_id)
     notifications = await outbox.latest_by_alert(conn, user_id)
@@ -1397,7 +1411,8 @@ async def get_alerts(
         for instrument in targets:
             rows.append(
                 _alert_row(
-                    rule, spec, instrument, states, events, notifications, moment.date()
+                    rule, spec, instrument, states, events, notifications,
+                    moment.date(), accounts,
                 )
             )
 
@@ -1547,6 +1562,7 @@ def _alert_row(
     events: dict[tuple[int, int | None], alert_store.EventRow],
     notifications: dict[tuple[int, int | None], outbox.Notification],
     today: date,
+    account_names: dict[int, str],
 ) -> AlertRow:
     instrument_id = instrument.instrument_id if instrument else None
     key = (rule.alert_rule_id, instrument_id)
@@ -1561,6 +1577,11 @@ def _alert_row(
     # set, which is why `capability` asks about whichever the type calls for
     # rather than about both.
     metric = spec.get("metric")
+    # Read straight off the spec rather than through `_account_of`, which raises. This
+    # function renders a rule a person has, including one whose spec is wrong, and a
+    # page that 500s on a bad row shows nothing about the good ones.
+    raw_account = spec.get("account_id")
+    account_id = int(raw_account) if isinstance(raw_account, int | str) else None
     sustain = spec.get("sustain_seconds")
     sustain_seconds = int(sustain) if sustain is not None else None
     notify = spec.get("notify") if isinstance(spec.get("notify"), dict) else {}
@@ -1587,6 +1608,11 @@ def _alert_row(
         symbol=instrument.display_symbol if instrument else None,
         exchange=instrument.exchange if instrument else None,
         currency=instrument.currency if instrument else None,
+        account_id=account_id,
+        # `all_accounts` and not `accounts_for`: a closed account is still the account a
+        # rule is about, and a rule whose account was closed must say which one rather
+        # than losing its name.
+        account_name=account_names.get(account_id) if account_id is not None else None,
         capability=evaluability(
             rule_type if isinstance(rule_type, str) else None,
             reference if isinstance(reference, str) else None,

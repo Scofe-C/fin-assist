@@ -968,6 +968,10 @@ export interface components {
          *     so the key-set test has to recurse and this declaration has to be complete.
          */
         AlertRowOut: {
+            /** Account Id */
+            account_id: number | null;
+            /** Account Name */
+            account_name: string | null;
             /** Capability */
             capability: string;
             /** Condition Met Since */

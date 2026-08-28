@@ -927,3 +927,55 @@ async def test_an_evaluation_holding_a_stale_snapshot_does_not_unack_or_mail(
         (rule_id, instrument_id),
     )
     assert (await cur.fetchone())["n"] == 0, "and nobody was mailed about it"
+
+
+async def test_the_account_reaches_the_row_and_the_wire(clean, two_instruments):
+    """Both fields, because one of them cannot say what the other says.
+
+    `account_id is None` is a portfolio-scoped rule. `account_id` set with
+    `account_name` None is an id nothing resolved -- an account deleted out from under a
+    rule -- and with a single field that would render as the first, telling a reader the
+    rule watches every account. The page must not recompute either, so both cross the
+    wire.
+    """
+    await rule(clean, "dd", DRAWDOWN_SPEC)
+    await rule(clean, "hhi", METRIC_SPEC)
+    result = await alert_service.get_alerts(clean, TEST_USER)
+
+    by_key = {a.rule_key: a for a in result.alerts}
+    instrument_scoped = by_key["dd"]
+    portfolio_scoped = by_key["hhi"]
+
+    assert instrument_scoped.account_id == 3
+    # This user has no accounts, so the name does not resolve -- which is the second of
+    # the three answers and not the third, and the row says so rather than going quiet.
+    assert instrument_scoped.account_name is None
+    assert portfolio_scoped.account_id is None
+
+    wire = instrument_scoped.as_json()
+    assert wire["account_id"] == 3
+    assert wire["account_name"] is None
+
+
+async def test_a_closed_account_still_names_itself_on_the_rule(clean, two_instruments):
+    """`all_accounts` and not `accounts_for`, and the difference is the whole test.
+
+    `accounts_for` filters `is_active`, so a rule whose account was closed would come
+    back with an id and no name -- indistinguishable from an account that was deleted.
+    A closed account is history, not an absence, and the rule is still about it.
+    """
+    await clean.execute(
+        """
+        INSERT INTO account (id, user_id, name, kind, base_currency, is_active)
+        VALUES (3, %s, 'Closed brokerage', 'brokerage', 'USD', false)
+        ON CONFLICT (id) DO UPDATE SET user_id = EXCLUDED.user_id,
+            name = EXCLUDED.name, is_active = false
+        """,
+        (TEST_USER,),
+    )
+    await rule(clean, "dd", DRAWDOWN_SPEC)
+    result = await alert_service.get_alerts(clean, TEST_USER)
+
+    row_out = next(a for a in result.alerts if a.rule_key == "dd")
+    assert row_out.account_id == 3
+    assert row_out.account_name == "Closed brokerage"

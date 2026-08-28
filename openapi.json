@@ -293,6 +293,28 @@
       "AlertRowOut": {
         "description": "The wire shape of `AlertRow`, declared beside the serializer.\n\nSame convention and same reason as `PortfolioOut` and `ChatAnswerOut`: FastAPI\n**drops** keys a declared response type does not name, silently and with a 200,\nso the key-set test has to recurse and this declaration has to be complete.",
         "properties": {
+          "account_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Account Id"
+          },
+          "account_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Account Name"
+          },
           "capability": {
             "title": "Capability",
             "type": "string"
@@ -606,6 +628,8 @@
           "symbol",
           "exchange",
           "currency",
+          "account_id",
+          "account_name",
           "capability",
           "state",
           "state_before_insufficient",

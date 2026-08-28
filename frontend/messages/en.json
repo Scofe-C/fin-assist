@@ -108,6 +108,7 @@
   "alerts.state.OK": "quiet",
   "alerts.state.PENDING": "pending",
   "alerts.state.RESOLVED": "resolved",
+  "alerts.account.unresolved": "account no longer exists",
   "alerts.subject.portfolio": "whole portfolio",
   "alerts.sustain.elapsed": "Sustain window elapsed; the next evaluation has not run yet.",
   "alerts.sustain.remaining": "{age} left in the sustain window",

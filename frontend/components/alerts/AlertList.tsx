@@ -1,4 +1,5 @@
 import {
+  accountLabel,
   type AlertRow,
   alertHref,
   capabilityLabelKey,
@@ -94,6 +95,7 @@ function AlertCard({
   // rule nobody can acknowledge.
   const href = alertHref(row, accountId);
   const subject = subjectKey(row);
+  const account = accountLabel(row);
   const capability = capabilityLabelKey(row);
   const notification = notificationKey(row);
   const fired = firedTodayLabel(row);
@@ -135,6 +137,19 @@ function AlertCard({
           <>
             <span aria-hidden="true"> / </span>
             <span className="mono">{row.threshold}</span>
+          </>
+        )}
+        {/* An instrument-scoped rule is about one account and the row has to say which:
+            the same price gives two verdicts under two average costs, so a drawdown a
+            reader cannot attribute to an account is a number they cannot check. Three
+            answers, decided in `accountLabel` -- a portfolio rule prints nothing here
+            because `subjectKey` has already said it spans everything. */}
+        {account.kind === "none" ? null : (
+          <>
+            <span aria-hidden="true"> / </span>
+            <span>
+              {account.kind === "named" ? account.name : t(account.messageKey)}
+            </span>
           </>
         )}
       </p>
