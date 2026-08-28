@@ -78,6 +78,11 @@ BREACHED = Decimal("57575.09")
 # about why: `decide()` sends OK -> PENDING on the pass that first sees the
 # condition met and only tests the sustain window from PENDING. Zero removes the
 # wait, not the state. Two scheduler ticks, so about two minutes.
+# The account key is filled in by the fixture: `account_id` is required for every
+# instrument-scoped rule since Unit 51 and the id is not known until the row is written.
+# This tier builds the whole world it asserts against, and the account is now part of it.
+E2E_ACCOUNT_NAME = "e2e fixture account"
+
 RULE_SPEC: dict[str, object] = {
     "type": "drawdown_from_ref",
     "ref": "prev_close",
@@ -301,13 +306,23 @@ async def scenario(
         """,
         (instrument_id, REFERENCE, REFERENCE, REFERENCE, REFERENCE),
     )
+    cur = await db.execute(
+        """
+        INSERT INTO account (user_id, name, kind, base_currency)
+        VALUES (%s, %s, 'brokerage', 'USD')
+        ON CONFLICT (user_id, name) DO UPDATE SET is_active = true
+        RETURNING id
+        """,
+        (E2E_USER_ID, E2E_ACCOUNT_NAME),
+    )
+    account_id = (await cur.fetchone())["id"]
     await db.execute(
         """
         INSERT INTO alert_rule (user_id, rule_key, version, is_current, spec)
         VALUES (%s, %s, 1, true, %s::jsonb)
         ON CONFLICT (user_id, rule_key, version) DO UPDATE SET spec = EXCLUDED.spec
         """,
-        (E2E_USER_ID, rule_key, json.dumps(RULE_SPEC)),
+        (E2E_USER_ID, rule_key, json.dumps({**RULE_SPEC, "account_id": account_id})),
     )
 
     try:
@@ -340,6 +355,9 @@ async def _cleanup(db: psycopg.AsyncConnection, user_id: int, instrument_id: int
             (instrument_id,),
         )
     await db.execute("DELETE FROM alert_rule WHERE user_id = %s", (user_id,))
+    # After the rule, because the rule is what names it, and before the user for the
+    # foreign key. `txn` is not scoped here: this tier writes none.
+    await db.execute("DELETE FROM account WHERE user_id = %s", (user_id,))
     await db.execute("DELETE FROM watchlist WHERE user_id = %s", (user_id,))
     for table in ("daily_bar", "minute_bar"):
         await db.execute(
