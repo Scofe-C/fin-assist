@@ -1270,7 +1270,7 @@ async def get_alerts(
 
     Rule-first, and that is the whole shape of this function. A state-first read
     -- which is what `user_alert_view` was -- can only see a pair that has been
-    evaluated at least once, and three of the four rule types have no evaluator at
+    evaluated at least once, and two of the four rule types have no evaluator at
     all, so `_read` returns None for them and no `alert_state` row is ever
     written. `page-alerts.md`'s acceptance criterion 3 wants exactly those rules
     rendered, as *no evaluator yet*, and says rendering them as disabled would

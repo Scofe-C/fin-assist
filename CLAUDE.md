@@ -75,10 +75,11 @@ Two exceptions, both because something else reads the text.
 
 **Anything `openapi.json` carries is API documentation**, so editing it is an API
 change and needs `openapi.json` and `frontend/lib/api-types.ts` regenerated. That is
-28 route docstrings under `app/api/v1/` **and 35 component-schema descriptions**,
-which are response-model docstrings living in `services/` -- so this constraint is not
-confined to the API package, and `check_openapi_drift.py` without `--write` is what
-says whether a comment edit touched one.
+28 route docstrings under `app/api/v1/` **and 35 component-schema descriptions**, of
+which 27 are response-model docstrings in `app/services/` -- so this constraint is not
+confined to the API package -- and 8 are request-body docstrings in `app/api/v1/`
+itself. `check_openapi_drift.py` without `--write` is what says whether a comment edit
+touched one.
 
 **Fourteen files in `scripts/` pass `description=__doc__`**, three as
 `__doc__.splitlines()[0]`, so deleting one of those module docstrings makes `--help`

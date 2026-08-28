@@ -1965,7 +1965,7 @@ Nothing persists a summary. `conversation.summary`, `summary_upto_message_id` an
 consequence is a cost -- a long thread re-summarizes on each turn that needs it -- and a
 guarantee: `message` remains the record, `build_context` re-derives, and a bad summary
 lives for one turn instead of becoming a fact about the thread. When persistence lands,
-`SUMMARIZER_VERSION` gets its column and the first bound on the cap can relax.
+`SUMMARIZER_VERSION` gets its writer and the first bound on the cap can relax.
 
 What *is* built, since Unit 49, is the retrieval: `context_retrieve` names a `message`
 row and the summary block lists the refs of the turns it replaced. Its own row is

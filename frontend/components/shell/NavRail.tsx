@@ -54,8 +54,8 @@ import { ScopeSwitcher } from "./ScopeSwitcher";
  *
  * A value rather than two blocks of JSX, because `active` has to match exactly one of them
  * and a hard-coded list in the rail plus another in each page's `active` prop would be two
- * definitions of one set. The remaining four pages of section 7 join this list as they are
- * built; each one is blocked on an endpoint rather than on frontend work.
+ * definitions of one set. The remaining two pages of section 7 join this list as they are
+ * built -- one of them is `/chat`, deliberately absent rather than unbuilt (see below).
  */
 const PAGES = [
   { key: "board", href: "/", labelKey: "nav.board", Icon: BoardIcon },

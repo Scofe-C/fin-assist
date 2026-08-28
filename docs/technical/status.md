@@ -22,7 +22,7 @@ There are two streamer services because one process cannot hold two websockets t
 two providers. Each derives its own Redis keys from its own `STREAM_SOURCE`
 setting, so the service name and the keys it writes cannot disagree.
 
-The database is 28 Alembic migrations: 26 tables, 5 `DOMAIN` types, range
+The database is 28 Alembic migrations: 27 tables, 5 `DOMAIN` types, range
 partitioning and every index, verified `up` / `down` / `up`. Postgres also serves
 as the job queue and the transactional outbox, so there is no separate broker.
 
@@ -443,9 +443,9 @@ than a report problem.
 
 ## The web interface
 
-Seven routes, server-rendered, with no client JavaScript outside a few named
-islands. Pages fetch the API directly from server components; only SSE needs a
-proxy route.
+Seven pages over nine `page.tsx` files, server-rendered, with no client JavaScript
+outside a few named islands. Pages fetch the API directly from server components;
+only SSE needs a proxy route.
 
 Two display rules run through every surface.
 
@@ -485,9 +485,11 @@ one thread ended and the next began.
 
 ### Not yet
 
-**Auto-refresh**, which is owed and has no unit number. Nothing in the browser ever
-issues a second request: pages are `force-dynamic` with `cache: "no-store"`, so a
-market value is correct when the server renders it and never afterwards. The cost
+**Auto-refresh**, which is owed and has no unit number. No figure on a page is ever
+re-fetched: pages are `force-dynamic` with `cache: "no-store"`, so a market value is
+correct when the server renders it and never afterwards. The one client that does
+issue a second request is chat, which polls a run it lost the stream to -- a turn it
+already asked for, not a page keeping itself current. The cost
 was measured rather than guessed at 231KB per minute of resolution, which is
 traffic and not storage. What it needs first is a refresh policy, because a page
 that reloads itself has to decide what happens to a form somebody is halfway

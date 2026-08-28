@@ -306,7 +306,7 @@ Two things it deliberately does rather than the tidier alternative. Logs are
 bounded in `compose.dev.yml` (10MB x 5 per service) because Docker's `json-file`
 default carries no rotation options at all and the file grows until the disk
 does -- measured at 3-4MB a day across this stack. And a line that is not our JSON
-is **shown**, not dropped: four of the nine services are third-party images that
+is **shown**, not dropped: four of the eleven services are third-party images that
 log plain text, and a tool that kept only what it could parse would hide
 postgres reporting its own errors. Lines stating no level at all are excluded from
 `--errors` and counted in the footer, so their absence is visible.
@@ -319,9 +319,9 @@ postgres reporting its own errors. Lines stating no level at all are excluded fr
 | Database | PostgreSQL 17, also the job queue and the transactional outbox |
 | Cache | Redis 7 (`--save ""`, no persistence): last price and rate-limit bucket only |
 | Frontend | Next.js App Router - TypeScript - Tailwind (shadcn/ui planned), thin BFF with no business logic |
-| Charts | `lightweight-charts` for time series, `recharts` for small charts |
-| Numerics | `Decimal` everywhere; `numpy` / `arch` confined to `risk_model` |
-| Containers | Docker Compose, seven services (the streamer is one process per feed) |
+| Charts | None. The geometry is hand-built in `frontend/lib/money.ts`, the one module allowed a JS number; `lightweight-charts` and `recharts` are installed and unimported |
+| Numerics | `Decimal` everywhere; `numpy` confined to `risk_model`. `arch` is not installed -- see `status.md` on Regime 2 |
+| Containers | Docker Compose, eleven services declared: seven long-lived (the streamer is one process per feed), a one-shot `migrate`, and three development-only |
 
 Versions are pinned to the patch level with no `^` or `~` ranges, and lockfiles
 are committed. Base images are pinned by digest.
