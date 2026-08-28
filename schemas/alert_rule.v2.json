@@ -1,0 +1,257 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fin-assist.local/schemas/alert_rule.v2.json",
+  "title": "alert_rule.spec v2",
+  "description": "Shape of alert_rule.spec. There are exactly four rule types, no more and no fewer -- deliberately not a general expression evaluator, which would bring sandbox-escape risk, untestable combinatorics, and unbounded scope creep. See Block 02 section 5. v2 adds account_id: an instrument-scoped rule belongs to exactly one account, and a portfolio-scoped rule to none. Nothing validates this document at runtime -- there is no jsonschema dependency -- so the enforcing copy is services/alerts._rule_from_spec.",
+  "type": "object",
+  "required": [
+    "type",
+    "notify"
+  ],
+  "unevaluatedProperties": false,
+  "properties": {
+    "type": {
+      "enum": [
+        "drawdown_from_ref",
+        "vol_normalized_drop",
+        "limit_proximity",
+        "metric_threshold"
+      ]
+    },
+    "notify": {
+      "$ref": "#/$defs/notify"
+    },
+    "account_id": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "The account this rule is about. Required for every instrument-scoped type and forbidden for metric_threshold, which is about a portfolio that spans accounts. Not optional and never absent-meaning-all: the fan-out set is T1 intersected with what this account holds, and an absent account would make that intersection silently the whole watchlist."
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "drawdown_from_ref"
+          }
+        }
+      },
+      "then": {
+        "$ref": "#/$defs/drawdown_from_ref",
+        "required": [
+          "account_id"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "vol_normalized_drop"
+          }
+        }
+      },
+      "then": {
+        "$ref": "#/$defs/vol_normalized_drop",
+        "required": [
+          "account_id"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "limit_proximity"
+          }
+        }
+      },
+      "then": {
+        "$ref": "#/$defs/limit_proximity",
+        "required": [
+          "account_id"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "metric_threshold"
+          }
+        }
+      },
+      "then": {
+        "$ref": "#/$defs/metric_threshold",
+        "not": {
+          "required": [
+            "account_id"
+          ]
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "notify": {
+      "type": "object",
+      "description": "Shared by every rule type.",
+      "required": [
+        "channel",
+        "cooldown_minutes",
+        "max_per_trading_day"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "channel": {
+          "enum": [
+            "email"
+          ]
+        },
+        "cooldown_minutes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "max_per_trading_day": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "renotify_on_worsening_by": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "description": "While FIRING and past the cooldown, notify again only if the metric has worsened by at least this much relative to alert_state.last_notified_metric. Defaults to 0.10 for trend rules; not set for single instruments."
+        }
+      }
+    },
+    "drawdown_from_ref": {
+      "required": [
+        "ref",
+        "threshold_pct",
+        "sustain_seconds",
+        "hysteresis_pct"
+      ],
+      "properties": {
+        "ref": {
+          "enum": [
+            "prev_close",
+            "day_open",
+            "cost_basis",
+            "trailing_high_n"
+          ]
+        },
+        "trailing_high_n": {
+          "type": "integer",
+          "minimum": 2
+        },
+        "threshold_pct": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 1
+        },
+        "sustain_seconds": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "hysteresis_pct": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "description": "Must be greater than zero. Without it, a price oscillating around the threshold produces FIRING/RESOLVED flapping."
+        }
+      }
+    },
+    "vol_normalized_drop": {
+      "description": "Comparable across markets and asset classes, which is what crypto and A-shares rely on: a fixed percentage threshold means completely different things across a 10% daily limit, a 20% limit, and an asset that routinely moves 10% a day.",
+      "required": [
+        "vol_estimator",
+        "z_threshold",
+        "sustain_seconds"
+      ],
+      "properties": {
+        "vol_estimator": {
+          "enum": [
+            "ewma",
+            "garch11"
+          ]
+        },
+        "z_threshold": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "sustain_seconds": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "hysteresis_abs": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        }
+      }
+    },
+    "limit_proximity": {
+      "description": "A-shares only, v2. The Eastmoney spot endpoint returns the limit-up and limit-down prices directly, which is a signal US markets simply do not have.",
+      "required": [
+        "within_pct_of_limit_down"
+      ],
+      "properties": {
+        "within_pct_of_limit_down": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 1
+        },
+        "sustain_seconds": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "metric_threshold": {
+      "description": "Portfolio-level and market trend rules (Block 07). One rule type covers every portfolio_metric. It uses hysteresis_abs rather than hysteresis_pct because these metrics are not all ratios -- expressing the hysteresis of a correlation moving 0.75 to 0.70 is natural in absolute terms and awkward in relative ones.",
+      "required": [
+        "metric",
+        "scope",
+        "comparator",
+        "threshold",
+        "sustain_seconds",
+        "hysteresis_abs"
+      ],
+      "properties": {
+        "metric": {
+          "enum": [
+            "avg_pairwise_corr",
+            "hhi",
+            "top1_weight",
+            "portfolio_sigma_ann",
+            "beta_vs_benchmark",
+            "var95_1d",
+            "es95_1d",
+            "benchmark_sigma_percentile"
+          ]
+        },
+        "scope": {
+          "enum": [
+            "portfolio",
+            "benchmark"
+          ]
+        },
+        "comparator": {
+          "enum": [
+            "gt",
+            "lt",
+            "gte",
+            "lte"
+          ]
+        },
+        "threshold": {
+          "type": "number"
+        },
+        "sustain_seconds": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "hysteresis_abs": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        }
+      }
+    }
+  }
+}

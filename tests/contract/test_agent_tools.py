@@ -313,7 +313,14 @@ async def test_an_alert_state_reaches_the_tool_with_its_reason(
     await conn.execute("DELETE FROM alert_event")
     await conn.execute("DELETE FROM alert_state")
 
-    cur = await conn.execute("SELECT id, version FROM alert_rule WHERE is_current LIMIT 1")
+    # By key, not `LIMIT 1`. Two rules are current -- one instrument-scoped and one
+    # portfolio-scoped -- and an unordered LIMIT picked whichever id happened to sort
+    # first, so this test was asserting about BTC only for as long as no migration wrote
+    # the other rule a newer row. Migration 029 did exactly that.
+    cur = await conn.execute(
+        "SELECT id, version FROM alert_rule WHERE is_current AND rule_key = %s",
+        ("btc-drawdown-dev",),
+    )
     rule = await cur.fetchone()
     await conn.execute(
         """

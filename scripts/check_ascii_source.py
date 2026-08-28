@@ -102,6 +102,7 @@ SOURCE_FILES = (
     "frontend/pnpm-workspace.yaml",
     "frontend/.npmrc",
     "schemas/alert_rule.v1.json",
+    "schemas/alert_rule.v2.json",
     ".github/workflows/ci.yml",
 )
 
