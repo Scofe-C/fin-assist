@@ -35,7 +35,8 @@ from app.domain.staleness import DISPLAY_FRESHNESS
 from app.domain.types import PRICE_SOURCES
 from app.services.market import DataQualityOut
 from app.services.portfolio import PortfolioOut, PositionRowOut
-from app.settings import get_settings
+
+from .conftest import api_token
 
 # Synchronous, unlike the rest of this tier: a read has nothing to wait for and no
 # second process to coordinate with, so an event loop would be scaffolding around one
@@ -69,7 +70,7 @@ NEVER_NULL_TOTALS = ("total_cost", "total_realized", "total_fees")
 
 @pytest.fixture
 def api() -> Iterator[httpx.Client]:
-    token = get_settings().internal_api_token
+    token = api_token()
     if not token:
         pytest.skip("e2e needs INTERNAL_API_TOKEN configured, the same value the API has")
     with httpx.Client(base_url=API_BASE, headers={TOKEN_HEADER: token}, timeout=10) as client:

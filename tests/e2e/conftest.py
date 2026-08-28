@@ -112,6 +112,24 @@ def api_url() -> str:
     return os.environ.get("TEST_API_URL") or DEFAULT_API
 
 
+def api_token() -> str:
+    """The token web-api is actually running with, not the one this shell exported.
+
+    The four accessors above are host-reachability overrides: `.env` names `postgres`
+    and `redis`, which resolve on the compose network and nowhere else, so reading
+    `.env` for those would be wrong. A credential is the opposite case -- `.env` holds
+    the value web-api was started with, and it is the only value that will be accepted.
+
+    Reading `os.environ` alone made the acknowledgement half of the trend acceptance
+    skip on any shell that had not exported the token, which every shell is, and
+    `check_all.py --e2e` reported the row green. Same shape as `scripts`'
+    `_host_url`: an explicit override wins, otherwise ask the settings.
+    """
+    from app.settings import get_settings
+
+    return os.environ.get("INTERNAL_API_TOKEN") or get_settings().internal_api_token
+
+
 async def mail_to_address(client: httpx.AsyncClient, address: str) -> list[dict]:
     """Every message MailHog holds for one address.
 
@@ -196,9 +214,9 @@ async def api() -> AsyncIterator[httpx.AsyncClient]:
     `services/alerts.acknowledge_alert` is covered in the contract tier, and what
     this adds is the route, the token check and the response shape a client reads.
     """
-    token = os.environ.get("INTERNAL_API_TOKEN")
+    token = api_token()
     if not token:
-        pytest.skip("e2e needs INTERNAL_API_TOKEN to reach web-api")
+        pytest.skip("e2e needs INTERNAL_API_TOKEN, in the environment or in .env")
     client = httpx.AsyncClient(
         base_url=api_url(), timeout=10, headers={"X-Internal-Token": token}
     )
