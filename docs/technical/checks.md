@@ -4,7 +4,10 @@ What `scripts/check_all.py` runs, and what each check forbids. All of it runs
 locally in about 70 seconds and none of it touches the network.
 
 `uv run python scripts/check_all.py` runs sixteen checks in about 70 seconds and
-reports `PASS` / `FAIL` / `SKIP` as three distinct outcomes:
+reports `PASS` / `FAIL` / `SKIP` as three distinct outcomes. The four `pytest` rows
+read their own tally out of pytest's summary line rather than trusting the exit code,
+because a tier that skipped every test also exits 0 -- so a row over any skip reports
+`SKIP` with the count, and a `PASS` always carries how much ran:
 
 | Gate | Enforces |
 |---|---|

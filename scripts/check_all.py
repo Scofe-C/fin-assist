@@ -109,9 +109,9 @@ def run(name: str, cmd: list[str], cwd: Path | None = None) -> Result:
     )
     elapsed_ms = (time.monotonic_ns() - started) // 1_000_000
     # Kept so a caller can ask what a *passing* child said. `run` prints the output
-    # of a failure and discards the output of a success, which is right for thirteen
-    # of the fourteen rows and wrong for the one that has to know whether the tests
-    # it just ran actually ran.
+    # of a failure and discards the output of a success, which is right for the twelve
+    # static rows and wrong for the four pytest tiers, which have to know whether the
+    # tests they just ran actually ran.
     _last_run_output = (proc.stdout or "") + (proc.stderr or "")
     if proc.returncode == 0:
         return Result(name, PASS, elapsed_ms)
@@ -158,11 +158,12 @@ A skip is reported as SKIP with the tally, and the tally travels on PASS as
 def decide_skills_gate(repo_root: Path) -> Result | None:
     """Run the skill gate, or SKIP it if the package is not there at all.
 
-Status here comes from the exit code alone and `check_skills.py` exits 0 when
-    the package is absent, so the decision cannot be left to it. The skills live at
-    `app/agent/skills/` because that is what the Dockerfile copies; a missing package
-    is SKIP here and FAIL there, on purpose -- a developer with a broken checkout
-    wants "did not run" and CI wants "broken".
+    The skills live at `app/agent/skills/` because that is what the Dockerfile copies;
+    a missing package is SKIP here and FAIL there, on purpose -- a developer with a
+    broken checkout wants "did not run" and CI wants "broken". This function is what
+    makes that difference, and it is the whole of it: `check_skills.py` calls a missing
+    directory FAIL and exits 1, so the divergence is a deliberate downgrade rather
+    than a gap being filled.
     """
     if (repo_root / "app" / "agent" / "skills").is_dir():
         return None
@@ -226,7 +227,12 @@ def main() -> int:
         results.append(run("skill format", [uv, "run", "python", "scripts/check_skills.py"]))
 
     # -- unit tests: must pass with zero services running -----------------------
-    results.append(run("pytest unit", [uv, "run", "pytest", "tests/unit", "-q"]))
+    # Counted for the reason the contract row is, and more so: this is the row with
+    # no probe in front of it, so a tier that skipped its way to exit 0 has nothing
+    # else to notice. Measured before tightening: 1847 passed, 0 skipped.
+    results.append(
+        run_counting_skips("pytest unit", [uv, "run", "pytest", "tests/unit", "-q"])
+    )
 
     # -- contract tests: need a real Postgres ----------------------------------
     test_db = os.environ.get("TEST_DATABASE_URL") or DEFAULT_TEST_DB
@@ -284,7 +290,12 @@ def main() -> int:
     if not args.e2e:
         results.append(skipped("pytest e2e", "not requested (--e2e)"))
     else:
-        results.append(run("pytest e2e", [uv, "run", "pytest", "tests/e2e", "-q"]))
+        # Thirteen skip sites across this tier -- six in `conftest.py` alone, gating on
+        # Postgres, Redis, MailHog and the token. All of them exit 0, so a first run
+        # against a half-configured stack would report PASS having asserted nothing.
+        results.append(
+            run_counting_skips("pytest e2e", [uv, "run", "pytest", "tests/e2e", "-q"])
+        )
 
     # -- frontend --------------------------------------------------------------
     bin_dir = FRONTEND / "node_modules" / ".bin"

@@ -89,12 +89,13 @@ jobs:
       # first run.
       - name: internal doc links resolve
         run: uv run python scripts/check_doc_links.py
-      # check_skills.py exits 0 while skills/ does not exist -- legal before
-      # Block 05, and it prints SKIP to say so. A green step in the Actions UI
-      # cannot show the difference between "checked and passed" and "had nothing
-      # to check", which is the exact conflation check_all.py's decide_skills_gate
-      # was written to prevent. So the outcome goes into the job summary, where a
-      # reader sees the word SKIP instead of a tick.
+      # This step used to work around check_skills.py exiting 0 on an absent
+      # skills/ directory -- legal before Block 05 -- which made a green tick
+      # indistinguishable from "had nothing to check". That hole is closed: the
+      # gate now calls a missing directory FAIL and exits 1, so the exit code
+      # carries the outcome on its own. The tee stays for the surviving reason:
+      # the OK line names the skill count and the always-loaded token total, and
+      # a reader wants those in the summary rather than in a collapsed log.
       - name: skill format contract
         run: |
           uv run python scripts/check_skills.py | tee -a "$GITHUB_STEP_SUMMARY"
