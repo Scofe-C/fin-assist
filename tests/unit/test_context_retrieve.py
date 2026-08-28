@@ -45,8 +45,6 @@ from app.agent.tools.registry import MAX_RESULT_BYTES, Registry, ToolOutcome
 from app.agent.verification import receipts_from
 from app.domain.numeric_verify import harvest, verify
 
-pytestmark = pytest.mark.asyncio
-
 NOW = datetime(2026, 8, 14, 13, 55, tzinfo=UTC)
 
 

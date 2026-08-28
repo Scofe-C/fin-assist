@@ -52,11 +52,16 @@ class FakeRedis:
         pass
 
 
+# The venues each feed's subscriptions really sit on. A record must carry its own
+# source's, or `market_open` judges a continuous feed against the equity calendar.
+EXCHANGES = {"binance": ("CRYPTO",), "finnhub_ws": ("XNAS", "XNYS")}
+
+
 def status(source: str, **overrides) -> StreamStatus:
     base = {
         "source": source,
         "expects_ticks": True,
-        "exchanges": ("XNAS", "XNYS"),
+        "exchanges": EXCHANGES[source],
         "started_at": datetime.now(UTC) - timedelta(hours=1),
         "last_tick_at": datetime.now(UTC) - timedelta(seconds=3),
         "accepted": 10,
@@ -224,6 +229,12 @@ async def test_a_silent_continuous_feed_is_unhealthy_though_the_process_is_alive
 
 @pytest.mark.asyncio
 async def test_a_healthy_streamer_names_its_instance_too(wired):
+    """And says which of the reasons it was. "healthy" over a live crypto socket
+    and "healthy" over a shut equity venue are the same word for two situations,
+    and a crypto record judged on the equity calendar reads as the second at
+    every hour outside 09:30-16:00 ET -- so the tick check silently stops
+    running, which is what this string catches.
+    """
     client = wired("binance")
     await beat(client, "streamer", 30, instance="binance")
     await publish(client, status("binance"), 30, instance="binance")
@@ -232,6 +243,7 @@ async def test_a_healthy_streamer_names_its_instance_too(wired):
 
     assert healthy
     assert message.startswith("streamer:binance: healthy")
+    assert "CRYPTO trades continuously" in message
 
 
 @pytest.mark.asyncio
