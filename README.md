@@ -60,11 +60,28 @@ exposure", not "what should I buy".
 ## Running it
 
 ```bash
-cp .env.example .env          # FINNHUB_API_KEY optional; crypto needs no key
-docker compose -f compose.dev.yml up -d
+cp .env.example .env          # then set INTERNAL_API_TOKEN, or every page 401s
+docker compose -f compose.dev.yml up -d --build
 curl localhost:8000/readyz    # Postgres, Redis and the migration head
+```
+
+The stack is now up and **the board is empty**. No migration seeds `txn` -- the
+table is append-only, so a seed migration's `downgrade` would have to be
+`DELETE FROM txn`. The ledger is a data file and a loader instead:
+
+```bash
+uv run python scripts/seed_demo_portfolio.py            # 15 instruments, 2 accounts
+uv run python scripts/backfill_daily_bars.py --years 3  # the prices it is valued against
+uv run python scripts/backfill_reports.py --user 1 --months 12   # so /reports is not empty
 open http://localhost:3000    # the board (WEB_UI_PORT if 3000 is taken)
 ```
+
+Two of the three secrets are free and both are optional, in different ways.
+Without `FINNHUB_API_KEY` the `streamer-equities` container exits naming it and
+restarts in a loop; the other six services are unaffected. Without
+`ALPACA_KEY_ID` / `ALPACA_SECRET_KEY` the daily-bar poller skips that source and
+says so. With neither, four crypto instruments still price live and keylessly
+off Binance, and the twelve equities stay dark.
 
 Offline, with no API key at all, add `--profile replay` to replay recorded ticks
 from `fixtures/ticks/dev.jsonl`.
