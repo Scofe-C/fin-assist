@@ -200,9 +200,16 @@ def _status(*, outcome: str | None, has_text: bool, verified: bool | None) -> St
         return "failed"
     if has_text:
         return "answered"
-    # Completed, no prose. Either verification took it away or the model said
-    # nothing; only the first is a withholding, and calling the second one that
-    # would report a check that never objected.
+    # Completed, no prose. Verification took it away, and that is now the only way
+    # to arrive here with an objection to report: a model that returned nothing at
+    # all ends as `model_error` in the loop rather than reaching this line, because
+    # a turn that produced nothing is not a short successful one.
+    #
+    # What still lands here without one is an answer that was *entirely* a marker --
+    # `display_text` strips the grammar, so `result.text` is non-empty and the text
+    # a reader would see is not. Nothing objected to it, so it is not a withholding,
+    # and the distinction is the reason `status` is computed here instead of being
+    # inferred from a null text by each caller.
     return "withheld" if verified is False else "answered"
 
 
@@ -226,7 +233,11 @@ def answer_of(result: TurnResult, *, conversation_id: int | None = None) -> Chat
     verdict = result.verification
     passed = None if verdict is None else verdict.passed
     published = result.outcome == COMPLETED and bool(result.text)
-    text = display_text(result.text) if published else None
+    # `or None`, because `as_json` promises null and never "" and this is where that
+    # has to become true. Prose that was entirely a marker is non-empty going in and
+    # empty coming out of `display_text`, which is the one way a published answer
+    # reaches the wire with nothing in it.
+    text = (display_text(result.text) or None) if published else None
     return ChatAnswer(
         run_id=result.run_id,
         # The driver's, not the loop's: `run_turn` knows nothing about conversations
@@ -294,7 +305,10 @@ def answer_of_row(row: dict[str, Any]) -> ChatAnswer:
         for f in failures.get("findings", [])
     )
     raw = row.get("answer")
-    text = display_text(raw) if raw else None
+    # `or None` for the reason `answer_of` gives: a stored answer that was all marker
+    # empties here, and the two builders have to agree or `test_a_row_and_a_result_
+    # produce_the_same_answer` is asserting that one of them is wrong.
+    text = (display_text(raw) or None) if raw else None
     passed = row.get("verification_passed")
     status = _status(outcome=row.get("outcome"), has_text=bool(text), verified=passed)
     return ChatAnswer(

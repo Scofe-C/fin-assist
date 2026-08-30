@@ -1545,3 +1545,53 @@ async def test_a_deadline_inside_the_correction_round_still_records_the_verdict(
     assert any("999.99" in f.claim for f in result.verification.failures)
     # And the reason still names the clock, because that is what ended the turn.
     assert "wall clock" in (result.reason or "")
+
+
+# -- a turn that produced nothing ------------------------------------------------
+
+
+async def test_a_model_that_says_nothing_is_not_a_short_answer():
+    """The empty answer used to land as `completed`, and verification agreed.
+
+    A response with no tool call and no content had the same shape as an answer, so
+    the loop went down the answering branch and asked the verifier about an empty
+    string -- where no number is unsourced and no phrase is directional, which is
+    what a clean answer looks like. It passed, and the run was recorded as a short
+    successful one with no `message` row behind it.
+
+    Seen on qwen3.5:4b, whose thinking pass is on by default: 537 output tokens and
+    empty content. Section 6's rule about budget exhaustion is this same rule.
+    """
+    result = await run_turn(context([RecordedTurn(text="", usage=Usage(output_tokens=537))]))
+
+    assert not result.completed
+    assert result.outcome == "model_error"
+    assert result.text == ""
+    assert result.reason is not None
+    assert "no content" in result.reason
+    # The count is in the reason because it is the whole diagnosis: no tokens at all
+    # is a dead provider, and 537 of them is a model that spent the turn thinking.
+    assert "537" in result.reason
+
+
+async def test_whitespace_is_not_content():
+    result = await run_turn(context([RecordedTurn(text="   \n  ")]))
+
+    assert result.outcome == "model_error"
+
+
+async def test_a_turn_that_spoke_earlier_still_hands_back_what_it_said():
+    """The guard reads `last_text`, not this round's content. A model that answered,
+    asked for a tool, and then went quiet has said something -- refusing that as an
+    empty turn would throw away the one paragraph the user could have had."""
+    turns = [
+        RecordedTurn(
+            text="AAPL is the largest.",
+            tool_calls=(ToolCall("t1", "get_quote", {"symbols": ["AAPL"]}),),
+        ),
+        RecordedTurn(text=""),
+    ]
+    result = await run_turn(context(turns, tools=[echo_tool()]))
+
+    assert result.completed
+    assert result.text == "AAPL is the largest."

@@ -477,6 +477,38 @@ async def run_turn(ctx: TurnContext) -> TurnResult:
 
         # -- no tools: the model is answering ---------------------------------
         if not response.wants_tools:
+            # Except when it is not. A 200 asking for no tool and carrying no content
+            # is a model that has neither answered nor asked for anything, and the
+            # branch below would call that `completed`.
+            #
+            # It survived because verification *passes* on an empty string: no number
+            # is unsourced and no phrase is directional, which is exactly what a clean
+            # answer looks like. So the one check standing here agreed. Measured on
+            # qwen3.5:4b, whose thinking pass is on by default -- 537 output tokens,
+            # empty content, `outcome='completed'`, and no `message` row, which is a
+            # turn that said nothing recorded as a turn that answered briefly.
+            #
+            # Section 6's rule about budget exhaustion is this rule: a run that
+            # produced nothing is not a short successful run. The two ways to reach
+            # "no prose" have to stay apart -- verification took it away, or there
+            # never was any -- and only the first is a withholding.
+            #
+            # `model_error` rather than a seventh outcome, for the reason `truncated`
+            # above is `budget_exceeded`: the question a reader has is "did the model
+            # fail to answer", `reason` says which way, and a seventh value is a
+            # migration on `agent_run.outcome`'s CHECK that buys no new answer.
+            #
+            # Guarded on `last_text` rather than `response.text`, so a turn that spoke
+            # in an earlier round still hands back what it said.
+            if not last_text.strip():
+                return await _finish(
+                    ctx, run_id, budget, "model_error", last_text, transcript,
+                    reason=(
+                        f"{budget.model} asked for no tool and returned no content, "
+                        f"after {response.usage.output_tokens} output tokens"
+                    ),
+                )
+
             verdict = None
             if ctx.verify is not None:
                 await _emit(ctx, Progress(kind="verifying", run_id=run_id))

@@ -141,16 +141,27 @@ def test_an_unchecked_answer_is_not_a_clean_one():
     assert answer.verification == "not_checked"
 
 
-def test_a_completed_turn_that_said_nothing_is_not_a_withholding():
+def test_a_completed_turn_whose_prose_was_all_marker_is_not_a_withholding():
     """The ambiguous corner, and the reason `status` is computed here rather than
-    inferred by a caller: no text and no blocking finding is a quiet model, not a
-    check that objected."""
-    result = TurnResult(
-        outcome="completed", text="", budget=BUDGET, run_id=11, verification=clean()
-    )
+    inferred by a caller: no visible text and no blocking finding is not a check
+    that objected.
 
-    assert answer_of(result).status == "answered"
-    assert answer_of(result).fallback is None
+    The case reaching it has narrowed. It used to be written with `text=""` and read
+    as "a quiet model", which is what let an empty answer count as a completed turn;
+    the loop now ends that as `model_error` before this function sees it. What still
+    arrives is prose that was entirely a marker, so `display_text` empties it.
+    """
+    result = TurnResult(
+        outcome="completed",
+        text="[pref:exclusions+=\"defense\" | strength=stated | quote=\"no defense\"]",
+        budget=BUDGET,
+        run_id=11,
+        verification=clean(),
+    )
+    answer = answer_of(result)
+
+    assert answer.status == "answered"
+    assert answer.fallback is None
 
 
 # -- read back from a row ----------------------------------------------------
@@ -296,3 +307,30 @@ def test_the_dto_is_frozen():
         assert type(exc).__name__ in ("FrozenInstanceError", "AttributeError")
     else:  # pragma: no cover - a mutable DTO would let two consumers diverge
         raise AssertionError("ChatAnswer must be frozen")
+
+
+def test_a_marker_only_answer_reaches_the_wire_as_null_and_never_as_empty():
+    """The same invariant `test_a_withheld_answer_...` states, on the other path
+    into it. That test covers prose a check took away; this one covers prose that
+    was never visible to begin with, and only the second could produce `""`,
+    because `display_text` runs after the published/not-published decision.
+
+    Both builders, because they are one contract: a client that lost the stream and
+    refetches must not see a different answer from the one it would have streamed.
+    """
+    marker = '[pref:exclusions+="defense" | strength=stated | quote="no defense"]'
+    streamed = answer_of(
+        TurnResult(outcome="completed", text=marker, budget=BUDGET, run_id=11,
+                   verification=clean())
+    )
+    refetched = answer_of_row(
+        {"id": 11, "answer": marker, "outcome": "completed", "verification_passed": True,
+         "cost_usd": Decimal("0"), "verification_failures": {}}
+    )
+
+    for answer in (streamed, refetched):
+        assert answer.as_json()["text"] is None
+        assert answer.text is None
+        # Still `answered`, not `withheld`: nothing objected to it. The distinction
+        # is what `_status` exists for.
+        assert answer.status == "answered"
