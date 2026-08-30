@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 
 import {
   type Stack,
@@ -19,6 +19,7 @@ import {
 import { type Messages, makeTranslate } from "../../lib/i18n";
 import { readFrames } from "../../lib/sse";
 import { type ChatAnswer } from "./AnswerPanel";
+import { CHAT_PRESETS, presetsFor } from "../../lib/chat-stack";
 import { buttonClass } from "../primitives/Button";
 import { AnswerCard } from "./AnswerCard";
 import { type TurnProgress } from "./ProgressTrail";
@@ -304,6 +305,19 @@ export function ChatClient({ messages, locale }: { messages: Messages; locale: s
     }
   }
 
+  // Deliberately different on the server and on the client, which is exactly what
+  // `useSyncExternalStore` is for. Randomising in the render body instead produces
+  // different HTML on each side -- a hydration mismatch, which React reports as an error
+  // and repairs by throwing the server's markup away -- and doing it in an effect is
+  // `react-hooks/set-state-in-effect`, which is the same objection one layer up.
+  //
+  // The server snapshot is 0, so the first paint is the first three and that is also what
+  // a reader with JavaScript off keeps. The client snapshot is memoised at module scope:
+  // `getSnapshot` returning a fresh random each call would never settle and React would
+  // re-render for ever.
+  const seed = useSyncExternalStore(subscribeNever, clientSeed, serverSeed);
+  const presets = presetsFor(seed);
+
   const busy = phase === "posting" || phase === "streaming" || phase === "recovering";
   const breaks = threadBreaks(stack.cards);
   const running = pendingCard(stack);
@@ -395,7 +409,7 @@ export function ChatClient({ messages, locale }: { messages: Messages; locale: s
             </button>
           </div>
           <div className="flex flex-wrap gap-2">
-            {["chat.preset.quote", "chat.preset.reference", "chat.preset.alerts"].map((key) => (
+            {presets.map((key) => (
               <button
                 key={key}
                 type="button"
@@ -426,4 +440,22 @@ async function problemDetail(response: Response, fallback: string): Promise<stri
     /* fall through */
   }
   return fallback;
+}
+
+/** Never changes after mount, so the store needs no subscription. */
+function subscribeNever(): () => void {
+  return () => {};
+}
+
+let memoisedSeed: number | null = null;
+
+/** One random index per page load, memoised so `getSnapshot` is stable. */
+function clientSeed(): number {
+  memoisedSeed ??= Math.floor(Math.random() * CHAT_PRESETS.length);
+  return memoisedSeed;
+}
+
+/** What the server renders, and what a client without JavaScript keeps. */
+function serverSeed(): number {
+  return 0;
 }

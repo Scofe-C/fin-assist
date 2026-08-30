@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 /**
  * The card stack: what a card is, when one is dropped, which one is recoverable, and
  * what a stored blob is allowed to be.
@@ -12,10 +13,9 @@
 import { describe, expect, it } from "vitest";
 
 import {
-  type Card,
-  type ChatAnswer,
-  type Stack,
+  CHAT_PRESETS,
   MAX_CARDS,
+  PRESETS_SHOWN,
   STACK_VERSION,
   cardState,
   cardStatus,
@@ -26,9 +26,13 @@ import {
   noteIds,
   openCard,
   pendingCard,
+  presetsFor,
   readStack,
   settleCard,
   threadBreaks,
+  type Card,
+  type ChatAnswer,
+  type Stack,
   writeStack,
 } from "../lib/chat-stack";
 
@@ -303,5 +307,44 @@ describe("clockLabel", () => {
   it("answers null for a stamp it cannot read", () => {
     // A damaged blob must not render "Invalid Date" beside a real run id.
     expect(clockLabel("not a time", "en", "UTC")).toBeNull();
+  });
+});
+
+describe("presetsFor", () => {
+  it("offers three of the nine", () => {
+    expect(presetsFor(0)).toHaveLength(PRESETS_SHOWN);
+    expect(new Set(presetsFor(0)).size).toBe(PRESETS_SHOWN);
+  });
+
+  it("gives the first three on the seed the server renders with", () => {
+    // Seed 0 is what both sides produce before the effect runs, so the first paint and
+    // the hydrated tree agree. A different answer here is a hydration mismatch.
+    expect(presetsFor(0)).toEqual(CHAT_PRESETS.slice(0, PRESETS_SHOWN));
+  });
+
+  it("moves the window with the seed and wraps at the end", () => {
+    expect(presetsFor(1)[0]).toBe(CHAT_PRESETS[1]);
+    // The last seed wraps rather than running short, which is the case a slice would
+    // have got wrong: three from index 8 of nine is one item, not three.
+    const last = presetsFor(CHAT_PRESETS.length - 1);
+    expect(last).toHaveLength(PRESETS_SHOWN);
+    expect(last[0]).toBe(CHAT_PRESETS[CHAT_PRESETS.length - 1]);
+    expect(last[1]).toBe(CHAT_PRESETS[0]);
+  });
+
+  it("survives a seed outside the range in either direction", () => {
+    expect(presetsFor(CHAT_PRESETS.length * 3)).toEqual(presetsFor(0));
+    expect(presetsFor(-1)).toEqual(presetsFor(CHAT_PRESETS.length - 1));
+  });
+
+  it("names keys both catalogues carry", () => {
+    for (const locale of ["en", "zh"]) {
+      const messages = JSON.parse(
+        readFileSync(new URL(`../messages/${locale}.json`, import.meta.url), "utf8"),
+      ) as Record<string, string>;
+      for (const key of CHAT_PRESETS) {
+        expect(messages[key], `${locale} ${key}`).toBeTruthy();
+      }
+    }
   });
 });

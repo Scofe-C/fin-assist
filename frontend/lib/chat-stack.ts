@@ -372,3 +372,44 @@ export function clockLabel(iso: string, locale: string, timeZone?: string): stri
     return null;
   }
 }
+
+/**
+ * The suggested questions, and which three a turn offers.
+ *
+ * Nine rather than three because the three were always the same three, which reads as a
+ * fixed part of the furniture rather than as a suggestion -- and two of them named
+ * BTCUSDT, so a reader holding fifteen things was shown the same coin twice forever.
+ *
+ * The whole set is here rather than in the component for the reason every other shared
+ * value is: a server component importing a non-component value out of a `"use client"`
+ * module gets a client reference, and `pick` in `lib/i18n` needs the key list.
+ */
+export const CHAT_PRESETS = [
+  "chat.preset.quote",
+  "chat.preset.reference",
+  "chat.preset.alerts",
+  "chat.preset.holdings",
+  "chat.preset.biggest",
+  "chat.preset.worst",
+  "chat.preset.concentration",
+  "chat.preset.stale",
+  "chat.preset.risk",
+] as const;
+
+export const PRESETS_SHOWN = 3;
+
+/**
+ * Three of them, chosen by an index the caller supplies.
+ *
+ * A parameter and not `Math.random()` inside, and that is the whole design: this module
+ * is pure and node-testable, and a component that randomised during render would produce
+ * different HTML on the server and on the client -- a hydration mismatch, which React
+ * reports as a console error and repairs by throwing the server's markup away.
+ *
+ * So the island picks a seed **after mount** and passes it here. The first paint is
+ * always the first three, which is also what a reader with JavaScript off keeps.
+ */
+export function presetsFor(seed: number, all: readonly string[] = CHAT_PRESETS): string[] {
+  const start = ((seed % all.length) + all.length) % all.length;
+  return Array.from({ length: PRESETS_SHOWN }, (_, i) => all[(start + i) % all.length]);
+}

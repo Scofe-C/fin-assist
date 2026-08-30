@@ -168,11 +168,34 @@ export function PriceChart({
                   />
                 )}
               </svg>
-              {geometry.xTicks.map((tick) => (
+            </div>
+          </div>
+
+          {/* The x labels, in their own row rather than overlaid on the plot, and with the
+              two ends anchored to their edges.
+
+              `-translate-x-1/2` on every tick is what the first version did, and the last
+              label at `left: 100%` then extended half its width past the right edge --
+              into the chat rail, which is where it was reported from. `measure_layout.py`
+              cannot see it: absolutely positioned elements are excluded from its overlap
+              check, because overlap is what position exists for. `PnlChart` had already
+              solved this and the fix is its rule, copied rather than reinvented: the
+              first tick is left-aligned, the last is right-aligned, and only the middle
+              ones are centred on their point. */}
+          <div className="flex gap-2">
+            <div className="w-28 shrink-0" />
+            <div className="relative h-4 w-full">
+              {geometry.xTicks.map((tick, index) => (
                 <span
                   key={tick.label}
-                  className="label absolute -translate-x-1/2 whitespace-nowrap"
-                  style={{ left: tick.left, top: "100%" }}
+                  className={`label absolute whitespace-nowrap ${
+                    index === 0
+                      ? ""
+                      : index === geometry.xTicks.length - 1
+                        ? "-translate-x-full"
+                        : "-translate-x-1/2"
+                  }`}
+                  style={{ left: tick.left }}
                 >
                   {tick.label}
                 </span>
