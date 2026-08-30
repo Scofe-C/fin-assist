@@ -18,8 +18,8 @@ import {
 } from "../../lib/chat-stack";
 import { type Messages, makeTranslate } from "../../lib/i18n";
 import { readFrames } from "../../lib/sse";
-import { Panel } from "../ui/Panel";
 import { type ChatAnswer } from "./AnswerPanel";
+import { buttonClass } from "../primitives/Button";
 import { AnswerCard } from "./AnswerCard";
 import { type TurnProgress } from "./ProgressTrail";
 
@@ -310,56 +310,13 @@ export function ChatClient({ messages, locale }: { messages: Messages; locale: s
 
   return (
     <div className="mx-auto max-w-3xl space-y-4">
-      <Panel title={t("chat.heading")}>
-        <form
-          className="space-y-2"
-          onSubmit={(submit) => {
-            submit.preventDefault();
-            void ask(question);
-          }}
-        >
-          <div className="flex gap-2">
-            <input
-              className="flex-1 border border-border bg-transparent px-2 py-1 text-sm outline-none focus:border-fg-interactive"
-              placeholder={t("chat.placeholder")}
-              value={question}
-              onChange={(change) => setQuestion(change.target.value)}
-              maxLength={2000}
-              disabled={busy}
-            />
-            <button
-              className="border-rule label hover:text-fg border px-3 disabled:opacity-50"
-              type="submit"
-              disabled={busy}
-            >
-              {busy ? t("chat.sending") : t("chat.send")}
-            </button>
-          </div>
-          <div className="flex flex-wrap gap-2">
-            {["chat.preset.quote", "chat.preset.reference", "chat.preset.alerts"].map((key) => (
-              <button
-                key={key}
-                type="button"
-                className="border-border text-fg-muted hover:text-fg border px-2 py-0.5 text-xs disabled:opacity-50"
-                disabled={busy}
-                onClick={() => {
-                  setQuestion(t(key));
-                  void ask(t(key));
-                }}
-              >
-                {t(key)}
-              </button>
-            ))}
-          </div>
-        </form>
-      </Panel>
 
       {detail !== null ? <p className="text-fg-muted text-sm">{detail}</p> : null}
 
       {phase === "busy" && running !== null && running.run_id !== null ? (
         <button
           type="button"
-          className="border-border label hover:text-fg border px-2 py-0.5"
+          className={buttonClass("secondary", "h-7 px-2 text-xs")}
           onClick={() => {
             setDetail(null);
             void recover(running.card_id, running.run_id ?? "", false);
@@ -369,13 +326,12 @@ export function ChatClient({ messages, locale }: { messages: Messages; locale: s
         </button>
       ) : null}
 
-      {/* Newest first. The input is at the top of the panel, so the answer to the
-          question just asked belongs against it; in chronological order the newest card
-          is a screen away at page width and off screen entirely at rail width. */}
-      {stack.cards
-        .slice()
-        .reverse()
-        .map((card) => (
+      {/* Oldest first, which followed the composer moving to the bottom rather than
+          being a separate opinion: the rule is that the answer to the question just asked
+          sits against the input. With the input at the top that meant reversing the
+          stack; with it at the bottom it means not reversing. Reversing *and* moving would
+          have put the newest card as far from the composer as it can get. */}
+      {stack.cards.map((card) => (
           <AnswerCard
             key={card.card_id}
             card={card}
@@ -389,9 +345,73 @@ export function ChatClient({ messages, locale }: { messages: Messages; locale: s
             settled={card.answer !== null}
             newThread={breaks.has(card.card_id)}
             locale={locale}
-            t={t}
-          />
-        ))}
+          t={t}
+        />
+      ))}
+      {/* The composer, and it is a band rather than another card.
+
+          It was a `Panel` at the **top** of the stack, which read as the first thing in a
+          list of things rather than as the place you type -- and at rail width the input
+          and the newest answer were a scroll apart. Now it sits last, sticks to the
+          bottom of the viewport, and separates itself from the transcript by a top rule
+          and the page's own background, which is how every reader already knows a chat
+          composer when they see one.
+
+          `sticky` and not `fixed`: fixed would escape the rail and float over the board.
+
+          **No negative margins.** The first version wore `-mx-3` to take the rule to the
+          panel's padding edges, and this element's parent is `max-w-3xl mx-auto` rather
+          than the padded panel -- so the band came out 24px wider than its container and
+          `measure_layout.py` reported 407px of content in a 395px box with nothing to
+          scroll, at every width and in both locales. A rule that stops inside the padding
+          is a smaller problem than content nobody can reach. */}
+      <div className="sticky bottom-0 mt-2 border-t border-border bg-page pt-3 pb-3">
+        <form
+          className="space-y-2"
+          onSubmit={(submit) => {
+            submit.preventDefault();
+            void ask(question);
+          }}
+        >
+          <div className="flex gap-2">
+            <input
+              className={
+                "h-8 flex-1 rounded-control border border-control-edge bg-transparent px-2 " +
+                "text-sm outline-none focus-visible:outline-2 focus-visible:outline-offset-2 " +
+                "focus-visible:outline-fg-interactive disabled:opacity-50"
+              }
+              placeholder={t("chat.placeholder")}
+              value={question}
+              onChange={(change) => setQuestion(change.target.value)}
+              maxLength={2000}
+              disabled={busy}
+            />
+            {/* `primary`, because it is the one action this surface exists for -- the
+                brief's "at most one per view", spent here. It wore an ad-hoc
+                `border-rule label` before, which is the fourth spelling of section 5's
+                numbers that `buttonClass` exists to prevent. */}
+            <button className={buttonClass("primary")} type="submit" disabled={busy}>
+              {busy ? t("chat.sending") : t("chat.send")}
+            </button>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {["chat.preset.quote", "chat.preset.reference", "chat.preset.alerts"].map((key) => (
+              <button
+                key={key}
+                type="button"
+                className={buttonClass("secondary", "h-7 px-2 text-xs")}
+                disabled={busy}
+                onClick={() => {
+                  setQuestion(t(key));
+                  void ask(t(key));
+                }}
+              >
+                {t(key)}
+              </button>
+            ))}
+          </div>
+        </form>
+      </div>
     </div>
   );
 }

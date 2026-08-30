@@ -16,6 +16,7 @@ import { SegmentedControl, type Segment } from "../../components/primitives/Segm
 import { AppShell } from "../../components/shell/AppShell";
 import { ChatRail } from "../../components/shell/ChatRail";
 import { ScopeSwitcher } from "../../components/shell/ScopeSwitcher";
+import { buttonClass } from "../../components/primitives/Button";
 import { Panel } from "../../components/ui/Panel";
 import { REFRESH_SECONDS, scopeName } from "../../lib/board";
 import {
@@ -124,20 +125,27 @@ export default async function Holdings({
     <Panel
       title={t(panelTitleKey(addForm))}
       meta={
+        // `buttonClass` and not an underline, and `Button.tsx`'s own docstring records
+        // this defect happening once already: bare text links in the top bar left the way
+        // back from the expanded Ask panel "present and invisible". These three are the
+        // only way to enter a transaction, add an instrument or open an account, and they
+        // were three small underlined phrases in a panel header -- the entry point to
+        // every write this product has, rendered as chrome. Reported by a reader who
+        // could not find them.
         addForm === null ? (
-          <div className="flex gap-3">
-            <Link className="underline hover:text-fg" href={addHref(PATH, scope, "txn")}>
+          <div className="flex flex-wrap gap-2">
+            <Link className={buttonClass("primary")} href={addHref(PATH, scope, "txn")}>
               {t("txn.add.open")}
             </Link>
-            <Link className="underline hover:text-fg" href={addHref(PATH, scope, "instrument")}>
+            <Link className={buttonClass()} href={addHref(PATH, scope, "instrument")}>
               {t("instrument.add.open")}
             </Link>
-            <Link className="underline hover:text-fg" href={addHref(PATH, scope, "account")}>
+            <Link className={buttonClass()} href={addHref(PATH, scope, "account")}>
               {t("account.add.open")}
             </Link>
           </div>
         ) : (
-          <Link className="underline hover:text-fg" href={addHref(PATH, scope, null)}>
+          <Link className={buttonClass()} href={addHref(PATH, scope, null)}>
             {t("txn.add.close")}
           </Link>
         )

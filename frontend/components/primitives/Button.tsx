@@ -59,6 +59,27 @@ export function buttonClass(variant: ButtonVariant = "secondary", extra = ""): s
   return `${SHARED} ${VARIANTS[variant]} ${extra}`;
 }
 
+/**
+ * A square control whose whole label is its icon.
+ *
+ * A separate composition rather than `buttonClass(variant, "w-7 px-0")`, and the reason
+ * is a defect that shipped: `SHARED` carries `px-3`, `px-0` appended to the class string
+ * has the **same specificity**, and which one wins is decided by the order Tailwind emits
+ * them in rather than by the order they are written. It lost. A 28px button with 24px of
+ * padding left 4px for the glyph, and the expand control rendered as an empty box.
+ *
+ * So the padding is never declared twice. Everything else is `SHARED` unchanged, which is
+ * the point of it -- the height, the radius, the border and the focus ring are section
+ * 5's numbers and an icon button is not exempt from them.
+ *
+ * The caller owes an `aria-label`: a control with no text has no accessible name, and a
+ * screen reader announcing "button" is worse than the text this replaced.
+ */
+export function iconButtonClass(variant: ButtonVariant = "secondary", extra = ""): string {
+  const shared = SHARED.replace(" px-3 ", " ");
+  return `${shared} ${VARIANTS[variant]} w-8 ${extra}`;
+}
+
 export function Button({
   variant = "secondary",
   className = "",

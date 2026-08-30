@@ -88,7 +88,16 @@ export function AppShell({
       {chat === undefined || collapsed.chat ? null : (
         <aside
           aria-label={t("nav.chat")}
-          // 320px, docked from **1280** up, which Unit 24 moved from 1024 after
+          // 420px, docked from **1280** up. It was 320 until a reader reported the
+          // panel as too small to use: a chat surface has to hold a paragraph of prose
+          // and a findings table, and at 320 an answer wrapped every six words. The
+          // content column pays for it, and the container query is what makes that
+          // safe -- the holdings table sheds a column from the width it actually has
+          // rather than from the window's, so a narrower column is a tier change and
+          // not an overflow. Re-measured after the change; the figures the container
+          // comment quotes are updated with it.
+          //
+          // Docked from 1280 up, which Unit 24 moved from 1024 after
           // measuring what the 1024-1280 band actually did. Section 7 used to keep the
           // rail docked through that band; it now says the rail leaves the flow there
           // too, and the reason is that the band was not paying the cost the brief had
@@ -108,7 +117,7 @@ export function AppShell({
           // A rail appearing at 1280 still narrows the content column at that boundary,
           // and that is inherent to docking anything rather than a defect: the tier is
           // decided by the container, so the table sheds a column instead of overflowing.
-          className="hidden w-[320px] shrink-0 border-l border-border px-3 py-4 xl:block"
+          className="hidden w-[420px] shrink-0 border-l border-border px-3 py-4 xl:block"
         >
           {chat}
         </aside>

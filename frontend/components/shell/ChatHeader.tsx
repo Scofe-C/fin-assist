@@ -2,7 +2,7 @@ import Link from "next/link";
 
 import { type Account, scopeHref, scopeName } from "../../lib/board";
 import type { Translate } from "../../lib/i18n";
-import { buttonClass } from "../primitives/Button";
+import { iconButtonClass } from "../primitives/Button";
 import { CollapseIcon, ExpandIcon } from "./Icons";
 
 /**
@@ -55,10 +55,15 @@ export function ChatHeader({
           // Expanded goes back to the board; docked goes to the expanded panel. Same
           // corner either way, which is the point.
           href={expanded ? scopeHref("/", scope) : scopeHref("/chat", scope)}
-          className={buttonClass("secondary", "h-7 gap-1 px-2 text-xs")}
+          className={iconButtonClass()}
+          // The label became the accessible name rather than disappearing. An icon-only
+          // control with no name is a button a screen reader announces as "link", and
+          // `title` is what gives a pointer the same sentence on hover -- the two are not
+          // interchangeable and it needs both.
+          aria-label={t(expanded ? "chat.collapse" : "chat.expand")}
+          title={t(expanded ? "chat.collapse" : "chat.expand")}
         >
           {expanded ? <CollapseIcon /> : <ExpandIcon />}
-          {t(expanded ? "chat.collapse" : "chat.expand")}
         </Link>
       </div>
 
