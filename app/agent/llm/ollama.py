@@ -97,7 +97,7 @@ CHAT_PATH = "/api/chat"
 # A curated set for the reason `factory` gives about the other two: a prefix test
 # passes a typo, every model has to appear in `budget.PRICING` anyway, and the set
 # is the one place that says which provider a model belongs to.
-KNOWN_MODELS = frozenset({"qwen2.5:7b", "qwen3:8b", "qwen3:14b"})
+KNOWN_MODELS = frozenset({"qwen2.5:7b", "qwen3:8b", "qwen3:14b", "qwen3.5:4b"})
 
 # The default chain, and `qwen3:14b` is deliberately absent from it.
 #

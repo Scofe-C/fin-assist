@@ -158,6 +158,7 @@ PRICING: dict[str, Pricing] = {
     "qwen2.5:7b": Pricing(Decimal("0"), Decimal("0"), Decimal("0"), Decimal("0")),
     "qwen3:8b": Pricing(Decimal("0"), Decimal("0"), Decimal("0"), Decimal("0")),
     "qwen3:14b": Pricing(Decimal("0"), Decimal("0"), Decimal("0"), Decimal("0")),
+    "qwen3.5:4b": Pricing(Decimal("0"), Decimal("0"), Decimal("0"), Decimal("0")),
 }
 
 _PER_MTOK = Decimal(1_000_000)
