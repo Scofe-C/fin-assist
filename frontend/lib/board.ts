@@ -34,7 +34,13 @@
 
 import type { TokenKind } from "../components/primitives/StatusToken";
 import type { components } from "./api-types";
-import { compareAmounts, fmtRate, fmtSignedMoney, sumAmounts } from "./money";
+import {
+  MISSING as NO_FIGURE,
+  compareAmounts,
+  fmtRate,
+  fmtSignedMoney,
+  sumAmounts,
+} from "./money";
 
 export type Portfolio = components["schemas"]["PortfolioOut"];
 export type PositionRow = components["schemas"]["PositionRowOut"];
@@ -462,6 +468,42 @@ export function pnlToneClass(row: PositionRow): string {
   if (tone === "up") return "text-fg-up";
   if (tone === "down") return "text-fg-down";
   return tone === "stale" ? "text-fg-stale" : "";
+}
+
+/**
+ * The same channel for a figure that came out of the ledger rather than out of a price.
+ *
+ * Realised P&L is a gain or a loss, so it belongs in the money channel -- and `ReportBody`
+ * has been putting it there since it was written, while the holding page printed it in the
+ * ordinary ink. Two surfaces, one figure, two answers.
+ *
+ * **Not `pnlTone`, and the difference is the whole reason this exists.** That one reads
+ * `row.unrealized` and answers `stale` for a row whose price is past its threshold, because
+ * a loss computed from a 47-minute-old price is not a quotable loss. Nothing here comes
+ * from a price: a realised figure is settled arithmetic over the ledger and cannot go
+ * stale, so a greyed row must not grey it.
+ *
+ * Asked of the **formatted** string for the reason `pnlTone` gives -- the tone agrees with
+ * the digits beside it or it is describing a different number. A figure that renders as
+ * `NO_FIGURE` has no direction, which is the missing-is-not-zero rule in this channel: no
+ * ink rather than the ink for zero. It is aliased at the import because this module has
+ * its own `MISSING`, and that one is the `freshness` state -- comparing a formatted money
+ * string against the string "missing" is a branch that can never be taken.
+ *
+ * The caller passes the currency it is about to print with. It changes no answer today and
+ * passing something else would be a second formatting of one figure.
+ */
+export function ledgerTone(amount: string | null, currency: string): PnlTone {
+  const shown = fmtSignedMoney(amount, currency).trim();
+  if (shown === NO_FIGURE) return "flat";
+  if (shown.startsWith("-")) return "down";
+  return shown.startsWith("+0.00") ? "flat" : "up";
+}
+
+export function ledgerToneClass(amount: string | null, currency: string): string {
+  const tone = ledgerTone(amount, currency);
+  if (tone === "up") return "text-fg-up";
+  return tone === "down" ? "text-fg-down" : "";
 }
 
 export type Account = components["schemas"]["AccountOut"];

@@ -1,6 +1,7 @@
 import Link from "next/link";
 
 import { createAlertRule, retireAlertRule } from "../../app/actions";
+import { buttonClass } from "../primitives/Button";
 import {
   CREATABLE_METRICS,
   CREATABLE_REFERENCES,
@@ -186,14 +187,14 @@ export function RuleForm({
         <p className="text-sm text-fg-muted">{t("alerts.rule.name_hint")}</p>
 
         <div className="flex gap-2">
-          <button
-            type="submit"
-            className={
-              "inline-flex h-8 items-center rounded-control border border-fg bg-fg px-3 " +
-              "text-sm text-page focus-visible:outline-2 focus-visible:outline-offset-2 " +
-              "focus-visible:outline-fg-interactive"
-            }
-          >
+          {/* `buttonClass`, not a fourth hand-rolled copy of brief section 5's numbers.
+              This one and the retire control below spelled out the height, the radius, the
+              border and the focus ring by hand, which is the exact shape `Button.tsx`'s own
+              docstring records going wrong once already -- a border on three controls and
+              missing from the fourth. They also each dropped `font-medium` and the disabled
+              treatment, so they were not the same control at two spellings, they were two
+              different controls. */}
+          <button type="submit" className={buttonClass("primary")}>
             {t("alerts.rule.submit")}
           </button>
           <Link
@@ -236,15 +237,10 @@ export function RetireButton({
     <form action={retireAlertRule} className="flex flex-col gap-1">
       <input type="hidden" name="rule" value={rule} />
       {scope === null ? null : <input type="hidden" name="account" value={String(scope)} />}
-      <button
-        type="submit"
-        className={
-          "inline-flex h-8 w-fit items-center rounded-control border border-control-edge " +
-          "px-3 text-sm text-fg-muted hover:border-fg-muted hover:text-fg " +
-          "focus-visible:outline-2 focus-visible:outline-offset-2 " +
-          "focus-visible:outline-fg-interactive"
-        }
-      >
+      {/* `w-fit` is kept as the one thing that is genuinely this button's own: it is the
+          only child of a `flex-col`, so without it the control stretches the form's width.
+          Everything else is section 5's and comes from `buttonClass`. */}
+      <button type="submit" className={buttonClass("secondary", "w-fit")}>
         {t("alerts.rule.retire")}
       </button>
       <span className="text-sm text-fg-muted">{t("alerts.rule.retire_hint")}</span>

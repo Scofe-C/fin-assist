@@ -1,6 +1,7 @@
 import {
   absentValueToken,
   fxConversion,
+  ledgerToneClass,
   pnlToneClass,
   rowIsValued,
   staleLabelKey,
@@ -77,9 +78,25 @@ export function PositionFacts({
           label={t("holding.fact.cost_basis")}
           value={fmtMoney(row.cost_basis, row.currency)}
         />
+        {/* The one figure in this block that carries the money channel, and the only one
+            that can. Quantity, average cost and cost basis are magnitudes; a realised
+            figure is a gain or a loss, which is what the red/green pair is reserved for --
+            and `ReportBody`'s `SIGNED_PNL` has been colouring the same figure since it was
+            written, so this was one product with two answers about one number.
+
+            `ledgerToneClass` and not `pnlToneClass`: that one greys a stale row, because
+            everything derived from a stale price is stale. Nothing here came from a price.
+
+            The portfolio-level `total_realized` on `Kpis` deliberately does **not** get
+            this. ARCHITECTURE's `an instrument in a currency nobody held before` says that
+            sum is taken **unconverted**, so it is exact only while one currency is in play
+            -- and a direction of money asserted over a mixed-currency sum is a claim the
+            arithmetic does not support. This row is in the instrument's own currency, which
+            is what makes it safe here and not there. */}
         <Fact
           label={t("holding.fact.realized")}
           value={fmtSignedMoney(row.realized_pnl, row.currency)}
+          tone={ledgerToneClass(row.realized_pnl, row.currency)}
         />
       </dl>
 
@@ -211,15 +228,18 @@ function Fact({
   label,
   value,
   strong,
+  tone = "",
 }: {
   label: string;
   value: string;
   strong?: boolean;
+  /** The ink class from `lib/board`, for the one fact that has a direction. Empty otherwise. */
+  tone?: string;
 }) {
   return (
     <div>
       <dt className="label">{label}</dt>
-      <dd className={`num ${strong ? "text-lg" : "text-sm"}`}>{value}</dd>
+      <dd className={`num ${strong ? "text-lg" : "text-sm"} ${tone}`}>{value}</dd>
     </div>
   );
 }

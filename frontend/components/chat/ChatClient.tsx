@@ -16,6 +16,7 @@ import {
   threadBreaks,
   writeStack,
 } from "../../lib/chat-stack";
+import { atBottom } from "../../lib/chat-scroll";
 import { type Messages, makeTranslate } from "../../lib/i18n";
 import { readFrames } from "../../lib/sse";
 import { type ChatAnswer } from "./AnswerPanel";
@@ -117,6 +118,30 @@ export function ChatClient({ messages, locale }: { messages: Messages; locale: s
   const [activeId, setActiveId] = useState<string | null>(null);
   const restored = useRef(false);
   const cardCount = useRef(0);
+
+  // The transcript follows the conversation, and stops following the moment the reader
+  // scrolls up. `following` is written by the scroll handler and read by the effect below,
+  // so it is a ref rather than state: it changes on every scroll frame and nothing renders
+  // differently for it. Making it state would re-render the whole stack while the reader
+  // is dragging a scrollbar.
+  //
+  // It starts true so that the first answer of a fresh conversation scrolls into view.
+  const viewport = useRef<HTMLDivElement | null>(null);
+  const following = useRef(true);
+
+  // Everything the stack can do is a reason to move: a card appended, an id noted, an
+  // answer settled, one more step on the progress trail. Rather than enumerate them, this
+  // depends on the stack's identity -- `commit` builds a new object for every one of them,
+  // which makes the dependency exactly "something about the turn changed".
+  //
+  // `scrollTop` is set directly rather than through `scrollIntoView`: the latter walks up
+  // and scrolls every scrollable ancestor, which on the rail means scrolling the page as
+  // well as the transcript.
+  useEffect(() => {
+    const box = viewport.current;
+    if (box === null || !following.current) return;
+    box.scrollTop = box.scrollHeight;
+  }, [stack, events.length]);
 
   const fetchRun = useCallback(async (id: string): Promise<ChatAnswer | null> => {
     const response = await fetch(`/api/chat/runs/${id}`, { cache: "no-store" });
@@ -323,7 +348,35 @@ export function ChatClient({ messages, locale }: { messages: Messages; locale: s
   const running = pendingCard(stack);
 
   return (
-    <div className="mx-auto max-w-3xl space-y-4">
+    // A column that takes whatever height its host has left, with one scrolling child.
+    // `flex-1` and not `h-full`: both hosts are flex columns with a header above this, and
+    // `h-full` would resolve to the whole box and push the composer past the bottom by the
+    // height of that header. The hosts own the height because they are the two that know
+    // what else is on the screen.
+    //
+    // `min-h-0` here and on the child is what makes the scrolling work at all -- a flex
+    // item's default `min-height: auto` refuses to shrink below its content, so the
+    // overflow would land on the page instead of inside the box.
+    <div className="mx-auto flex min-h-0 w-full max-w-3xl flex-1 flex-col">
+      {/* The transcript, and the only thing on this surface that scrolls.
+
+          **No gutter hack.** The first version wore `-mr-2 pr-2` to keep the scrollbar off
+          the prose, on the reasoning that the padding cancels the margin. It does not: a
+          negative margin widens the *box* and the padding then sits inside the widened box,
+          so `measure_layout.py` reported 403px of content in a 395px container with nothing
+          to scroll, at all three widths and in both locales -- byte for byte the defect the
+          composer's `-mx-3` caused two commits ago, reintroduced eight lines below a
+          comment describing it. The scrollbar takes its own width from the padding box and
+          that is fine. */}
+      <div
+        ref={viewport}
+        // Read before the content grows, never after: this is the only place that decides
+        // whether the effect above is allowed to move the box.
+        onScroll={(event) => {
+          following.current = atBottom(event.currentTarget);
+        }}
+        className="min-h-0 flex-1 space-y-4 overflow-y-auto"
+      >
 
       {detail !== null ? <p className="text-fg-muted text-sm">{detail}</p> : null}
 
@@ -362,24 +415,25 @@ export function ChatClient({ messages, locale }: { messages: Messages; locale: s
           t={t}
         />
       ))}
+      </div>
       {/* The composer, and it is a band rather than another card.
 
           It was a `Panel` at the **top** of the stack, which read as the first thing in a
-          list of things rather than as the place you type -- and at rail width the input
-          and the newest answer were a scroll apart. Now it sits last, sticks to the
-          bottom of the viewport, and separates itself from the transcript by a top rule
-          and the page's own background, which is how every reader already knows a chat
-          composer when they see one.
+          list of things rather than as the place you type. It then sat last and `sticky
+          bottom-0`, which was right about where it belongs and wrong about the mechanism:
+          it is now the last row of a flex column whose middle row scrolls, so it holds the
+          bottom because there is nothing below it rather than because it is pinned over
+          something. A `sticky` element inside a new `overflow-y-auto` parent sticks to
+          *that* box, which is the same class of mistake as the `-mx-3` below and just as
+          invisible to `measure_layout.py`.
 
-          `sticky` and not `fixed`: fixed would escape the rail and float over the board.
-
-          **No negative margins.** The first version wore `-mx-3` to take the rule to the
-          panel's padding edges, and this element's parent is `max-w-3xl mx-auto` rather
-          than the padded panel -- so the band came out 24px wider than its container and
-          `measure_layout.py` reported 407px of content in a 395px box with nothing to
-          scroll, at every width and in both locales. A rule that stops inside the padding
-          is a smaller problem than content nobody can reach. */}
-      <div className="sticky bottom-0 mt-2 border-t border-border bg-page pt-3 pb-3">
+          **No negative margins that are not cancelled.** The first version wore `-mx-3` to
+          take the rule to the panel's padding edges, and this element's parent is
+          `max-w-3xl mx-auto` rather than the padded panel -- so the band came out 24px
+          wider than its container and `measure_layout.py` reported 407px of content in a
+          395px box with nothing to scroll, at every width and in both locales. A rule that
+          stops inside the padding is a smaller problem than content nobody can reach. */}
+      <div className="mt-2 shrink-0 border-t border-border bg-page pt-3">
         <form
           className="space-y-2"
           onSubmit={(submit) => {

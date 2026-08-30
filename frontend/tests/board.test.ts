@@ -15,6 +15,8 @@ import {
   hasLastKnownPrice,
   pnlCell,
   pnlTone,
+  ledgerTone,
+  ledgerToneClass,
   pnlToneClass,
   priceAsOfLabel,
   rowIsGreyed,
@@ -714,6 +716,43 @@ describe("pnlTone: the direction of money, and when there is none", () => {
     expect(
       pnlToneClass(row({ freshness: "stale", price_age_seconds: 2820, unrealized: "-5.00" })),
     ).toBe("text-fg-stale");
+  });
+});
+
+describe("ledgerTone: the same channel for a figure no price can stale", () => {
+  it("colours a realised gain up and a realised loss down", () => {
+    expect(ledgerTone("1200.00", "USD")).toBe("up");
+    expect(ledgerTone("-1200.00", "USD")).toBe("down");
+  });
+
+  it("keeps the direction on a row whose price is stale, which is where it differs", () => {
+    // The whole reason this is not `pnlTone`. That one answers `stale` here, correctly,
+    // because its figure came from the price. A realised figure is settled arithmetic over
+    // the ledger, so a greyed row must not take its direction away -- and this assertion is
+    // the one that fails if somebody "simplifies" the two functions into one.
+    const stale = row({ freshness: "stale", price_age_seconds: 2820, realized_pnl: "-1200.00" });
+    expect(pnlToneClass(stale)).toBe("text-fg-stale");
+    expect(ledgerToneClass(stale.realized_pnl, stale.currency)).toBe("text-fg-down");
+  });
+
+  it("gives zero neither colour, at either spelling", () => {
+    expect(ledgerTone("0", "USD")).toBe("flat");
+    expect(ledgerTone("0.00", "USD")).toBe("flat");
+  });
+
+  it("gives an absent figure no colour rather than the colour for zero", () => {
+    // Missing is not zero, in this channel too. The branch this guards compares the
+    // formatted string against a sentinel, and `lib/board` has a second constant spelled
+    // `MISSING` that means a `freshness` state -- reading that one makes this branch
+    // unreachable and an absent figure comes out green.
+    expect(ledgerTone(null, "USD")).toBe("flat");
+    expect(ledgerToneClass(null, "USD")).toBe("");
+  });
+
+  it("maps up and down to two different classes", () => {
+    expect(ledgerToneClass("1200.00", "USD")).toBe("text-fg-up");
+    expect(ledgerToneClass("-1200.00", "USD")).toBe("text-fg-down");
+    expect(ledgerToneClass("0", "USD")).toBe("");
   });
 });
 

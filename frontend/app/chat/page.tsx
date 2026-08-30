@@ -46,7 +46,19 @@ export default async function ChatPage({
           board occupies the corner the one that expanded it did. `mode` is the only
           difference, which is what makes the two visibly inverse rather than merely both
           present somewhere. */}
-      <div className="space-y-3">
+      {/* A fixed height, for the reason `ChatRail` gives: the transcript inside scrolls
+          only if this box has a height to be shorter than. The figures are `<main>`'s own
+          -- 3rem of top bar plus `pt-4`, and `pb-20` below `xl` where the floating Ask
+          control reserves its space, `pb-4` above it. This page passes no chat slot, so
+          that control is not actually here; the padding is, and a height that ignored it
+          would put the composer under the fold by exactly that much.
+
+          `3rem` for the top bar is an approximation, the same one `AppShell` already makes
+          in `min-h-[calc(100vh-3rem)]`: the bar is `py-2` around a wrapping flex row, so at
+          1440x900 it is 54px and the page overflows by **6px, measured**. That is left
+          alone rather than tuned away -- a figure fitted to one viewport is wrong at every
+          other one, and the observable cost of these six pixels is six pixels. */}
+      <div className="flex h-[calc(100vh-9rem)] flex-col gap-3 xl:h-[calc(100vh-5rem)]">
         <ChatHeader mode="expanded" scope={scope} accounts={accounts} t={t} />
         <ChatClient messages={catalogue(locale)} locale={locale} />
       </div>

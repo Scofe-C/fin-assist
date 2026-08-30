@@ -56,7 +56,20 @@ export function ChatRail({
   const t = translator(locale);
 
   return (
-    <div className="space-y-3">
+    // Pinned to the viewport and exactly as tall as it, so the transcript inside scrolls
+    // instead of the page. Without a height the `<aside>` stretches to the row -- and the
+    // row is as tall as the *content* column, which on the holdings table is several
+    // screens -- so a chat surface that scrolls itself would have had nothing to scroll.
+    //
+    // `3rem` is the top bar, the same figure `AppShell` already assumes for
+    // `min-h-[calc(100vh-3rem)]`. It is one approximation stated in one place rather than
+    // two that can drift: the bar wraps below `sm` and is taller there, and the rail does
+    // not exist below `xl`.
+    //
+    // `top-0` rather than `top-12`: the bar is not itself sticky, so at rest this box
+    // already begins below it and the height is exact. Pinning it 3rem down instead would
+    // open a permanent gap under the bar the moment anything scrolled.
+    <div className="sticky top-0 flex h-[calc(100vh-3rem)] flex-col gap-3 py-4">
       <ChatHeader mode="rail" scope={scope} accounts={accounts} t={t} />
 
       {/* The catalogue rather than a translator: this is a client component and a

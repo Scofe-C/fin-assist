@@ -291,6 +291,7 @@
   "holding.last_price": "最后已知价格 {price}，{age}",
   "holding.method": "平均成本法。卖出不改变平均成本，只减少数量。买入费用计入平均成本。",
   "holding.pnl": "未实现盈亏走势",
+  "holding.pnl.scope": "下面的盈亏跟随上方的账户范围，上面的价格不跟随 —— 价格是标的本身的事实，与谁持有无关。",
   "holding.price": "价格",
   "holding.price.baseline": "虚线是你的平均成本，{amount}。",
   "holding.price.baseline.absent": "没有可绘制的平均成本：当前不持有。",

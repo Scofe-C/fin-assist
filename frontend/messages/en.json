@@ -291,6 +291,7 @@
   "holding.last_price": "last known {price}, {age}",
   "holding.method": "Average cost. A sale does not change the average; it reduces the quantity. Buy fees are capitalised into the average cost.",
   "holding.pnl": "Unrealised P&L over time",
+  "holding.pnl.scope": "The P&L below follows the account scope above. The prices do not: a price is a fact about the instrument, not about who holds it.",
   "holding.price": "Price",
   "holding.price.baseline": "The dashed line is your average cost, {amount}.",
   "holding.price.baseline.absent": "No average cost to draw: nothing is held here.",

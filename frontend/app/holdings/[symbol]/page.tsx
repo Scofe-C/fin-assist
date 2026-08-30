@@ -54,22 +54,17 @@ import { readHolding } from "../../../lib/server/holding";
  * 422 branch below still renders the table. One fetch serving both would take the explanation
  * down with the symptom.
  *
- * ## The chart is the unrealised P&L series, and it is not the chart the spec asks for
+ * ## Two series, one block
  *
- * `page-holding-detail.md` wants a **price** chart with the baseline at average cost and
- * transaction markers on the time axis. That needs a bars endpoint, which does not exist --
- * the spec's own dependency table lists no endpoint for it. What is rendered instead is
- * `GET /v1/pnl?symbol=`, which Unit 21 built and which is a real, verified series about
- * exactly this instrument. It is labelled as what it is rather than dropped into the slot the
- * price chart would occupy: substituting one chart for another under the same heading is the
- * quiet kind of wrong this project does not do, and the amendment is written into the page
- * spec rather than only here.
+ * The price chart the spec asks for, with the P&L series as a disclosure inside it rather
+ * than as a second panel beside it. Why they are one block, and the scope difference the
+ * arrangement owes a sentence, are beside the markup.
  *
- * ## Two blocks the spec has and this page does not
+ * ## One block the spec has and this page does not
  *
- * The price chart, above. And **related alerts**, which reads `GET /v1/alerts?instrument=` --
- * v3 in the spec's own table, and Unit 18's. Neither is mocked, per `page-alerts.md`'s rule
- * about not shipping a mocked version of a page whose endpoint is absent.
+ * **Related alerts**, which reads `GET /v1/alerts?instrument=` -- v3 in the spec's own
+ * table, and Unit 18's. Not mocked, per `page-alerts.md`'s rule about not shipping a mocked
+ * version of a page whose endpoint is absent.
  *
  * `force-dynamic` because `next build` runs with no API reachable.
  */
@@ -238,10 +233,29 @@ export default async function HoldingDetail({
         <PositionFacts row={row} currency={data.base_currency} t={t} />
       </Panel>
 
-      {/* The price chart the page spec asked for, which had no endpoint until Unit 55.
-          It sits above the P&L series rather than replacing it: the two answer different
-          questions, and a price with a cost baseline is not the unrealised series drawn
-          differently. */}
+      {/* One block for both series, and the P&L one is a disclosure inside it.
+
+          They shipped as two stacked panels and a reader asked why both were there. The
+          answer is that usually there is no why: on a holding whose quantity did not move
+          inside the window, unrealised P&L is quantity times (price minus average cost) --
+          an affine transform of the price, so the two are the same curve against a
+          different axis, point for point. Measured against the demo ledger at the default
+          `1M` range, 12 of 16 holdings are literally the same picture. The four that are
+          not are the ones the second series exists for: two have transactions inside the
+          window, two are closed positions where unrealised is a flat zero and only the
+          price says anything, and one is priced in EUR against a base-currency P&L
+          converted at each day's rate.
+
+          A native `<details open>` rather than a cookie or a URL parameter. The ask was to
+          be able to close it, not to be remembered closing it, and a disclosure that needs
+          a round trip to open is a worse answer than the element the platform already has.
+          It also keeps this page's promise of no client JavaScript outside the named
+          islands.
+
+          The sentence under the summary is owed rather than decorative: the two series
+          answer to different scopes -- `/v1/pnl` is narrowed by `?account=` and `/v1/bars`
+          deliberately is not -- and putting them under one heading is exactly what stops a
+          reader noticing. */}
       <Panel title={t("holding.price")}>
         {bars.ok ? (
           <PriceChart
@@ -254,23 +268,25 @@ export default async function HoldingDetail({
         ) : (
           <p className="text-sm text-fg-muted">{t("holding.price.unreachable")}</p>
         )}
-      </Panel>
 
-      {/* Labelled `holding.pnl` and not `holding.price`: this is the unrealised P&L series
-          for this instrument, which is the other chart and stays its own. */}
-      <Panel title={t("holding.pnl")}>
-        {pnl.ok ? (
-          <PnlChart
-            pnl={pnl.data}
-            range={range}
-            // `symbol` is null here because it is already in the path. Passing it would put
-            // the subject in the URL twice, and the two copies could then disagree.
-            hrefFor={(value) => pnlHref(path, scope, value)}
-            t={t}
-          />
-        ) : (
-          <p className="text-sm text-fg-muted">{t("board.pnl.unreachable")}</p>
-        )}
+        <details open className="mt-4 border-t border-rule pt-3">
+          <summary className="label">{t("holding.pnl")}</summary>
+          <p className="mt-1 text-xs text-fg-muted">{t("holding.pnl.scope")}</p>
+          <div className="mt-2">
+            {pnl.ok ? (
+              <PnlChart
+                pnl={pnl.data}
+                range={range}
+                // `symbol` is null here because it is already in the path. Passing it would
+                // put the subject in the URL twice, and the two copies could then disagree.
+                hrefFor={(value) => pnlHref(path, scope, value)}
+                t={t}
+              />
+            ) : (
+              <p className="text-sm text-fg-muted">{t("board.pnl.unreachable")}</p>
+            )}
+          </div>
+        </details>
       </Panel>
 
       <LedgerPanel

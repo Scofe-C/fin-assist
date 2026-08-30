@@ -219,3 +219,31 @@ body {
   position: absolute;
   inset: 0;
 }
+
+/* A control looks like a control to the pointer as well.
+
+   Tailwind v3's preflight carried `button, [role="button"] { cursor: pointer }`; v4's
+   does not -- `node_modules/tailwindcss/preflight.css` has no cursor rule for a button at
+   all -- so every `<button>` fell back to the UA default arrow while every `<a>` kept the
+   hand. Half the controls on the product pointed one way and half the other, which reads
+   as some of them being dead.
+
+   One rule rather than a `cursor-pointer` in each of the eight places a button is built:
+   the two hand-rolled class strings in `RuleForm` and anything built tomorrow are covered
+   without being remembered.
+
+   `@layer base` is load-bearing and `:not(:disabled)` is the second belt. Unlayered CSS
+   beats every `@layer`, including the utilities layer, so an unlayered version of this
+   would win over `SHARED`'s own `disabled:cursor-not-allowed` and a disabled button would
+   claim to be pressable.
+
+   `summary` is here because the holding page collapses its P&L chart with a native
+   `<details>`, and a disclosure triangle nothing tells you is pressable is the same
+   defect one element over. */
+@layer base {
+  button:not(:disabled),
+  summary,
+  [role="button"]:not(:disabled) {
+    cursor: pointer;
+  }
+}

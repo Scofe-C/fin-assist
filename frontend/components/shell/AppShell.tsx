@@ -117,7 +117,10 @@ export function AppShell({
           // A rail appearing at 1280 still narrows the content column at that boundary,
           // and that is inherent to docking anything rather than a defect: the tier is
           // decided by the container, so the table sheds a column instead of overflowing.
-          className="hidden w-[420px] shrink-0 border-l border-border px-3 py-4 xl:block"
+          // No vertical padding here any more: the rail pins itself to the viewport and
+          // has to know its own height exactly, and padding on this element is height it
+          // cannot see. `ChatRail` carries the `py-4` inside its pinned box instead.
+          className="hidden w-[420px] shrink-0 border-l border-border px-3 xl:block"
         >
           {chat}
         </aside>
