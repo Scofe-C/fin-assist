@@ -579,7 +579,24 @@ def _var_es(path: Sequence[float], confidence: float = VAR_CONFIDENCE) -> tuple[
     ordered = sorted(path)
     cut = max(1, math.floor((1.0 - confidence) * len(ordered)))
     tail = ordered[:cut]
-    return -ordered[cut - 1], -(sum(tail) / len(tail))
+    var = -ordered[cut - 1]
+    shortfall = -(sum(tail) / len(tail))
+    # `ES >= VaR` follows from the definitions -- every day in the tail is at least as
+    # bad as the cut, so their mean is -- and it is a property of the *definitions*
+    # rather than of this arithmetic. Float division does not preserve it. On a flat
+    # tail, where every observation equals the cut, `sum(tail) / len(tail)` can land
+    # one ulp on the wrong side, and `_out` then quantizes the two to neighbouring
+    # eight-place decimals: 0.11499942 against 0.11499943, an expected shortfall
+    # smaller than the loss it is the mean of.
+    #
+    # `max` rather than a wider quantum or a tolerance in the caller. The two values
+    # are equal to within the error, so this restores the property instead of
+    # inventing a number, and it does it where the invariant is stated rather than
+    # asking every reader of the pair to know about it.
+    #
+    # Found by the property test, not by a report -- hypothesis had to reach a
+    # constant series before the tail was flat enough to expose it.
+    return var, max(shortfall, var)
 
 
 def portfolio_risk(
