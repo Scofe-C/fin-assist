@@ -270,13 +270,27 @@ export default async function HoldingDetail({
         )}
 
         <details open className="mt-4 border-t border-rule pt-3">
-          <summary className="label">{t("holding.pnl")}</summary>
+          {/* `buttonClass` and not the `label` utility. Rendered as a label it was 11px
+              uppercase mono in the muted ink every panel title on this page wears, so the
+              one affordance for collapsing a chart read as a second heading -- which is the
+              defect the commit before this one was entirely about, one element over.
+
+              The native marker goes with it: `<summary>` carries its own expanded state for
+              a screen reader whether or not a triangle is drawn, and `buttonClass`'s
+              `inline-flex` would have suppressed the marker anyway by taking the element
+              off `display: list-item`. */}
+          <summary className={buttonClass("secondary", "w-fit list-none")}>
+            {t("holding.pnl")}
+          </summary>
           <p className="mt-1 text-xs text-fg-muted">{t("holding.pnl.scope")}</p>
           <div className="mt-2">
             {pnl.ok ? (
               <PnlChart
                 pnl={pnl.data}
                 range={range}
+                // One range control for the block. Both charts read the same `?range=`, so
+                // the second copy was the same choice offered twice.
+                showRange={false}
                 // `symbol` is null here because it is already in the path. Passing it would
                 // put the subject in the URL twice, and the two copies could then disagree.
                 hrefFor={(value) => pnlHref(path, scope, value)}

@@ -130,11 +130,24 @@ export function PnlChart({
   pnl,
   range,
   hrefFor,
+  showRange = true,
   t,
 }: {
   pnl: Pnl;
   range: Range;
   hrefFor: (range: Range) => string;
+  /**
+   * Whether to render the range control, or leave it to whatever already carries one.
+   *
+   * The holding page merged this chart into the price block, and both charts read the same
+   * `?range=`, so drawing both controls put two identical segmented controls in one panel
+   * -- the same choice offered twice, where pressing either does the same thing.
+   *
+   * Dropping it costs nothing that is not said elsewhere: the pressed segment's `reasonKey`
+   * is a second telling of the refusal the body already prints as a sentence, so the reason
+   * survives without the control.
+   */
+  showRange?: boolean;
   t: Translate;
 }) {
   // Only the pressed segment carries a reason, because it is the only one anything
@@ -148,7 +161,7 @@ export function PnlChart({
       value === range && !pnl.available ? unavailableKey(pnl.unavailable_kind) : undefined,
   }));
 
-  const control = (
+  const control = !showRange ? null : (
     <SegmentedControl
       segments={segments}
       value={range}
