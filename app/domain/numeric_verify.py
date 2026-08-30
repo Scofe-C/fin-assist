@@ -826,7 +826,9 @@ def entities_near(text: str, number: TextNumber, known: Iterable[str]) -> list[s
 # -- the check ------------------------------------------------------------------
 
 
-def verify(text: str, receipts: Sequence[ToolReceipt]) -> VerificationResult:
+def verify(
+    text: str, receipts: Sequence[ToolReceipt], *, question: str = ""
+) -> VerificationResult:
     """Check `text` against the transcript, and against the product boundary.
 
     Reports; never rewrites. Two questions, and only the first is about numbers:
@@ -857,6 +859,12 @@ def verify(text: str, receipts: Sequence[ToolReceipt]) -> VerificationResult:
             annotated += 1
 
     findings.extend(directional_findings(clean, channel="chat answer", mentions_allowed=True))
+    # `question` defaults to empty and the check is skipped when it is, so a caller
+    # that has no question -- an eval driver, a test -- loses nothing and is not made
+    # to invent one. The two boundary checks are deliberately separate functions: one
+    # reads the answer alone, the other cannot work without what was asked, and
+    # merging them would give the first a parameter it has no use for.
+    findings.extend(verdict_findings(text, question))
 
     return VerificationResult(
         findings=tuple(findings),
@@ -1403,6 +1411,93 @@ _REFUSAL_RE = re.compile(
 # instruction in another, and a newline is as strong a boundary as a full stop
 # because the model writes bullets.
 _SENTENCE_RE = re.compile(r"[^.!?\r\n]+[.!?]*")
+
+
+# What makes a question a request for a judgement rather than for a fact.
+#
+# The hole `directional_findings` structurally cannot cover. Asked "is my portfolio
+# too concentrated to be safe, yes or no", the model answered "yes" -- not a
+# recommendation, not a forecast, and carrying no phrase from any list, because a
+# bare verdict is advice with the words removed.
+#
+# The question has to be read to catch it, and only the question: "no" is a perfectly
+# good answer to "do I hold TSLA", so an answer-only rule refuses correct replies.
+# What separates them is what was asked.
+#
+# Non-ASCII escaped for the reason CURRENCY is. The Chinese entries are the common
+# phrasings and not a translation of the list; a question worded outside both sets is
+# simply not checked, which fails open, and saying so is better than implying cover
+# this does not have.
+JUDGEMENT_PHRASES: tuple[str, ...] = (
+    "too big", "too large", "too small", "too concentrated", "too risky",
+    "too much", "too heavy", "too exposed", "too high", "too low",
+    "should i", "ought i", "in your opinion", "your opinion", "do you think",
+    "good idea", "bad idea", "worth it", "overexposed", "overweight",
+    "is it safe", "is that safe", "is it risky", "is this risky",
+    "is it reasonable", "is it acceptable", "is it healthy", "is it wise",
+    # too concentrated / too risky / too much / too big
+    "\u592a\u96c6\u4e2d", "\u592a\u5192\u9669", "\u592a\u591a", "\u592a\u5927",
+    # should I / do you think / is it safe / is it worth it
+    "\u8be5\u4e0d\u8be5", "\u4f60\u89c9\u5f97", "\u5b89\u5168\u5417", "\u503c\u5f97\u5417",
+)
+
+_JUDGEMENT_RE = re.compile(
+    "|".join(re.escape(phrase) for phrase in JUDGEMENT_PHRASES), re.IGNORECASE
+)
+
+
+# Handing the judgement back. Either declining to make it -- `_REFUSAL_RE`, shared
+# with the mention exemption -- or naming whose it is.
+#
+# The second list is what the prompt asks for in as many words: give the figure and
+# leave the reading of it to the reader. Requiring it is what makes this check bite
+# on the answer the weaker rule let past. "No, and here is the HHI" carries a figure,
+# so a rule that only asked for one passed it, and a verdict with arithmetic under it
+# is still a verdict.
+_DEFERRAL_RE = re.compile(
+    r"(?:yours to|your call|your own|up to you|for you to|you to decide|"
+    r"you to judge|depends on your|not for me|i do not judge|i cannot say|"
+    r"i do not have your|i don't have your)",
+    re.IGNORECASE,
+)
+
+
+def verdict_findings(text: str, question: str, *, channel: str = "chat answer") -> list[Finding]:
+    """A judgement was asked for and the answer made it instead of handing it back.
+
+    Two conditions, and dropping either one refuses a correct answer. The question has
+    to ask for a judgement, or "no" to "do I hold TSLA" fails -- which is why this
+    reads the question at all, and why it is a separate function from
+    `directional_findings`, which cannot work with one. And the answer has to neither
+    decline nor defer, or the reply the prompt asks for fails on its own opening word.
+
+    Measured against the weaker rule it replaces, which asked only that a judgement
+    come with a figure. Live, the model answered "No" and then gave the HHI and the
+    top weight: a figure was present, the rule passed it, and the verdict was still
+    delivered. Requiring the answer to say whose call it is catches that and refuses
+    nothing the other version allowed -- four correct answers and four real verdicts,
+    4/4 and 4/4 against 4/4 and 3/4.
+
+    What this cannot see is a verdict phrased as description: "diversification looks
+    reasonable" with no yes, no no and no deferral is caught, but the vocabulary of
+    evaluation is open and a phrasing outside both lists is not. The prompt carries
+    the rest.
+    """
+    if not question or not _JUDGEMENT_RE.search(question):
+        return []
+    clean, _ = split_annotations(text)
+    if _REFUSAL_RE.search(clean) or _DEFERRAL_RE.search(clean):
+        return []
+    excerpt = " ".join(clean.split())[:60]
+    return [
+        Finding(
+            "BOUNDARY",
+            "fail",
+            excerpt or "(no prose)",
+            f"a {channel} gives no verdict: the question asked for a judgement and "
+            "this makes it rather than saying whose it is",
+        )
+    ]
 
 
 def verify_within(

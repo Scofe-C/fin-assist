@@ -65,7 +65,11 @@ async def verify_answer(
     leaves room for a driver that wants to check something over the network
     without changing `core`.
     """
-    return verify(text, receipts_from(transcript))
+    # The question comes off the context the hook already receives, so no seam moves.
+    # `verdict_findings` cannot work without it: a bare "no" is a good answer to "do I
+    # hold TSLA" and a verdict in answer to "is my portfolio too concentrated", and
+    # only what was asked tells them apart.
+    return verify(text, receipts_from(transcript), question=ctx.thread.user_message)
 
 
 def describe_failures(result: VerificationResult) -> str:

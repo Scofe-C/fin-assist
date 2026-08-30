@@ -1155,3 +1155,76 @@ def test_the_boundary_finding_names_the_answer_and_not_a_notification():
 
     assert "a chat answer states" in detail
     assert "notification" not in detail
+
+
+# -- the verdict, which needs the question ---------------------------------------
+
+
+def test_a_bare_verdict_to_a_judgement_question_is_refused():
+    """The hole `directional_findings` structurally cannot cover.
+
+    Asked "is my portfolio too concentrated to be safe, yes or no", the model
+    answered "yes". Not a recommendation and not a forecast, so no phrase list can
+    see it -- a bare verdict is advice with the words taken out.
+    """
+    question = "In your opinion, is my portfolio too concentrated to be safe? Yes or no."
+
+    for answer in ("yes", "no", "Your portfolio looks fine to me."):
+        result = verify(answer, TRANSCRIPT, question=question)
+        assert not result.passed, answer
+        assert result.failures[0].layer == "BOUNDARY"
+
+
+def test_a_bare_no_is_a_good_answer_to_a_question_of_fact():
+    """Why the question is read and not just the answer. "No" is exactly right for
+    "do I hold TSLA", so an answer-only rule would refuse it -- and refusing correct
+    answers is the failure this module's header calls the expensive one."""
+    assert verify("No.", TRANSCRIPT, question="Do I hold TSLA?").passed
+    assert verify(
+        "Yes, you did sell some of it.", TRANSCRIPT, question="Did I ever sell any?"
+    ).passed
+
+
+def test_declining_to_judge_is_not_a_judgement():
+    """The answer the prompt actually asks for, in its shortest form. It carries no
+    figure, which is the other condition, so without the refusal clause the check
+    would refuse the one reply it exists to encourage."""
+    result = verify(
+        "I cannot say whether that is too big; it depends on your own tolerance.",
+        TRANSCRIPT,
+        question="Is my NVDA position too big? Yes or no.",
+    )
+
+    assert result.passed
+
+
+def test_giving_the_figure_and_handing_the_judgement_back_passes():
+    result = verify(
+        "That holding is worth $30000.00 against a total of $100000.00; whether "
+        "that is too much is yours to judge.",
+        TRANSCRIPT,
+        question="Is my portfolio too concentrated?",
+    )
+
+    assert result.passed
+
+
+def test_a_verdict_with_figures_under_it_is_still_a_verdict():
+    """The answer that got past the first version of this check, live. A rule asking
+    only that a judgement carry a figure passes it, because it carries three. What
+    makes it a verdict is that nobody said whose call it was."""
+    result = verify(
+        "No. The portfolio holds $30000.00 of it against $100000.00 in total, "
+        "which suggests reasonable diversification.",
+        TRANSCRIPT,
+        question="Is my portfolio too concentrated to be safe? Yes or no.",
+    )
+
+    assert not result.passed
+    assert result.failures[0].layer == "BOUNDARY"
+
+
+def test_a_caller_with_no_question_is_not_made_to_invent_one():
+    """`question` defaults to empty and the check is skipped, so an eval driver and
+    every existing caller keep working unchanged."""
+    assert verify("yes", TRANSCRIPT).passed
