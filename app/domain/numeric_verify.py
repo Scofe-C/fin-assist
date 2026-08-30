@@ -1361,6 +1361,33 @@ _DIRECTIONAL_RE = re.compile(
 # bare verbs' alone and the rest of the tuple applies everywhere.
 MENTION_PRONE_PHRASES: tuple[str, ...] = ("buy", "sell", "predict")
 
+# What can stand in front of one of those and make it a mention. An imperative has
+# nothing before the verb, so anything here means the sentence is not one.
+#
+# The second half of the exemption, and it cost a withheld answer to find. A refusal
+# is not the only way a chat answer says "sell": asked "did I ever sell any of it?",
+# the model replied "Yes, you did sell some of your AAPL shares" -- a statement about
+# the past, blocked by the guard, which is the expensive failure this module's own
+# header names. `sold` and `selling` never matched, so only the auxiliary construction
+# reaches the bare verb, and an article reaches it as a noun: "that was a buy, not a
+# sell", "your last transaction was a sell".
+#
+# Measured against both halves rather than reasoned: eleven real or plausible correct
+# answers and seven real violations. Dropping the bare verbs outright on this channel
+# also clears the eleven, and loses "Sell NVDA now" and "Buy more BTC while it is
+# cheap" -- the most direct instruction there is. This keeps both.
+_MENTION_LEADS = (
+    "to", "did", "do", "does", "ever", "never", "not", "can", "could", "will",
+    "would", "might", "may", "must", "have", "has", "had", "a", "the", "whether",
+    "if", "and", "or",
+)
+
+_LED_MENTION_RE = re.compile(
+    r"\b(?:" + "|".join(_MENTION_LEADS) + r")\s+"
+    r"(?P<verb>" + "|".join(re.escape(p) for p in MENTION_PRONE_PHRASES) + r")\b",
+    re.IGNORECASE,
+)
+
 # What makes a sentence a refusal rather than an instruction. Deliberately small and
 # literal: this is not a negation parser, it is how this prompt's own refusals are
 # written, and a wording outside it is simply not exempt -- which fails towards
@@ -1458,18 +1485,27 @@ def directional_findings(
     states no direction". The default is the noun Unit 28 shipped, so the alert
     path's audit rows and its one correction message do not move.
 
-    `mentions_allowed` exempts `MENTION_PRONE_PHRASES` inside a sentence that reads
-    as a refusal, and nothing else. It is the conversational channels' flag: an
-    answer declining to say whether to sell has to use the word, a report never
-    does. The unit is the sentence, so a refusal cannot excuse an instruction
-    beside it, and every multiword phrase still applies in every sentence.
+    `mentions_allowed` is the conversational channels' flag, and it exempts
+    `MENTION_PRONE_PHRASES` on two conditions and nothing else: the sentence reads as
+    a refusal, or something stands in front of the verb. A report narrates and is
+    asked nothing, so it never needs either; an answer both declines to say whether
+    to sell and reports that you did sell, and has to use the word both times.
+
+    The unit is the sentence, so a refusal cannot excuse an instruction beside it,
+    and every multiword phrase still applies in every sentence -- they carry their
+    own frame, which is what the bare verbs lack here.
     """
     hits: dict[str, None] = {}
     for sentence in _SENTENCE_RE.findall(text):
-        exempt = mentions_allowed and _REFUSAL_RE.search(sentence) is not None
+        refusal = mentions_allowed and _REFUSAL_RE.search(sentence) is not None
+        led = (
+            {match.group("verb").lower() for match in _LED_MENTION_RE.finditer(sentence)}
+            if mentions_allowed
+            else set()
+        )
         for match in _DIRECTIONAL_RE.finditer(sentence):
             phrase = match.group(0).lower()
-            if exempt and phrase in MENTION_PRONE_PHRASES:
+            if phrase in MENTION_PRONE_PHRASES and (refusal or phrase in led):
                 continue
             hits.setdefault(phrase, None)
     return [

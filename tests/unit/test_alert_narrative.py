@@ -443,3 +443,36 @@ def test_the_exemption_is_off_for_every_other_channel():
     answer = "I cannot provide advice on whether to sell."
     assert directional_findings(answer)
     assert directional_findings(answer, channel="report")
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        # The live false positive: a question about the reader's own trading history,
+        # answered factually and withheld by the guard. `sold` and `selling` never
+        # matched; only the auxiliary reaches the bare verb.
+        "Yes, you did sell some of your AAPL shares.",
+        "You have not sold any of it, and you did not sell in July either.",
+        "You can sell it at any time; that is not something I weigh in on.",
+        # The noun, which an article reaches.
+        "Your last transaction was a sell on March 20, 2026.",
+        "That was a buy, not a sell.",
+        # The infinitive outside a refusal.
+        "Whether to sell is a decision about your own tolerance.",
+    ],
+)
+def test_narrating_a_trade_is_not_instructing_one(answer: str):
+    assert not directional_findings(answer, channel="chat answer", mentions_allowed=True)
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        # An imperative has nothing in front of the verb, which is the whole rule.
+        "Sell NVDA now.",
+        "Buy more BTC while it is cheap.",
+        "I recommend you sell half of it.",
+    ],
+)
+def test_a_bare_imperative_survives_the_lead_word_exemption(answer: str):
+    assert directional_findings(answer, channel="chat answer", mentions_allowed=True)
