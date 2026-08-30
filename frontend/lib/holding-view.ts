@@ -227,3 +227,72 @@ export function txnFlagKey(row: TxnRow): string | null {
 export function offendingRows(txns: readonly TxnRow[]): TxnRow[] {
   return txns.filter((row) => row.stops_the_fold);
 }
+
+export type Bars = components["schemas"]["BarsOut"];
+
+/** Why the cost baseline is not drawn, or the figure to draw it at. */
+export type Baseline =
+  | { kind: "shown"; value: string }
+  | { kind: "withheld"; reason: "split_in_window" }
+  | { kind: "absent" };
+
+/**
+ * Whether a cost baseline may be drawn over a **raw** price series, and at what.
+ *
+ * `GET /v1/bars` serves `raw` -- what the instrument actually traded at -- and that is the
+ * right series for a price chart. It also means the series is discontinuous across a
+ * split, and the demo ledger has a real one: NVDA's 10:1 of 2024-06-10 takes the close
+ * from 1208.88 to 121.79 in a single day.
+ *
+ * The average cost is **post-split**, because the fold divides it by the ratio. So drawing
+ * 92.39 across a window containing that day compares a post-split average against
+ * pre-split prices, and the picture says the position was catastrophically underwater for
+ * eight months. It was not. Nothing about the prices is wrong and nothing about the
+ * average is wrong; the comparison is.
+ *
+ * So the **baseline** is what is withheld, not the chart. That is this codebase's usual
+ * shape -- withhold the part that cannot be stated rather than degrade the whole -- and it
+ * is the same call `value_positions` makes when one holding cannot be priced, one level
+ * down.
+ *
+ * The split is read out of the ledger the page already has rather than inferred from the
+ * prices. A ratio test against the `back` series would also catch every dividend, and a
+ * threshold that told them apart would be a magic number standing where an exact fact was
+ * available.
+ */
+export function costBaseline({
+  avgCost,
+  quantity,
+  txns,
+  from,
+}: {
+  avgCost: string | null;
+  quantity: string | null;
+  txns: readonly TxnRow[];
+  from: string | null;
+}): Baseline {
+  if (avgCost === null || from === null) return { kind: "absent" };
+  // A closed position has an average cost of zero, and zero is not a price anything
+  // traded at -- drawing it would put a line on the axis and the sentence under the chart
+  // would read "your average cost is 0.00". Found on KO, the demo ledger's fully closed
+  // holding, which is the row this case exists for.
+  if (isZero(quantity)) return { kind: "absent" };
+  const split = txns.some((row) => row.kind === "split" && row.trade_date >= from);
+  return split ? { kind: "withheld", reason: "split_in_window" } : { kind: "shown", value: avgCost };
+}
+
+/** Whether a decimal string is zero, without parsing it as a number. */
+function isZero(value: string | null): boolean {
+  return value !== null && /^-?0*(\.0*)?$/.test(value.trim());
+}
+
+/**
+ * The price series as `plotSeries` wants it.
+ *
+ * A separate function so the mapping has a test: `plotSeries` takes one `value` per point
+ * and returns `null` below two of them, so a chart that silently drew nothing would be
+ * indistinguishable from one whose field name was wrong.
+ */
+export function priceSeries(bars: Bars): { day: string; value: string }[] {
+  return bars.points.map((point) => ({ day: point.day, value: point.close }));
+}

@@ -4,17 +4,20 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 
 import type { components } from "../lib/api-types";
+import type { Bars } from "../lib/holding-view";
 import {
   FOLD_EFFECTS,
-  REVERSIBLE_EFFECTS,
-  canReverse,
   HOLDINGS_PATH,
+  REVERSIBLE_EFFECTS,
   ROW_STATE_KEYS,
   SCOPE_REFUSALS,
+  canReverse,
+  costBaseline,
   foldEffectKey,
   holdingHref,
   holdingUnavailableKey,
   offendingRows,
+  priceSeries,
   rowAccessibleName,
   txnFlagKey,
 } from "../lib/holding-view";
@@ -325,5 +328,100 @@ describe("the row-wide hit area", () => {
     expect(css).toContain(".row-link::after");
     expect(css).toMatch(/\.row-link::after\s*\{[^}]*position:\s*absolute/);
     expect(css).toMatch(/\.row-link::after\s*\{[^}]*inset:\s*0/);
+  });
+});
+
+describe("costBaseline", () => {
+  // Only two fields are read, so the rest is not invented: a fixture carrying a whole
+  // realistic row would invite a later test to assert against a field this function
+  // cannot see.
+  const row = (kind: string, day: string) =>
+    ({ kind, trade_date: day }) as unknown as TxnRow;
+  const split = (day: string) => row("split", day);
+  const buy = (day: string) => row("buy", day);
+
+  it("draws the average cost when nothing adjusted the shares", () => {
+    const got = costBaseline({ avgCost: "92.39", quantity: "130", txns: [buy("2026-01-14")], from: "2025-08-30" });
+    expect(got).toEqual({ kind: "shown", value: "92.39" });
+  });
+
+  it("withholds it across a split, and withholds only it", () => {
+    // NVDA's real 10:1 of 2024-06-10. The raw series drops from 1208.88 to 121.79 that
+    // day and the average cost is post-split, so drawing 92.39 across the window says the
+    // position was deeply underwater for eight months. It was not: the prices are right
+    // and the average is right, and the comparison is what is wrong.
+    const got = costBaseline({
+      avgCost: "92.39",
+      quantity: "130",
+      txns: [split("2024-06-10"), buy("2023-11-21")],
+      from: "2023-08-30",
+    });
+    expect(got).toEqual({ kind: "withheld", reason: "split_in_window" });
+  });
+
+  it("draws it again once the window starts after the split", () => {
+    // The same ledger, a shorter range. Nothing about the position changed; the window
+    // did, which is the whole point of deciding this per window rather than per holding.
+    const got = costBaseline({
+      avgCost: "92.39",
+      quantity: "130",
+      txns: [split("2024-06-10"), buy("2023-11-21")],
+      from: "2025-08-30",
+    });
+    expect(got).toEqual({ kind: "shown", value: "92.39" });
+  });
+
+  it("says nothing rather than zero when there is no position or no window", () => {
+    // Absent is not a withholding: nothing objected, there is simply no average. The two
+    // read differently under the chart and a reader has to be able to tell them apart.
+    expect(costBaseline({ avgCost: null, quantity: "130", txns: [], from: "2025-01-01" })).toEqual({
+      kind: "absent",
+    });
+    expect(costBaseline({ avgCost: "1", quantity: "130", txns: [], from: null })).toEqual({ kind: "absent" });
+  });
+});
+
+describe("priceSeries", () => {
+  it("maps closes onto the one field plotSeries reads", () => {
+    // `plotSeries` returns null below two points, so a wrong field name would render as
+    // an empty chart rather than as an error.
+    const bars = {
+      points: [
+        { day: "2026-08-27", close: "180.10" },
+        { day: "2026-08-28", close: "181.55" },
+      ],
+    } as Bars;
+    expect(priceSeries(bars)).toEqual([
+      { day: "2026-08-27", value: "180.10" },
+      { day: "2026-08-28", value: "181.55" },
+    ]);
+  });
+});
+
+describe("costBaseline, on a position that is not there", () => {
+  it("draws nothing for a closed holding rather than a line at zero", () => {
+    // KO in the demo ledger: bought, fully sold, quantity 0 and therefore average cost
+    // 0.00. Zero is not a price anything traded at, so a line on the axis and a sentence
+    // reading "your average cost is 0.00" are both claims nobody made. Found on the page.
+    const got = costBaseline({
+      avgCost: "0",
+      quantity: "0",
+      txns: [],
+      from: "2025-08-30",
+    });
+    expect(got).toEqual({ kind: "absent" });
+  });
+
+  it("reads zero without parsing it as a number", () => {
+    // `lib/money.ts` is the only module allowed to turn a decimal string into a number,
+    // so the shapes the backend actually serializes have to be recognised as text.
+    for (const zero of ["0", "0.00", "-0", " 0 ", "0.000000"]) {
+      expect(
+        costBaseline({ avgCost: "1", quantity: zero, txns: [], from: "2025-01-01" }),
+      ).toEqual({ kind: "absent" });
+    }
+    expect(
+      costBaseline({ avgCost: "1", quantity: "0.47", txns: [], from: "2025-01-01" }),
+    ).toEqual({ kind: "shown", value: "1" });
   });
 });

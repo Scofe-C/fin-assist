@@ -19,12 +19,7 @@ import {
   staleLabelKey,
   type PositionRow,
 } from "../../../lib/board";
-import {
-  HOLDINGS_PATH,
-  holdingUnavailableKey,
-  offendingRows,
-  type TxnList,
-} from "../../../lib/holding-view";
+import { HOLDINGS_PATH, costBaseline, holdingUnavailableKey, offendingRows, type TxnList } from "../../../lib/holding-view";
 import {
   outcomeKey,
   parseOutcome,
@@ -36,6 +31,8 @@ import { collapsedPanels } from "../../../lib/panels-server";
 import { ageParts } from "../../../lib/money";
 import { pnlHref, parseRange } from "../../../lib/pnl-view";
 import { fetchJson } from "../../../lib/server/api";
+import { PriceChart } from "../../../components/board/PriceChart";
+import type { Bars } from "../../../lib/holding-view";
 import { readHolding } from "../../../lib/server/holding";
 
 /**
@@ -187,6 +184,23 @@ export default async function HoldingDetail({
       (scope === null ? "" : `&account=${scope}`)
   );
 
+  // No `account` on this one, and its absence is the endpoint's design rather than an
+  // omission: a price is a fact about the instrument, so a scoped price series would imply
+  // the prices differ per account. The scope belongs on the reads above, which are about a
+  // holding.
+  const bars = await fetchJson<Bars>(
+    `/v1/bars/${encodeURIComponent(row.symbol)}?range=${range}`
+  );
+  // Read off the ledger the page already has. A split inside the window makes the
+  // post-split average incomparable with the prices before it, so the *baseline* is
+  // withheld and the chart still draws.
+  const baseline = costBaseline({
+    avgCost: row.avg_cost,
+    quantity: row.quantity,
+    txns: txns.ok ? txns.data.txns : [],
+    from: bars.ok && bars.data.points.length > 0 ? bars.data.points[0].day : null,
+  });
+
   return shell(
     <div className="space-y-4">
       {/* The data-state chip is the first thing on the page and above the fold without
@@ -224,9 +238,26 @@ export default async function HoldingDetail({
         <PositionFacts row={row} currency={data.base_currency} t={t} />
       </Panel>
 
-      {/* Labelled `holding.pnl` and not `holding.price`. See the module docstring: this is
-          the unrealised P&L series for this instrument, which is a different chart from the
-          price series with a cost baseline the spec specifies and no endpoint serves. */}
+      {/* The price chart the page spec asked for, which had no endpoint until Unit 55.
+          It sits above the P&L series rather than replacing it: the two answer different
+          questions, and a price with a cost baseline is not the unrealised series drawn
+          differently. */}
+      <Panel title={t("holding.price")}>
+        {bars.ok ? (
+          <PriceChart
+            bars={bars.data}
+            baseline={baseline}
+            range={range}
+            hrefFor={(value) => pnlHref(path, scope, value)}
+            t={t}
+          />
+        ) : (
+          <p className="text-sm text-fg-muted">{t("holding.price.unreachable")}</p>
+        )}
+      </Panel>
+
+      {/* Labelled `holding.pnl` and not `holding.price`: this is the unrealised P&L series
+          for this instrument, which is the other chart and stays its own. */}
       <Panel title={t("holding.pnl")}>
         {pnl.ok ? (
           <PnlChart

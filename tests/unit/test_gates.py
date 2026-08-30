@@ -459,8 +459,17 @@ USER_SCOPED_ENDPOINTS = {
     # the boundary is that neither takes a user. `deactivate_account` takes a surrogate id
     # in its **path**, which no other handler in this module does, and what makes that safe
     # is `store/ledger.account_by_id` carrying the user in its `WHERE`.
+    # Unit 55 added `bars`, and its answer to this question is different from every other
+    # handler in this module -- which is the reason to write it down rather than to add the
+    # name. A daily close is a fact about an instrument and not about a holding: the same
+    # series is correct for every user, `get_bars` reads `daily_bar` and nothing else, and
+    # it takes no `account` because `not_held_in_scope` is not something that can be true
+    # of a price. So there is no user boundary here to cross, and the `user_id` it accepts
+    # is unread -- kept only so the signature matches its five neighbours rather than
+    # inviting a reader to wonder which of two shapes a service function has.
     "positions.py": {
         "positions",
+        "bars",
         "accounts",
         "all_accounts",
         "add_account",

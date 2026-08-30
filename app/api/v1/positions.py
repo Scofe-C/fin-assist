@@ -40,14 +40,17 @@ from app.services.accounts import (
 )
 from app.services.ledger import TxnWriteOut, add_transaction, reverse_transaction
 from app.services.portfolio import (
+    BARS_DEFAULT_RANGE,
     RANGES,
     SCOPE_UNAVAILABLE_KINDS,
     AccountOut,
+    BarsOut,
     HoldingOut,
     PnlOut,
     PortfolioOut,
     TxnListOut,
     get_accounts,
+    get_bars,
     get_holding,
     get_holding_txns,
     get_period_pnl,
@@ -575,3 +578,43 @@ async def deactivate_account(
 # with exactly the tokens the frontend has copy for, and two lists would drift silently --
 # a kind with no message renders as a sentence nobody wrote.
 KNOWN_SCOPE_REFUSALS = SCOPE_UNAVAILABLE_KINDS
+
+
+@router.get(
+    "/bars/{symbol}",
+    summary="One instrument's daily closes over a window",
+)
+async def bars(
+    symbol: _SYMBOL,
+    range_name: Annotated[
+        str,
+        Query(
+            alias="range",
+            max_length=16,
+            description=(
+                "Reuses `/v1/pnl`'s vocabulary. `1W`, `1M`, `1Y` and `since` have points; "
+                "`1D` and `1H` are shorter than this series' resolution and fall back to "
+                "the default, the same tolerance an unknown range gets."
+            ),
+        ),
+    ] = BARS_DEFAULT_RANGE,
+) -> BarsOut:
+    """What this instrument traded at, day by day.
+
+    **An unknown symbol is a 200 with a token**, as `GET /v1/holdings/{symbol}` answers and
+    for its reason: a caller has to tell "never existed" from the other refusals, and a 404
+    carrying that only in `detail` puts a client on backend prose.
+
+    **No `account` parameter, and its absence is the design.** A price is a fact about the
+    instrument; scoping it would imply the series differs by account, and
+    `not_held_in_scope` -- which every other symbol endpoint here can answer -- is not
+    something that can be true of a price. The page passes its scope to the *holding* read
+    beside this one, where it belongs.
+
+    The series is `raw` and says so on the wire. See `services/portfolio.get_bars`: a price
+    chart shows what traded, and what that costs across a split is a question about the
+    baseline drawn over it rather than about the prices.
+    """
+    async with get_pool().connection() as conn:
+        result = await get_bars(conn, user_id=DEMO_USER, symbol=symbol, range_name=range_name)
+    return result.as_json()

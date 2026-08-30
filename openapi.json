@@ -759,6 +759,110 @@
         "title": "AttributionRow",
         "type": "object"
       },
+      "BarPointOut": {
+        "properties": {
+          "close": {
+            "title": "Close",
+            "type": "string"
+          },
+          "day": {
+            "title": "Day",
+            "type": "string"
+          }
+        },
+        "required": [
+          "day",
+          "close"
+        ],
+        "title": "BarPointOut",
+        "type": "object"
+      },
+      "BarsOut": {
+        "properties": {
+          "adjust_kind": {
+            "title": "Adjust Kind",
+            "type": "string"
+          },
+          "available": {
+            "title": "Available",
+            "type": "boolean"
+          },
+          "currency": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Currency"
+          },
+          "points": {
+            "items": {
+              "$ref": "#/components/schemas/BarPointOut"
+            },
+            "title": "Points",
+            "type": "array"
+          },
+          "symbol": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Symbol"
+          },
+          "through": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Through"
+          },
+          "unavailable_kind": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unavailable Kind"
+          },
+          "unavailable_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unavailable Reason"
+          }
+        },
+        "required": [
+          "symbol",
+          "available",
+          "unavailable_kind",
+          "unavailable_reason",
+          "adjust_kind",
+          "currency",
+          "through",
+          "points"
+        ],
+        "title": "BarsOut",
+        "type": "object"
+      },
       "ChatAnswerOut": {
         "properties": {
           "conversation_id": {
@@ -4251,6 +4355,82 @@
         "summary": "Take an alert rule out of service",
         "tags": [
           "alerts"
+        ]
+      }
+    },
+    "/v1/bars/{symbol}": {
+      "get": {
+        "description": "What this instrument traded at, day by day.\n\n**An unknown symbol is a 200 with a token**, as `GET /v1/holdings/{symbol}` answers and\nfor its reason: a caller has to tell \"never existed\" from the other refusals, and a 404\ncarrying that only in `detail` puts a client on backend prose.\n\n**No `account` parameter, and its absence is the design.** A price is a fact about the\ninstrument; scoping it would imply the series differs by account, and\n`not_held_in_scope` -- which every other symbol endpoint here can answer -- is not\nsomething that can be true of a price. The page passes its scope to the *holding* read\nbeside this one, where it belongs.\n\nThe series is `raw` and says so on the wire. See `services/portfolio.get_bars`: a price\nchart shows what traded, and what that costs across a split is a question about the\nbaseline drawn over it rather than about the prices.",
+        "operationId": "bars_v1_bars__symbol__get",
+        "parameters": [
+          {
+            "description": "The instrument's display symbol, matched case-insensitively. A symbol this deployment has never had answers 200 with `available: false` and `unknown_symbol`, not 404 -- see the endpoint's own note.",
+            "in": "path",
+            "name": "symbol",
+            "required": true,
+            "schema": {
+              "description": "The instrument's display symbol, matched case-insensitively. A symbol this deployment has never had answers 200 with `available: false` and `unknown_symbol`, not 404 -- see the endpoint's own note.",
+              "maxLength": 32,
+              "minLength": 1,
+              "title": "Symbol",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Reuses `/v1/pnl`'s vocabulary. `1W`, `1M`, `1Y` and `since` have points; `1D` and `1H` are shorter than this series' resolution and fall back to the default, the same tolerance an unknown range gets.",
+            "in": "query",
+            "name": "range",
+            "required": false,
+            "schema": {
+              "default": "1M",
+              "description": "Reuses `/v1/pnl`'s vocabulary. `1W`, `1M`, `1Y` and `since` have points; `1D` and `1H` are shorter than this series' resolution and fall back to the default, the same tolerance an unknown range gets.",
+              "maxLength": 16,
+              "title": "Range",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Internal-Token",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Internal-Token"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BarsOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "One instrument's daily closes over a window",
+        "tags": [
+          "portfolio"
         ]
       }
     },

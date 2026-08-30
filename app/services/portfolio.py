@@ -1897,3 +1897,157 @@ async def get_risk_metrics(
         instruments=tuple(per_instrument),
         metrics=risk.metrics,
     )
+
+
+# -- the price series -----------------------------------------------------------
+#
+# `get_bars` was absent rather than stubbed, and this module's docstring says why: no page
+# and no tool asked for a raw bar series. `/holdings/{symbol}` asked, so it exists now.
+
+# Why a price series could not be given, as a closed set. The two scope members are shared
+# with every other endpoint that takes a symbol, because "no such instrument" is one fact
+# however many things are asked it; `no_history` is this endpoint's own and is not the same
+# as an empty list -- an instrument with no bars in the window is a gap in the data, and an
+# empty `points` would read as a market that did not trade.
+BARS_UNAVAILABLE_KINDS = (*SCOPE_UNAVAILABLE_KINDS, "no_history")
+
+# How far back each range reaches, reusing the vocabulary `/v1/pnl` already put on the wire
+# rather than inventing a second one. `1D` and `1H` are absent on purpose: this series is
+# daily closes, and a range shorter than a day has no points to give -- so those fall back
+# to the default the way an unknown range does, which is `parseRange`'s tolerance and not a
+# new one.
+BARS_RANGE_DAYS = {"1W": 7, "1M": 30, "1Y": 365}
+BARS_DEFAULT_RANGE = "1M"
+# The whole captured history, for `since`. Three years is what `backfill_daily_bars.py`
+# fetches, and asking for more costs nothing because the query is bounded by what exists.
+BARS_SINCE_DAYS = 3653
+
+
+class BarPointOut(TypedDict):
+    day: str
+    close: str
+
+
+class BarsOut(TypedDict):
+    symbol: str | None
+    available: bool
+    unavailable_kind: str | None
+    unavailable_reason: str | None
+    # Which series this is. `raw` always, today, and on the wire anyway: a client that
+    # overlays a cost basis has to know whether the prices it is drawing were adjusted,
+    # and inferring it from the endpoint's name is how the two come to disagree.
+    adjust_kind: str
+    currency: str | None
+    # The oldest point, which is what an `as_of` over many prices means everywhere else
+    # here -- except that for a series the reader can see both ends, so this is the newest
+    # and is named for what it is.
+    through: str | None
+    points: list[BarPointOut]
+
+
+@dataclass(frozen=True, slots=True)
+class BarsResult:
+    symbol: str | None
+    available: bool
+    unavailable_kind: str | None
+    unavailable_reason: str | None
+    adjust_kind: str
+    currency: str | None
+    through: str | None
+    points: tuple[BarPointOut, ...]
+
+    def as_json(self) -> BarsOut:
+        return {
+            "symbol": self.symbol,
+            "available": self.available,
+            "unavailable_kind": self.unavailable_kind,
+            "unavailable_reason": self.unavailable_reason,
+            "adjust_kind": self.adjust_kind,
+            "currency": self.currency,
+            "through": self.through,
+            "points": list(self.points),
+        }
+
+
+def _no_bars(symbol: str | None, kind: str, reason: str) -> BarsResult:
+    if kind not in BARS_UNAVAILABLE_KINDS:  # pragma: no cover - a programming error
+        raise ValueError(f"unknown bars refusal {kind!r}; expected {BARS_UNAVAILABLE_KINDS}")
+    return BarsResult(
+        symbol=symbol,
+        available=False,
+        unavailable_kind=kind,
+        unavailable_reason=reason,
+        adjust_kind=RAW,
+        currency=None,
+        through=None,
+        points=(),
+    )
+
+
+async def get_bars(
+    conn: AsyncConnection,
+    *,
+    user_id: int,
+    symbol: str,
+    range_name: str = BARS_DEFAULT_RANGE,
+    through: date | None = None,
+) -> BarsResult:
+    """One instrument's daily closes over a window. What it traded at.
+
+    **`raw`, and that is the whole decision this function makes.** `domain/types` says
+    valuation marks against `raw` and returns read `back`, and a price chart is the first
+    thing here that is neither: it is a picture of what the instrument traded at, and those
+    are the raw prices. `back` is continuous across a split and is *not* a price anybody
+    could have paid -- Alpaca's is total-return, so it is not even a price series.
+
+    The cost of choosing `raw` is real and is the caller's to carry: NVDA's 10:1 of
+    2024-06-10 is a cliff from 1208.88 to 121.79 in this series, and a cost basis drawn
+    across it compares a post-split average against pre-split prices. That is a question
+    about a *baseline*, not about the prices, so it is decided where the baseline is drawn
+    rather than by adjusting the series into something that never traded.
+
+    **No `account_id`.** A price is a fact about the instrument, not about a holding, so
+    scoping it would imply the series differs per account -- and `not_held_in_scope`, which
+    the other symbol endpoints answer, is not a thing that can be true of a price.
+    `unknown_symbol` is the only scope refusal reachable here, and it stays in the shared
+    set because it is the same fact.
+
+    An unknown range falls back and an unknown symbol refuses, the asymmetry
+    `get_period_pnl` states: a range is a view preference, a subject is what the answer is
+    about.
+    """
+    instrument = await _resolve_scope_symbol(conn, symbol)
+    if instrument is None:
+        kind, reason = _scope_refusal(
+            "unknown_symbol", f"no instrument in this deployment is called {symbol!r}"
+        )
+        return _no_bars(None, kind, reason)
+
+    end = through or datetime.now(UTC).date()
+    days = BARS_RANGE_DAYS.get(range_name, BARS_SINCE_DAYS if range_name == SINCE_HOLD else None)
+    if days is None:
+        days = BARS_RANGE_DAYS[BARS_DEFAULT_RANGE]
+    start = end - timedelta(days=days)
+
+    series = (
+        await bar_store.daily_closes(conn, [instrument.id], start, end, adjust_kind=RAW)
+    ).get(instrument.id, [])
+    if not series:
+        return _no_bars(
+            instrument.display_symbol,
+            "no_history",
+            f"no daily bars for {instrument.display_symbol} between {start} and {end}",
+        )
+
+    return BarsResult(
+        symbol=instrument.display_symbol,
+        available=True,
+        unavailable_kind=None,
+        unavailable_reason=None,
+        adjust_kind=RAW,
+        currency=instrument.currency,
+        through=series[-1][0].isoformat(),
+        points=tuple(
+            {"day": day.isoformat(), "close": serialize(close)} for day, close in series
+        ),
+    )

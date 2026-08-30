@@ -323,6 +323,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/bars/{symbol}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * One instrument's daily closes over a window
+         * @description What this instrument traded at, day by day.
+         *
+         *     **An unknown symbol is a 200 with a token**, as `GET /v1/holdings/{symbol}` answers and
+         *     for its reason: a caller has to tell "never existed" from the other refusals, and a 404
+         *     carrying that only in `detail` puts a client on backend prose.
+         *
+         *     **No `account` parameter, and its absence is the design.** A price is a fact about the
+         *     instrument; scoping it would imply the series differs by account, and
+         *     `not_held_in_scope` -- which every other symbol endpoint here can answer -- is not
+         *     something that can be true of a price. The page passes its scope to the *holding* read
+         *     beside this one, where it belongs.
+         *
+         *     The series is `raw` and says so on the wire. See `services/portfolio.get_bars`: a price
+         *     chart shows what traded, and what that costs across a split is a question about the
+         *     baseline drawn over it rather than about the prices.
+         */
+        get: operations["bars_v1_bars__symbol__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/chat": {
         parameters: {
             query?: never;
@@ -1104,6 +1138,32 @@ export interface components {
             symbol: string;
             /** Weight Avg */
             weight_avg: string | components["schemas"]["Unavailable"];
+        };
+        /** BarPointOut */
+        BarPointOut: {
+            /** Close */
+            close: string;
+            /** Day */
+            day: string;
+        };
+        /** BarsOut */
+        BarsOut: {
+            /** Adjust Kind */
+            adjust_kind: string;
+            /** Available */
+            available: boolean;
+            /** Currency */
+            currency: string | null;
+            /** Points */
+            points: components["schemas"]["BarPointOut"][];
+            /** Symbol */
+            symbol: string | null;
+            /** Through */
+            through: string | null;
+            /** Unavailable Kind */
+            unavailable_kind: string | null;
+            /** Unavailable Reason */
+            unavailable_reason: string | null;
         };
         /** ChatAnswerOut */
         ChatAnswerOut: {
@@ -2714,6 +2774,43 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RuleWriteOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    bars_v1_bars__symbol__get: {
+        parameters: {
+            query?: {
+                /** @description Reuses `/v1/pnl`'s vocabulary. `1W`, `1M`, `1Y` and `since` have points; `1D` and `1H` are shorter than this series' resolution and fall back to the default, the same tolerance an unknown range gets. */
+                range?: string;
+            };
+            header?: {
+                "X-Internal-Token"?: string | null;
+            };
+            path: {
+                /** @description The instrument's display symbol, matched case-insensitively. A symbol this deployment has never had answers 200 with `available: false` and `unknown_symbol`, not 404 -- see the endpoint's own note. */
+                symbol: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BarsOut"];
                 };
             };
             /** @description Validation Error */

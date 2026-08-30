@@ -147,6 +147,16 @@ export type Plot = {
   xTicks: { label: string; left: string }[];
   /** `value` is unformatted: the caller owns the currency, this file owns the position. */
   yTicks: { value: string; top: string }[];
+  /**
+   * Where `mark` sits, as a `y`, or `null` -- no mark asked for, or one outside the drawn
+   * domain.
+   *
+   * Projected by the same scale as the line rather than interpolated from the ticks, which
+   * is the difference between exact and nearly. Outside the domain it is dropped rather
+   * than clamped: a line pinned to the top of the box says the mark was the highest value
+   * of the window, which is a claim nobody made.
+   */
+  markY: string | null;
   /** The extremes **of the series**, already formatted. Not the domain. */
   high: string;
   low: string;
@@ -221,7 +231,12 @@ function pct(coordinate: Decimal, extent: number): string {
   return `${coordinate.dividedBy(extent).times(100).toFixed(3)}%`;
 }
 
-export function plotSeries(input: PlotInput, width: number, height: number): Plot | null {
+export function plotSeries(
+  input: PlotInput,
+  width: number,
+  height: number,
+  markValue?: string | null,
+): Plot | null {
   const values: Decimal[] = [];
   for (const point of input.points) {
     const value = parse(point.value);
@@ -280,6 +295,18 @@ export function plotSeries(input: PlotInput, width: number, height: number): Plo
       : new Decimal(index).dividedBy(values.length - 1).times(width);
 
   const points = values.map((value, index) => `${x(index).toFixed(2)},${y(value).toFixed(2)}`);
+
+  // A horizontal reference the caller wants drawn across the plot -- a cost basis, today.
+  // Named `markValue` because `mark` is already the extreme-label helper below, and a
+  // parameter shadowing it silently broke every importer of this module.
+  // Inside `min`..`max` rather than inside the observed range, so a mark sitting in the
+  // padding is still drawn: the padding is part of the picture and clipping there would
+  // drop a baseline a hair above the high.
+  const marked = markValue === undefined || markValue === null ? null : parse(markValue);
+  const markY =
+    marked === null || scale === null || marked.lessThan(min) || marked.greaterThan(max)
+      ? null
+      : y(marked).toFixed(2);
 
   const zero = new Decimal(0);
   const zeroInside =
@@ -346,6 +373,7 @@ export function plotSeries(input: PlotInput, width: number, height: number): Plo
     areaAbove: zeroInside || allGain ? closed : null,
     areaBelow: zeroInside || allLoss ? closed : null,
     zeroY: axis,
+    markY,
     xScale: byTime ? "time" : "index",
     xTicks,
     yTicks,
