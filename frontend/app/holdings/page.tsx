@@ -1,3 +1,4 @@
+import { AutoRefresh } from "../../components/shell/AutoRefresh";
 import Link from "next/link";
 
 import { AsOfEnvelope } from "../../components/board/AsOfEnvelope";
@@ -16,7 +17,7 @@ import { AppShell } from "../../components/shell/AppShell";
 import { ChatRail } from "../../components/shell/ChatRail";
 import { ScopeSwitcher } from "../../components/shell/ScopeSwitcher";
 import { Panel } from "../../components/ui/Panel";
-import { scopeName } from "../../lib/board";
+import { REFRESH_SECONDS, scopeName } from "../../lib/board";
 import {
   DEFAULT_VIEW,
   FILTERS,
@@ -216,6 +217,9 @@ export default async function Holdings({
       chat={<ChatRail scope={scope} accounts={accounts} locale={locale} />}
       t={t}
     >
+      {/* Inside the shell so every return path gets it -- the empty state and the two
+          failure branches are exactly the renders somebody leaves open. */}
+      <AutoRefresh seconds={REFRESH_SECONDS} />
       {content}
     </AppShell>
   );

@@ -673,3 +673,44 @@ export function absentValueToken(row: PositionRow): TokenKind | null {
   // `fresh` and `stale` both have a figure, so there is nothing to replace.
   return null;
 }
+
+/**
+ * How often a page re-renders itself, in seconds.
+ *
+ * Here rather than in `components/shell/AutoRefresh.tsx`, and it is not a style choice: a
+ * server component importing a non-component value from a `"use client"` module gets a
+ * client **reference** rather than the value. `LiveDuration`'s docstring records that
+ * exact defect -- iterating one threw "keys is not iterable" -- so every value shared
+ * with an island lives in `lib/`.
+ *
+ * Sixty because a minute bar is the finest thing that moves: the streamer writes one a
+ * minute, the alert engine evaluates once a minute, and the poller is slower than both.
+ * Refreshing faster would re-render the same numbers; slower would leave a page behind
+ * the data it is showing for longer than the freshness label admits.
+ */
+export const REFRESH_SECONDS = 60;
+
+/**
+ * Whether a tick may re-render the page.
+ *
+ * A pure function rather than two conditions inside the island, because `vitest.config.ts`
+ * is node-only on purpose: a decision left in a component is a decision with no possible
+ * test, which is what ARCHITECTURE section 8 says about a rendering decision inside JSX.
+ * The island reads the DOM and asks this.
+ *
+ * Both answers are false for a reason that has happened rather than one that could.
+ * A hidden tab refreshing means a dozen forgotten tabs polling the API once a minute for
+ * a reader who is not looking. A focused form refreshing means a re-render underneath
+ * somebody typing -- and `/holdings` and `/alerts` both carry forms now, so this is the
+ * data loss that cannot be reported usefully: they typed, it went, and nothing anywhere
+ * recorded a failure.
+ */
+export function shouldRefresh({
+  visible,
+  typing,
+}: {
+  visible: boolean;
+  typing: boolean;
+}): boolean {
+  return visible && !typing;
+}

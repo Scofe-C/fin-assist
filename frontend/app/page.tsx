@@ -1,3 +1,4 @@
+import { AutoRefresh } from "../components/shell/AutoRefresh";
 import { AllocationBar } from "../components/board/AllocationBar";
 import { AsOfEnvelope } from "../components/board/AsOfEnvelope";
 import { ContributionBars } from "../components/board/ContributionBars";
@@ -11,7 +12,7 @@ import { AppShell } from "../components/shell/AppShell";
 import { ChatRail } from "../components/shell/ChatRail";
 import { ScopeSwitcher } from "../components/shell/ScopeSwitcher";
 import { Panel } from "../components/ui/Panel";
-import { scopeName } from "../lib/board";
+import { REFRESH_SECONDS, scopeName } from "../lib/board";
 import { translator } from "../lib/i18n";
 import { currentLocale } from "../lib/locale";
 import { collapsedPanels } from "../lib/panels-server";
@@ -99,6 +100,9 @@ export default async function Board({
       chat={<ChatRail scope={scope} accounts={accounts} locale={locale} />}
       t={t}
     >
+      {/* Inside the shell so every return path gets it -- the empty state and the two
+          failure branches are exactly the renders somebody leaves open. */}
+      <AutoRefresh seconds={REFRESH_SECONDS} />
       {content}
     </AppShell>
   );

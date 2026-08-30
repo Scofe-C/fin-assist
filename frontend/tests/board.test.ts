@@ -2,33 +2,34 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 import {
-  absentValueToken,
   ALLOCATION_SLOTS,
+  absentValueToken,
   allocation,
-  type Portfolio,
-  type PositionRow,
-  bannerKey,
-  dateOnlyUtc,
-  hasLastKnownPrice,
+  anySimulated,
   asOfKind,
   asOfMix,
+  bannerKey,
   compareRows,
+  dateOnlyUtc,
+  fxConversion,
+  hasLastKnownPrice,
   pnlCell,
   pnlTone,
   pnlToneClass,
   priceAsOfLabel,
   rowIsGreyed,
   rowIsValued,
-  anySimulated,
+  rowState,
   scopeFromParam,
   scopeHref,
-  fxConversion,
+  shouldRefresh,
   simulatedSymbols,
-  rowState,
+  staleLabelKey,
   timeOfDayUtc,
   timestampUtc,
-  staleLabelKey,
   totalIsAvailable,
+  type Portfolio,
+  type PositionRow,
   unvaluedSymbols,
   weightsWithheld,
 } from "../lib/board";
@@ -962,5 +963,24 @@ describe("asOfMix", () => {
       ]);
       expect([...catalogue["holding.as_of"].matchAll(/\{(\w+)\}/g)].map((m) => m[1])).toEqual(["at"]);
     }
+  });
+});
+
+describe("shouldRefresh", () => {
+  it("refreshes a visible page nobody is typing into", () => {
+    expect(shouldRefresh({ visible: true, typing: false })).toBe(true);
+  });
+
+  it("leaves a hidden tab alone", () => {
+    // A dozen forgotten tabs would otherwise poll the API once a minute each, for a
+    // reader who is not looking at any of them.
+    expect(shouldRefresh({ visible: false, typing: false })).toBe(false);
+  });
+
+  it("never re-renders underneath somebody typing", () => {
+    // `/holdings` and `/alerts` both carry forms. This is the data loss that cannot be
+    // reported usefully: they typed, it went, and nothing recorded a failure.
+    expect(shouldRefresh({ visible: true, typing: true })).toBe(false);
+    expect(shouldRefresh({ visible: false, typing: true })).toBe(false);
   });
 });

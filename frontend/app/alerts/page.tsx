@@ -1,3 +1,4 @@
+import { AutoRefresh } from "../../components/shell/AutoRefresh";
 import Link from "next/link";
 import { AlertDetailPanel } from "../../components/alerts/AlertDetailPanel";
 import { AlertList } from "../../components/alerts/AlertList";
@@ -14,7 +15,7 @@ import {
   actionableCount,
   parseSelection,
 } from "../../lib/alerts-view";
-import { scopeFromParam, timestampUtc } from "../../lib/board";
+import { REFRESH_SECONDS, scopeFromParam, timestampUtc } from "../../lib/board";
 import type { Account } from "../../lib/board";
 import { pick, translator } from "../../lib/i18n";
 import { currentLocale } from "../../lib/locale";
@@ -102,6 +103,9 @@ export default async function Alerts({
       chat={<ChatRail scope={scope} accounts={accounts} locale={locale} />}
       t={t}
     >
+      {/* Inside the shell so every return path gets it -- the empty state and the two
+          failure branches are exactly the renders somebody leaves open. */}
+      <AutoRefresh seconds={REFRESH_SECONDS} />
       {content}
     </AppShell>
   );
