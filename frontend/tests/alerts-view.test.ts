@@ -4,14 +4,21 @@ import { describe, expect, it } from "vitest";
 import {
   ACK_OUTCOMES,
   CAPABILITY_KEYS,
-  LIVE_DURATION_KEYS,
-  TRACE_KEYS,
   CHIP_KINDS,
   CHIP_TREATMENTS,
+  CREATABLE_METRICS,
+  CREATABLE_REFERENCES,
+  CREATABLE_RULE_TYPES,
+  LIVE_DURATION_KEYS,
+  METRIC_IS_PERCENT,
   NOTIFICATION_KEYS,
   REFERENCE_KEYS,
+  RULE_COMPARATORS,
+  RULE_CREATE_OUTCOMES,
+  RULE_RETIRE_OUTCOMES,
   RULE_TYPE_KEYS,
-  type AlertRow,
+  TRACE_KEYS,
+  accountLabel,
   ackOutcomeKey,
   actionableCount,
   alertHref,
@@ -20,6 +27,7 @@ import {
   capabilityLabelKey,
   chipKind,
   compareAlerts,
+  fansOutOverInstruments,
   firedTodayLabel,
   isSelected,
   listHref,
@@ -28,13 +36,14 @@ import {
   pendingOverdue,
   queuedForSeconds,
   referenceKey,
+  ruleOutcomeKey,
   ruleTypeKey,
   saysNoFurtherEvaluation,
   snapshotState,
   sortedAlerts,
-  accountLabel,
   subjectKey,
   sustainRemainingSeconds,
+  type AlertRow,
 } from "../lib/alerts-view";
 
 /**
@@ -627,5 +636,87 @@ describe("criterion 5, and the two label tables", () => {
       "alerts.notification.unknown",
     );
     expect(ackOutcomeKey("brand_new")).toBe("alerts.ack.unknown");
+  });
+});
+
+describe("writing a rule", () => {
+  // The three tables `lib/alerts-view.ts` mirrors by hand, because `openapi.json` types
+  // `outcome` as a bare string. Hand-mirrored means it can drift, so every member is
+  // pinned against both catalogues -- the only thing that catches a token the backend
+  // added and nobody wrote a sentence for, which renders as the key on the page.
+  const catalogues = ["en", "zh"].map((locale) => ({
+    locale,
+    messages: JSON.parse(
+      readFileSync(new URL(`../messages/${locale}.json`, import.meta.url), "utf8"),
+    ) as Record<string, string>,
+  }));
+
+  it("has a sentence for every create and retire outcome, in both catalogues", () => {
+    for (const { locale, messages } of catalogues) {
+      for (const outcome of [...RULE_CREATE_OUTCOMES, ...RULE_RETIRE_OUTCOMES]) {
+        expect(messages[ruleOutcomeKey(outcome)], `${locale} ${outcome}`).toBeTruthy();
+      }
+      // The fallback matters more than the members: an outcome this build has never seen
+      // is exactly the case where a blank sentence would read as "nothing happened".
+      expect(messages[ruleOutcomeKey("something_new")], `${locale} fallback`).toBeTruthy();
+      expect(messages["alerts.rule.outcome.unreachable"], `${locale} transport`).toBeTruthy();
+    }
+  });
+
+  it("labels every option the form offers, in both catalogues", () => {
+    for (const { locale, messages } of catalogues) {
+      for (const type of CREATABLE_RULE_TYPES) {
+        expect(messages[`alerts.rule.type.${type}`], `${locale} ${type}`).toBeTruthy();
+      }
+      for (const reference of CREATABLE_REFERENCES) {
+        expect(messages[`alerts.rule.reference.${reference}`], `${locale} ${reference}`).toBeTruthy();
+      }
+      for (const metric of CREATABLE_METRICS) {
+        expect(messages[`alerts.rule.metric.${metric}`], `${locale} ${metric}`).toBeTruthy();
+      }
+      for (const comparator of RULE_COMPARATORS) {
+        expect(
+          messages[`alerts.rule.comparator.${comparator}`],
+          `${locale} ${comparator}`,
+        ).toBeTruthy();
+      }
+    }
+  });
+
+  it("keeps a transport failure out of the outcome vocabulary", () => {
+    // `unreachable` is what a server action writes when the API never answered, and it
+    // deliberately is not a member: the API reporting a refusal and the API not
+    // answering are different things, and one set holding both would let a page say
+    // "that account is not yours" about a request that never arrived.
+    const members: readonly string[] = [...RULE_CREATE_OUTCOMES, ...RULE_RETIRE_OUTCOMES];
+    expect(members).not.toContain("unreachable");
+    expect(ruleOutcomeKey("unreachable")).toBe("alerts.rule.outcome.unknown");
+  });
+
+  it("offers only rules the engine can evaluate", () => {
+    // The schema admits four types and eight metrics; these are what `capability` calls
+    // evaluated. A form offering the rest would write rules the worker skips every
+    // minute and the page renders as watched.
+    expect(CREATABLE_RULE_TYPES).toHaveLength(2);
+    expect(CREATABLE_METRICS).toHaveLength(6);
+    expect(CREATABLE_REFERENCES).not.toContain("trailing_high_n");
+  });
+
+  it("says which rules are about one account", () => {
+    expect(fansOutOverInstruments("drawdown_from_ref")).toBe(true);
+    expect(fansOutOverInstruments("metric_threshold")).toBe(false);
+    // An unknown type fans out, matching `domain/alert_engine.fans_out_over_instruments`:
+    // over-showing beats claiming a portfolio scope nobody wrote.
+    expect(fansOutOverInstruments("vol_normalized_drop")).toBe(true);
+  });
+
+  it("agrees with the backend about which metric is a percentage", () => {
+    // Mirrors `domain/alert_rules.METRIC_IS_PERCENT`. An HHI of 0.19 is the number people
+    // quote, so asking for it as a percentage is how somebody writes 19 and gets a rule
+    // that never fires.
+    expect(METRIC_IS_PERCENT.hhi).toBe(false);
+    expect(METRIC_IS_PERCENT.avg_pairwise_corr).toBe(false);
+    expect(METRIC_IS_PERCENT.top1_weight).toBe(true);
+    expect(Object.keys(METRIC_IS_PERCENT).sort()).toEqual([...CREATABLE_METRICS].sort());
   });
 });

@@ -1,10 +1,13 @@
+import Link from "next/link";
 import { AlertDetailPanel } from "../../components/alerts/AlertDetailPanel";
 import { AlertList } from "../../components/alerts/AlertList";
+import { RuleForm, RuleOutcome } from "../../components/alerts/RuleForm";
 import { AppShell } from "../../components/shell/AppShell";
 import { ChatRail } from "../../components/shell/ChatRail";
 import { ScopeSwitcher } from "../../components/shell/ScopeSwitcher";
 import { Panel } from "../../components/ui/Panel";
 import {
+  CREATABLE_RULE_TYPES,
   LIVE_DURATION_KEYS,
   TRACE_KEYS,
   ackOutcomeKey,
@@ -45,12 +48,17 @@ import { readAlertDetail, readAlerts } from "../../lib/server/alerts";
  *
  * ## `?account=` is carried but does not filter
  *
- * Deliberately, and it is worth saying rather than leaving to be discovered. Alert rules
- * belong to a **user**, not to an account -- `alert_rule` has no `account_id`, and whether it
- * should is brief section 11's open question 2, which is what blocks rule creation. So the
- * scope travels through every link so that moving between pages keeps it, and it changes
- * nothing on this one. Filtering by it would invent a dimension the data does not have,
- * which is the mistake Unit 12 avoided by not shipping the switcher at all.
+ * Deliberately, and it is worth saying rather than leaving to be discovered. The scope
+ * travels through every link so that moving between pages keeps it, and it changes nothing
+ * on this one.
+ *
+ * This paragraph used to say alert rules belong to a user and not to an account, and that
+ * the open question about it was what blocked rule creation. Migration 029 answered it:
+ * `alert_rule.spec` carries an `account_id`, required for every instrument-scoped type and
+ * forbidden for `metric_threshold`. So the form exists now. Filtering the *list* by the
+ * scope is still not done -- a portfolio rule is about no account and would have to either
+ * vanish or always show, and neither reads right -- so the two questions came apart rather
+ * than one answering the other.
  *
  * `force-dynamic` because `next build` runs with no API reachable.
  */
@@ -120,16 +128,42 @@ export default async function Alerts({
 
   const alerts = listResult.data;
   const outcome = typeof params.ack === "string" ? params.ack : null;
+  const ruleOutcome = typeof params.rule_outcome === "string" ? params.rule_outcome : null;
+  const adding = params.add === "rule";
+  // The default is the type most rules are. An unknown value falls back rather than
+  // rendering a form with no fields, which is what a hand-edited URL would otherwise do.
+  const ruleType =
+    typeof params.rule_type === "string" &&
+    (CREATABLE_RULE_TYPES as readonly string[]).includes(params.rule_type)
+      ? params.rule_type
+      : "drawdown_from_ref";
 
   // `available: false` means this user has no rules at all, which is not the same as every
   // rule being quiet -- and an empty list is what reads as calm. The empty state names the
   // space rather than pretending to be a list of nothing.
   if (!alerts.available || alerts.alerts.length === 0) {
+    // The create panel belongs here as much as below, and more: a reader with no rules is
+    // the one who most needs to write one. Returning early without it made the empty state
+    // a dead end -- the page's only way forward not existing, which is the same refusal
+    // this codebase makes about a row that links nowhere, pointing the other way.
     return shell(
-      <Panel title={t("alerts.title")} meta={switcher}>
-        <p className="text-sm text-fg">{t("alerts.empty.title")}</p>
-        <p className="mt-1 text-sm text-fg-muted">{t("alerts.empty.body")}</p>
-      </Panel>
+      <div className="space-y-4">
+        <RuleOutcome outcome={ruleOutcome} t={t} />
+        <Panel title={t("alerts.title")} meta={switcher}>
+          <p className="text-sm text-fg">{t("alerts.empty.title")}</p>
+          <p className="mt-1 text-sm text-fg-muted">{t("alerts.empty.body")}</p>
+          {adding ? null : (
+            <p className="mt-3">
+              <AddRuleLink scope={scope} label={t("alerts.rule.add")} />
+            </p>
+          )}
+        </Panel>
+        {adding ? (
+          <Panel title={t("alerts.rule.legend")}>
+            <RuleForm accounts={accounts} ruleType={ruleType} scope={scope} t={t} />
+          </Panel>
+        ) : null}
+      </div>
     );
   }
 
@@ -163,6 +197,16 @@ export default async function Alerts({
         </p>
       )}
 
+      {/* The create panel and its outcome. Open on `?add=rule`, which is where a refusal
+          sends the reader back to -- a refusal that also closed the panel would mean
+          retyping the whole rule to fix one field. */}
+      <RuleOutcome outcome={ruleOutcome} t={t} />
+      {adding ? (
+        <Panel title={t("alerts.rule.legend")}>
+          <RuleForm accounts={accounts} ruleType={ruleType} scope={scope} t={t} />
+        </Panel>
+      ) : null}
+
       <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_380px]">
         {/* Below 1024 a selection hides the list, because the detail fills the column there
             and two stacked panels would bury the panel the reader just asked for. Above it
@@ -171,7 +215,10 @@ export default async function Alerts({
           <Panel
             title={t("alerts.title")}
             meta={
-              <span>
+              <span className="flex items-center gap-3">
+                {adding ? null : (
+                  <AddRuleLink scope={scope} label={t("alerts.rule.add")} />
+                )}
                 {needing === 0
                   ? t("alerts.count.none")
                   : t("alerts.count.actionable", { n: needing })}
@@ -203,5 +250,32 @@ export default async function Alerts({
         </div>
       </div>
     </div>
+  );
+}
+
+
+/**
+ * The way into the create panel.
+ *
+ * A `<Link>` and not a button: opening a form changes nothing, so it is navigation, and
+ * writing it as a control would be the third thing on this page that looks pressable and
+ * is not. `?add=rule` is the same parameter `addTransaction` uses on `/holdings`, so a
+ * refusal can send the reader straight back to an open panel.
+ */
+function AddRuleLink({ scope, label }: { scope: number | null; label: string }) {
+  const query = new URLSearchParams();
+  if (scope !== null) query.set("account", String(scope));
+  query.set("add", "rule");
+  return (
+    <Link
+      href={`/alerts?${query.toString()}`}
+      className={
+        "inline-flex h-8 items-center rounded-control border border-control-edge px-3 " +
+        "text-sm text-fg-muted hover:border-fg-muted hover:text-fg " +
+        "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fg-interactive"
+      }
+    >
+      {label}
+    </Link>
   );
 }

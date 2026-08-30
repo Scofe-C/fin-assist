@@ -2880,6 +2880,124 @@
         "title": "RiskFacts",
         "type": "object"
       },
+      "RuleBody": {
+        "additionalProperties": false,
+        "description": "One alert rule as a person described it, before anything has been checked.\n\n`extra=\"forbid\"`, so a field this build does not offer -- `vol_estimator`, a\n`trailing_high_n` -- is a 422 rather than a value silently dropped into a spec the\nengine would then refuse every minute.\n\n**`account_id` and `sustain_seconds` are digit strings**, as `ReverseBody.txn_id` is\nand for the reason ARCHITECTURE's transaction row states: every amount and both ids\ncross this wire as text. It is also what lets the form post them untouched -- the\nfrontend parses no number outside `lib/money.ts`, and an integer field here would\nhave forced a `Number()` in a server action to satisfy the schema.\n\nEvery field is a string, including the numbers. `threshold` is typed in the unit\nthe page prints the figure in, which is a percentage for a drawdown and for four of\nthe six metrics; `domain/alert_rules.METRIC_IS_PERCENT` is the one table that says\nwhich, and it is the same one the notification renders from.\n\n`account_id` is required for an instrument-scoped rule and forbidden for a\nportfolio-scoped one. Both are refusals with their own token rather than validation\nhere, because \"this rule needs to say which account it is about\" is a sentence about\nthe rule and not about the request body.",
+        "properties": {
+          "account_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9]{1,19}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Required for an instrument-scoped rule.",
+            "title": "Account Id"
+          },
+          "comparator": {
+            "anyOf": [
+              {
+                "maxLength": 8,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "gt, gte, lt or lte.",
+            "title": "Comparator"
+          },
+          "metric": {
+            "anyOf": [
+              {
+                "maxLength": 40,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A portfolio metric.",
+            "title": "Metric"
+          },
+          "name": {
+            "description": "What to call the rule.",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "ref": {
+            "anyOf": [
+              {
+                "maxLength": 40,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "prev_close, day_open or cost_basis.",
+            "title": "Ref"
+          },
+          "sustain_seconds": {
+            "default": "0",
+            "description": "How long the condition must hold, in seconds.",
+            "pattern": "^[0-9]{1,7}$",
+            "title": "Sustain Seconds",
+            "type": "string"
+          },
+          "threshold": {
+            "description": "In the unit the page prints it in.",
+            "maxLength": 32,
+            "minLength": 1,
+            "title": "Threshold",
+            "type": "string"
+          },
+          "type": {
+            "description": "drawdown_from_ref or metric_threshold.",
+            "maxLength": 40,
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "type",
+          "threshold"
+        ],
+        "title": "RuleBody",
+        "type": "object"
+      },
+      "RuleWriteOut": {
+        "description": "A 200 with a token, as every other write on this API answers.\n\n`rule_key` is the normalised key on the branch that wrote one and `None` everywhere\nelse, including on `already_exists`. It travels because it is the rule's identity --\na caller that typed \"BTC Drawdown\" needs `btc-drawdown` to address it afterwards,\nand deriving it a second time on the client would be the normalisation living in\ntwo places.",
+        "properties": {
+          "outcome": {
+            "title": "Outcome",
+            "type": "string"
+          },
+          "rule_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rule Key"
+          }
+        },
+        "required": [
+          "outcome",
+          "rule_key"
+        ],
+        "title": "RuleWriteOut",
+        "type": "object"
+      },
       "SeenBody": {
         "additionalProperties": false,
         "description": "Which preferences a page rendered.\n\nThe keys rather than \"all of them\", because the server does not know what a page\nchose to show. A card that was not rendered is a preference the reader never had\nthe chance to object to, and `seen_at` is evidence about exactly that.",
@@ -3711,6 +3829,64 @@
         "tags": [
           "alerts"
         ]
+      },
+      "post": {
+        "description": "Write one rule for the demo user.\n\nA refusal is a 200 carrying a token, as every other write on this API answers, and\nthe closed set is `services/alerts.RULE_CREATE_OUTCOMES`. Nothing here raises: an\nunusable threshold is a thing the reader can fix, and a `problem+json` for it would\nbe a branch absent from `openapi.json` and from the form that has to render it.",
+        "operationId": "add_rule_v1_alerts_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "X-Internal-Token",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Internal-Token"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RuleBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RuleWriteOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Create an alert rule",
+        "tags": [
+          "alerts"
+        ]
       }
     },
     "/v1/alerts/{rule_key}/instruments/{symbol}": {
@@ -4010,6 +4186,69 @@
           }
         },
         "summary": "Acknowledge a firing portfolio-scoped alert",
+        "tags": [
+          "alerts"
+        ]
+      }
+    },
+    "/v1/alerts/{rule_key}/retire": {
+      "post": {
+        "description": "Stop evaluating a rule, keeping everything it has already done.\n\n`retire` and not `DELETE`, and the verb is the honest one. `alert_event` rows point\nat the version that fired, and migration 005 keeps old versions forever so that\nwhat an alert three months ago fired on can still be answered. A `DELETE` on this\nresource would either fail on a foreign key or take that history with it, so the\nmethod that would imply it is not offered.",
+        "operationId": "retire_v1_alerts__rule_key__retire_post",
+        "parameters": [
+          {
+            "description": "The rule's key, as written. Unique per user among current versions.",
+            "in": "path",
+            "name": "rule_key",
+            "required": true,
+            "schema": {
+              "description": "The rule's key, as written. Unique per user among current versions.",
+              "maxLength": 200,
+              "minLength": 1,
+              "title": "Rule Key",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Internal-Token",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Internal-Token"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RuleWriteOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Take an alert rule out of service",
         "tags": [
           "alerts"
         ]

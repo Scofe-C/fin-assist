@@ -36,7 +36,7 @@ from typing import TypedDict
 from psycopg import AsyncConnection
 from redis.asyncio import Redis
 
-from app.domain import market_clock, staleness
+from app.domain import alert_rules, market_clock, staleness
 from app.domain.alert_engine import (
     CAPABILITIES,
     EVALUATED,
@@ -61,6 +61,7 @@ from app.domain.alert_engine import (
     is_falling,
     normalise_metric,
 )
+from app.domain.alert_rules import METRIC_IS_PERCENT
 from app.domain.ledger import fold_positions
 from app.domain.money import serialize
 from app.logging_setup import get_logger
@@ -916,34 +917,36 @@ def _mail_payload(target, decision, reading: Reading, rule: Rule) -> dict:
     }
 
 
-# How each metric reads to a person. Two fields, because a metric is not always a
-# percentage and a metric name is not always a sentence.
+# What each metric is called in a sentence. The other half of a rendering -- whether it
+# is a percentage -- moved to `domain/alert_rules.METRIC_IS_PERCENT` when the create
+# form needed it: a threshold is typed in the unit this renders, and a second copy of
+# that fact fails silently, as a form in percent against a mail in ratios producing a
+# rule that fires a hundred times early and a notification that correctly says so.
 #
-# **The unit cannot be guessed.** `top1_weight` is a share and reads as 31%; `hhi` is a
-# Herfindahl index and 0.19 is the number people quote, so 19% is simply wrong;
-# `avg_pairwise_corr` is a coefficient and a correlation of "68%" is a category error.
-# These figures are not all ratios of the same thing, which is also why
-# `hysteresis_abs` is absolute rather than a percentage band.
-_METRIC_RENDERING = {
-    "avg_pairwise_corr": (False, "Average pairwise correlation"),
-    "es95_1d": (True, "Expected shortfall (95%, 1 day)"),
-    "hhi": (False, "Concentration (HHI)"),
-    "portfolio_sigma_ann": (True, "Portfolio volatility (annualised)"),
-    "top1_weight": (True, "Largest single holding"),
-    "var95_1d": (True, "Value at risk (95%, 1 day)"),
+# **The unit cannot be guessed**, which is why it is a table at all. `top1_weight` is a
+# share and reads as 31%; `hhi` is a Herfindahl index and 0.19 is the number people
+# quote, so 19% is simply wrong; `avg_pairwise_corr` is a coefficient and a correlation
+# of "68%" is a category error. These figures are not all ratios of the same thing,
+# which is also why `hysteresis_abs` is absolute rather than a percentage band.
+_METRIC_LABEL = {
+    "avg_pairwise_corr": "Average pairwise correlation",
+    "es95_1d": "Expected shortfall (95%, 1 day)",
+    "hhi": "Concentration (HHI)",
+    "portfolio_sigma_ann": "Portfolio volatility (annualised)",
+    "top1_weight": "Largest single holding",
+    "var95_1d": "Value at risk (95%, 1 day)",
 }
 
 # Every evaluable metric must have a rendering, and the check is at import for the
 # same reason `_SKIP_MESSAGES`' is: the lookup happens while building a mail, so a
 # gap would fail the notification of an alert that had already fired and already
 # written its event -- the one moment in the chain where a KeyError costs the most.
-assert set(_METRIC_RENDERING) == set(EVALUATED_METRICS)
+assert set(_METRIC_LABEL) == set(EVALUATED_METRICS)
 
 
 def _render_metric(value: Decimal, metric: str) -> str:
     """One metric as a person reads it, in its own unit."""
-    as_percent, _ = _METRIC_RENDERING[metric]
-    if as_percent:
+    if METRIC_IS_PERCENT[metric]:
         return f"{(value * 100).quantize(Decimal('0.01'))}%"
     return f"{value.quantize(Decimal('0.0001'))}"
 
@@ -987,7 +990,7 @@ def _metric_mail_payload(
     renderer prints all three and cannot be reused: a branch inside it would be four
     `if instrument is None` checks in a body of one sentence and a table.
     """
-    label = _METRIC_RENDERING[metric][1]
+    label = _METRIC_LABEL[metric]
     direction = "below" if is_falling(comparator) else "above"
     # Only when there is one, and never in a unit that rounds it away. Dividing
     # seconds by 86400 renders a one-hour window as "0 day(s)", which reads as a
@@ -1757,3 +1760,122 @@ async def get_alert_status(
         data_quality=DataQuality(requested=listing.requested, answered=listing.answered),
         as_of=listing.as_of,
     )
+
+
+# -- writing a rule -------------------------------------------------------------
+#
+# The first write path onto `alert_rule`. Every rule before this one was inserted by a
+# migration, which is why the refusals had nowhere to live until `domain/alert_rules`.
+
+RULE_CREATED = "created"
+RULE_ALREADY_EXISTS = "already_exists"
+UNKNOWN_ACCOUNT = "unknown_account"
+
+# Created, the two collisions, and every way the spec itself is refused. Closed, and
+# both message catalogues carry a sentence per member.
+RULE_CREATE_OUTCOMES = (
+    RULE_CREATED,
+    RULE_ALREADY_EXISTS,
+    UNKNOWN_ACCOUNT,
+    *alert_rules.RULE_REFUSALS,
+)
+
+RULE_RETIRED = "retired"
+RULE_NOT_FOUND = "unknown_rule"
+
+# Its own closed set, sharing nothing with the one above. Two vocabularies because the
+# two acts fail in different ways, the same split `CREATE_OUTCOMES` and
+# `DEACTIVATE_OUTCOMES` make on an account.
+RULE_RETIRE_OUTCOMES = (RULE_RETIRED, RULE_NOT_FOUND)
+
+
+class RuleWriteOut(TypedDict):
+    """A 200 with a token, as every other write on this API answers.
+
+    `rule_key` is the normalised key on the branch that wrote one and `None` everywhere
+    else, including on `already_exists`. It travels because it is the rule's identity --
+    a caller that typed "BTC Drawdown" needs `btc-drawdown` to address it afterwards,
+    and deriving it a second time on the client would be the normalisation living in
+    two places.
+    """
+
+    outcome: str
+    rule_key: str | None
+
+
+async def create_rule(
+    conn: AsyncConnection,
+    *,
+    user_id: int,
+    name: str,
+    rule_type: str,
+    account_id: int | None,
+    reference: str | None,
+    metric: str | None,
+    comparator: str | None,
+    threshold: str,
+    sustain_seconds: int,
+) -> RuleWriteOut:
+    """Write one alert rule, or say why not.
+
+    Validation is `domain/alert_rules.check_rule` and the account read is here, which
+    is the split every write on this API makes: what is wrong with the figures is a
+    pure question, and whether account 3 is this user's is a question for the database.
+
+    **Ownership is checked, not assumed.** `_account_of` refuses a *missing* account id
+    and reads no further, so an id belonging to somebody else would pass it and produce
+    a rule whose fan-out is empty for reasons nothing explains. `all_accounts` rather
+    than `accounts_for`: a closed account is still an account this user has, and
+    refusing to write a rule about one would be a different refusal than the one this
+    returns -- but a *closed* account is also not somewhere new alerts belong, so it is
+    the active set that is offered by the form and the whole set that is accepted here.
+    """
+    refusal = alert_rules.check_rule(
+        name=name,
+        rule_type=rule_type,
+        account_id=account_id,
+        reference=reference,
+        metric=metric,
+        comparator=comparator,
+        threshold=threshold,
+        sustain_seconds=sustain_seconds,
+    )
+    if refusal is not None:
+        return {"outcome": refusal, "rule_key": None}
+
+    if account_id is not None:
+        owned = {row.account_id for row in await ledger_store.all_accounts(conn, user_id=user_id)}
+        if account_id not in owned:
+            return {"outcome": UNKNOWN_ACCOUNT, "rule_key": None}
+
+    rule_key = alert_rules.normalise_key(name)
+    spec = alert_rules.build_spec(
+        rule_type=rule_type,
+        account_id=account_id,
+        reference=reference,
+        metric=metric,
+        comparator=comparator,
+        threshold=threshold,
+        sustain_seconds=sustain_seconds,
+    )
+    written = await alert_store.insert_rule(
+        conn, user_id=user_id, rule_key=rule_key, spec_json=json.dumps(spec)
+    )
+    if written is None:
+        return {"outcome": RULE_ALREADY_EXISTS, "rule_key": None}
+    return {"outcome": RULE_CREATED, "rule_key": rule_key}
+
+
+async def remove_rule(conn: AsyncConnection, *, user_id: int, rule_key: str) -> RuleWriteOut:
+    """Take a rule out of service. Its history stays.
+
+    One statement, and its return is the whole answer: zero rows means this user has no
+    live rule by that key, which covers both "never existed" and "already retired". The
+    two are one sentence to a reader -- the rule is not there -- and separating them
+    would need a second read to tell a key nobody wrote from one somebody removed.
+    """
+    retired = await alert_store.retire_rule(conn, user_id=user_id, rule_key=rule_key)
+    return {
+        "outcome": RULE_RETIRED if retired else RULE_NOT_FOUND,
+        "rule_key": rule_key if retired else None,
+    }

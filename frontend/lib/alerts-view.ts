@@ -613,3 +613,83 @@ export function queuedForSeconds(row: AlertRow, now: number): number | null {
   // `created_at` in the future by a second or two, and "queued -2s ago" is worse than "0s".
   return Math.max(0, elapsed);
 }
+
+/**
+ * Writing a rule: the two vocabularies, and the options a form may offer.
+ *
+ * Mirrored by hand from `services/alerts.RULE_CREATE_OUTCOMES`,
+ * `RULE_RETIRE_OUTCOMES` and `domain/alert_rules`, because `openapi.json` types
+ * `outcome` as a bare `string` -- a closed set on the wire is still a string to a
+ * generator. `frontend/tests/alerts-view.test.ts` pins every member against both
+ * message catalogues, which is what makes the copy a hand-written list cannot.
+ *
+ * The two sets share nothing on purpose. Creating and retiring fail in different ways,
+ * and one vocabulary would offer `invalid_threshold` to a button that carries no
+ * threshold -- the same split `CREATE_OUTCOMES` and `DEACTIVATE_OUTCOMES` make.
+ */
+export const RULE_CREATE_OUTCOMES = [
+  "created",
+  "already_exists",
+  "unknown_account",
+  "invalid_name",
+  "unknown_type",
+  "unknown_reference",
+  "unknown_metric",
+  "unknown_comparator",
+  "invalid_threshold",
+  "invalid_sustain",
+  "account_required",
+  "account_forbidden",
+] as const;
+export type RuleCreateOutcome = (typeof RULE_CREATE_OUTCOMES)[number];
+
+export const RULE_RETIRE_OUTCOMES = ["retired", "unknown_rule"] as const;
+export type RuleRetireOutcome = (typeof RULE_RETIRE_OUTCOMES)[number];
+
+export function ruleOutcomeKey(outcome: string): string {
+  const known: readonly string[] = [...RULE_CREATE_OUTCOMES, ...RULE_RETIRE_OUTCOMES];
+  return known.includes(outcome) ? `alerts.rule.outcome.${outcome}` : "alerts.rule.outcome.unknown";
+}
+
+/**
+ * What the form may offer, which is exactly what can be evaluated.
+ *
+ * Not the four types `schemas/alert_rule.v2.json` admits and not the eight metrics: a
+ * rule the engine skips every minute would render on this page as one being watched,
+ * which is `INSUFFICIENT_DATA`-is-not-`OK` with somebody's intent behind it. The backend
+ * refuses the rest with its own token, so this list is what a reader is shown rather
+ * than the only thing enforced.
+ */
+export const CREATABLE_RULE_TYPES = ["drawdown_from_ref", "metric_threshold"] as const;
+export const CREATABLE_REFERENCES = ["prev_close", "day_open", "cost_basis"] as const;
+export const CREATABLE_METRICS = [
+  "avg_pairwise_corr",
+  "es95_1d",
+  "hhi",
+  "portfolio_sigma_ann",
+  "top1_weight",
+  "var95_1d",
+] as const;
+export const RULE_COMPARATORS = ["gt", "gte", "lt", "lte"] as const;
+
+/**
+ * Which metrics a reader types as a percentage, mirroring
+ * `domain/alert_rules.METRIC_IS_PERCENT`.
+ *
+ * The form's unit must be the unit the page and the mail print, or somebody writes 0.13
+ * meaning 13% and gets a rule that fires at 13 basis points. This decides only the
+ * suffix beside the input; the backend converts, and it is the one that has to be right.
+ */
+export const METRIC_IS_PERCENT: Record<string, boolean> = {
+  avg_pairwise_corr: false,
+  es95_1d: true,
+  hhi: false,
+  portfolio_sigma_ann: true,
+  top1_weight: true,
+  var95_1d: true,
+};
+
+/** Whether a rule of this type is about one account rather than the whole portfolio. */
+export function fansOutOverInstruments(ruleType: string): boolean {
+  return ruleType !== "metric_threshold";
+}

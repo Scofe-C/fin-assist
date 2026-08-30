@@ -172,7 +172,16 @@ export interface paths {
          */
         get: operations["alerts_v1_alerts_get"];
         put?: never;
-        post?: never;
+        /**
+         * Create an alert rule
+         * @description Write one rule for the demo user.
+         *
+         *     A refusal is a 200 carrying a token, as every other write on this API answers, and
+         *     the closed set is `services/alerts.RULE_CREATE_OUTCOMES`. Nothing here raises: an
+         *     unusable threshold is a thing the reader can fix, and a `problem+json` for it would
+         *     be a branch absent from `openapi.json` and from the form that has to render it.
+         */
+        post: operations["add_rule_v1_alerts_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -282,6 +291,32 @@ export interface paths {
          *     domain computed.
          */
         post: operations["portfolio_ack_v1_alerts__rule_key__portfolio_ack_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/alerts/{rule_key}/retire": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Take an alert rule out of service
+         * @description Stop evaluating a rule, keeping everything it has already done.
+         *
+         *     `retire` and not `DELETE`, and the verb is the honest one. `alert_event` rows point
+         *     at the version that fired, and migration 005 keeps old versions forever so that
+         *     what an alert three months ago fired on can still be answered. A `DELETE` on this
+         *     resource would either fail on a foreign key or take that history with it, so the
+         *     method that would imply it is not offered.
+         */
+        post: operations["retire_v1_alerts__rule_key__retire_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1910,6 +1945,89 @@ export interface components {
             var95_1d: string | components["schemas"]["Unavailable"];
         };
         /**
+         * RuleBody
+         * @description One alert rule as a person described it, before anything has been checked.
+         *
+         *     `extra="forbid"`, so a field this build does not offer -- `vol_estimator`, a
+         *     `trailing_high_n` -- is a 422 rather than a value silently dropped into a spec the
+         *     engine would then refuse every minute.
+         *
+         *     **`account_id` and `sustain_seconds` are digit strings**, as `ReverseBody.txn_id` is
+         *     and for the reason ARCHITECTURE's transaction row states: every amount and both ids
+         *     cross this wire as text. It is also what lets the form post them untouched -- the
+         *     frontend parses no number outside `lib/money.ts`, and an integer field here would
+         *     have forced a `Number()` in a server action to satisfy the schema.
+         *
+         *     Every field is a string, including the numbers. `threshold` is typed in the unit
+         *     the page prints the figure in, which is a percentage for a drawdown and for four of
+         *     the six metrics; `domain/alert_rules.METRIC_IS_PERCENT` is the one table that says
+         *     which, and it is the same one the notification renders from.
+         *
+         *     `account_id` is required for an instrument-scoped rule and forbidden for a
+         *     portfolio-scoped one. Both are refusals with their own token rather than validation
+         *     here, because "this rule needs to say which account it is about" is a sentence about
+         *     the rule and not about the request body.
+         */
+        RuleBody: {
+            /**
+             * Account Id
+             * @description Required for an instrument-scoped rule.
+             */
+            account_id?: string | null;
+            /**
+             * Comparator
+             * @description gt, gte, lt or lte.
+             */
+            comparator?: string | null;
+            /**
+             * Metric
+             * @description A portfolio metric.
+             */
+            metric?: string | null;
+            /**
+             * Name
+             * @description What to call the rule.
+             */
+            name: string;
+            /**
+             * Ref
+             * @description prev_close, day_open or cost_basis.
+             */
+            ref?: string | null;
+            /**
+             * Sustain Seconds
+             * @description How long the condition must hold, in seconds.
+             * @default 0
+             */
+            sustain_seconds: string;
+            /**
+             * Threshold
+             * @description In the unit the page prints it in.
+             */
+            threshold: string;
+            /**
+             * Type
+             * @description drawdown_from_ref or metric_threshold.
+             */
+            type: string;
+        };
+        /**
+         * RuleWriteOut
+         * @description A 200 with a token, as every other write on this API answers.
+         *
+         *     `rule_key` is the normalised key on the branch that wrote one and `None` everywhere
+         *     else, including on `already_exists`. It travels because it is the rule's identity --
+         *     a caller that typed "BTC Drawdown" needs `btc-drawdown` to address it afterwards,
+         *     and deriving it a second time on the client would be the normalisation living in
+         *     two places.
+         */
+        RuleWriteOut: {
+            /** Outcome */
+            outcome: string;
+            /** Rule Key */
+            rule_key: string | null;
+        };
+        /**
          * SeenBody
          * @description Which preferences a page rendered.
          *
@@ -2396,6 +2514,41 @@ export interface operations {
             };
         };
     };
+    add_rule_v1_alerts_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Internal-Token"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RuleBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RuleWriteOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     alert_detail_v1_alerts__rule_key__instruments__symbol__get: {
         parameters: {
             query?: {
@@ -2527,6 +2680,40 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AckOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    retire_v1_alerts__rule_key__retire_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Internal-Token"?: string | null;
+            };
+            path: {
+                /** @description The rule's key, as written. Unique per user among current versions. */
+                rule_key: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RuleWriteOut"];
                 };
             };
             /** @description Validation Error */

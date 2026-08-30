@@ -692,3 +692,64 @@ async def t1_instrument_id(conn: AsyncConnection, user_id: int, symbol: str) -> 
     )
     row = await cur.fetchone()
     return row["id"] if row else None
+
+
+async def insert_rule(
+    conn: AsyncConnection, *, user_id: int, rule_key: str, spec_json: str
+) -> int | None:
+    """Write a new live rule. None means this user already has one under that key.
+
+    Two things the statement has to get right, and both come from migration 005's
+    partial unique index `(user_id, rule_key) WHERE is_current`.
+
+    **The version is derived, not one.** A retired rule keeps its rows -- that is what
+    `retire_rule` does and why `alert_event.rule_version` still resolves afterwards --
+    so re-creating a key that once existed would collide on `UNIQUE (user_id,
+    rule_key, version)` if this always wrote 1. `max(version) + 1` covers the first
+    write and every later one with the same expression.
+
+    **The conflict target is the partial index**, so a second live rule under one key
+    is refused by the database rather than by a read this statement raced. `DO NOTHING`
+    plus a `RETURNING` that comes back empty is how the caller learns it, which is the
+    same shape `store/ledger.insert_txn` uses to say a transaction was already there.
+    """
+    cur = await conn.execute(
+        """
+        INSERT INTO alert_rule (user_id, rule_key, version, is_current, spec)
+        SELECT %s, %s, coalesce(max(version), 0) + 1, true, %s::jsonb
+          FROM alert_rule
+         WHERE user_id = %s AND rule_key = %s
+        ON CONFLICT (user_id, rule_key) WHERE is_current DO NOTHING
+        RETURNING id
+        """,
+        (user_id, rule_key, spec_json, user_id, rule_key),
+    )
+    row = await cur.fetchone()
+    return row["id"] if row else None
+
+
+async def retire_rule(conn: AsyncConnection, *, user_id: int, rule_key: str) -> bool:
+    """Take a rule out of service. False means this user has no live rule by that key.
+
+    **Not a `DELETE`, and the schema is what decides that.** `alert_state` and
+    `alert_event` both reference `alert_rule(id)` with no `ON DELETE`, so removing a
+    row that has ever been evaluated fails on a foreign key -- and the migrations that
+    do delete a seeded rule spell out why they must go children-first. But the deeper
+    reason is the one migration 005 states: old versions are kept forever because
+    `alert_event.rule_version` points at them, and without that there is no way to say
+    what threshold an alert three months ago fired on.
+
+    So a retired rule is a row that stops being current. The history stays readable,
+    `get_alerts` is rule-first over `current_rules` and stops showing it, and the
+    partial unique index is freed so the same key can be written again.
+
+    The `user_id` is in the `WHERE` rather than resolved to an id first, for the reason
+    `current_rules` gives: a statement keyed on a rule key alone looks complete while
+    being unscoped.
+    """
+    cur = await conn.execute(
+        "UPDATE alert_rule SET is_current = false "
+        "WHERE user_id = %s AND rule_key = %s AND is_current",
+        (user_id, rule_key),
+    )
+    return cur.rowcount > 0

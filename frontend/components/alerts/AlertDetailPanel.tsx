@@ -13,6 +13,7 @@ import { timestampUtc } from "../../lib/board";
 import type { Messages, Translate } from "../../lib/i18n";
 import { buttonClass } from "../primitives/Button";
 import { AckForm } from "./AckForm";
+import { RetireButton } from "./RuleForm";
 import { StateChip } from "./StateChip";
 import { TraceId } from "./TraceId";
 
@@ -86,6 +87,11 @@ export function AlertDetailPanel({
             `canAcknowledge` agrees with `domain/alert_engine.acknowledge`, including on the
             blind-but-was-firing case the seeded rule spends most of its life in. */}
         {canAcknowledge(row) ? <AckForm row={row} accountId={accountId} t={t} /> : null}
+        {/* Retiring is about the rule and acknowledging is about this alert, which is
+            why the control sits here and not on a row: a rule fanned out over four
+            instruments has four rows and one rule, and a per-row control would ask
+            which of the four it retires. */}
+        <RetireButton rule={row.rule_key} scope={accountId} t={t} />
       </div>
 
       <header className="space-y-2">

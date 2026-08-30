@@ -5,7 +5,7 @@ import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 
 import { postAccount, postAccountClosure } from "../lib/server/accounts";
-import { postAck } from "../lib/server/alerts";
+import { postAck, postRetire, postRule } from "../lib/server/alerts";
 import { postInstrument } from "../lib/server/instruments";
 import { postReversal, postTxn } from "../lib/server/ledger";
 import { decideProposal, putPreference } from "../lib/server/preferences";
@@ -669,4 +669,89 @@ export async function deactivateAccount(formData: FormData): Promise<void> {
 
   refresh();
   redirect(`/holdings?${query.toString()}`);
+}
+
+/**
+ * Create one alert rule, then land back on `/alerts` with the outcome.
+ *
+ * The first write on this page that is not an acknowledgement, and it keeps that one's
+ * shape: read the fields, refuse a truncated post by returning, post, and carry a token
+ * back in the URL for a paired component to render as a sentence.
+ *
+ * **Nothing here validates the rule.** A threshold that is not a number, a reference this
+ * build cannot read, an account belonging to somebody else -- every one of those is a
+ * token from `services/alerts.RULE_CREATE_OUTCOMES`, decided where the closed set lives.
+ * A check here would be a second copy that can disagree, and the one that matters is the
+ * one at the write door.
+ *
+ * The two shapes post different fields, so the ones that do not apply arrive empty and
+ * are sent as `null` rather than as `""`. An empty string is a value the API would have
+ * to interpret, and `account_id` in particular means something specific when absent.
+ *
+ * On success the form closes and on a refusal it stays open, which is `addTransaction`'s
+ * rule: a refusal that also cleared the panel would make somebody retype the whole rule
+ * to fix one field.
+ */
+export async function createAlertRule(formData: FormData): Promise<void> {
+  const one = (name: string): string | null => {
+    const value = formData.get(name);
+    return typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
+  };
+  const name = one("name");
+  const type = one("type");
+  const account = one("account");
+  if (name === null || type === null) return;
+
+  // Every field crosses as text, including the two that are numbers. The API declares
+  // them as digit strings for that reason, so nothing here parses one -- `lib/money.ts`
+  // is the only module in this frontend that may, and an id is not money but the rule is
+  // about where parsing lives rather than about what is parsed.
+  const result = await postRule({
+    name,
+    type,
+    account_id: one("account_id"),
+    ref: one("ref"),
+    metric: one("metric"),
+    comparator: one("comparator"),
+    threshold: one("threshold") ?? "",
+    sustain_seconds: one("sustain_seconds") ?? "0",
+  });
+
+  const outcome = result.ok ? result.data.outcome : "unreachable";
+  const query = new URLSearchParams();
+  if (account !== null) query.set("account", account);
+  query.set("rule_outcome", outcome);
+  // The panel stays open on anything that did not write, so the reader fixes one field
+  // rather than retyping the rule.
+  if (outcome !== "created") query.set("add", "rule");
+
+  refresh();
+  redirect(`/alerts?${query.toString()}`);
+}
+
+/**
+ * Take one rule out of service.
+ *
+ * `retire` rather than delete, all the way down: `alert_event.rule_version` points at the
+ * version that fired, so the rule stops being evaluated and stops being listed while
+ * everything it has already done stays readable. The button says so.
+ *
+ * The redirect drops `?rule=` deliberately. A retired rule is not in the list any more, so
+ * carrying the selection would land on a detail panel that answers `unknown_rule` -- a
+ * refusal caused by the reader's own successful action, which reads as a failure.
+ */
+export async function retireAlertRule(formData: FormData): Promise<void> {
+  const value = formData.get("rule");
+  const rule = typeof value === "string" && value.length > 0 ? value : null;
+  if (rule === null) return;
+  const accountValue = formData.get("account");
+  const account = typeof accountValue === "string" && accountValue.length > 0 ? accountValue : null;
+
+  const result = await postRetire(rule);
+  const query = new URLSearchParams();
+  if (account !== null) query.set("account", account);
+  query.set("rule_outcome", result.ok ? result.data.outcome : "unreachable");
+
+  refresh();
+  redirect(`/alerts?${query.toString()}`);
 }

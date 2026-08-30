@@ -44,8 +44,9 @@ from app.domain.alert_engine import (
     is_falling,
     normalise_metric,
 )
+from app.domain.alert_rules import METRIC_IS_PERCENT
 from app.services.alerts import (
-    _METRIC_RENDERING,
+    _METRIC_LABEL,
     _metric_mail_payload,
     _render_metric,
     dedup_key,
@@ -151,7 +152,11 @@ def test_every_evaluable_metric_can_be_rendered():
     an alert that had already fired. That is the most expensive place in the chain
     for a KeyError.
     """
-    assert set(_METRIC_RENDERING) == set(EVALUATED_METRICS)
+    assert set(_METRIC_LABEL) == set(EVALUATED_METRICS)
+    # The other half of a rendering lives in `domain/` now, because the create form
+    # types a threshold in the unit this prints it in. Both halves are asserted here
+    # so a metric added with a label and no unit still fails in one place.
+    assert set(METRIC_IS_PERCENT) == set(EVALUATED_METRICS)
     for metric in EVALUATED_METRICS:
         assert _render_metric(d("0.1900"), metric)
 

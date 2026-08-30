@@ -492,12 +492,29 @@ USER_SCOPED_ENDPOINTS = {
     # map is for: `portfolio_ack` is a second write, and it resolves *less* than the
     # instrument ack does -- no symbol to look up -- so `DEMO_USER` is the only thing
     # standing between a rule key and somebody else's alert.
+    # Unit 52 added `add_rule` and `retire`, this module's first two writes and the first
+    # anywhere that creates a rule rather than moving a state machine one already made.
+    # Read deliberately, and there are two things to have read.
+    #
+    # `add_rule` takes a body carrying `account_id`, a surrogate id -- the same shape
+    # `reverse_txn` is annotated for above, and the same answer: what keeps it inside the
+    # boundary is not this line but `services/alerts.create_rule` reading `all_accounts`
+    # for `DEMO_USER` and refusing an id that is not in it. A rule about somebody else's
+    # account is `unknown_account`, not a written row.
+    #
+    # `retire` takes a **rule key** in its path, which reads like a natural key and is one
+    # only per user: `alert_rule` is `UNIQUE (user_id, rule_key) WHERE is_current`, so
+    # `store/alerts.retire_rule` carries the user in its `WHERE` and a key belonging to
+    # another user updates zero rows. Same reasoning as `current_rules`, which says a
+    # statement keyed on a rule key alone looks complete while being unscoped.
     "alerts.py": {
         "alerts",
         "alert_detail",
         "ack",
         "portfolio_alert_detail",
         "portfolio_ack",
+        "add_rule",
+        "retire",
     },
     # Unit 29c. Read-only, and the most concentrated payload on this API: one
     # response carries a period's opening and closing value, its external flows,

@@ -108,3 +108,59 @@ export async function postAck(
   }
   return { ok: true, data: (await response.json()) as AckResult };
 }
+
+export type RuleResult = components["schemas"]["RuleWriteOut"];
+export type RuleInput = components["schemas"]["RuleBody"];
+
+/**
+ * Write one alert rule.
+ *
+ * A body-carrying POST, where `postAck` carries none, so this is the first place in this
+ * module a `Content-Type` is sent. Everything else about the shape is `postAck`'s and for
+ * its reasons: `fetchJson` is not reused because it is a read helper, `internalHeaders` is
+ * so that the token keeps one reader, and `cache: "no-store"` is stated on a POST that
+ * Next would not cache anyway -- a cached create is a create that silently did not happen.
+ *
+ * Every field crosses as the API declared it, including the numbers as strings. A
+ * `threshold` parsed here would be a number parsed outside `lib/money.ts`.
+ */
+export async function postRule(body: RuleInput): Promise<ApiResult<RuleResult>> {
+  return writeRule("/v1/alerts", JSON.stringify(body));
+}
+
+/**
+ * Take one rule out of service.
+ *
+ * `retire` and not `DELETE`, and the frontend spells it the way the API does rather than
+ * softening it: `alert_event` rows point at the version that fired, so the rule stops
+ * being evaluated and stops being listed while everything it has already done stays
+ * readable. A button labelled "delete" would promise something this cannot do.
+ */
+export async function postRetire(rule: string): Promise<ApiResult<RuleResult>> {
+  return writeRule(`/v1/alerts/${encodeURIComponent(rule)}/retire`, undefined);
+}
+
+async function writeRule(path: string, body: string | undefined): Promise<ApiResult<RuleResult>> {
+  let response: Response;
+  try {
+    response = await fetch(apiUrl(path), {
+      method: "POST",
+      headers: internalHeaders(
+        body === undefined
+          ? { Accept: "application/json" }
+          : { Accept: "application/json", "Content-Type": "application/json" },
+      ),
+      body,
+      cache: "no-store",
+    });
+  } catch (cause) {
+    // 0 rather than a made-up 5xx, as `postAck` explains: the request never got a status,
+    // and "the rule was not written" is a different thing to say from "it may have been".
+    return { ok: false, status: 0, detail: cause instanceof Error ? cause.message : String(cause) };
+  }
+
+  if (!response.ok) {
+    return { ok: false, status: response.status, detail: response.statusText };
+  }
+  return { ok: true, data: (await response.json()) as RuleResult };
+}
