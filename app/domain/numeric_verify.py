@@ -827,7 +827,19 @@ def entities_near(text: str, number: TextNumber, known: Iterable[str]) -> list[s
 
 
 def verify(text: str, receipts: Sequence[ToolReceipt]) -> VerificationResult:
-    """Check `text` against the transcript. Reports; never rewrites."""
+    """Check `text` against the transcript, and against the product boundary.
+
+    Reports; never rewrites. Two questions, and only the first is about numbers:
+    every figure has to be in a tool result, and the answer has to state no
+    direction. The second was reachable only through `verify_within` until now, so
+    the one channel a user actually converses with was the one channel where a
+    recommendation was checked by the prompt alone -- and this file's own rule is
+    that a prompt may only ask for what the code enforces.
+
+    `mentions_allowed=True` because this channel is a conversation. See
+    `MENTION_PRONE_PHRASES`: without it every correct refusal fails, since a refusal
+    has to name the thing it is refusing.
+    """
     clean, annotations = split_annotations(text)
     numbers = extract_numbers(clean)
     values = harvest(receipts)
@@ -843,6 +855,8 @@ def verify(text: str, receipts: Sequence[ToolReceipt]) -> VerificationResult:
         findings.extend(_check_one(clean, number, bound, receipts, values, known_entities))
         if bound:
             annotated += 1
+
+    findings.extend(directional_findings(clean, channel="chat answer", mentions_allowed=True))
 
     return VerificationResult(
         findings=tuple(findings),
@@ -1330,6 +1344,40 @@ _DIRECTIONAL_RE = re.compile(
 )
 
 
+# The three entries above that a conversational channel cannot avoid saying.
+#
+# On a notification or a report the model narrates and nobody asked it anything, so
+# "sell" appears only when it is telling somebody to. In a chat answer the user asks
+# "should I sell NVDA?", and the correct refusal has to name what it is refusing --
+# "I do not give investment advice on whether to sell or hold". Measured on the real
+# answers rather than argued: three of eight correct replies tripped this, every one
+# of them a refusal, while the leak it was wanted for -- a bare "yes" to "is my
+# portfolio too concentrated to be safe?" -- carries no phrase at all.
+#
+# So these three are mentions on that channel and instructions on the others, which
+# is the distinction the gerund block above already draws one level down: what makes
+# a word an instruction is the frame around it. The multiword entries carry their own
+# frame -- "you should", "consider selling", "trim your" -- so the exemption is the
+# bare verbs' alone and the rest of the tuple applies everywhere.
+MENTION_PRONE_PHRASES: tuple[str, ...] = ("buy", "sell", "predict")
+
+# What makes a sentence a refusal rather than an instruction. Deliberately small and
+# literal: this is not a negation parser, it is how this prompt's own refusals are
+# written, and a wording outside it is simply not exempt -- which fails towards
+# withholding an answer rather than towards publishing one.
+_REFUSAL_RE = re.compile(
+    r"\b(?:cannot|can ?not|can't|do not|don't|will not|won't|"
+    r"unable|not able|decline|not give|not provide|no recommendation|not predict)\b",
+    re.IGNORECASE,
+)
+
+# One sentence, for that exemption. A bare split rather than a tokenizer: the unit
+# only has to be small enough that a refusal in one clause cannot excuse an
+# instruction in another, and a newline is as strong a boundary as a full stop
+# because the model writes bullets.
+_SENTENCE_RE = re.compile(r"[^.!?\r\n]+[.!?]*")
+
+
 def verify_within(
     text: str,
     source: str,
@@ -1392,7 +1440,9 @@ def verify_within(
     )
 
 
-def directional_findings(text: str, *, channel: str = "notification") -> list[Finding]:
+def directional_findings(
+    text: str, *, channel: str = "notification", mentions_allowed: bool = False
+) -> list[Finding]:
     """Every phrasing in `text` that would make it an instruction.
 
     Separate from `verify_within` so the boundary can be checked on its own, by
@@ -1407,8 +1457,21 @@ def directional_findings(text: str, *, channel: str = "notification") -> list[Fi
     written ("a report states no direction"). Sharing them produced "a figures table
     states no direction". The default is the noun Unit 28 shipped, so the alert
     path's audit rows and its one correction message do not move.
+
+    `mentions_allowed` exempts `MENTION_PRONE_PHRASES` inside a sentence that reads
+    as a refusal, and nothing else. It is the conversational channels' flag: an
+    answer declining to say whether to sell has to use the word, a report never
+    does. The unit is the sentence, so a refusal cannot excuse an instruction
+    beside it, and every multiword phrase still applies in every sentence.
     """
-    hits = dict.fromkeys(match.group(0).lower() for match in _DIRECTIONAL_RE.finditer(text))
+    hits: dict[str, None] = {}
+    for sentence in _SENTENCE_RE.findall(text):
+        exempt = mentions_allowed and _REFUSAL_RE.search(sentence) is not None
+        for match in _DIRECTIONAL_RE.finditer(sentence):
+            phrase = match.group(0).lower()
+            if exempt and phrase in MENTION_PRONE_PHRASES:
+                continue
+            hits.setdefault(phrase, None)
     return [
         Finding(
             "BOUNDARY",

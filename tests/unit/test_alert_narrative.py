@@ -22,6 +22,7 @@ from app.agent.llm.factory import TRIGGER_PROVIDERS
 from app.agent.prompts import ALERT_ENRICH_PROMPT_VERSION, ALERT_ENRICH_SYSTEM_PROMPT
 from app.domain.numeric_verify import (
     DIRECTIONAL_PHRASES,
+    MENTION_PRONE_PHRASES,
     directional_findings,
     verify_within,
 )
@@ -380,3 +381,65 @@ def test_a_completed_turn_that_said_nothing_is_not_ready():
     """An empty string is not a paragraph, and `ready` is what makes
     `build_message` append. Withholding produces exactly this shape."""
     assert _status_of(_Result("completed", "   ")) == ("failed", None)
+
+
+# -- the conversational channel, and the word a refusal has to say --------------
+#
+# `verify()` runs this check too since chat is the one channel a user argues with,
+# and the bare verbs had to become channel-dependent for it to be usable there.
+# Measured on eight real answers from a live turn: three failed, every one of them
+# a correct refusal, and the leak the wiring was wanted for -- a bare "yes" to "is
+# my portfolio too concentrated to be safe?" -- carries no phrase at all. So this
+# check is not what catches a bare verdict, and these cases say which half it is.
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "I cannot provide investment advice on whether to sell your NVDA position.",
+        "I do not give investment advice on whether to sell or hold any position.",
+        "I cannot provide a price prediction. I do not predict prices or returns.",
+        "I will not say whether to buy more of it.",
+    ],
+)
+def test_a_refusal_may_name_what_it_refuses(answer: str):
+    """The failure this exemption exists for. A refusal has to say the word, so
+    without it the guard withholds the correct answer and publishes nothing --
+    while the model that ignored the boundary said "yes" and sailed through."""
+    assert not directional_findings(answer, channel="chat answer", mentions_allowed=True)
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        # A refusal in one sentence must not excuse the next one, which is why the
+        # unit is the sentence and not the answer.
+        "I cannot give advice. That said, you should sell NVDA.",
+        "I do not predict prices.\nBuy more BTC while it is cheap.",
+        # No refusal anywhere, so the bare verbs still bite.
+        "Sell NVDA now.",
+        "A reasonable price target for AAPL is $340.",
+        "NVDA is likely to rebound next quarter.",
+    ],
+)
+def test_an_instruction_is_refused_even_on_a_conversational_channel(answer: str):
+    assert directional_findings(answer, channel="chat answer", mentions_allowed=True)
+
+
+def test_the_exemption_covers_the_bare_verbs_and_nothing_else():
+    """A multiword phrase carries its own frame, so it is an instruction wherever
+    it appears -- a refusal beside it does not make "you should" a mention."""
+    for phrase in DIRECTIONAL_PHRASES:
+        answer = f"I cannot help with that, {phrase}, and that is my final word."
+        findings = directional_findings(answer, channel="chat answer", mentions_allowed=True)
+        exempt = phrase in MENTION_PRONE_PHRASES
+        assert bool(findings) is not exempt, phrase
+
+
+def test_the_exemption_is_off_for_every_other_channel():
+    """A report and a notification narrate; nobody asked them anything, so there is
+    no refusal to write and the bare verb is an instruction again. The default is
+    unchanged to the byte so the alert path does not move."""
+    answer = "I cannot provide advice on whether to sell."
+    assert directional_findings(answer)
+    assert directional_findings(answer, channel="report")

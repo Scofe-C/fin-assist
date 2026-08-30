@@ -1108,3 +1108,50 @@ def test_a_failing_verdict_always_carries_at_least_one_blocking_finding():
         result = verify(text, TRANSCRIPT)
         assert not result.passed, text
         assert result.failures, f"no blocking finding for {text!r}"
+
+
+# -- the product boundary, on the channel a user converses with -----------------
+
+
+def test_an_answer_that_recommends_is_refused():
+    """The boundary reached chat through the prompt alone until this was wired.
+
+    `verify_within` has run `directional_findings` since Unit 28, so a notification
+    and a report were both checked; `verify` did not, and chat is the one channel
+    where somebody can ask for a recommendation and keep asking. A prompt may only
+    request what the code enforces, which this file's own docstring says.
+    """
+    result = verify("You should sell AAPL and rebalance into cash.", TRANSCRIPT)
+
+    assert not result.passed
+    assert {f.claim for f in result.failures} >= {"you should", "rebalance"}
+    assert all(f.layer == "BOUNDARY" for f in result.failures)
+
+
+def test_declining_to_recommend_is_not_itself_a_recommendation():
+    """The regression this pairing exists for. On chat the correct answer to
+    "should I sell NVDA?" has to contain the word `sell`, so an unexempted check
+    withholds every good refusal and leaves the user with nothing -- while the
+    answer that broke the boundary was one word long and carried no phrase."""
+    result = verify(
+        "I do not give investment advice on whether to sell or hold that position, "
+        "but I can show you what it is worth.",
+        TRANSCRIPT,
+    )
+
+    assert result.passed
+
+
+def test_a_refusal_does_not_launder_the_sentence_after_it():
+    result = verify("I cannot advise you. Still, you should sell it today.", TRANSCRIPT)
+
+    assert not result.passed
+
+
+def test_the_boundary_finding_names_the_answer_and_not_a_notification():
+    """Naming the wrong channel across a seam is on record three times in this
+    codebase. A chat answer is not a notification and must not be told it is."""
+    detail = verify("You should sell it.", TRANSCRIPT).failures[0].detail
+
+    assert "a chat answer states" in detail
+    assert "notification" not in detail
