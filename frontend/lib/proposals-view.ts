@@ -85,17 +85,24 @@ export function strengthKey(strength: string): string {
 /**
  * What the card shows as the value that would be stored.
  *
- * `value` is `string | string[] | null`, because one endpoint serves three shapes of
- * preference -- the same union `settings-view.asList` exists for. A list is joined
- * rather than rendered as tags: this is a sentence about what would change, not the
- * editor, and the editor is one card away on the same page.
+ * `value` is `string | number | string[] | null`, because one endpoint serves four
+ * shapes of preference -- the same union `settings-view.asList` exists for. A list is
+ * joined rather than rendered as tags: this is a sentence about what would change, not
+ * the editor, and the editor is one card away on the same page.
+ *
+ * A number goes through `String` and carries **no unit**, deliberately. The unit is
+ * copy and lives in the catalogue, and a proposal card is a sentence built from a
+ * message key -- pasting "%" on here would put it in one of the two sentences and not
+ * the other. `String` and not a formatter: `lib/money.ts` is where a figure gets
+ * written, and a whole percent is not one of the figures it is written for.
  *
  * `null` is possible on the wire and is not possible in a proposal -- a marker that
  * proposed nothing is refused by the grammar -- so it renders as the empty string and
  * the caller shows the key's own label instead of a blank quotation.
  */
-export function valueText(value: string | string[] | null): string {
+export function valueText(value: string | number | string[] | null): string {
   if (Array.isArray(value)) return value.join(", ");
+  if (typeof value === "number") return String(value);
   return value ?? "";
 }
 

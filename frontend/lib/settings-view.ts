@@ -156,6 +156,37 @@ export function asChoice(pref: Preference): string | null {
     : null;
 }
 
+/**
+ * A numeric preference, as the string its input renders.
+ *
+ * A string and not a number, and that is not a formality here. `lib/money.ts` is the
+ * only module allowed to hold a JS number, and the rule's reason -- one place decides
+ * how a figure is written -- applies to a control's `value` as much as to a cell.
+ * Reading the wire's integer and handing it straight to `String` keeps every other
+ * module free of the question.
+ *
+ * `null` for anything that is not a number, which includes the string a retired
+ * vocabulary left behind. A `<input type="number" value="moderate">` renders empty and
+ * silently posts nothing, so a card would look like a preference nobody has set --
+ * this makes that state the caller's to notice rather than the browser's to hide.
+ */
+export function asNumber(pref: Preference): string | null {
+  return typeof pref.value === "number" ? String(pref.value) : null;
+}
+
+/**
+ * The bounds a numeric input carries, both of them or neither.
+ *
+ * The backend sends `min_value` and `max_value` beside the value for the reason it
+ * sends the length caps: a figure hard-coded here truncates at the old number the day
+ * the real one moves, and says nothing. Null on both is what every non-numeric key
+ * gets, so a caller asks this rather than reading two fields and deciding.
+ */
+export function numberBounds(pref: Preference): { min: number; max: number } | null {
+  const { min_value: min, max_value: max } = pref;
+  return typeof min === "number" && typeof max === "number" ? { min, max } : null;
+}
+
 export type Saved = { key: string; outcome: string };
 
 /**

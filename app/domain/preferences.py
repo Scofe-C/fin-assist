@@ -64,7 +64,7 @@ PREF_KEYS: Final[tuple[str, ...]] = (
 # what makes their content uninteresting. Choosing sensible-looking ones anyway,
 # because a nonsense default would show up in a screenshot one day.
 DEFAULTS: Final[Mapping[str, Any]] = {
-    "risk_tolerance": "moderate",
+    "risk_tolerance": 20,
     "horizon": "long_term",
     "exclusions": [],
     "goals": None,
@@ -246,15 +246,28 @@ def from_snapshot(document: Mapping[str, Any]) -> tuple[PreferenceEntry, ...]:
 # Block 02 fixes the five keys and their defaults and says nothing about the space
 # of values, because nothing wrote one until Unit 30b. These are that decision.
 #
-# Three of the five are **closed sets**, and the reason is not validation hygiene:
-# a free-text `risk_tolerance` would have to be displayed in whatever language it
-# was typed in, inside a page that is otherwise translated, and it would reach the
+# Two of the five are **closed sets**, and the reason is not validation hygiene:
+# a free-text `horizon` would have to be displayed in whatever language it was
+# typed in, inside a page that is otherwise translated, and it would reach the
 # prompt as an uncontrolled string. A closed set has a message key per member in
 # both catalogues, which is what makes the value renderable at all.
+#
+# `risk_tolerance` **was** a third, and a reader asked the question that ended it:
+# what is "moderate"? Nothing in this codebase could answer, because nothing
+# computed from the word -- it reached the prompt as a word and the model made of
+# it what it liked. It is a number now, and a number the user picks rather than
+# one this file assigns to a label, because assigning one would be this codebase
+# stating a threshold it does not enforce.
+#
+# The digits are not free. A label carries no number, so an answer mentioning it
+# has nothing for `numeric_verify` to check; `20%` in the same sentence is a claim
+# with no tool behind it. What makes it safe is `ATTRIBUTABLE` above, reused: a
+# value the user themselves put on record is quotable, and one this module made up
+# is not -- the same line, for the same reason, one channel over.
 
-# Which control a key gets, and which of the three rules below normalises it.
+# Which control a key gets, and which of the four rules below normalises it.
 VALUE_KINDS: Final[Mapping[str, str]] = {
-    "risk_tolerance": "choice",
+    "risk_tolerance": "number",
     "horizon": "choice",
     "exclusions": "list",
     "goals": "text",
@@ -262,10 +275,26 @@ VALUE_KINDS: Final[Mapping[str, str]] = {
 }
 
 VALUE_CHOICES: Final[Mapping[str, tuple[str, ...]]] = {
-    "risk_tolerance": ("conservative", "moderate", "aggressive"),
     "horizon": ("short_term", "medium_term", "long_term"),
     "report_focus": ("risk", "performance", "allocation"),
 }
+
+# What `risk_tolerance` is a number **of**: the peak-to-trough fall the user is
+# willing to hold through, in whole percent.
+#
+# Whole percent and not a `Decimal`, and the two halves of that are separate
+# decisions. It is not money, so `check_no_float_money.py` has nothing to say and
+# `Decimal` would buy precision nobody asked for -- the difference between 20% and
+# 20.5% is not a distinction anyone drawing this line is making. And an integer is
+# the one numeric type `jsonb` round-trips without a spelling question: `20`
+# stored and read back is `20`, where `20.0` and `20` are two renderings of one
+# value and would make `unchanged` answer wrong.
+#
+# The bounds leave this process -- the form sets `min` and `max` from them -- for
+# the reason `MAX_VALUE_LENGTH` gives: a second copy in the frontend silently
+# truncates at the old figure the day one of these moves.
+MIN_VALUE: Final[Mapping[str, int]] = {"risk_tolerance": 1}
+MAX_VALUE: Final[Mapping[str, int]] = {"risk_tolerance": 100}
 
 # Bounds on the two free-form keys. `exclusions` lands in the cached prompt prefix
 # and `goals` lands in a system prompt with a 1500-token budget, so these are a
@@ -364,6 +393,8 @@ def normalise(key: str, value: Any) -> Any:
     kind = VALUE_KINDS.get(key)
     if kind is None:
         raise InvalidPreferenceValue(f"{key!r} is not a known preference key")
+    if kind == "number":
+        return _normalise_number(key, value)
     if kind == "choice":
         allowed = VALUE_CHOICES[key]
         if not isinstance(value, str) or value not in allowed:
@@ -407,3 +438,33 @@ def normalise(key: str, value: Any) -> Any:
     if len(out) > MAX_EXCLUSIONS:
         raise InvalidPreferenceValue(f"{key!r} is limited to {MAX_EXCLUSIONS} entries")
     return out
+
+
+def _normalise_number(key: str, value: Any) -> int:
+    """A whole-percent preference, or `InvalidPreferenceValue`.
+
+    A form posts strings, so a string of digits is accepted and is the ordinary
+    case. What is refused is everything that would store a value the reader did
+    not type: a float, because `20.0` and `20` are two spellings of one number and
+    `unchanged` compares stored values; a bool, because `isinstance(True, int)`
+    and `True` would land in the table as `1`; and anything outside the bounds.
+
+    `int(text)` on a decimal string raises rather than truncating, which is the
+    answer this wants -- silently storing 20 for a typed "20.6" is the system
+    editing what somebody wrote.
+    """
+    if isinstance(value, bool):
+        raise InvalidPreferenceValue(f"{key!r} must be a whole number, not a boolean")
+    if isinstance(value, str):
+        try:
+            value = int(value.strip())
+        except ValueError:
+            raise InvalidPreferenceValue(
+                f"{key!r} must be a whole number, got {value!r}"
+            ) from None
+    if not isinstance(value, int):
+        raise InvalidPreferenceValue(f"{key!r} must be a whole number, got {value!r}")
+    low, high = MIN_VALUE[key], MAX_VALUE[key]
+    if not low <= value <= high:
+        raise InvalidPreferenceValue(f"{key!r} must be between {low} and {high}")
+    return value

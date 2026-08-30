@@ -370,9 +370,9 @@ async def test_a_preference_changed_mid_thread_does_not_reach_the_second_turn(
         await conn.close()
 
     # A value that is genuinely different, or the test asserts nothing.
-    moved = "aggressive" if before != "aggressive" else "conservative"
+    moved = 60 if before != 60 else 35
     written = await api.put(
-        "/v1/preferences/risk_tolerance", json={"value": moved}, headers=HEADERS
+        "/v1/preferences/risk_tolerance", json={"value": str(moved)}, headers=HEADERS
     )
     assert written.status_code == 200, written.text
     # `updated`, not `written`: `WRITE_OUTCOMES` distinguishes a first value from a
@@ -387,11 +387,11 @@ async def test_a_preference_changed_mid_thread_does_not_reach_the_second_turn(
         assert second["status"] == "answered", second.get("reason")
 
         system = json.dumps(replay.requests[0]["system"])
-        assert str(before) in system, (
+        assert f"risk_tolerance: {before}%" in system, (
             "the second turn was not answered under the preferences turn one froze; "
             "the snapshot is being read live"
         )
-        assert moved not in system, (
+        assert f"risk_tolerance: {moved}%" not in system, (
             f"a preference changed mid-thread reached the prompt: {moved!r} is in "
             "segment [5], which is inside the cached prefix"
         )
@@ -400,13 +400,15 @@ async def test_a_preference_changed_mid_thread_does_not_reach_the_second_turn(
         # the write not having happened.
         fresh_replay = use_model(FIRST)
         answer_of(await ask(api, "starting over"))
-        assert moved in json.dumps(fresh_replay.requests[0]["system"])
+        assert f"risk_tolerance: {moved}%" in json.dumps(
+            fresh_replay.requests[0]["system"]
+        )
     finally:
         # Put it back: this is the seeded user's own row and the write path supersedes
         # rather than updates, so the test's row has to be removed and the old one
         # reinstated by writing it again.
         restore = await api.put(
-            "/v1/preferences/risk_tolerance", json={"value": before}, headers=HEADERS
+            "/v1/preferences/risk_tolerance", json={"value": str(before)}, headers=HEADERS
         )
         assert restore.status_code == 200, restore.text
 

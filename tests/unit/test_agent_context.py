@@ -149,20 +149,20 @@ def test_a_changed_preference_changes_the_prefix():
     this is only the half that says a *different* snapshot really does cost the
     prefix.
     """
-    a = build_context(thread(preferences=Preferences((_pref("moderate"),))))
-    b = build_context(thread(preferences=Preferences((_pref("conservative"),))))
+    a = build_context(thread(preferences=Preferences((_pref(20),))))
+    b = build_context(thread(preferences=Preferences((_pref(35),))))
     assert a.prefix_fingerprint() != b.prefix_fingerprint()
 
 
 def test_the_preference_block_sits_inside_the_stable_prefix():
     """Segment [5], before the cache breakpoint. If it were appended instead, a
     preference would be a per-turn cost rather than a per-thread one."""
-    with_prefs = build_context(thread(preferences=Preferences((_pref("moderate"),))))
+    with_prefs = build_context(thread(preferences=Preferences((_pref(20),))))
     without = build_context(thread())
     assert with_prefs.prefix_fingerprint() != without.prefix_fingerprint()
 
 
-def _pref(value: str) -> PreferenceEntry:
+def _pref(value: int) -> PreferenceEntry:
     return PreferenceEntry(
         key="risk_tolerance", value=value, source="form", status="active"
     )

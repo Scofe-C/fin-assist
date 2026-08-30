@@ -55,15 +55,20 @@ def test_a_bare_operand_parses_because_a_real_model_wrote_one():
     """Found by running it, not by reading the grammar. A live turn produced
     `risk_tolerance=conservative` -- one bare word, no quotes -- and the first version
     of this parser refused it, logged `unparseable`, and lost the preference without
-    telling anybody. Quoting a single token carries no meaning this code acts on."""
+    telling anybody. Quoting a single token carries no meaning this code acts on.
+
+    The key moved to `horizon` when `risk_tolerance` became a number: the recorded
+    marker is now `invalid_value` on its operand and would pass this test for the wrong
+    reason. The grammar being asserted is the bare operand, which has no key of its own.
+    """
     parsed = parse(
-        'risk_tolerance=conservative | strength=stated '
-        '| quote="I would describe myself as a conservative investor."'
+        'horizon=short_term | strength=stated '
+        '| quote="I would describe myself as a short-term investor."'
     )
 
     assert isinstance(parsed, pa.PrefProposal)
-    assert parsed.operand == "conservative"
-    assert parsed.quote == "I would describe myself as a conservative investor."
+    assert parsed.operand == "short_term"
+    assert parsed.quote == "I would describe myself as a short-term investor."
 
 
 def test_a_bare_operand_is_trimmed_and_stops_at_the_separator():
@@ -84,11 +89,46 @@ def test_the_quote_delimiters_are_not_optional():
 
 
 def test_a_scalar_key_is_set_rather_than_appended():
-    parsed = parse('risk_tolerance="conservative" | strength=inferred | quote="I hate losses"')
+    parsed = parse('report_focus="risk" | strength=inferred | quote="I hate losses"')
 
     assert isinstance(parsed, pa.PrefProposal)
     assert parsed.op == pa.SET
-    assert pa.merge(parsed, current="moderate") == "conservative"
+    assert pa.merge(parsed, current="performance") == "risk"
+
+
+def test_a_number_the_user_never_wrote_is_refused_though_the_quote_is_real():
+    """The channel a numeric preference opens, and the defence that closes it.
+
+    The evidence rule makes the *quote* verifiable -- it has to be verbatim in a `user`
+    message or nothing is written. Nothing tied the **operand** to it, and with three
+    allowed words that barely mattered: a wrong one was one of two other words. A
+    percent has a hundred, so a genuine sentence beside an invented number is a
+    fabricated figure carrying a receipt that checks out.
+
+    Four directions, because three of them pass a weaker rule. `str(value) in quote`
+    admits the 2 of "25%" and the 25 of "250"; a rule that only looked at the quote's
+    existence admits the arithmetic case, which is the model computing a number.
+    """
+    real = 'risk_tolerance=25 | strength=stated | quote="I can stomach a 25% drawdown"'
+    assert isinstance(parse(real), pa.PrefProposal)
+
+    invented = 'risk_tolerance=60 | strength=stated | quote="I can stomach a 25% drawdown"'
+    assert parse(invented) == pa.PrefRefusal("value_not_quoted")
+
+    borrowed_digit = 'risk_tolerance=2 | strength=stated | quote="I can stomach a 25% drawdown"'
+    assert parse(borrowed_digit) == pa.PrefRefusal("value_not_quoted")
+
+    computed = 'risk_tolerance=25 | strength=stated | quote="I can stomach a quarter of it"'
+    assert parse(computed) == pa.PrefRefusal("value_not_quoted")
+
+
+def test_the_retired_vocabulary_is_refused_by_value_and_not_by_key():
+    """`risk_tolerance` is still a key a model may propose; `conservative` is no longer a
+    value it may hold. The two refusals are different tokens on purpose -- `unknown_key`
+    would say this build has no such preference, which is false and would send anyone
+    reading the log to the wrong place."""
+    retired = 'risk_tolerance=conservative | strength=stated | quote="I am conservative"'
+    assert parse(retired) == pa.PrefRefusal("invalid_value")
 
 
 def test_whitespace_around_the_separators_is_not_a_grammar():

@@ -80,7 +80,10 @@ class PreferenceBody(BaseModel):
     value: str | list[str] | None = Field(
         default=None,
         max_length=MAX_GOALS_LENGTH * 4,
-        description="The new value: a choice, a list of exclusions, or free text.",
+        description=(
+            "The new value: a choice, a whole percent written as digits, a list of "
+            "exclusions, or free text."
+        ),
     )
 
 

@@ -143,14 +143,14 @@ async def test_the_read_answers_for_every_key_this_build_knows(api: httpx.AsyncC
     assert shown_keys == [k for k in prefs.PREF_KEYS if k in shown_keys]
     for shown in payload["preferences"]:
         assert shown["tier"] in prefs.TIERS
-        assert shown["kind"] in {"choice", "list", "text"}
+        assert shown["kind"] in {"choice", "list", "number", "text"}
 
 
 async def test_a_write_is_visible_to_the_next_read(api: httpx.AsyncClient):
     """The round trip a page makes, and the only test that exercises the whole of it:
     route, body model, normaliser, supersede, re-read, tier."""
     written = await api.put(
-        "/v1/preferences/risk_tolerance", headers=HEADERS, json={"value": "conservative"}
+        "/v1/preferences/risk_tolerance", headers=HEADERS, json={"value": "35"}
     )
     read = await api.get("/v1/preferences", headers=HEADERS)
 
@@ -160,7 +160,7 @@ async def test_a_write_is_visible_to_the_next_read(api: httpx.AsyncClient):
     shown = next(
         p for p in read.json()["preferences"] if p["key"] == "risk_tolerance"
     )
-    assert shown["value"] == "conservative"
+    assert shown["value"] == 35
     assert shown["attributable"] is True
 
 

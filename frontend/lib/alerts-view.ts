@@ -693,3 +693,32 @@ export const METRIC_IS_PERCENT: Record<string, boolean> = {
 export function fansOutOverInstruments(ruleType: string): boolean {
   return ruleType !== "metric_threshold";
 }
+
+/**
+ * The threshold a drawdown rule's field starts on, or `null` for an empty field.
+ *
+ * The one consumer of the numeric `risk_tolerance`, and the reason it is a number at
+ * all: a preference nothing reads is a preference nothing can be wrong about. Somebody
+ * who has said they can hold through a 25% fall opens this form with 25 in the box.
+ *
+ * **Attributable tiers only**, which is `domain/preferences.ATTRIBUTABLE` reaching a
+ * third surface -- the prompt, the verifier's whitelist, and now a form default. The
+ * reason carries over unchanged: a `default_unseen` 20 is a number this system invented
+ * so something could always be read, and putting it in a field is inviting somebody to
+ * accept it and turning "we made this up" into "you chose it". An empty field is the
+ * honest starting point for a preference nobody has set.
+ *
+ * A string, not a number: `lib/money.ts` is the only module that holds one, and this is
+ * a control's `defaultValue` on the way to an `<input>`.
+ *
+ * Portfolio-scoped rules get nothing. Their threshold is a metric's own unit -- a bare
+ * ratio for two of the six -- and 25 in an HHI field is a rule that never fires.
+ */
+export function drawdownDefault(
+  preference: { value: unknown; attributable: boolean } | null,
+  instrumentScoped: boolean,
+): string | null {
+  if (preference === null || !instrumentScoped) return null;
+  if (!preference.attributable || typeof preference.value !== "number") return null;
+  return String(preference.value);
+}

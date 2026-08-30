@@ -58,11 +58,20 @@ export function RuleForm({
   accounts,
   ruleType,
   scope,
+  riskDefault,
   t,
 }: {
   accounts: readonly Account[];
   ruleType: string;
   scope: number | null;
+  /**
+   * What the threshold field starts on, from the reader's own risk setting, or `null`.
+   *
+   * Decided by `alerts-view.drawdownDefault` and passed in rather than read here: the
+   * rule about which tiers may be treated as the user's own is `domain/preferences`',
+   * this is a third surface applying it, and a component cannot be tested.
+   */
+  riskDefault: string | null;
   t: Translate;
 }) {
   const instrumentScoped = fansOutOverInstruments(ruleType);
@@ -164,6 +173,9 @@ export function RuleForm({
               inputMode="decimal"
               pattern="[0-9]*[.]?[0-9]*"
               maxLength={32}
+              // `?? undefined` and never `?? ""`: React treats an empty string as a
+              // controlled empty value, and the field is uncontrolled here.
+              defaultValue={riskDefault ?? undefined}
               className={FIELD_CLASS}
             />
           </Field>
@@ -182,6 +194,14 @@ export function RuleForm({
 
         {instrumentScoped ? null : (
           <p className="text-sm text-fg-muted">{t("alerts.rule.threshold_unit")}</p>
+        )}
+        {/* Said only when it happened. A field pre-filled with no explanation is a
+            number the reader has to decide whether to trust, and the answer -- that it
+            is theirs -- is the whole point of having asked for it. */}
+        {riskDefault === null ? null : (
+          <p className="text-sm text-fg-muted">
+            {t("alerts.rule.threshold_from_settings", { value: riskDefault })}
+          </p>
         )}
         <p className="text-sm text-fg-muted">{t("alerts.rule.sustain_hint")}</p>
         <p className="text-sm text-fg-muted">{t("alerts.rule.name_hint")}</p>

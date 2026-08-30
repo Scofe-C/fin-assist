@@ -5,20 +5,22 @@ import { describe, expect, it } from "vitest";
 
 import {
   ATTRIBUTABLE,
-  type Preference,
   TIERS,
   UNREACHABLE,
   WRITE_OUTCOMES,
   asChoice,
   asList,
+  asNumber,
   asText,
   choiceKey,
   helpKey,
   isTier,
   labelKey,
+  numberBounds,
   outcomeKey,
   savedFrom,
   tierKey,
+  type Preference,
 } from "../lib/settings-view";
 
 /**
@@ -50,18 +52,25 @@ const MESSAGES = ["en", "zh"].map((locale) => ({
 // once more -- this file is the one place that asserts every label exists, so it
 // needs the whole cross product.
 const KEYS = ["risk_tolerance", "horizon", "exclusions", "goals", "report_focus"];
+// `risk_tolerance` is deliberately absent: it stopped being a closed vocabulary in
+// Unit 57 and is a whole percent now. Leaving its three members here would keep
+// asserting labels for values nothing can hold and no control can offer.
 const CHOICES: Record<string, string[]> = {
-  risk_tolerance: ["conservative", "moderate", "aggressive"],
   horizon: ["short_term", "medium_term", "long_term"],
   report_focus: ["risk", "performance", "allocation"],
 };
 
+// The keys whose card is a number, and the copy that card needs beyond a label and a
+// help line: the unit sits beside the input and is the only thing that says what the
+// figure means.
+const NUMERIC = ["risk_tolerance"];
+
 function pref(over: Partial<Preference> = {}): Preference {
   return {
-    key: "risk_tolerance",
-    value: "moderate",
+    key: "horizon",
+    value: "long_term",
     kind: "choice",
-    choices: CHOICES.risk_tolerance,
+    choices: CHOICES.horizon,
     tier: "default_unseen",
     attributable: false,
     source: "default",
@@ -95,6 +104,22 @@ describe("the closed sets have copy in both languages", () => {
     it(`every member of every vocabulary has a label in ${locale}`, () => {
       for (const [key, values] of Object.entries(CHOICES)) {
         for (const value of values) expect(keys).toContain(choiceKey(key, value));
+      }
+    });
+
+    it(`every numeric key says what its number is a number of in ${locale}`, () => {
+      // Without this the card is an input, a save button, and nothing saying whether
+      // 20 is a percent, a currency amount or a number of months. The unit is copy, so
+      // it is here rather than on the wire -- the *bounds* travel and the noun does not.
+      for (const key of NUMERIC) expect(keys).toContain(`settings.unit.${key}`);
+    });
+
+    it(`no retired vocabulary keeps its labels in ${locale}`, () => {
+      // The other direction, and the one nothing else would catch: a leftover label is
+      // invisible: it renders nowhere, breaks no test, and reads as current copy to the
+      // next person who greps for it.
+      for (const key of NUMERIC) {
+        expect([...keys].filter((k) => k.startsWith(`settings.value.${key}.`))).toEqual([]);
       }
     });
   }
@@ -141,11 +166,30 @@ describe("a value's shape", () => {
   });
 
   it("selects nothing when the stored value is outside its own vocabulary", () => {
-    expect(asChoice(pref())).toBe("moderate");
+    expect(asChoice(pref())).toBe("long_term");
     // Only reachable if a vocabulary shrank while rows still held the removed
     // member. Highlighting a neighbour would assert a choice nobody made.
     expect(asChoice(pref({ value: "reckless" }))).toBeNull();
     expect(asChoice(pref({ value: null }))).toBeNull();
+  });
+
+  it("reads a numeric value as the string its input renders, and nothing else as one", () => {
+    const numeric = pref({ key: "risk_tolerance", kind: "number", value: 20, choices: [] });
+    expect(asNumber(numeric)).toBe("20");
+    // The state a retired vocabulary leaves behind: a row still holding a word while
+    // the key has become a number. `<input type="number" value="moderate">` renders
+    // empty and posts nothing, so this has to be the caller's to notice.
+    expect(asNumber(pref({ key: "risk_tolerance", kind: "number", value: "moderate" }))).toBeNull();
+    expect(asNumber(pref())).toBeNull();
+  });
+
+  it("answers for both bounds or for neither", () => {
+    // An input with a floor and no ceiling refuses nothing at the top while looking
+    // like it validates, which is worse than no attributes at all.
+    const bounded = pref({ kind: "number", value: 20, min_value: 1, max_value: 100 });
+    expect(numberBounds(bounded)).toEqual({ min: 1, max: 100 });
+    expect(numberBounds(pref({ kind: "number", value: 20, min_value: 1 }))).toBeNull();
+    expect(numberBounds(pref())).toBeNull();
   });
 });
 

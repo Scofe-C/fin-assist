@@ -1722,7 +1722,7 @@ export interface components {
         PreferenceBody: {
             /**
              * Value
-             * @description The new value: a choice, a list of exclusions, or free text.
+             * @description The new value: a choice, a whole percent written as digits, a list of exclusions, or free text.
              */
             value?: (string | string[]) | null;
         };
@@ -1734,15 +1734,23 @@ export interface components {
          *     rather than as a free-form object. `pref_value` is `jsonb` and could hold anything;
          *     typing it here is what stops the schema describing it as `{}`.
          *
-         *     `kind`, `choices` and both bounds travel with the value rather than being mirrored by
-         *     a client, because each is one decision and a second copy is a second place to change
-         *     it. The bounds are what a `maxLength` attribute is set from: a hard-coded 500 in a
-         *     textarea means raising the real limit truncates at the old figure with nothing said.
-         *     A client does have to mirror the *label* for each vocabulary member, because a
-         *     message key is not something an API sends.
+         *     `kind`, `choices` and all four bounds travel with the value rather than being mirrored
+         *     by a client, because each is one decision and a second copy is a second place to
+         *     change it. The bounds are what a `maxLength` or a `min` attribute is set from: a
+         *     hard-coded 500 in a textarea means raising the real limit truncates at the old figure
+         *     with nothing said. A client does have to mirror the *label* for each vocabulary
+         *     member, because a message key is not something an API sends.
          *
-         *     Both bounds are null where they do not apply rather than 0 or a large number, because
-         *     "no length limit" and "admits nothing" are different claims and only one is true.
+         *     Every bound is null where it does not apply rather than 0 or a large number, because
+         *     "no length limit" and "admits nothing" are different claims and only one is true --
+         *     and on `min_value` the two would be a percentage a form accepts and a percentage
+         *     nobody can hold through.
+         *
+         *     `value` admits `int` since Unit 57, and that is the one shape here that is **not** a
+         *     string on the wire. It is not money -- the rule about serializing through
+         *     `format(d.normalize(), 'f')` is about `Decimal`, and this is a whole percent that
+         *     `jsonb` holds as an integer. Sending "20" instead would be a second representation of
+         *     one value, which is what `unchanged` compares against.
          */
         PreferenceOut: {
             /** Attributable */
@@ -1759,6 +1767,10 @@ export interface components {
             max_items: number | null;
             /** Max Length */
             max_length: number | null;
+            /** Max Value */
+            max_value: number | null;
+            /** Min Value */
+            min_value: number | null;
             /** Seen At */
             seen_at: string | null;
             /** Source */
@@ -1766,7 +1778,7 @@ export interface components {
             /** Tier */
             tier: string;
             /** Value */
-            value: string | string[] | null;
+            value: string | number | string[] | null;
         };
         /**
          * PreferenceWriteOut
@@ -1890,7 +1902,7 @@ export interface components {
             /** Created At */
             created_at: string;
             /** Current Value */
-            current_value: string | string[] | null;
+            current_value: string | number | string[] | null;
             /** Id */
             id: number;
             /** Key */
@@ -1904,7 +1916,7 @@ export interface components {
             /** Strength */
             strength: string;
             /** Value */
-            value: string | string[] | null;
+            value: string | number | string[] | null;
         };
         /**
          * ProposalSeenOut

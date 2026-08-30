@@ -1,12 +1,12 @@
 import { savePreference } from "../../app/actions";
 import type { Translate } from "../../lib/i18n";
-import { asChoice, asList, asText, choiceKey } from "../../lib/settings-view";
+import { asChoice, asList, asNumber, asText, choiceKey, numberBounds } from "../../lib/settings-view";
 import type { Preference } from "../../lib/settings-view";
 import { Button } from "../primitives/Button";
 import { SegmentedControl } from "../primitives/SegmentedControl";
 
 /**
- * The three controls a preference can be edited with, and one `<form>` each.
+ * The four controls a preference can be edited with, and one `<form>` each.
  *
  * ## One form per card, not one per page
  *
@@ -41,6 +41,7 @@ export function PreferenceControl({
 }) {
   if (pref.kind === "choice") return <ChoiceControl pref={pref} accountId={accountId} t={t} />;
   if (pref.kind === "list") return <ListControl pref={pref} accountId={accountId} t={t} />;
+  if (pref.kind === "number") return <NumberControl pref={pref} accountId={accountId} t={t} />;
   return <TextControl pref={pref} accountId={accountId} t={t} />;
 }
 
@@ -173,6 +174,69 @@ function ListControl({
         </Button>
       </form>
     </div>
+  );
+}
+
+/**
+ * A whole number the reader types, with the unit beside it and the bounds on the input.
+ *
+ * The card this replaced was a `SegmentedControl` over conservative / moderate /
+ * aggressive, and a reader asked the question that ended it: what is "moderate"?
+ * Nothing could answer, because nothing computed from the word.
+ *
+ * `min` and `max` come off the wire and are not written here. `numberBounds` answers
+ * for both or for neither, so an input cannot end up with a floor and no ceiling --
+ * and a bound spelled in this file would keep refusing at the old figure for as long
+ * as anybody looked at the browser instead of the server.
+ *
+ * The `min`/`max` attributes are a courtesy and never the check. A browser refuses to
+ * submit an out-of-range number and a request built by hand does not, so
+ * `domain/preferences._normalise_number` is the enforcer and this only spares the
+ * ordinary reader a round trip.
+ *
+ * `step={1}` because the stored value is an integer: without it a browser offers
+ * decimals its own validator accepts and the server then refuses, which reads as the
+ * form being broken rather than as the field being whole-numbered.
+ */
+function NumberControl({
+  pref,
+  accountId,
+  t,
+}: {
+  pref: Preference;
+  accountId: number | null;
+  t: Translate;
+}) {
+  const bounds = numberBounds(pref);
+  return (
+    <form action={savePreference} className="flex flex-wrap items-center gap-2">
+      <Carried pref={pref} accountId={accountId} />
+      <input
+        type="number"
+        name="value"
+        step={1}
+        min={bounds?.min}
+        max={bounds?.max}
+        // `?? ""` for the reason the textarea gives: an empty field is empty, and a
+        // number put here as a hint would be saved as though somebody had typed it.
+        defaultValue={asNumber(pref) ?? ""}
+        aria-label={t(`settings.key.${pref.key}`)}
+        className={
+          "num h-8 w-20 rounded-control border border-control-edge bg-page px-2 text-sm " +
+          "focus-visible:outline-2 focus-visible:outline-offset-2 " +
+          "focus-visible:outline-fg-interactive"
+        }
+      />
+      <span className="text-sm text-fg-muted">
+        {t(`settings.unit.${pref.key}`, {
+          min: String(bounds?.min ?? ""),
+          max: String(bounds?.max ?? ""),
+        })}
+      </span>
+      <Button type="submit" variant="secondary">
+        {t("settings.save")}
+      </Button>
+    </form>
   );
 }
 

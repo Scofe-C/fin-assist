@@ -27,6 +27,7 @@ import {
   capabilityLabelKey,
   chipKind,
   compareAlerts,
+  drawdownDefault,
   fansOutOverInstruments,
   firedTodayLabel,
   isSelected,
@@ -718,5 +719,32 @@ describe("writing a rule", () => {
     expect(METRIC_IS_PERCENT.avg_pairwise_corr).toBe(false);
     expect(METRIC_IS_PERCENT.top1_weight).toBe(true);
     expect(Object.keys(METRIC_IS_PERCENT).sort()).toEqual([...CREATABLE_METRICS].sort());
+  });
+});
+
+describe("drawdownDefault: the one thing that reads the risk number", () => {
+  const mine = { value: 25, attributable: true };
+
+  it("starts the field on the user's own figure", () => {
+    expect(drawdownDefault(mine, true)).toBe("25");
+  });
+
+  it("leaves the field empty for a number nobody chose", () => {
+    // `ATTRIBUTABLE` on a third surface. Pre-filling a system fallback invites somebody
+    // to accept it, which turns "we made this up so something could be read" into "you
+    // chose this" -- the exact conversion `domain/preferences` exists to prevent.
+    expect(drawdownDefault({ value: 20, attributable: false }, true)).toBeNull();
+  });
+
+  it("gives a portfolio-scoped rule nothing, whatever the preference says", () => {
+    // Two of the six metrics are a bare ratio, so 25 in that field is a rule that can
+    // never fire -- and a control whose activation cannot succeed is this page's
+    // standing refusal.
+    expect(drawdownDefault(mine, false)).toBeNull();
+  });
+
+  it("answers null for a missing preference and for one that is not a number", () => {
+    expect(drawdownDefault(null, true)).toBeNull();
+    expect(drawdownDefault({ value: "moderate", attributable: true }, true)).toBeNull();
   });
 });

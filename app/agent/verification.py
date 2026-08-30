@@ -28,11 +28,13 @@ different questions about the same call.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
+from decimal import Decimal
 from typing import TYPE_CHECKING
 
 from app.agent.llm.base import ToolCall
 from app.agent.tools.registry import ToolOutcome
+from app.domain import preferences as prefs
 from app.domain.numeric_verify import ToolReceipt, VerificationResult, verify
 
 if TYPE_CHECKING:  # pragma: no cover - the annotation only, never imported at runtime
@@ -53,6 +55,41 @@ def receipts_from(transcript: Sequence[tuple[ToolCall, ToolOutcome]]) -> list[To
     ]
 
 
+def stated_from(entries: Iterable[prefs.PreferenceEntry]) -> dict[Decimal, list[str]]:
+    """The numbers the user themselves put on record, as a whitelist.
+
+    `numeric_verify.verify` grounds every figure in the tool transcript, and a
+    numeric preference is in neither: `risk_tolerance` reaches the model in the
+    system prompt. So an answer saying "your 20% drawdown limit" -- correct, and
+    quoting what the reader typed into settings -- came back as a fabricated figure
+    and was withheld. This is the third whitelist source, and the only one that is
+    not a tool.
+
+    **Attributable tiers only.** `is_attributable` is the same closed judgement that
+    decides whether the assistant may call a value the user's preference at all, and
+    the reason carries over exactly: a `default_unseen` 20 is a number this codebase
+    invented so something could always be read, and quoting it back as though the
+    reader had chosen it is the hallucination `domain/preferences` was written to
+    prevent. A tier that may not be attributed may not be quoted.
+
+    Only numeric values, and `bool` is refused ahead of `int` for the reason
+    `harvest` gives: `isinstance(True, int)` would put 1 in the whitelist for every
+    flag anybody ever stores here. A string preference has no number in it and
+    contributes nothing, which is why this was unnecessary before Unit 57.
+    """
+    values: dict[Decimal, list[str]] = {}
+    for entry in entries:
+        if isinstance(entry.value, bool) or not isinstance(entry.value, int | float):
+            continue
+        if not prefs.is_attributable(entry):
+            continue
+        # `repr` and not the value, per the rule for crossing into the float zone.
+        # An `int` is exact either way; a float is not, and one spelling here is
+        # cheaper than remembering which keys are which.
+        values.setdefault(Decimal(repr(entry.value)), []).append(f"preference:{entry.key}")
+    return values
+
+
 async def verify_answer(
     ctx: TurnContext,
     text: str,
@@ -69,7 +106,15 @@ async def verify_answer(
     # `verdict_findings` cannot work without it: a bare "no" is a good answer to "do I
     # hold TSLA" and a verdict in answer to "is my portfolio too concentrated", and
     # only what was asked tells them apart.
-    return verify(text, receipts_from(transcript), question=ctx.thread.user_message)
+    return verify(
+        text,
+        receipts_from(transcript),
+        question=ctx.thread.user_message,
+        # Off the frozen snapshot the prompt was built from, never a live read: the
+        # whitelist has to be what the model was shown, or a preference changed
+        # mid-turn makes a correct answer unverifiable.
+        stated=stated_from(ctx.thread.preferences.entries),
+    )
 
 
 def describe_failures(result: VerificationResult) -> str:

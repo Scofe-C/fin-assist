@@ -48,7 +48,7 @@ from collections.abc import Sequence
 
 from app.domain.numeric_verify import CALC_OPERATORS
 
-PROMPT_VERSION = "chat@4"
+PROMPT_VERSION = "chat@5"
 
 _OPERATORS = " ".join(sorted(CALC_OPERATORS))
 
@@ -289,7 +289,7 @@ The reader has just read both.
 # What it deliberately does **not** state is any instruction about emphasis, even
 # though shaping emphasis is what the block is for. Nothing checks emphasis, and an
 # unenforced instruction is this file's definition of a wish.
-REPORT_PROMPT_VERSION = "report@2"
+REPORT_PROMPT_VERSION = "report@3"
 
 REPORT_SYSTEM_PROMPT = """\
 You are writing the written summary of a portfolio report that has already been

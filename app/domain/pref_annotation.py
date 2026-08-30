@@ -72,6 +72,7 @@ PROPOSAL_REFUSALS: Final[tuple[str, ...]] = (
     "bad_operator",
     "bad_strength",
     "invalid_value",
+    "value_not_quoted",
     "quote_empty",
     "quote_too_long",
 )
@@ -164,10 +165,33 @@ def parse(body: str) -> PrefProposal | PrefRefusal:
     # again later against the value stored at that moment; this one only proves
     # the operand is admissible at all.
     try:
-        merge(proposal, current=None)
+        merged = merge(proposal, current=None)
     except InvalidPreferenceValue:
         return PrefRefusal("invalid_value")
+
+    # A numeric key opens a channel the closed vocabularies did not, and this closes
+    # it. The evidence rule already demands the quote be verbatim in something the
+    # user wrote -- but nothing tied the *operand* to the quote, and with three
+    # allowed words that barely mattered. With a percent it does: a real sentence
+    # beside an invented number is a fabricated figure carrying a genuine receipt,
+    # which is worse than an obvious lie because the receipt checks out.
+    #
+    # The digits have to be the user's own. "a quarter of my portfolio" proposing 25
+    # is refused, and that is the same rule as everywhere else on this boundary --
+    # the model does not compute a number, it reads one.
+    if VALUE_KINDS[key] == "number" and not _quotes_number(quote, merged):
+        return PrefRefusal("value_not_quoted")
     return proposal
+
+
+def _quotes_number(quote: str, value: int) -> bool:
+    """Whether the user's own sentence contains this number.
+
+    Bounded by digits on both sides, so a proposal of 2 is not satisfied by the 2 in
+    "25%" and a proposal of 25 is not satisfied by "250". The lookarounds are the
+    whole function: `str(value) in quote` passes both.
+    """
+    return re.search(rf"(?<!\d){re.escape(str(value))}(?!\d)", quote) is not None
 
 
 def merge(proposal: PrefProposal, *, current: Any) -> Any:

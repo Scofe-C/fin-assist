@@ -13,6 +13,8 @@ import {
   TRACE_KEYS,
   ackOutcomeKey,
   actionableCount,
+  drawdownDefault,
+  fansOutOverInstruments,
   parseSelection,
 } from "../../lib/alerts-view";
 import { REFRESH_SECONDS, scopeFromParam, timestampUtc } from "../../lib/board";
@@ -22,6 +24,7 @@ import { currentLocale } from "../../lib/locale";
 import { collapsedPanels } from "../../lib/panels-server";
 import { fetchJson } from "../../lib/server/api";
 import { readAlertDetail, readAlerts } from "../../lib/server/alerts";
+import { readPreferences } from "../../lib/server/preferences";
 
 /**
  * `/alerts` -- what the state machine is doing, and the one way a person answers it.
@@ -88,10 +91,18 @@ export default async function Alerts({
   // one paint above 1024, so sequencing them would double the latency -- and it keeps the
   // failure modes independent, which matters because a detail read that refuses with
   // `unknown_rule` must not take the list down with it.
-  const [listResult, detailResult] = await Promise.all([
+  const [listResult, detailResult, prefsResult] = await Promise.all([
     readAlerts(),
     selection === null ? Promise.resolve(null) : readAlertDetail(selection),
+    // Third in the same batch, and its failure is not this page's failure: the rule
+    // form works with an empty threshold field, which is exactly what an unset
+    // preference produces anyway. `markSeen`'s degradation argument one page over --
+    // the cautious direction is the one that claims less.
+    readPreferences(),
   ]);
+  const riskPreference = prefsResult.ok
+    ? (prefsResult.data.preferences.find((entry) => entry.key === "risk_tolerance") ?? null)
+    : null;
 
   const switcher = <ScopeSwitcher accounts={accounts} current={scope} t={t} basePath="/alerts" />;
   const shell = (content: React.ReactNode) => (
@@ -141,6 +152,9 @@ export default async function Alerts({
     (CREATABLE_RULE_TYPES as readonly string[]).includes(params.rule_type)
       ? params.rule_type
       : "drawdown_from_ref";
+  // Computed once for both places the form is rendered, so the two cannot disagree
+  // about a field's starting value.
+  const riskDefault = drawdownDefault(riskPreference, fansOutOverInstruments(ruleType));
 
   // `available: false` means this user has no rules at all, which is not the same as every
   // rule being quiet -- and an empty list is what reads as calm. The empty state names the
@@ -164,7 +178,13 @@ export default async function Alerts({
         </Panel>
         {adding ? (
           <Panel title={t("alerts.rule.legend")}>
-            <RuleForm accounts={accounts} ruleType={ruleType} scope={scope} t={t} />
+            <RuleForm
+              accounts={accounts}
+              ruleType={ruleType}
+              scope={scope}
+              riskDefault={riskDefault}
+              t={t}
+            />
           </Panel>
         ) : null}
       </div>
@@ -207,7 +227,13 @@ export default async function Alerts({
       <RuleOutcome outcome={ruleOutcome} t={t} />
       {adding ? (
         <Panel title={t("alerts.rule.legend")}>
-          <RuleForm accounts={accounts} ruleType={ruleType} scope={scope} t={t} />
+          <RuleForm
+              accounts={accounts}
+              ruleType={ruleType}
+              scope={scope}
+              riskDefault={riskDefault}
+              t={t}
+            />
         </Panel>
       ) : null}
 

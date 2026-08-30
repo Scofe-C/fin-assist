@@ -42,7 +42,7 @@ SEEN = datetime(2026, 8, 1, tzinfo=UTC)
 
 def entry(**overrides: object) -> prefs.PreferenceEntry:
     fields: dict = dict(
-        key="risk_tolerance", value="moderate", source="default", status="active"
+        key="risk_tolerance", value=20, source="default", status="active"
     )
     fields.update(overrides)
     return prefs.PreferenceEntry(**fields)
@@ -51,11 +51,16 @@ def entry(**overrides: object) -> prefs.PreferenceEntry:
 def test_one_preference_emits_exactly_its_declared_keys():
     emitted = _out(entry())
     assert set(emitted) == set(get_type_hints(PreferenceOut))
-    # A choice key has no length limit, and that is `None` rather than a large
+    # A number key has no length limit, and that is `None` rather than a large
     # number: "no limit" and "a limit of 10000" are different claims, and a form
-    # would enforce the second one.
+    # would enforce the second one. Its own bounds travel instead, and they travel
+    # because the form sets `min` and `max` from them rather than carrying a copy.
     assert emitted["max_length"] is None
     assert emitted["max_items"] is None
+    assert (emitted["min_value"], emitted["max_value"]) == (
+        prefs.MIN_VALUE["risk_tolerance"],
+        prefs.MAX_VALUE["risk_tolerance"],
+    )
 
 
 def test_a_list_valued_preference_emits_the_same_keys_as_a_scalar_one():

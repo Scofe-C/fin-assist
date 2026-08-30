@@ -274,12 +274,21 @@ def test_every_key_has_a_control_and_only_the_closed_ones_have_a_vocabulary():
     """The page renders one card per key and picks the control from `VALUE_KINDS`, so
     a key missing from it is a card that cannot be drawn. And `VALUE_CHOICES` must
     cover the choice-kind keys **exactly**: a spare entry is a vocabulary nothing
-    offers, and a missing one is a `SegmentedControl` with no segments."""
+    offers, and a missing one is a `SegmentedControl` with no segments.
+
+    The bounds are the same claim for the fourth kind. A `number` key with no `MIN_VALUE`
+    is a `KeyError` inside `normalise` on the first write, and one with no `MAX_VALUE` on
+    the wire is a form with no ceiling -- so both are asserted in both directions, which
+    also catches a bound left behind for a key that stopped being numeric."""
     assert set(prefs.VALUE_KINDS) == set(prefs.PREF_KEYS)
-    assert set(prefs.VALUE_KINDS.values()) <= {"choice", "list", "text"}
+    assert set(prefs.VALUE_KINDS.values()) <= {"choice", "list", "text", "number"}
     assert set(prefs.VALUE_CHOICES) == {
         key for key, kind in prefs.VALUE_KINDS.items() if kind == "choice"
     }
+    numeric = {key for key, kind in prefs.VALUE_KINDS.items() if kind == "number"}
+    assert set(prefs.MIN_VALUE) == numeric
+    assert set(prefs.MAX_VALUE) == numeric
+    assert all(prefs.MIN_VALUE[key] < prefs.MAX_VALUE[key] for key in numeric)
 
 
 def test_every_default_is_a_value_the_form_would_accept():

@@ -97,7 +97,7 @@ async def _insert(
     conn: psycopg.AsyncConnection,
     *,
     key: str,
-    value: str,
+    value: str | int,
     source: str = "form",
     status: str = "active",
     strength: str | None = None,
@@ -151,12 +151,12 @@ async def test_a_value_the_user_set_is_never_overwritten_by_a_restart(
     an active row conflicts and does nothing -- which is the correct outcome and
     also the one an `UPSERT ... DO UPDATE` would have got wrong.
     """
-    await _insert(conn, key="risk_tolerance", value="conservative", source="form")
+    await _insert(conn, key="risk_tolerance", value=35, source="form")
 
     written = await pref_store.ensure_defaults(conn, user_id=FIXTURE_USER)
 
     active = await pref_store.active_for(conn, user_id=FIXTURE_USER)
-    assert active["risk_tolerance"].value == "conservative"
+    assert active["risk_tolerance"].value == 35
     assert active["risk_tolerance"].source == "form"
     assert len(active) == len(prefs.PREF_KEYS)
     # One short, and this is the assertion that proves the `ON CONFLICT` really
@@ -194,15 +194,15 @@ async def test_a_proposed_row_and_an_active_one_can_coexist_for_one_key(
     """The two partial unique indexes are separate, deliberately: somebody can have
     a risk tolerance *and* an unresolved suggestion that it should change. Only the
     active one reaches a prompt."""
-    await _insert(conn, key="risk_tolerance", value="moderate", source="form")
+    await _insert(conn, key="risk_tolerance", value=35, source="form")
     await _insert(
-        conn, key="risk_tolerance", value="aggressive", source="chat",
+        conn, key="risk_tolerance", value=60, source="chat",
         status="proposed", strength="inferred",
     )
 
     active = await pref_store.active_for(conn, user_id=FIXTURE_USER)
 
-    assert active["risk_tolerance"].value == "moderate"
+    assert active["risk_tolerance"].value == 35
 
 
 # -- seen_at ------------------------------------------------------------------------
@@ -276,13 +276,13 @@ async def test_a_thread_is_answered_under_the_preferences_it_opened_with(
         "WHERE user_id = %s AND pref_key = 'risk_tolerance'",
         (FIXTURE_USER,),
     )
-    await _insert(conn, key="risk_tolerance", value="aggressive", source="form")
+    await _insert(conn, key="risk_tolerance", value=60, source="form")
 
     live = await pref_store.active_for(conn, user_id=FIXTURE_USER)
     later = await pref_service.preferences_of(conn, conversation_id=conversation_id)
 
-    assert live["risk_tolerance"].value == "aggressive"
-    assert "aggressive" not in (at_open or "")
+    assert live["risk_tolerance"].value == 60
+    assert "risk_tolerance: 60%" not in (at_open or "")
     assert later.render() == at_open
 
 
@@ -365,15 +365,15 @@ async def test_a_form_write_supersedes_rather_than_overwriting(
     `pref_value` answers that in the present tense forever."""
     await pref_store.ensure_defaults(conn, user_id=FIXTURE_USER)
     await pref_service.set_preference(
-        conn, user_id=FIXTURE_USER, key="risk_tolerance", value="aggressive"
+        conn, user_id=FIXTURE_USER, key="risk_tolerance", value=60
     )
     result = await pref_service.set_preference(
-        conn, user_id=FIXTURE_USER, key="risk_tolerance", value="conservative"
+        conn, user_id=FIXTURE_USER, key="risk_tolerance", value=35
     )
 
     assert result["outcome"] == "updated"
     rows = await _rows(conn, "risk_tolerance")
-    assert [r["pref_value"] for r in rows] == ["moderate", "aggressive", "conservative"]
+    assert [r["pref_value"] for r in rows] == [prefs.DEFAULTS["risk_tolerance"], 60, 35]
     assert [r["status"] for r in rows] == ["superseded", "superseded", "active"]
     # The chain is walkable, which is the only thing that makes the history a
     # sequence rather than three rows with timestamps.
@@ -490,7 +490,9 @@ async def test_both_refusals_are_tokens_and_neither_touches_the_table(
     assert bad_value["outcome"] == "invalid_value"
     assert bad_key["outcome"] == "unknown_key"
     assert (bad_value["preference"], bad_key["preference"]) == (None, None)
-    assert [r["pref_value"] for r in await _rows(conn, "risk_tolerance")] == ["moderate"]
+    assert [r["pref_value"] for r in await _rows(conn, "risk_tolerance")] == [
+        prefs.DEFAULTS["risk_tolerance"]
+    ]
     assert await _rows(conn, "favourite_colour") == []
 
 
@@ -715,10 +717,10 @@ async def test_re_proposing_what_chat_already_carried_writes_nothing(
     branch. The test above covers the `form` case; this one covers the case the
     proposal path produces itself."""
     await pref_store.ensure_defaults(conn, user_id=FIXTURE_USER)
-    conversation_id, _ = await _thread(conn, "I would call myself a conservative investor")
+    conversation_id, _ = await _thread(conn, "I can live with a 30% drawdown")
     answer = (
-        'Understood. [pref:risk_tolerance="conservative" | strength=stated '
-        '| quote="I would call myself a conservative investor"]'
+        "Understood. [pref:risk_tolerance=30 | strength=stated "
+        '| quote="I can live with a 30% drawdown"]'
     )
     assert (
         await pref_service.propose_from_answer(
@@ -733,7 +735,7 @@ async def test_re_proposing_what_chat_already_carried_writes_nothing(
     active = await pref_store.active_for(conn, user_id=FIXTURE_USER)
     assert prefs.tier_of(active["risk_tolerance"]) == prefs.CHAT_STATED
 
-    said_again, _ = await _thread(conn, "I would call myself a conservative investor")
+    said_again, _ = await _thread(conn, "I can live with a 30% drawdown")
     outcome = await pref_service.propose_from_answer(
         conn, user_id=FIXTURE_USER, conversation_id=said_again, answer_text=answer
     )

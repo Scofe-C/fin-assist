@@ -100,6 +100,17 @@ _TIER_PHRASE: dict[str, str] = {
     prefs.DEFAULT_UNSEEN: "system fallback -- never seen or confirmed by the user",
 }
 
+# What a numeric preference is a number **of**, in the model's own line.
+#
+# `render_value` gives `20` and nothing else can: it is `domain/`, and `domain/` owns
+# the classification while this module owns the words -- the same split `_TIER_PHRASE`
+# above is written against. Without a unit the line reads `- risk_tolerance: 20`,
+# which is not a fact, it is a number next to a name.
+#
+# A mapping rather than a branch, and absent for every key that has no unit, because
+# "no unit" must not be spelled as an empty string appended to every other line.
+_KEY_UNIT: dict[str, str] = {"risk_tolerance": "% maximum drawdown"}
+
 # Appended once, and only when at least one value is on the forbidden tier.
 #
 # Once rather than per entry because five unseen defaults would otherwise repeat one
@@ -183,7 +194,8 @@ class Preferences:
         for entry in sorted(self.entries, key=lambda item: item.key):
             tier = prefs.tier_of(entry)
             warn = warn or tier == prefs.DEFAULT_UNSEEN
-            line = f"- {entry.key}: {prefs.render_value(entry.value)} ({_TIER_PHRASE[tier]}"
+            rendered = prefs.render_value(entry.value) + _KEY_UNIT.get(entry.key, "")
+            line = f"- {entry.key}: {rendered} ({_TIER_PHRASE[tier]}"
             if tier == prefs.CHAT_STATED and entry.evidence_quote:
                 # Their own words, which is what makes this tier the strongest
                 # evidence there is -- and what lets the model quote it back

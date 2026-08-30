@@ -2264,7 +2264,7 @@
                 "type": "null"
               }
             ],
-            "description": "The new value: a choice, a list of exclusions, or free text.",
+            "description": "The new value: a choice, a whole percent written as digits, a list of exclusions, or free text.",
             "title": "Value"
           }
         },
@@ -2272,7 +2272,7 @@
         "type": "object"
       },
       "PreferenceOut": {
-        "description": "One preference, as `/settings` reads it.\n\n`value` is typed as the three shapes `domain.preferences.normalise` can produce\nrather than as a free-form object. `pref_value` is `jsonb` and could hold anything;\ntyping it here is what stops the schema describing it as `{}`.\n\n`kind`, `choices` and both bounds travel with the value rather than being mirrored by\na client, because each is one decision and a second copy is a second place to change\nit. The bounds are what a `maxLength` attribute is set from: a hard-coded 500 in a\ntextarea means raising the real limit truncates at the old figure with nothing said.\nA client does have to mirror the *label* for each vocabulary member, because a\nmessage key is not something an API sends.\n\nBoth bounds are null where they do not apply rather than 0 or a large number, because\n\"no length limit\" and \"admits nothing\" are different claims and only one is true.",
+        "description": "One preference, as `/settings` reads it.\n\n`value` is typed as the three shapes `domain.preferences.normalise` can produce\nrather than as a free-form object. `pref_value` is `jsonb` and could hold anything;\ntyping it here is what stops the schema describing it as `{}`.\n\n`kind`, `choices` and all four bounds travel with the value rather than being mirrored\nby a client, because each is one decision and a second copy is a second place to\nchange it. The bounds are what a `maxLength` or a `min` attribute is set from: a\nhard-coded 500 in a textarea means raising the real limit truncates at the old figure\nwith nothing said. A client does have to mirror the *label* for each vocabulary\nmember, because a message key is not something an API sends.\n\nEvery bound is null where it does not apply rather than 0 or a large number, because\n\"no length limit\" and \"admits nothing\" are different claims and only one is true --\nand on `min_value` the two would be a percentage a form accepts and a percentage\nnobody can hold through.\n\n`value` admits `int` since Unit 57, and that is the one shape here that is **not** a\nstring on the wire. It is not money -- the rule about serializing through\n`format(d.normalize(), 'f')` is about `Decimal`, and this is a whole percent that\n`jsonb` holds as an integer. Sending \"20\" instead would be a second representation of\none value, which is what `unchanged` compares against.",
         "properties": {
           "attributable": {
             "title": "Attributable",
@@ -2326,6 +2326,28 @@
             ],
             "title": "Max Length"
           },
+          "max_value": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Value"
+          },
+          "min_value": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Min Value"
+          },
           "seen_at": {
             "anyOf": [
               {
@@ -2351,6 +2373,9 @@
                 "type": "string"
               },
               {
+                "type": "integer"
+              },
+              {
                 "items": {
                   "type": "string"
                 },
@@ -2370,6 +2395,8 @@
           "choices",
           "max_length",
           "max_items",
+          "min_value",
+          "max_value",
           "tier",
           "attributable",
           "source",
@@ -2585,6 +2612,9 @@
                 "type": "string"
               },
               {
+                "type": "integer"
+              },
+              {
                 "items": {
                   "type": "string"
                 },
@@ -2638,6 +2668,9 @@
             "anyOf": [
               {
                 "type": "string"
+              },
+              {
+                "type": "integer"
               },
               {
                 "items": {

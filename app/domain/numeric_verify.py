@@ -827,7 +827,11 @@ def entities_near(text: str, number: TextNumber, known: Iterable[str]) -> list[s
 
 
 def verify(
-    text: str, receipts: Sequence[ToolReceipt], *, question: str = ""
+    text: str,
+    receipts: Sequence[ToolReceipt],
+    *,
+    question: str = "",
+    stated: Mapping[Decimal, Sequence[str]] | None = None,
 ) -> VerificationResult:
     """Check `text` against the transcript, and against the product boundary.
 
@@ -841,10 +845,33 @@ def verify(
     `mentions_allowed=True` because this channel is a conversation. See
     `MENTION_PRONE_PHRASES`: without it every correct refusal fails, since a refusal
     has to name the thing it is refusing.
+
+    ## `stated` is the third whitelist source, and it is not a tool
+
+    A figure the **user themselves** put on record -- a number typed into settings,
+    or one quoted verbatim out of something they wrote -- is quotable back at them
+    without any tool having returned it. Until a preference held a number this did
+    not arise: the prompt said "risk_tolerance: moderate" and a word is nothing for
+    this module to check. `20%` in the same sentence is a claim, and checked against
+    the transcript alone it is a fabrication -- so a correct answer citing what the
+    reader typed would have been withheld.
+
+    The caller decides what goes in, and `agent/verification.stated_from` is the one
+    that does: **attributable tiers only**. That is `domain/preferences.ATTRIBUTABLE`
+    reused rather than a second rule, and it is the same judgement one channel over
+    -- a default nobody chose may not be called the user's preference, so its digits
+    are not the user's figures either.
+
+    The cost is the cost `harvest` already accepts for identifiers: a whitelisted
+    value is grounded **anywhere** in the answer, so a 20 written about something
+    else passes L1. That direction is a missed hallucination and never a blocked
+    correct answer, which is the trade this module makes on purpose.
     """
     clean, annotations = split_annotations(text)
     numbers = extract_numbers(clean)
     values = harvest(receipts)
+    for value, paths in (stated or {}).items():
+        values.setdefault(value, []).extend(paths)
     known_entities = _known_entities(receipts)
 
     findings: list[Finding] = []
@@ -1057,14 +1084,21 @@ def _check_one(
 
     if not annotations:
         if not grounded(number, values):
-            yield Finding(
-                "L1",
-                "fail",
-                number.raw,
-                "no tool result contains this value"
-                if values
-                else "no tool was called, so no number in this answer has a source",
-            )
+            # Three sentences because there are now three states, and the turn gets
+            # exactly one correction retry -- a finding that describes the wrong one
+            # spends it sending the model somewhere there was never anything to find.
+            # The middle case arrives with `stated`: no tool ran, and yet some figures
+            # in this answer do have a source, so "no number here has one" is false.
+            if not values:
+                detail = "no tool was called, so no number in this answer has a source"
+            elif not receipts:
+                detail = (
+                    "no tool was called, so the only figures with a source are the ones "
+                    "you were given"
+                )
+            else:
+                detail = "no tool result contains this value"
+            yield Finding("L1", "fail", number.raw, detail)
         else:
             yield from _proximity_warning(text, number, values, receipts, known_entities)
 
