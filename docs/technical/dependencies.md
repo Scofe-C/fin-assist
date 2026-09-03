@@ -3447,11 +3447,21 @@ the report pipeline needed no new renderer -- `ThreadContext.preferences` alread
 existed and `build_context` already assembled segment [5] -- but both of its
 sentences named a channel a report does not have. The header promised the snapshot
 held until "the next conversation"; the warning ended "invite them to set it", which
-on this channel means pointing at a settings page one paragraph after `report@2`
-forbids naming a screen. `CHANNELS` and `_CHANNEL_COPY` are the fix, chat's strings
+on this channel means pointing at a settings page one paragraph after the report
+prompt forbids naming a screen. `CHANNELS` and `_CHANNEL_COPY` are the fix, chat's strings
 are the **byte-identical default** because segment [5] sits inside the cached prefix,
 and this is the third instance of the pattern after `verify_within.source_name` and
 `TurnContext.repair_instruction`.
+
+**A number reaches the prompt with its unit, and the unit is code rather than
+copy.** `agent/context._KEY_UNIT` renders `risk_tolerance` as `N%`, because a bare 20
+in a snapshot could be a percentage, a horizon in years or a rank, and the model would
+have to guess. That line is also what `verification.stated_from` reads, so the
+rendered value and the whitelist come off one frozen snapshot rather than two reads.
+Six contract tests assert against the rendered `risk_tolerance: N%` now, and two of
+them used to do `str(before) in system` against a JSON prompt full of dates and
+prices -- a substring test that answers about one of those rather than about the
+preference.
 
 **A report has no `conversation` row, so the freeze lives in `facts`.** The snapshot
 goes into the frozen document and the narrative reads it back from there. Two reasons
@@ -3491,6 +3501,16 @@ somebody to confirm words that were put in their mouth. `role = 'user'` is half 
 quoting its own summary back would let a turn manufacture its own evidence. It is also
 where `evidence_message_id` comes from, so the grounding is not a check beside the
 insert -- it is what makes the insert satisfy `evidence_required` at all.
+
+**The quote grounds the sentence, and until Unit 57 nothing grounded the operand.**
+With three words it barely mattered: a value outside `VALUE_CHOICES` was refused by
+the vocabulary anyway. With a percent it is a real sentence beside an invented number
+-- a fabricated figure carrying a genuine receipt, which is worse than an obvious lie
+because the receipt checks out. `value_not_quoted` closes it for number-kind keys and
+`_quotes_number` bounds the match by digits on **both** sides, so a proposal of 2 is
+not satisfied by the 2 in "25%". It is the eighth member of `PROPOSAL_REFUSALS`, and
+the split holds: the grammar owns the body, `numeric_verify` owns the marker's outer
+shape.
 
 **Three closed sets, three owners, and none of them is `WRITE_OUTCOMES`.** Grammar
 refusals live in `domain/pref_annotation` (the marker could not be read, and nobody is
@@ -3560,12 +3580,26 @@ and `VALUE_KINDS` plus `VALUE_CHOICES` say what a person may put in one. A key m
 from `VALUE_KINDS` is a card the page cannot draw at all; a choice-kind key missing
 from `VALUE_CHOICES` is a segmented control with no segments.
 
-The vocabularies are **closed for three of the five keys**, and the reason is not
-validation hygiene. A free-text `risk_tolerance` would have to be displayed in
-whatever language it was typed in, inside a page that is otherwise translated, and it
-would reach the prompt as an uncontrolled string. A closed set has a message key per
-member in both catalogues, which is what makes the value renderable at all -- so
-adding a member is three edits, not one.
+The vocabularies are **closed for two of the five keys**, and the reason is not
+validation hygiene. A free-text `report_focus` would have to be displayed in whatever
+language it was typed in, inside a page that is otherwise translated, and it would
+reach the prompt as an uncontrolled string. A closed set has a message key per member
+in both catalogues, which is what makes the value renderable at all -- so adding a
+member is three edits, not one.
+
+**`risk_tolerance` was a third and stopped being one, which is the more useful
+lesson.** A reader asked what `moderate` meant and nothing here could answer, because
+nothing computed from the word -- it reached the prompt as a word and the model made
+of it what it liked. It is a whole percent between `MIN_VALUE` and `MAX_VALUE` now,
+the peak-to-trough fall somebody is willing to hold through, so `VALUE_KINDS` has a
+fourth kind. A closed set is the right answer for a key whose members are *labels*
+and the wrong answer for one whose members were standing in for a number.
+
+`_normalise_number` refuses `float` and `bool` as well as anything out of bounds, and
+the reason is `unchanged` rather than hygiene: if `20` and `20.0` could both be
+stored, the comparison that decides `unchanged` starts answering about the spelling.
+`bool` is refused **ahead of** `int` for the reason `numeric_verify.harvest` gives --
+`isinstance(True, int)` is true, so a flag would store as a 1.
 
 `DEFAULTS` and the vocabularies were chosen in different units, in that order, and
 nothing structurally makes them agree. `test_every_default_is_a_value_the_form_would_accept`
@@ -3596,7 +3630,10 @@ One thing the schema does *not* enforce: `pref_value` is `jsonb` with no CHECK, 
 and `goals` are a limit on what one user can spend of a shared prompt budget, which is
 why they answer `invalid_value` rather than a 422 -- while a body large enough not to
 be a preference somebody typed is refused by the route's own `max_length` before any
-of this runs. Two bounds, two layers, two different questions.
+of this runs. Two bounds, two layers, two different questions -- and a third family
+since `risk_tolerance` became a number: a range, answering `invalid_value` beside the
+length caps rather than a 422, because it is a rule about preferences and not about
+wire shape.
 
 ## A proposal card
 
@@ -3703,12 +3740,19 @@ to see, because nothing on screen is wrong. Measured on this build a prefetch an
 anyway, because the measurement describes Next's behaviour today and the prop is what
 makes it a property of the design.
 
-**Both length bounds travel on the response**, beside `kind` and `choices`, and the
-form's `maxLength` is set from them. This is the same argument the response already
+**Every bound travels on the response**, beside `kind` and `choices`, and the form's
+`maxLength` is set from them. This is the same argument the response already
 made for the vocabulary: raising `MAX_GOALS_LENGTH` with a literal `500` in the
 component leaves a textarea truncating at the old figure with nothing said. They are
 `null` where they do not apply rather than a large number -- "no limit" and "a limit of
 10000" are different claims and a form would enforce the second.
+
+`min_value` and `max_value` joined them when `risk_tolerance` became a number, and
+they set a `NumberControl`'s `min` and `max` for the identical reason: a bound written
+into the component is a second copy of a rule `domain/preferences` owns.
+`settings-view.asNumber` answers `null` for a value that is not a number, so a
+leftover string cannot render as a preference nobody set -- a defence rather than a
+path, since migration 030 leaves no such row behind.
 
 **A transport failure is not an unrecognised outcome.** `savePreference` writes
 `?outcome=unreachable` when the API never answered, and `outcomeKey` gives it its own
