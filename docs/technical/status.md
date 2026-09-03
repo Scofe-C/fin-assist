@@ -161,7 +161,7 @@ after the cooldown does not.
 Sends split two ways. A refused connection backs off and retries. A rejected
 recipient fails immediately without consuming the retry budget.
 
-Two of `drawdown_from_ref`'s four references are evaluated. `prev_close` reads the
+Three of `drawdown_from_ref`'s four references are evaluated. `prev_close` reads the
 last `daily_bar` before the trading day. `day_open` reads the first minute bar of
 the day's first session, which `market_clock` supplies. Both are refused on a venue
 the captured calendar cannot answer for, and the refusal says which case it is: no
@@ -170,18 +170,35 @@ arriving more than five minutes into the day is also refused, because a streamer
 started at 06:00 leaves a mid-session price where an opening price belongs and
 nothing in the row would say so.
 
+`cost_basis` is the third, and the only reference whose answer depends on which
+account the rule is about. Cost is folded per account, so one price gives two
+answers: 90 against an average of 100 is a 10% fall and against 200 it is 55%. The
+fold runs once per (user, account, day) for a whole run. A position folded flat
+keeps a real `avg_cost` and is dropped rather than compared against, because a
+holding somebody sold out of is not a holding down 40% from its cost for ever.
+
 Whether a rule can be evaluated is decided before any data is read. Capability does
 not depend on data, so a rule must never come back "unsupported" or
 "INSUFFICIENT_DATA" depending on whether a price happened to be in Redis. The second
 answer would send somebody to fix a feed that was never the problem.
+
+Rules are written and removed from `/alerts`. Only what can be evaluated may be
+created: `CREATABLE_TYPES` is derived by calling `capability` rather than listed, so
+the form cannot offer a rule that is guaranteed never to fire and would render as
+one being watched. Removing a rule is retiring it -- `is_current` is cleared and the
+row stays, because `alert_event.rule_version` is what says which threshold an alert
+three months ago fired on -- and the freed key can be written again at
+`max(version) + 1`. The account is read at the write door rather than assumed, and
+an id that is not this user's is refused there.
 
 ### Not yet
 
 Two of the four rule types have no evaluator: `vol_normalized_drop`, and
 `limit_proximity`, which needs an A-share spot feed.
 
-`drawdown_from_ref` is refused on its other two references, `cost_basis` and
-`trailing_high_n`.
+`drawdown_from_ref` is refused on its fourth reference, `trailing_high_n`. The
+bars it needs are in `daily_bar` already, three years of them in both adjustments;
+only the reading code is missing.
 
 `metric_threshold` is refused on two of its eight metrics, `beta_vs_benchmark` and
 `benchmark_sigma_percentile`, because a benchmark comparison has no evaluator. The
@@ -192,10 +209,9 @@ Everything unimplemented is recognised and skipped with a log line rather than
 silently ignored, and the log names which of five reasons applies, because they are
 five different fixes.
 
-**Creating and deleting alert rules** is blocked on two things: a design decision
-about whether a rule belongs to a user or to an account, and the fact that "delete"
-cannot be a `DELETE`, since `alert_rule` versions are kept forever for
-`alert_event.rule_version` to reference.
+**There is no edit.** Changing a threshold is retiring the rule and writing it
+again, which is right on the schema and unhelpful on the page. And a notification
+body still does not name the account the rule is about.
 
 ---
 
@@ -246,19 +262,22 @@ banner naming the row.
 
 ### The API surface
 
-Live and read-only: `/v1/positions`, `/v1/accounts`, `/v1/pnl`,
-`/v1/holdings/{symbol}`, `/v1/txn`, `/v1/instruments`, `/v1/venues`, the three
-`/v1/alerts` reads, the three `/v1/reports` reads, the five `/v1/preferences`
-routes, and `/v1/chat` with its run fetch.
+Live and read-only: `/v1/positions`, `/v1/accounts` and `/v1/accounts/all`,
+`/v1/pnl`, `/v1/holdings/{symbol}`, `/v1/bars/{symbol}`, `/v1/txn`,
+`/v1/instruments`, `/v1/venues`, `/v1/preferences`, the three `/v1/alerts` reads,
+the three `/v1/reports` reads, and `/v1/chat` with its run fetch.
 
-Ten writes exist alongside them, including the alert acknowledgement that gives
-`FIRING -> ACKED` a trigger, `POST /v1/instruments`, the transaction write, the
-correction, and the two account operations.
+Fourteen routes take a `POST` or a `PUT`. One is `/v1/chat` above; the other
+thirteen are writes: the two alert acknowledgements that give `FIRING -> ACKED` a
+trigger, the rule create and its retire, `POST /v1/instruments`, the transaction
+write and the correction, the two account operations, and the four preference
+writes.
 
 ### Writes that exist
 
 Adding a transaction, adding an instrument, correcting a transaction, and creating
-or closing an account are all forms on `/holdings`.
+or closing an account are all forms on `/holdings`. Writing and retiring an alert
+rule is a form too, on `/alerts`, and is described under alerting.
 
 Adding an instrument enforces three things at the write door that nothing else
 catches in time: the venue must be one this build has a provider for, the
@@ -498,17 +517,17 @@ Chat renders as a stack of question-and-answer cards, each with its own timestam
 and run id, surviving a reload along with the thread it continues and marking where
 one thread ended and the next began.
 
-### Not yet
+**The three pages whose figures move refresh themselves once a minute** -- `/`,
+`/holdings` and `/alerts`, and neither `/reports` nor `/settings`, because a frozen
+report is a frozen report. The island owns the clock and nothing else:
+`router.refresh()` re-runs the server component, so a refreshed number comes off the
+same render path as the first paint rather than a second way of computing it. A
+hidden tab does not poll, returning to one refreshes immediately rather than waiting
+out the interval, and a page with a focused form does not refresh underneath
+somebody typing. The decision is `lib/board.shouldRefresh` rather than two
+conditions inside the island, for the reason `vitest.config.ts` is node-only.
 
-**Auto-refresh**, which is owed and has no unit number. No figure on a page is ever
-re-fetched: pages are `force-dynamic` with `cache: "no-store"`, so a market value is
-correct when the server renders it and never afterwards. The one client that does
-issue a second request is chat, which polls a run it lost the stream to -- a turn it
-already asked for, not a page keeping itself current. The cost
-was measured rather than guessed at 231KB per minute of resolution, which is
-traffic and not storage. What it needs first is a refresh policy, because a page
-that reloads itself has to decide what happens to a form somebody is halfway
-through.
+### Not yet
 
 **The nav rail's status block.** It is designed to show streamer liveness, last tick
 age and the worker heartbeat, and none of the three has an HTTP surface a server
