@@ -4947,3 +4947,12 @@ the world's own tools return.
 single quote has to be written with `ensure_ascii=True`. "Make the fixture
 readable" is the obvious next edit and it breaks the gate.
 
+**A fixture that builds its own object cannot go red when the value space moves.**
+Unit 57 narrowed what `risk_tolerance` may hold, and two fixtures went on passing
+while holding a value the normaliser now refuses -- because they constructed
+`PreferenceEntry` directly instead of going through `normalise`. The six tests that
+did fail were the six that go through a route or a service. So a fixture standing in
+for stored data is a second copy of the rules about that data, and the tier that
+matters is the one whose world is built the way the product builds it. Writing the
+contract tier's version by hand is what makes it able to fail.
+
