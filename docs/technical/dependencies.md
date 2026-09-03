@@ -2452,11 +2452,11 @@ answer, and the first fix anyone reaches for is switching the layer off.
 failure recorded in real traffic so far has been a false positive, so a new
 rule's first question is which correct sentences it refuses
 
-### Two whitelist sources, two guarantees
+### Three whitelist sources, three guarantees
 
-Unit 28 added a second entry point, and the thing to decide before changing
-either is which one a change is about, because they do not agree and are not
-meant to.
+Unit 28 added a second entry point and Unit 57 a third source inside the first,
+and the thing to decide before changing any of them is which one a change is
+about, because they do not agree and are not meant to.
 
 `verify(text, receipts)` grounds a number in a tool transcript, through
 `grounded` -> `renderings`, which admits x1, x100, x0.01 and the two myriad
@@ -2483,6 +2483,24 @@ template rather than a tidy fixture:
 - **A label that contains a number widens it.** `es95_1d` renders as
   "Expected shortfall (95%, 1 day)", which puts 95 and 1 in the whitelist. Wanted:
   a paragraph must be able to name the metric the alert is about.
+
+`stated` is the third source and the only one that is not a tool. It is an
+argument to `verify` rather than a fourth entry point, and
+`agent/verification.stated_from` is the one caller that fills it. A number the
+user themselves put on record -- a whole percent typed into settings -- reaches
+the model in the system prompt and appears in no transcript, so "your 20%
+drawdown limit" quotes what the reader chose and was withheld as a fabrication.
+Two rules travel with it. **Attributable tiers only**, which is
+`domain/preferences.ATTRIBUTABLE` reused rather than a second judgement: a
+default nobody chose may not be called the user's preference, so its digits are
+not the user's figures either. And it is read off the **frozen snapshot** the
+prompt was built from, never live, or a preference changed mid-turn makes a
+correct answer unverifiable.
+
+The cost runs one way, and it is the cost `harvest` already accepts for
+identifiers: a whitelisted value is grounded **anywhere** in the answer, so a 20
+written about something else passes L1. That is a missed hallucination and never
+a blocked correct sentence, which is the trade this module makes on purpose.
 
 ### The product boundary, and why its code is here
 

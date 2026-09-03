@@ -31,6 +31,14 @@ and in [layout.md](layout.md); why is in the untracked working notes.
 
 ## Contents
 
+- [Unit 57: a preference that is a number, and the one figure no tool transcript can vouch for](#unit-57-a-preference-that-is-a-number-and-the-one-figure-no-tool-transcript-can-vouch-for)
+- [Unit 56: four rounds of reader feedback, and three defects the layout tool cannot see](#unit-56-four-rounds-of-reader-feedback-and-three-defects-the-layout-tool-cannot-see)
+- [Unit 55: the price chart, and the baseline that cannot always be drawn over it](#unit-55-the-price-chart-and-the-baseline-that-cannot-always-be-drawn-over-it)
+- [Unit 54: the boundary the prompt was carrying alone, and a verdict with the words taken out](#unit-54-the-boundary-the-prompt-was-carrying-alone-and-a-verdict-with-the-words-taken-out)
+- [Unit 53: a local model measured rather than reasoned, and a default no container could use](#unit-53-a-local-model-measured-rather-than-reasoned-and-a-default-no-container-could-use)
+- [Unit 52b: a page that does not go stale while somebody is looking at it](#unit-52b-a-page-that-does-not-go-stale-while-somebody-is-looking-at-it)
+- [Unit 52a: the input this page never had, and a removal the schema would not let be a delete](#unit-52a-the-input-this-page-never-had-and-a-removal-the-schema-would-not-let-be-a-delete)
+- [Unit 51: the account an alert rule is about, and a sweep that reached only the tiers that had been run](#unit-51-the-account-an-alert-rule-is-about-and-a-sweep-that-reached-only-the-tiers-that-had-been-run)
 - [Unit 50: three deferrals whose premises had expired, and a refusal that was one word for two facts](#unit-50-three-deferrals-whose-premises-had-expired-and-a-refusal-that-was-one-word-for-two-facts)
 - [Unit 49: the message a summary stands in for, and a compaction layer that only ran where nobody needed it](#unit-49-the-message-a-summary-stands-in-for-and-a-compaction-layer-that-only-ran-where-nobody-needed-it)
 - [Unit 48: a local model, and a truncation nothing in the response admits to](#unit-48-a-local-model-and-a-truncation-nothing-in-the-response-admits-to)
@@ -89,6 +97,385 @@ and in [layout.md](layout.md); why is in the untracked working notes.
 - [Unit 6d: the seam that keeps reappearing](#unit-6d-the-seam-that-keeps-reappearing)
 - [Unit 6c: verification wired into the turn, and the seam three columns died at](#unit-6c-verification-wired-into-the-turn-and-the-seam-three-columns-died-at)
 - [Unit 6b: numeric_verify with no caller, and two checks that looked like passes](#unit-6b-numeric_verify-with-no-caller-and-two-checks-that-looked-like-passes)
+
+## Unit 57: a preference that is a number, and the one figure no tool transcript can vouch for
+
+**Built** `risk_tolerance` stops being one of three words and becomes a whole percent
+between 1 and 100: the peak-to-trough fall somebody is willing to hold through.
+Migration 030 translates nothing -- active string rows are superseded, proposed ones
+are **rejected** because an offer that can still be accepted would raise inside a
+request, and `ensure_all_defaults` writes the fresh `default` row at the next worker
+boot. Mapping `moderate` to 20 would have kept the tier, and a tier is a claim about
+evidence: nobody ever filled in a form saying 20.
+
+`_normalise_number` refuses floats, bools and anything out of bounds, so `20.0` and
+`20` cannot both be stored and make `unchanged` answer wrong. `min_value` and
+`max_value` travel on `PreferenceOut` beside the length caps and the form's `min` /
+`max` are set from them; `value` admits `int` on the wire, the one shape here that is
+not a string, because it is a whole percent `jsonb` holds as an integer and not money.
+The prompt renders it with its unit (`_KEY_UNIT`), `/settings` gets a `NumberControl`,
+and `chat@5` / `report@3` follow the segment's new wording.
+
+The number's first consumer is `alerts-view.drawdownDefault`: somebody who said they
+can hold through a 25% fall opens the drawdown rule form with 25 in the box, and the
+form says so rather than pre-filling in silence. Attributable tiers only, portfolio-
+scoped rules get nothing. A preference nothing reads is a preference nothing can be
+wrong about, and that is the whole argument for the key being a number at all.
+
+**Found** A numeric preference is a figure `verify` has nothing to check against.
+`risk_tolerance` reaches the model in the system prompt and appears in no tool
+transcript, so "your 20% drawdown limit" -- which quotes what the reader typed into
+settings -- harvests as an ungrounded number and takes the prose down with it. Until a
+preference held a number this could not arise: a word is nothing for that module to
+check. `verification.stated_from` is the third whitelist source and the only one that is
+not a tool, and it reads `ATTRIBUTABLE`: a tier that may not be attributed may not be
+quoted, and `bool` is refused ahead of `int` for the reason `harvest` gives. Off the
+frozen snapshot, never a live read, or a preference changed mid-turn makes a correct
+answer unverifiable.
+
+Nothing tied a marker's operand to its quote. With three words that barely mattered;
+with a percent it is a real sentence beside an invented number -- a fabricated figure
+carrying a genuine receipt, which is worse than an obvious lie because the receipt
+checks out. `value_not_quoted` closes it and `_quotes_number` bounds the match on both
+sides, so a proposal of 2 is not satisfied by the 2 in "25%".
+
+Two test fixtures built `PreferenceEntry` directly and stayed green while holding a
+value the normaliser now refuses -- a fixture that bypasses `normalise` cannot go red
+when the value space moves, which is the property that made it worth writing the
+contract tier's version by hand. Six contract tests did fail, and they were the six
+that go through a route or a service. Two of them asserted `str(before) in system`
+against a JSON system prompt full of dates and prices, which is a substring test that
+answers about one of those; both read the rendered `risk_tolerance: N%` line now.
+
+And `PreferenceBody.value` still described "a choice, a list of exclusions, or free
+text" after `openapi.json` had been regenerated. The drift gate compares the committed
+file to the code and both carried the old sentence, so a description can go stale in
+both places at once and pass. Prose in `openapi.json` is API documentation and no gate
+reads it.
+
+**Left** `tests/unit/test_preferences.py` still builds one `default`-tier fixture on
+the retired vocabulary; it passes for the reason above. `settings-view.asNumber`
+answers `null` for a leftover string so a card cannot render as a preference nobody
+set -- defence rather than a path, since the migration leaves no such row. And the flow
+between the two surfaces is one way: a rule whose threshold the reader edits writes
+nothing back to the preference it started from.
+
+## Unit 56: four rounds of reader feedback, and three defects the layout tool cannot see
+
+**Built** The three write entry points on `/holdings` wear `buttonClass()`, adding a
+transaction taking the brief's one `primary` per view. The chat composer moved to the
+bottom as a band rather than a card and the stack stopped being reversed in the same
+change -- the rule is that the answer to the question just asked sits against the
+input, so the two follow each other. The rail is 420px, `nav.chat` and `chat.heading`
+are one word, the transcript scrolls itself and stops following when the reader scrolls
+up, and `<button>` gets a `cursor: pointer` rule in `@layer base`. Realized P&L takes
+the money channel through `ledgerToneClass` and not `pnlToneClass`, because nothing in
+a realized figure came from a price; the portfolio's `total_realized` deliberately does
+not, since that sum is taken unconverted. The price and P&L charts became one block
+with the P&L series as a native `<details open>`, one range control, and a disclosure
+that wears a control's clothes.
+
+**Found** The reader could not find where to change a holding, add an instrument or
+open an account. All three existed, on one page, as small underlined phrases in a panel
+header -- the entry point to every write this product has, rendered as chrome.
+`Button.tsx`'s own docstring already recorded that defect happening once.
+
+`measure_layout.py` cannot see a whole class of this. Its overlap check **excludes
+absolutely positioned elements**, on the stated reasoning that overlap is what position
+exists for, and every tick label on every chart here is absolutely positioned -- so it
+reported a clean page at every width in both locales while a date label sat on top of
+the chat rail. A person looking at the screen found it.
+
+`buttonClass("secondary", "h-7 w-7 px-0")` rendered an empty box: `SHARED` carries
+`px-3`, the appended `px-0` has the same specificity, and which wins is decided by the
+order Tailwind emits them rather than the order they are written. 28px of button minus
+24px of padding left 4px for a glyph. Twice a negative margin widened a box past its
+container and put the padding inside the widened box -- `-mx-3` on the composer, then
+`-mr-2 pr-2` on the transcript eight lines below a comment describing the first.
+Tailwind v4's preflight has no `cursor` rule for a button where v3's did, so half the
+controls pointed one way and half the other, which reads as some of them being dead.
+
+The two charts were the same picture. Where quantity does not move inside the window,
+unrealized P&L is an affine transform of the price -- the same curve against a
+different axis -- and against the demo ledger at the default range **12 of 16 holdings
+were literally identical**. The four that were not are what the second series is for.
+Also: the three suggested questions were always the same three and two of them named
+one coin; and `board.ts` already had a `MISSING` which is a `freshness` state, so
+comparing a formatted money string against `"missing"` was a branch that could never be
+taken.
+
+**Left** `/chat` overflows the page by 6px, because the top bar is `py-2` around a
+wrapping flex row and measures 54px at 1440x900 against the 3rem `AppShell` assumes.
+Written down rather than tuned: a figure fitted to one viewport is wrong at every other
+one.
+
+## Unit 55: the price chart, and the baseline that cannot always be drawn over it
+
+**Built** `GET /v1/bars/{symbol}` and the price chart the holding page's brief had asked
+for. The slot had held the unrealized-P&L series, labelled as what it was rather than
+dropped under the price chart's heading; both are on the page now, because a price
+series and a P&L series answer different questions and one is not the other drawn
+smaller. `get_bars` was **absent rather than stubbed** until a page asked for it, and it
+needed no new store function -- `bars.daily_closes` already takes `adjust_kind` as a
+keyword, which is the rule every reader of that table follows.
+
+The series is `raw`, and that is the only decision this endpoint makes: valuation marks
+against `raw` and returns read `back`, and a price chart is the first thing here that is
+neither. `back` is continuous across a split and is not a price anybody could have paid.
+`plotSeries` gained an optional mark, projected by the **same scale as the line** and
+dropped rather than clamped outside the drawn domain, because a line pinned to the top
+of the box says the cost was the window's high.
+
+**Found** The average cost cannot always be drawn over the price. NVDA's 10:1 of
+2024-06-10 takes the raw close from 1208.88 to 121.79 in a day while the ledger's
+average is post-split at 92.39, so the line says a position was deeply underwater for
+eight months. The prices are right and the average is right; the comparison is not. The
+baseline is withheld and the chart still draws, which is this codebase's usual shape.
+The split is read out of the ledger rather than inferred from the prices -- a ratio test
+against `back` catches every dividend too, and the threshold that would separate them is
+a magic number standing where an exact fact was available.
+
+Two defects the rendered page found, both copy asserting something that is not there.
+AAPL over one month said "the dashed line is your average cost" with no line: 250.55 is
+below a month of trading, the mark was correctly dropped, and the sentence was left
+describing it. KO said "your average cost is 0.00" -- it is the fully closed position,
+and zero is not a price anything traded at, so a closed holding has no baseline at all.
+That is `absent` and not `withheld`: nothing objected, there is simply no average. The
+first version of the projection did the arithmetic in the component with
+`Number.parseFloat`, which eslint refuses outside `lib/money.ts` and was right to.
+
+**Left** No `account` parameter, and the absence is the design: a price is a fact about
+the instrument, so a scoped series would imply prices differ per account and
+`not_held_in_scope` cannot be true of a price. `test_gates.py`'s map is widened with
+that written down, because it is a different answer from every other handler in the
+module.
+
+## Unit 54: the boundary the prompt was carrying alone, and a verdict with the words taken out
+
+**Built** Two sections of the system prompt -- what the assistant is not for, and the
+verdict it does not give -- and then the code that enforces the second, because this
+project's own rule is that a prompt may only ask for what something checks.
+`directional_findings` had run on every notification and report since Unit 28 through
+`verify_within`; `verify()` never called it, so chat -- the one channel where somebody
+can ask for a recommendation, be refused, and ask again -- was the one channel where the
+boundary was prose. `verdict_findings` is a second function and not a parameter on the
+first: one reads the answer alone and one cannot work without what was asked.
+
+**Found** Wiring the existing check unchanged would have made the product worse.
+Measured on eight real answers from a live turn, three failed and **every one of them
+was a correct refusal**: on a report nobody asked anything, so "sell" appears only when
+it is instructing, while an answer to "should I sell NVDA?" has to name what it is
+refusing. Meanwhile the leak this was wanted for -- a bare "yes" to "is my portfolio too
+concentrated to be safe?" -- carries no phrase at all. Unchanged, the guard would have
+withheld every good refusal and published the one bad answer.
+
+Shipped, it withheld a correct answer on its first real thread: "did I ever sell any of
+it?" answered "Yes, you did sell some of your AAPL shares" and blocked on `sell`. The
+exemption covered refusals only, and a refusal is not the only way an answer has to use
+the word. The rule the distinction actually rests on is that **an imperative has nothing
+in front of the verb** -- an auxiliary, an infinitive marker, a negation or an article
+makes it a mention. Chosen against the alternative with data rather than by argument:
+eleven correct answers and seven real violations, the lead-word rule 11/11 and 7/7,
+dropping the bare verbs outright 11/11 and 5/7.
+
+The bare verdict needs the question, and only the question tells the two apart: "no" is
+exactly right for "do I hold TSLA" and a verdict for "is my NVDA position too big". No
+seam moved -- the hook already receives the whole `TurnContext`. The first version of
+the answer side asked that a judgement come with a figure, and live traffic falsified it
+inside this commit's own working tree: the model answered "No" and appended the HHI and
+the top weight, and a verdict with arithmetic under it is still a verdict.
+
+And a turn that produced nothing was being recorded as a short successful one. A
+response asking for no tool and carrying no content took the answering branch,
+verification passed on the empty string -- no number is unsourced and no phrase is
+directional, which is exactly what a clean answer looks like -- and the run was written
+`completed` with no `message` row behind it. Seen on qwen3.5:4b's thinking pass: 537
+output tokens, empty content. Section 6 already refuses that shape for budget
+exhaustion; this is the same shape through the one door nothing was watching.
+
+Separately and unrelated to any of it, `ES >= VaR` was broken by float division on a
+flat tail: `sum(tail) / len(tail)` lands one ulp on the wrong side and `_out` quantizes
+the pair to neighbouring eight-place decimals -- es 0.11499942 against var 0.11499943.
+Hypothesis found it on a new seed and cached the counterexample, which is how a test
+that had always passed became one that always failed.
+
+**Left** A verdict phrased as description is not caught. The vocabulary of evaluation is
+open and a wording outside both lists gets nothing -- the prompt carries the rest, which
+is the honest split rather than a claim of cover.
+
+## Unit 53: a local model measured rather than reasoned, and a default no container could use
+
+**Built** qwen3.5:4b in `KNOWN_MODELS` and `budget.PRICING` -- pricing first, because
+`Budget` prices the whole chain before the run opens and `cost_of` raises on a model it
+cannot price, so the other order has a commit in it where the provider cannot start.
+`DEFAULT_MODELS` is deliberately untouched: the chain stays qwen2.5:7b then qwen3:8b and
+this is reached by naming it in `LLM_MODEL`, which is how the 14B entry has always
+worked. Plus the README quickstart a fresh clone actually needs.
+
+Measured rather than reasoned, the way this file's table always has been: 3.16GB of
+weights, and at `num_ctx` 16384 it sits at 5.98GB resident with 100% of it in VRAM, read
+off `/api/ps`. That is below qwen2.5:7b's 6.3GB at the same window, so it is the first
+entry that leaves headroom rather than filling the card. A warm three-tool turn finished
+in 19.1s against chat's 45,000ms; the same turn cold took 45.9s and was recorded
+`budget_exceeded`. Cold load is the whole difference.
+
+**Found** `OLLAMA_BASE_URL` was *set* in `.env.example` rather than left blank, and that
+one uncommented line meant no container could ever reach Ollama. The value is right for
+a shell and wrong for a container, `compose.dev.yml` carries the container's answer as a
+`:-` default, and `:-` only fires when the variable is unset -- compose interpolates
+`.env` before its own default can apply. Two comments described the split correctly, in
+`settings.py` and in `compose.dev.yml`, and neither could prevent it: the mechanism that
+decides is interpolation order, and neither file is where that is visible.
+
+The quickstart ended at an empty board. No migration seeds `txn`, because a seed
+migration's `downgrade` would have to be `DELETE FROM txn` -- the first thing to break
+the invariant the table exists to hold -- so the ledger is a data file and a loader, and
+both were documented only in `operations.md`. The one path a stranger takes was the one
+path that did not work, and it failed silently: every service healthy, `/readyz` green,
+nothing in any log, and a page of zeros that reads as a broken product rather than an
+unseeded one. `INTERNAL_API_TOKEN` moved into the first block for the same reason -- an
+unset token 401s the UI's own server-side fetches, which is a whole application
+rendering nothing from a variable the old quickstart never named.
+
+Two costs are the model rather than the wiring. It writes the annotation grammar
+unreliably -- `pct(x)` with one argument where the operator takes two -- so an answer
+carrying several derived figures is withheld by `numeric_verify` rather than published,
+which is the guardrail working and the answer still lost. And with thinking on it can
+spend a whole output budget reasoning and return empty content, which Unit 54 turned
+into an outcome.
+
+**Left** The default chain is unchanged, so nothing reaches this model unless somebody
+names it.
+
+## Unit 52a: the input this page never had, and a removal the schema would not let be a delete
+
+**Built** `/alerts` could list rules and acknowledge them; every rule in the database
+had been written by a migration, so there was no create path anywhere -- no store
+function, no service function, no route -- and the page's own docstring said why, naming
+a blocker migration 029 had answered one unit earlier. The form and the docstring are
+both fixed here.
+
+**Removing a rule is retiring it, and the schema decided that rather than taste.**
+`alert_state` and `alert_event` both reference `alert_rule(id)` with no `ON DELETE`, and
+`alert_event.rule_version` is what says which threshold an alert three months ago fired
+on. So `retire_rule` clears `is_current`, the row stays, and the partial unique index is
+freed so the key can be written again -- with the version derived as `max(version) + 1`.
+Only what can be evaluated may be created, and `CREATABLE_TYPES` is derived by calling
+`capability` rather than by listing: a form that could write the rest would be a button
+that makes something guaranteed never to fire, rendered as a rule being watched.
+Ownership is read rather than assumed -- `create_rule` reads `all_accounts` and answers
+`unknown_account`, which is the door Unit 51 left open.
+
+**Found** `DELETE` on a rule the worker had already evaluated fails on
+`alert_state_alert_rule_id_fkey`, confirmed the hard way while cleaning up after a live
+test. The version collision appears only on the *second* create, which is the one nobody
+runs by hand. The empty state was a dead end: it returned before the create panel, so a
+reader with no rules -- the one who most needs to write one -- had no way forward. And
+`_METRIC_RENDERING` held "is this a percentage" as the first element of a tuple in
+`services/`; the form needs the same fact, and a second copy fails silently -- a form in
+percent against a mail in ratios writes a rule that fires a hundred times early and a
+notification that correctly says so. It is `domain/alert_rules.METRIC_IS_PERCENT` now.
+
+**Left** Thresholds and both ids cross the wire as digit strings, so nothing on this
+path had to reach for `Number()`. A third rule type gaining an evaluator opens the form
+with no edit here.
+
+## Unit 52b: a page that does not go stale while somebody is looking at it
+
+**Built** One auto-refresh island, on the three pages whose data moves and on neither
+`/reports` nor `/settings`, because a frozen report is a frozen report. Confirmed off
+the rendered payload rather than from the imports.
+
+It owns the clock and nothing else, which is section 8's rule for a live figure on a
+page that otherwise ships no client JavaScript, read as narrowly as it can be:
+`router.refresh()` re-runs the **server** component, so every number is still produced
+by the same render path as the first paint. A client-side fetch would have introduced a
+second way to compute a figure, which is what this project spends its layering on
+avoiding. `/` and `/holdings` shipped zero client JavaScript, and giving that up was
+decided rather than drifted into -- a page whose prices move and never change is worse
+than three kilobytes of clock.
+
+**Found** Every page was `force-dynamic` and correct at the moment it rendered, and
+nothing ever re-fetched: a board left open through a session showed the opening price
+all afternoon under a freshness label that was itself stale. `as_of` said so honestly,
+which is the only reason that was a wart rather than a lie.
+
+Two conditions, both for a failure that happens rather than one that could. A hidden tab
+does not refresh, or a dozen forgotten tabs poll the API once a minute each for a reader
+looking at none of them -- and returning to a tab refreshes immediately rather than
+waiting out the interval, because an hour-old tab is the staleness this is for. A
+focused form does not refresh either: `/holdings` and `/alerts` both carry forms now,
+and a re-render underneath somebody typing is the data loss nobody can report -- they
+typed, it went, and nothing recorded a failure. React would probably preserve an
+uncontrolled input through a patch, and "probably" is not the standard for a half-entered
+transaction.
+
+**Left** The decision is `lib/board.shouldRefresh` and not two conditions inside the
+island, for the reason `vitest.config.ts` is node-only: a condition written in a
+component is a condition with no possible test. `REFRESH_SECONDS` lives in `lib/` for
+the reason `LiveDuration`'s docstring records -- a server component importing a
+non-component value from a `"use client"` module gets a client reference rather than the
+value.
+
+## Unit 51: the account an alert rule is about, and a sweep that reached only the tiers that had been run
+
+**Built** `schemas/alert_rule.v2.json`, migration 029, and the two halves either side of
+it: the account goes into the rule's `spec` and becomes required, and then it reaches a
+reader. In `spec` rather than in a column is what keeps it cheap -- one rule belongs to
+one account, so `(rule, instrument)` still identifies an alert, `alert_state` is not
+widened, `events_for`'s `IS NOT DISTINCT FROM` is unchanged and existing `/alerts` URLs
+keep resolving. `services/alerts._account_of` is the enforcing copy of that schema,
+because the project carries no `jsonschema` dependency and the document can refuse
+nothing by itself: required for every instrument-scoped type and **forbidden** for
+`metric_threshold`, whose metric has no account dimension at all.
+
+`cost_basis` joins `EVALUATED_REFERENCES` with it, and that is the reason the two landed
+together. `prev_close` and `day_open` are pure price comparisons, so a rule fires at the
+same instant under every account and the account is a label; cost is folded per account,
+so one price gives two answers -- 90 against an average of 100 is 10% and against 200 it
+is 55%. The fold runs once per (user, account, day) for the whole run, counted by a test
+rather than trusted, because a cache keyed on the wrong thing still returns the right
+number.
+
+The fan-out is deliberately **not** narrowed to what the account holds: a rule that
+vanished from `/alerts` the moment its account emptied would be indistinguishable from
+one being watched. Two fields cross the wire, and the second is not decoration -- an
+`account_id` that resolves to no name is a broken reference, and with a single field it
+would render as the portfolio-scoped answer, the widest available claim drawn from the
+least information. Names come from `all_accounts` and never `accounts_for`, or a closed
+account loses its name and closed becomes indistinguishable from deleted.
+
+**Found** Making a field required sweeps only the tiers you run. `account_id` invalidated
+every seeded instrument-scoped spec; sixteen unit and contract tests went red, were
+fixed, the gate went green and four commits shipped -- while `tests/e2e/conftest.py` kept
+writing accountless rules, because that tier had not been run. The walking-skeleton
+acceptance then timed out after four minutes waiting for `FIRING`, with the worker
+logging the reason once a minute. The gate had said so: `SKIP pytest e2e | not
+requested`, and under it `Skipped checks did NOT pass -- they did not run`. What a person
+carries away from that screen is `15 passed, 0 failed`. The shape of the lesson is that a
+change invalidating **data** rather than code is invisible to every type checker, and the
+only enumeration is every place that writes the thing.
+
+`_read` dispatched on the reference as `if prev_close ... else <day_open>`, correct only
+while `EVALUATED_REFERENCES` held exactly two -- a third would have gone down the
+`day_open` arm and produced a wrong number with no error. A position folded to flat keeps
+a real `avg_cost`, so a closed holding reported a drawdown against it for ever: missing
+is not zero, one layer in from where this project usually states it. The plan's
+"assign existing rules to the account holding the instrument" does not survive the
+schema, because `alert_rule` has no `instrument_id` and the data lands in the ambiguity
+anyway -- BTCUSDT is held by two accounts. And `test_agent_tools.py` was green by luck,
+taking its rule from `WHERE is_current LIMIT 1` with no `ORDER BY`.
+
+One thing worth keeping from how the e2e failure behaved: the worker degraded correctly.
+One `ERROR unusable alert rule, skipping` per evaluation, every other rule still
+evaluated, no dead job -- the branch `_rule_from_spec`'s try block exists for, never
+exercised against a real running worker until then.
+
+**Left** `_account_of` checks that an account id is *present*, not that it belongs to
+this user; today a foreign id surfaces as a null `account_name` on the page, and the
+write door is where it should be refused -- which Unit 52 built. Three expired refusals
+remain (`vol_normalized_drop`, `trailing_high_n`, and the two benchmark metrics), and a
+notification body still does not name the account.
 
 ## Unit 50: three deferrals whose premises had expired, and a refusal that was one word for two facts
 
