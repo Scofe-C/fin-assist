@@ -4697,9 +4697,12 @@ nothing to disagree with. Making it a second real producer is the thing not to d
 ## System prompt or skill
 
 Evaluations must re-run, and the bump goes on **the one that changed**. There are
-four version numbers -- `prompt_version`, `toolset_version`, `skillset_version`,
-`facts_version` -- and `prompt_version` itself has three namespaces, `chat@`,
-`report@` and `alert_enrich@`, which also move independently.
+five version numbers -- `prompt_version`, `toolset_version`, `skillset_version`,
+`facts_version` and `SUMMARIZER_VERSION` -- and `prompt_version` itself has three
+namespaces, `chat@`, `report@` and `alert_enrich@`, which also move independently.
+`summary@` is deliberately **not** a fourth of those namespaces: rewording the
+summarizer does not invalidate a chat evaluation, and rewording chat does not make
+an old summary wrong.
 
 They are separate so that a result can be attributed to what moved. That is the
 whole value, and it is destroyed in **both** directions. Bumping nothing after an
