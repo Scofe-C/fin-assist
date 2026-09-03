@@ -147,8 +147,7 @@ app/
     ingest_poll.py     daily bars + FX, scoped by instrument_alias       partial
                        (three sources that each own their instruments, not a
                        fallback chain)
-    portfolio.py       six of Block 03's seven reads                     partial
-                       (`get_bars` is the seventh and has no reader)
+    portfolio.py       Block 03's seven reads                              built
     report.py          build_facts (which also freezes the preference snapshot,
                        read back by _focus_of), render_facts, facts_csv,
                        mail_payload, and the archive's three reads         built
@@ -303,11 +302,11 @@ frontend/
   app/page.tsx         the portfolio overview: KPIs and both banners. No
                        holdings table                                      built
   app/holdings/        the full position list: five renderings, URL-held sort
-                       and filter, cards below 768, and both forms         built
+                       and filter, cards below 768, and three forms        built
   app/holdings/[symbol]/
                        one holding: the facts, the always-present method note,
-                       and the ledger                                    partial
-                       (no price chart -- no endpoint serves one)
+                       the ledger, and the price and P&L charts          partial
+                       (no transaction entry point)
   app/chat/            the chat surface: a stack of question-and-answer
                        cards, newest first                                 built
   app/reports/         the archive, one report, and a printable view sharing

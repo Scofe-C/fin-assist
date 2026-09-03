@@ -323,9 +323,6 @@ direction the schema pins and is not a position event at all.
 **Realised P&L at each transaction's own exchange rate** is still missing. Period
 P&L already converts each day at that day's rate.
 
-**`get_bars`**, the seventh of Block 03's portfolio reads, has no reader. It is what
-the empty price-chart slot on the holding detail page is waiting for.
-
 ---
 
 ## The agent and chat
@@ -516,6 +513,15 @@ happen.
 Chat renders as a stack of question-and-answer cards, each with its own timestamp
 and run id, surviving a reload along with the thread it continues and marking where
 one thread ended and the next began.
+
+The holding detail page draws a price series and an unrealised P&L series as two
+charts, because a price series and a P&L series answer different questions and one
+is not the other drawn smaller. The prices are `raw` and say so on the wire:
+valuation marks against `raw`, returns read `back`, and a price chart is neither --
+`back` is continuous across a split and is not a price anybody could have paid. The
+average-cost baseline over it is withheld where a split sits in the window, since
+the ledger's average is post-split and the raw closes are not, and absent for a
+closed position. The chart still draws either way.
 
 **The three pages whose figures move refresh themselves once a minute** -- `/`,
 `/holdings` and `/alerts`, and neither `/reports` nor `/settings`, because a frozen
