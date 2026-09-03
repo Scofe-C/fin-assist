@@ -3823,6 +3823,72 @@ since `risk_tolerance` became a number: a range, answering `invalid_value` besid
 length caps rather than a 422, because it is a rule about preferences and not about
 wire shape.
 
+## An address a person can be reached at
+
+`app_user.email` came with migration 002, was written once by migration 012's seed, and
+had **no writer in `app/` at all** until there was a form for it. Every alert and every
+report mail has been addressed to `dev@localhost` since the day it was written, which is
+a delivery path nobody could see and nobody could change.
+
+**It is not a preference, and keeping it out of that table is the decision this row
+exists for.** `user_preference` is append-only, its keys are a closed five, and every row
+carries a tier saying how much evidence there is that the user meant it -- because a
+preference can be *inferred* from a conversation, and a prompt has to know the difference
+between "they said this" and "we guessed". An address has nothing to infer, no tier to
+attribute, and no business in a prompt. Storing it there would hand it a provenance
+vocabulary with no use and put personal data one `active_for` call away from the prompt
+builder. The frontend split follows: `lib/contact-view.ts` rather than `settings-view.ts`,
+whose whole subject is tiers, and its own card outside the five rather than a sixth in the
+row -- where the absent tier line would read as provenance that failed to load.
+
+**An `UPDATE`, not an appended row**, and the precedent is `account`: also not on section
+6's append-only list, which is why closing one is an `UPDATE` while correcting a `txn` is
+a row. The difference is what reads the history. Every figure derived from a ledger
+correction changes, so both rows stay and name each other; nothing computes from a
+previous address, so keeping one would be keeping a copy of somebody's personal data for
+no reader.
+
+**`CONTACT_OUTCOMES` is a fourth closed set over one `outcome` string**, after
+`WRITE_OUTCOMES`, `CREATE_OUTCOMES` and `DEACTIVATE_OUTCOMES`. `updated` and `unchanged`
+are shared and mean the same thing everywhere; `invalid_email` is this set's alone and
+must stay so, because it names a rule and a page reading it out of the wrong vocabulary
+would word it as a different action. The two `unreachable` constants spell the same word
+in two modules deliberately -- they land in different query parameters, and sharing the
+constant invites sharing the parameter, after which one page's failed write renders inside
+another page's card.
+
+**`unchanged` writes nothing**, which is what makes `PUT` idempotent by construction
+rather than by claim -- `PUT /v1/preferences/{key}` is the precedent. Asserted on `xmin`
+rather than on the stored value, because a value assertion passes for a write that stored
+the same string, and a reload that re-posts the form must not read as a change.
+
+**The check is generous on purpose, and refusing `dev@localhost` is a consequence.**
+`domain/contact` does not implement RFC 5322 and does not try: a conforming address may
+carry quoted strings, comments and bracketed literals, and the only evidence an address
+works is a message arriving at it. So the bar is "refuse what is certainly a typo", and
+being generous is the safe direction -- a rejected good address locks somebody out of
+their own notifications, while an accepted bad one is a bounce, which is visible. One
+consequence is worth stating rather than discovering: the domain must contain a dot, so
+the seed address is one this form will not accept. That is correct. The seed is a sink for
+MailHog, not a person, and the two should not be interchangeable.
+
+**Not case-folded.** The domain is case-insensitive and the local part is not -- RFC 5321
+leaves it to the receiving host -- so lower-casing changes the address rather than tidying
+it. `normalise_email` trims and stops, and it is one function so the comparison that
+answers `unchanged` and the value that gets written normalise identically.
+
+**A mail already queued keeps the address it was enqueued with.** `store/alerts` joins
+`u.email AS user_email` on the rule fan-out and `services/alerts` writes it into the
+outbox payload's `to`; `agent_report` reads it through `users.fetch`. So `build_message`
+resolves the recipient from the payload and never from the table, and changing the address
+does not redirect a message already written. That is the channel's existing rule --
+`attach_narrative` is a compare-and-set precisely because a mail is not editable after it
+is sent -- and not an oversight. Guarded structurally rather than end to end: a
+queued-but-unsent row has a short window, so a test that waited for one would quietly stop
+running, and `inspect.signature(build_message)` naming one parameter is the claim that
+cannot rot. Read through `inspect` and not off the source text, which a docstring
+satisfies.
+
 ## A preference that is a number
 
 `risk_tolerance` was one of three words and is a whole percent between `MIN_VALUE` and

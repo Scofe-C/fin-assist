@@ -843,6 +843,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/user/contact": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Where this user's notifications are sent
+         * @description The address `/settings` renders, and the one the outbox addresses mail to.
+         *
+         *     Deliberately the same read the mail path resolves, so the page cannot show an
+         *     address that notifications are not going to.
+         */
+        get: operations["contact_v1_user_contact_get"];
+        /**
+         * Set the address notifications are sent to
+         * @description Store it, or say why not.
+         *
+         *     A mail already queued keeps the address it was addressed to: the outbox payload
+         *     carries `to`, captured when the row was written. That is the channel's existing rule
+         *     -- a mail is not editable after it is sent -- rather than an oversight, and
+         *     `services/user` records it.
+         */
+        put: operations["put_contact_v1_user_contact_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/venues": {
         parameters: {
             query?: never;
@@ -1221,6 +1253,32 @@ export interface components {
             question: string;
         };
         /**
+         * ContactOut
+         * @description Where this user's notifications go.
+         *
+         *     One field, and it stays a document rather than becoming a bare string: a response
+         *     that is a JSON scalar cannot gain a second field without every client changing, and
+         *     the next thing anybody asks of this endpoint is whether the address is verified.
+         */
+        ContactOut: {
+            /** Email */
+            email: string;
+        };
+        /**
+         * ContactWriteOut
+         * @description A 200 with a token, the shape `AccountWriteOut` and `PreferenceWriteOut` use.
+         *
+         *     `contact` is the stored row on the two branches that have one and `None` on a
+         *     refusal, so a page never has to decide what to display from a value it was not given.
+         *     On `unchanged` it is present and is the address already stored -- nothing was written,
+         *     but the answer still describes what is in the table.
+         */
+        ContactWriteOut: {
+            contact: components["schemas"]["ContactOut"] | null;
+            /** Outcome */
+            outcome: string;
+        };
+        /**
          * ContributionOut
          * @description One holding's share of the window's change in unrealised P&L.
          *
@@ -1288,6 +1346,25 @@ export interface components {
              * @description True to record the preference, false to decline it.
              */
             accept: boolean;
+        };
+        /**
+         * EmailBody
+         * @description One submitted address.
+         *
+         *     `extra="forbid"`: a body is a contract between a deployed frontend and a deployed
+         *     API, and a silently ignored field is a setting somebody believes they saved.
+         *
+         *     The length bound is the wire's, not the rule's. `domain.contact.check_email` owns
+         *     what a valid address is and answers `invalid_email` rather than a 422, because that
+         *     is a rule about addresses rather than about wire shape -- the same split
+         *     `PreferenceBody` draws against `domain.preferences`.
+         */
+        EmailBody: {
+            /**
+             * Email
+             * @description The address alert and report notifications are sent to.
+             */
+            email: string;
         };
         /** FactsV1 */
         FactsV1: {
@@ -3467,6 +3544,72 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TxnWriteOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    contact_v1_user_contact_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Internal-Token"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ContactOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    put_contact_v1_user_contact_put: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Internal-Token"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EmailBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ContactWriteOut"];
                 };
             };
             /** @description Validation Error */

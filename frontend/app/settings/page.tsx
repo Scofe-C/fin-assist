@@ -12,6 +12,9 @@ import { collapsedPanels } from "../../lib/panels-server";
 import { fetchJson } from "../../lib/server/api";
 import { decidedFrom, decisionOutcomeKey, orphanOutcome } from "../../lib/proposals-view";
 import { markProposalSeen, markSeen, readPreferences } from "../../lib/server/preferences";
+import { savedEmailFrom } from "../../lib/contact-view";
+import { readContact } from "../../lib/server/user";
+import { ContactCard } from "../../components/settings/ContactCard";
 import { savedFrom } from "../../lib/settings-view";
 
 /**
@@ -81,6 +84,11 @@ export default async function Settings({
   const decided = decidedFrom(params);
 
   const result = await readPreferences();
+  // A second read, and its failure is independent of the preferences read's. They come
+  // from two endpoints over two tables, and a page that hid the address because the
+  // preference read failed would be reporting a fault in the wrong subsystem.
+  const contact = await readContact();
+  const emailOutcome = savedEmailFrom(params);
 
   const switcher = (
     <ScopeSwitcher accounts={accounts} current={scope} t={t} basePath="/settings" />
@@ -129,6 +137,22 @@ export default async function Settings({
   return shell(
     <Panel title={t("settings.title")} meta={switcher}>
       <p className="text-fg-muted mb-4 max-w-prose text-sm">{t("settings.intro")}</p>
+
+      {/*
+        Above the preference cards and outside their list, because it is not one of them:
+        the five carry a tier and this carries none. First because it is the one setting
+        on this page with a consequence a reader can miss -- every alert and report mail
+        has been going to migration 012's seed address, and until now there was nowhere
+        to see that, let alone change it.
+      */}
+      <div className="mb-4 flex max-w-prose flex-col gap-3">
+        <ContactCard
+          contact={contact.ok ? contact.data : null}
+          outcome={emailOutcome}
+          accountId={scope}
+          t={t}
+        />
+      </div>
 
       {/*
         One banner rather than a card per absent key. A key with no row is a fact

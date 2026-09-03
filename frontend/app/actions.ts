@@ -9,6 +9,7 @@ import { postAck, postRetire, postRule } from "../lib/server/alerts";
 import { postInstrument } from "../lib/server/instruments";
 import { postReversal, postTxn } from "../lib/server/ledger";
 import { decideProposal, putPreference } from "../lib/server/preferences";
+import { putEmail } from "../lib/server/user";
 
 import {
   CLOSED_PARAM,
@@ -18,6 +19,10 @@ import {
 } from "../lib/account-form";
 import { LOCALE_COOKIE } from "../lib/locale";
 import { currentLocale } from "../lib/locale";
+import {
+  SAVED_PARAM,
+  UNREACHABLE as CONTACT_UNREACHABLE,
+} from "../lib/contact-view";
 import { RAIL_COOKIE, storedRailWidth } from "../lib/rail-width";
 import {
   PANEL_FIELD,
@@ -310,6 +315,48 @@ export async function savePreference(formData: FormData): Promise<void> {
   // the two must not read alike: "that is not a valid value" is an answer, and "the
   // API did not answer" is not.
   query.set("outcome", result.ok ? result.data.outcome : UNREACHABLE);
+
+  refresh();
+  redirect(`/settings?${query.toString()}`);
+}
+
+
+/**
+ * Save the address notifications go to, then land back on `/settings`.
+ *
+ * Its own action rather than a branch in `savePreference`, because an address is not a
+ * preference: there is no key, no kind, no tier, and its outcome vocabulary is a
+ * different closed set. Sharing the action would mean one redirect carrying two
+ * unrelated `outcome` spellings, and a page that had to work out which one it was
+ * reading.
+ *
+ * One parameter rather than `savePreference`'s two. That one has to name *which card*
+ * the sentence belongs to, because there are five; there is one address, so a key in the
+ * URL would be a constant -- and a constant in a URL can disagree with the page reading
+ * it.
+ *
+ * **Nothing here validates the address.** `domain/contact.check_email` is the one place
+ * that decides what may be stored, and a second copy in the frontend would be a second
+ * thing to change -- and, worse, a stricter copy would refuse an address the backend
+ * would have accepted, with no token to explain it. A refusal comes back as
+ * `invalid_email` and the page renders the sentence for it.
+ */
+export async function saveEmail(formData: FormData): Promise<void> {
+  const submitted = formData.get("email");
+  // An empty box is not a way to clear an address: `email` is `NOT NULL` and a user with
+  // no address is a user whose alerts go nowhere. Changing nothing is the outcome that
+  // cannot break a delivery path somebody is relying on, which is the rule `togglePanel`
+  // follows for an unknown panel -- and the backend would refuse it anyway.
+  if (typeof submitted !== "string" || submitted.trim().length === 0) return;
+
+  const result = await putEmail(submitted);
+  const account = formData.get("account");
+  const query = new URLSearchParams();
+  if (typeof account === "string" && account.length > 0) query.set("account", account);
+  // `ok: false` is a transport failure rather than an outcome the API reported, and the
+  // two must not read alike: "that is not a valid address" is an answer, and "the API did
+  // not answer" is not.
+  query.set(SAVED_PARAM, result.ok ? result.data.outcome : CONTACT_UNREACHABLE);
 
   refresh();
   redirect(`/settings?${query.toString()}`);

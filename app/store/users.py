@@ -29,6 +29,29 @@ async def fetch(conn: AsyncConnection, *, user_id: int) -> dict[str, Any] | None
     return await cur.fetchone()
 
 
+async def set_email(conn: AsyncConnection, *, user_id: int, email: str) -> bool:
+    """Write one user's address. True if a row was updated.
+
+    The first write `app_user` has ever had outside migration 012's seed, and a plain
+    `UPDATE` rather than an appended row: `app_user` is not on ARCHITECTURE section 6's
+    append-only list, and the precedent is `account`, which is not append-only either --
+    which is why closing one is an `UPDATE` and correcting a `txn` is a row.
+
+    That difference is not arbitrary. A ledger correction has to stay visible because
+    every figure derived from it changes; an address has no history anything computes
+    from, and keeping the old one would be keeping a copy of somebody's personal data
+    for no reader.
+
+    False means no such user. The caller has already read the row, so in practice it
+    means the user was removed between the two statements -- reported rather than
+    assumed, the shape `deactivate_account` uses for the same race.
+    """
+    cur = await conn.execute(
+        "UPDATE app_user SET email = %s WHERE id = %s RETURNING id", (email, user_id)
+    )
+    return await cur.fetchone() is not None
+
+
 async def base_currencies(conn: AsyncConnection) -> set[str]:
     """Every currency a user reports in. The other half of the FX poller's pairs."""
     cur = await conn.execute("SELECT DISTINCT base_currency FROM app_user")

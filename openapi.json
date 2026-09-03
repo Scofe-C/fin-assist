@@ -1029,6 +1029,45 @@
         "title": "ChatRequest",
         "type": "object"
       },
+      "ContactOut": {
+        "description": "Where this user's notifications go.\n\nOne field, and it stays a document rather than becoming a bare string: a response\nthat is a JSON scalar cannot gain a second field without every client changing, and\nthe next thing anybody asks of this endpoint is whether the address is verified.",
+        "properties": {
+          "email": {
+            "title": "Email",
+            "type": "string"
+          }
+        },
+        "required": [
+          "email"
+        ],
+        "title": "ContactOut",
+        "type": "object"
+      },
+      "ContactWriteOut": {
+        "description": "A 200 with a token, the shape `AccountWriteOut` and `PreferenceWriteOut` use.\n\n`contact` is the stored row on the two branches that have one and `None` on a\nrefusal, so a page never has to decide what to display from a value it was not given.\nOn `unchanged` it is present and is the address already stored -- nothing was written,\nbut the answer still describes what is in the table.",
+        "properties": {
+          "contact": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ContactOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "outcome": {
+            "title": "Outcome",
+            "type": "string"
+          }
+        },
+        "required": [
+          "outcome",
+          "contact"
+        ],
+        "title": "ContactWriteOut",
+        "type": "object"
+      },
       "ContributionOut": {
         "description": "One holding's share of the window's change in unrealised P&L.\n\n`held_at_start` is on the wire because a bar for a position opened inside the window is\nits whole unrealised figure rather than a move, and a reader comparing two bars cannot\ntell those apart from the amount alone.",
         "properties": {
@@ -1158,6 +1197,23 @@
           "accept"
         ],
         "title": "DecisionBody",
+        "type": "object"
+      },
+      "EmailBody": {
+        "additionalProperties": false,
+        "description": "One submitted address.\n\n`extra=\"forbid\"`: a body is a contract between a deployed frontend and a deployed\nAPI, and a silently ignored field is a setting somebody believes they saved.\n\nThe length bound is the wire's, not the rule's. `domain.contact.check_email` owns\nwhat a valid address is and answers `invalid_email` rather than a 422, because that\nis a rule about addresses rather than about wire shape -- the same split\n`PreferenceBody` draws against `domain.preferences`.",
+        "properties": {
+          "email": {
+            "description": "The address alert and report notifications are sent to.",
+            "maxLength": 1016,
+            "title": "Email",
+            "type": "string"
+          }
+        },
+        "required": [
+          "email"
+        ],
+        "title": "EmailBody",
         "type": "object"
       },
       "FactsV1": {
@@ -5652,6 +5708,114 @@
         "summary": "Append the row that corrects another one",
         "tags": [
           "portfolio"
+        ]
+      }
+    },
+    "/v1/user/contact": {
+      "get": {
+        "description": "The address `/settings` renders, and the one the outbox addresses mail to.\n\nDeliberately the same read the mail path resolves, so the page cannot show an\naddress that notifications are not going to.",
+        "operationId": "contact_v1_user_contact_get",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "X-Internal-Token",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Internal-Token"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ContactOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Where this user's notifications are sent",
+        "tags": [
+          "user"
+        ]
+      },
+      "put": {
+        "description": "Store it, or say why not.\n\nA mail already queued keeps the address it was addressed to: the outbox payload\ncarries `to`, captured when the row was written. That is the channel's existing rule\n-- a mail is not editable after it is sent -- rather than an oversight, and\n`services/user` records it.",
+        "operationId": "put_contact_v1_user_contact_put",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "X-Internal-Token",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Internal-Token"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EmailBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ContactWriteOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Set the address notifications are sent to",
+        "tags": [
+          "user"
         ]
       }
     },

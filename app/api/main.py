@@ -26,6 +26,7 @@ from app.api.v1 import instruments as instruments_v1
 from app.api.v1 import positions as positions_v1
 from app.api.v1 import preferences as preferences_v1
 from app.api.v1 import reports as reports_v1
+from app.api.v1 import user as user_v1
 from app.health.readiness import run_all
 from app.store.db import close_pool, open_pool
 from app.store.redis import close_client, open_client
@@ -181,3 +182,4 @@ app.include_router(alerts_v1.router)
 app.include_router(reports_v1.router)
 app.include_router(preferences_v1.router)
 app.include_router(instruments_v1.router)
+app.include_router(user_v1.router)

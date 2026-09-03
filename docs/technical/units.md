@@ -31,6 +31,7 @@ and in [layout.md](layout.md); why is in the untracked working notes.
 
 ## Contents
 
+- [Unit 60: the address every notification has been going to, which nothing could see or change](#unit-60-the-address-every-notification-has-been-going-to-which-nothing-could-see-or-change)
 - [Unit 59: the chat rail becomes a reader's choice, and a test that had been green on a rail that no longer existed](#unit-59-the-chat-rail-becomes-a-readers-choice-and-a-test-that-had-been-green-on-a-rail-that-no-longer-existed)
 - [Unit 58: the two steps nobody connected, and a refusal that was one answer for two causes](#unit-58-the-two-steps-nobody-connected-and-a-refusal-that-was-one-answer-for-two-causes)
 - [Unit 57: a preference that is a number, and the one figure no tool transcript can vouch for](#unit-57-a-preference-that-is-a-number-and-the-one-figure-no-tool-transcript-can-vouch-for)
@@ -99,6 +100,52 @@ and in [layout.md](layout.md); why is in the untracked working notes.
 - [Unit 6d: the seam that keeps reappearing](#unit-6d-the-seam-that-keeps-reappearing)
 - [Unit 6c: verification wired into the turn, and the seam three columns died at](#unit-6c-verification-wired-into-the-turn-and-the-seam-three-columns-died-at)
 - [Unit 6b: numeric_verify with no caller, and two checks that looked like passes](#unit-6b-numeric_verify-with-no-caller-and-two-checks-that-looked-like-passes)
+
+## Unit 60: the address every notification has been going to, which nothing could see or change
+
+**Built** `GET` and `PUT /v1/user/contact`, a card on `/settings`, and the **first write
+`app_user` has ever had** outside migration 012's seed. `domain/contact` owns what a
+typed address has to satisfy, `services/user` owns the three outcomes, and
+`store/users.set_email` is a plain `UPDATE` -- `app_user` is not on section 6's
+append-only list, and the precedent is `account`, which is why closing one is an `UPDATE`
+while correcting a `txn` is a row. Nothing computes from a previous address, so keeping
+one would be keeping personal data for no reader.
+
+**It is deliberately not a sixth preference.** The five cards each carry a tier, because
+a preference can be *inferred* and a prompt has to know the difference between "they said
+this" and "we guessed". An address has nothing to infer, no tier, and no business in a
+prompt -- so it is a column on `app_user`, its own module on both sides, and its own card
+outside the row where a missing tier line would read as provenance that failed to load.
+
+**Found** The address was never missing, only invisible: `email` came with migration 002
+and every alert and report mail has been addressed to `dev@localhost` since. The card's
+first render shows exactly that -- and the form would **refuse** it, because the domain
+has no dot. That is correct and is asserted rather than left to be discovered: the seed is
+a sink for MailHog, not a person, and the two should not be interchangeable.
+
+The check is generous on purpose. RFC 5322 admits quoted strings, comments and bracketed
+literals, and the only evidence an address works is a message arriving at it, so the bar
+is "refuse what is certainly a typo". Being generous is the safe direction: a rejected
+good address locks somebody out of their own notifications, while an accepted bad one is a
+bounce, which is visible. It does not case-fold, because the local part is case-sensitive
+per RFC 5321 and folding changes the address rather than tidying it.
+
+**A mail already queued keeps the address it was enqueued with**, and that was true before
+this unit rather than decided by it: `store/alerts` joins `u.email` on the rule fan-out and
+`build_message` reads `to` off the payload. Made explicit and guarded structurally --
+`inspect.signature(build_message)` names one parameter, so "look the address up at send
+time" is not a change somebody could make without changing the signature. Through
+`inspect` and not the source text, which a docstring satisfies.
+
+`unchanged` writes nothing, asserted on **`xmin`** rather than on the stored value: a value
+assertion passes for a write that stored the same string, and a reload that re-posts the
+form must not read as a change.
+
+**Left** No verification of the address -- nothing sends a confirmation, so a typo that
+passes the check is a delivery failure nobody is told about. `ContactOut` is a document
+with one field rather than a bare string precisely so a `verified` flag can join it. The
+other two `app_user` columns, `base_currency` and `timezone`, still have no writer and are
+hardcoded in `try_agent_turn.py`.
 
 ## Unit 59: the chat rail becomes a reader's choice, and a test that had been green on a rail that no longer existed
 
