@@ -5,6 +5,7 @@ import { Button } from "../components/primitives/Button";
 import { translator } from "../lib/i18n";
 import { currentLocale } from "../lib/locale";
 import { collapsedPanels } from "../lib/panels-server";
+import { railWidth } from "../lib/rail-width-server";
 import { currentTheme } from "../lib/theme";
 import { BrandToggle } from "../components/shell/BrandToggle";
 import { ChatIcon } from "../components/shell/Icons";
@@ -57,6 +58,7 @@ export default async function RootLayout({
   const locale = await currentLocale();
   const theme = await currentTheme();
   const collapsed = await collapsedPanels();
+  const rail = await railWidth();
   const t = translator(locale);
 
   return (
@@ -64,6 +66,13 @@ export default async function RootLayout({
       lang={locale}
       className={`${plexSans.variable} ${plexMono.variable}`}
       {...(theme === null ? {} : { "data-theme": theme })}
+      // The chat rail's width, carried to `AppShell` as a custom property rather than as
+      // a prop. `AppShell` is rendered by seven pages and this is the one server
+      // component that renders `<html>`, so a property costs one edit and reaches the
+      // first paint -- which is the whole point. A width applied from a client effect
+      // would render the rail at 420 and then jump, and `RailResizer` sets this same
+      // property during a drag, so there is exactly one thing that decides the width.
+      style={{ "--rail-w": `${rail}px` } as React.CSSProperties}
     >
       <body className="antialiased">
         <header className="flex flex-wrap items-baseline gap-x-6 gap-y-2 border-b border-border px-4 py-2">

@@ -3184,6 +3184,39 @@ that was supposed to turn that into a scrollbar is not producing one. The floor 
 the tier are independent, and a change to one must be measured without assuming the
 other is sound.
 
+**The rail's width is now a reader's choice, and the arithmetic that relates it to the
+container is `frontend/lib/rail-width.ts`.** It used to be a literal inside
+`tests/table-widths.test.ts` -- `1280 - 132 - 320 - 32 - 26` -- and it went stale the day
+the rail widened from 320 to 420 for a reader who reported the panel as too small. The
+test kept passing, because subtracting the smaller rail makes the bound **looser**: it
+asserted the shed tier fits in 770px when the real container was 670px and the table's
+own `min-width` is 731px. An error in the safe direction is the one a green run cannot
+tell you about, and this is the second time this constant has drifted -- its docstring
+already records the nav rail being modelled at 38px when the docked width is 132.
+
+So the figures live beside the default width, and the test derives the container by
+calling `contentWidthAt` rather than restating the subtraction. Confirmed against the
+browser rather than reasoned about: `measure_layout.py --widths 1280,1440` reports
+`main=728 aside=420`, `table 731px in 670px`, and an 830px container at 1440, which are
+the two values the function returns.
+
+**What the bound now says is that the table scrolls, not that it never does.** Clamping
+the rail so the shed tier always fits would cap it near 359px at 1280 and undo the
+widening, so the trade is taken explicitly: `SHED_TIER_FITS_FROM_PX` is 1341 -- measured
+at 1340 as `731px in 730px` and at 1341 as `731px in 731px` -- and below it the container
+scrolls. `table-widths.ts`'s `min-width` is what makes that a scrollbar rather than a
+collapsed column, which is the safety net working rather than the absence of a cost. A
+maximum is derived from the full tier at 1920 rather than picked, and the minimum is
+**declared**: 320 is the width already measured as unusable, and a bound is where the
+known-bad boundary goes.
+
+Three sentences elsewhere quoted the old container figures -- `app/globals.css`,
+`AppShell` and `PnlScope`, all saying "794px at a docked 1280", all marked *measured*.
+One of them was also carrying an argument the numbers contradicted: `PnlScope` says
+eleven 32px segments want 770px and therefore cannot be a segmented control, against a
+container it called 794px, where they fit. At the real 670px the argument is sound. A
+figure copied into prose has no gate, and this is what that costs.
+
 **And the tool has a blind spot that no amount of re-measuring closes.**
 `measure_layout.py`'s overlap check **excludes absolutely positioned elements**, on
 the stated reasoning that overlap is what `position` exists for. Every tick label on

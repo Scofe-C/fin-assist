@@ -12,7 +12,7 @@ import { chipClass } from "../primitives/Chip";
  * this control and the holdings table agree.
  *
  * **Chips rather than a segmented control, and it is a size decision not a semantic one.**
- * Eleven 32px segments want 770px and the table container is 794px at a docked 1280;
+ * Eleven 32px segments want 770px and the table container is 670px at a docked 1280;
  * `SegmentedControl` does not wrap, so at that width it would either overflow or scroll. A
  * chip is section 5's smaller control and it wraps, which is what a list whose length is the
  * holding count needs. The range control stays a segmented control because its six segments

@@ -16,6 +16,11 @@ import {
   tableMinPx,
   tierMinPx,
 } from "../lib/table-widths";
+import {
+  RAIL_DEFAULT_PX,
+  SHED_TIER_FITS_FROM_PX,
+  contentWidthAt,
+} from "../lib/rail-width";
 
 /**
  * The guard the original defect did not have.
@@ -52,10 +57,17 @@ const NARROWEST_TABLE_CONTAINER_PX = TIER_TABLE_PX;
  * Ask rail, and it made this bound 94px looser than the layout.
  *
  * Since Unit 24 the Ask rail no longer docks below 1280 at all, so 1279px is a container
- * roughly 300px wider and this is unambiguously the tightest case. Then `main`'s px-4
- * (32) and the section's own inset (26).
+ * roughly 300px wider and this is unambiguously the tightest case.
+ *
+ * **Derived, because as a literal it went stale and this file did not notice.** The
+ * subtraction used to be written out here with the Ask rail at 320, which stopped being
+ * true when the rail became 420 -- and the assertion below went on passing, because it
+ * was wrong in the direction that makes a bound looser. It now comes from
+ * `lib/rail-width.ts`, whose default is the same constant `AppShell` renders, so the next
+ * change to the rail moves this number instead of leaving it behind. Confirmed against
+ * `measure_layout.py`, which reports a 670px container at 1280 and 830px at 1440.
  */
-const TIGHTEST_REAL_CONTAINER_PX = 1280 - 132 - 320 - 32 - 26;
+const TIGHTEST_REAL_CONTAINER_PX = contentWidthAt(1280, RAIL_DEFAULT_PX);
 
 describe("the column budget adds up", () => {
   it("fits every column, plus the symbol floor, inside its own tier threshold", () => {
@@ -69,13 +81,27 @@ describe("the column budget adds up", () => {
     expect((fixedTotalCh("shed") + SYMBOL_MIN_CH) * CH_PX).toBeLessThanOrEqual(TIER_TABLE_PX);
   });
 
-  it("puts the shed set inside the tightest container the shell can actually produce", () => {
+  it("says where the shed set stops fitting, rather than claiming it always does", () => {
     // Not a restatement of the test above. That one asks whether the arithmetic is
-    // self-consistent; this one asks whether it is *true of this layout*, by naming the
+    // self-consistent; this one asks what it is *true of this layout*, by naming the
     // one viewport where the container is smallest -- 1280px, where the Ask rail docks.
-    // A 1279px viewport has no Ask rail and 300px more room, which is why the failure
-    // appeared on the wider screen and why a threshold chosen by eye missed it.
-    expect(TIER_TABLE_PX).toBeLessThanOrEqual(TIGHTEST_REAL_CONTAINER_PX);
+    //
+    // It used to assert the shed tier always fits, and that assertion has been false
+    // since the rail widened to 420: 731px of table in a 670px container. It passed
+    // because the container was written out with the old 320px rail. The claim is now
+    // the true one and it is still an assertion -- the table scrolls at 1280, and the
+    // viewport where it stops is a number this file owns rather than a surprise.
+    expect(TIGHTEST_REAL_CONTAINER_PX).toBe(670);
+    expect(TIER_TABLE_PX).toBeGreaterThan(TIGHTEST_REAL_CONTAINER_PX);
+    expect(SHED_TIER_FITS_FROM_PX).toBe(1341);
+    expect(contentWidthAt(SHED_TIER_FITS_FROM_PX, RAIL_DEFAULT_PX)).toBeGreaterThanOrEqual(
+      TIER_TABLE_PX,
+    );
+    // One pixel narrower and it does not, which is what makes 1341 the boundary rather
+    // than a width that merely happens to work.
+    expect(contentWidthAt(SHED_TIER_FITS_FROM_PX - 1, RAIL_DEFAULT_PX)).toBeLessThan(
+      TIER_TABLE_PX,
+    );
   });
 
   it("keeps the shed tier genuinely narrower than the full tier", () => {

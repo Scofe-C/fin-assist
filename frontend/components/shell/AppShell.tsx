@@ -1,8 +1,11 @@
 import type { Account } from "../../lib/board";
 import type { Translate } from "../../lib/i18n";
 import type { Panel } from "../../lib/panels";
+import { RAIL_MAX_PX, RAIL_MIN_PX, RAIL_STEP_PX } from "../../lib/rail-width";
+import { railWidth } from "../../lib/rail-width-server";
 import { AskButton } from "./AskButton";
 import { NavRail, type ActivePage } from "./NavRail";
+import { RailResizer } from "./RailResizer";
 
 /**
  * The three-column frame from FRONTEND_BRIEF.md section 7: nav rail, content, chat rail.
@@ -27,7 +30,7 @@ import { NavRail, type ActivePage } from "./NavRail";
  * Section 9 says the panel is "present on every page", and `/chat` is where it is
  * present as the whole page.
  */
-export function AppShell({
+export async function AppShell({
   accounts,
   scope,
   active,
@@ -49,6 +52,13 @@ export function AppShell({
   t: Translate;
   children: React.ReactNode;
 }) {
+  // Read here as well as in the layout, the same shape `collapsedPanels` has and for the
+  // same reason: the layout renders the width into `--rail-w` so the first paint is right,
+  // and the handle needs the number itself for `aria-valuenow`. One read, two consumers,
+  // and neither can be the other's source. Reading it rather than taking a prop keeps the
+  // seven pages that render this shell untouched.
+  const rail = await railWidth();
+
   return (
     // `min-h` so both rail hairlines run the height of the viewport. Without it the
     // flex row is only as tall as its content, and on a short page the borders stopped
@@ -65,7 +75,7 @@ export function AppShell({
           `content-column` makes this a container query context, and that is the fix for
           the defect this unit exists for. The two rails collapse independently and are
           also removed by a cookie, so one viewport is several different content widths --
-          measured, 1280px is a 794px container with both rails docked and 1112px with the
+          measured, 1280px is a 670px container with both rails docked and 1090px with the
           Ask rail put away. The holdings table decides how many columns to show from the
           width it has rather than from the width of the window, because a viewport media
           query cannot tell those two apart.
@@ -88,14 +98,20 @@ export function AppShell({
       {chat === undefined || collapsed.chat ? null : (
         <aside
           aria-label={t("nav.chat")}
-          // 420px, docked from **1280** up. It was 320 until a reader reported the
-          // panel as too small to use: a chat surface has to hold a paragraph of prose
-          // and a findings table, and at 320 an answer wrapped every six words. The
-          // content column pays for it, and the container query is what makes that
+          // Docked from **1280** up, at whatever width the reader last dragged it to --
+          // `--rail-w`, set by `app/layout.tsx` from the cookie so it is right in the
+          // first paint. The default and the bounds are `lib/rail-width.ts`, and the
+          // shell arithmetic that used to sit in a test as a literal lives there too: it
+          // said 320 while the class said 420, and the assertion checking the column
+          // budget against it stayed green for being wrong in the safe direction.
+          //
+          // 420 by default, up from the 320 it shipped with, because a reader reported
+          // the panel as too small to use: a chat surface has to hold a paragraph of
+          // prose and a findings table, and at 320 an answer wrapped every six words.
+          // The content column pays for it, and the container query is what makes that
           // safe -- the holdings table sheds a column from the width it actually has
           // rather than from the window's, so a narrower column is a tier change and
-          // not an overflow. Re-measured after the change; the figures the container
-          // comment quotes are updated with it.
+          // not an overflow.
           //
           // Docked from 1280 up, which Unit 24 moved from 1024 after
           // measuring what the 1024-1280 band actually did. Section 7 used to keep the
@@ -120,8 +136,15 @@ export function AppShell({
           // No vertical padding here any more: the rail pins itself to the viewport and
           // has to know its own height exactly, and padding on this element is height it
           // cannot see. `ChatRail` carries the `py-4` inside its pinned box instead.
-          className="hidden w-[420px] shrink-0 border-l border-border px-3 xl:block"
+          className="relative hidden w-[var(--rail-w)] shrink-0 border-l border-border px-3 xl:block"
         >
+          <RailResizer
+            width={rail}
+            min={RAIL_MIN_PX}
+            max={RAIL_MAX_PX}
+            step={RAIL_STEP_PX}
+            label={t("nav.chat_width")}
+          />
           {chat}
         </aside>
       )}

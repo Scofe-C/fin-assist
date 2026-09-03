@@ -31,6 +31,7 @@ and in [layout.md](layout.md); why is in the untracked working notes.
 
 ## Contents
 
+- [Unit 59: the chat rail becomes a reader's choice, and a test that had been green on a rail that no longer existed](#unit-59-the-chat-rail-becomes-a-readers-choice-and-a-test-that-had-been-green-on-a-rail-that-no-longer-existed)
 - [Unit 58: the two steps nobody connected, and a refusal that was one answer for two causes](#unit-58-the-two-steps-nobody-connected-and-a-refusal-that-was-one-answer-for-two-causes)
 - [Unit 57: a preference that is a number, and the one figure no tool transcript can vouch for](#unit-57-a-preference-that-is-a-number-and-the-one-figure-no-tool-transcript-can-vouch-for)
 - [Unit 56: four rounds of reader feedback, and three defects the layout tool cannot see](#unit-56-four-rounds-of-reader-feedback-and-three-defects-the-layout-tool-cannot-see)
@@ -98,6 +99,59 @@ and in [layout.md](layout.md); why is in the untracked working notes.
 - [Unit 6d: the seam that keeps reappearing](#unit-6d-the-seam-that-keeps-reappearing)
 - [Unit 6c: verification wired into the turn, and the seam three columns died at](#unit-6c-verification-wired-into-the-turn-and-the-seam-three-columns-died-at)
 - [Unit 6b: numeric_verify with no caller, and two checks that looked like passes](#unit-6b-numeric_verify-with-no-caller-and-two-checks-that-looked-like-passes)
+
+## Unit 59: the chat rail becomes a reader's choice, and a test that had been green on a rail that no longer existed
+
+**Built** The chat rail is draggable and remembers its width. `lib/rail-width.ts` owns the
+default, the bounds and the shell arithmetic; `app/layout.tsx` reads the cookie into
+`--rail-w` so the width is right in the **first paint** rather than applied by a script;
+and `RailResizer` is the first drag interaction in this codebase, following `AutoRefresh`'s
+shape -- it reads the pointer, and the clamp is a pure function with a test. The pointer
+sets the custom property directly, so the rail tracks the cursor with no React render, and
+one server action commits on pointer-up rather than one per move. It is a `role="separator"`
+with arrow keys before it is a drag, because a resize handle that answers only to a pointer
+is a control that looks available and cannot be reached.
+
+The cookie follows `panels.toggled`'s discipline: **nothing is stored at the default**, so
+the default can move later without every stored value becoming a lie about what the reader
+chose. A width outside the bounds is clamped rather than discarded -- it was a real choice,
+and the nearest width the shell can draw is closer to it than 420 is.
+
+**Found** `tests/table-widths.test.ts` had been asserting that the shed column tier fits in
+the tightest container the shell can produce, and computing that container as
+`1280 - 132 - 320 - 32 - 26`. The rail had been **420** since a reader called 320 too small
+to use. The test kept subtracting 320, and passed -- because the error made its bound
+*looser*. Measured against the browser, the real state is `table 731px in 670px`: the
+layout had not satisfied that assertion for some time and nothing could say so. The
+constant's own docstring already records fixing this same defect once, when the nav rail
+was modelled at 38px against a docked 132.
+
+The fix is not a better literal. The figures moved beside the default width and the test
+derives the container by calling `contentWidthAt`, so widening the rail again moves the
+assertion instead of leaving it behind -- confirmed against `measure_layout.py` at four
+widths, including one where the rail is a stored 560 and the container is 690.
+
+The bound now states the true thing: the shed tier **scrolls** below 1341, and 1341 is
+measured (`731px in 730px` at 1340, `731px in 731px` at 1341). Clamping the rail so the
+table always fits would cap it near 359px and undo the widening, so the trade is explicit.
+
+Three sentences elsewhere quoted the stale container -- `globals.css`, `AppShell` and
+`PnlScope`, all saying "794px at a docked 1280" and all marked *measured*. `AppShell` also
+claimed the figures had been "re-measured after the change"; they had not. One of them was
+carrying an argument its own numbers contradicted: `PnlScope` says eleven 32px segments
+want 770px and so cannot be a segmented control, against a container it called 794px --
+where they fit. At the real 670px the argument is sound. Correcting the figure repaired the
+reasoning.
+
+`lib/money.ts` gained `wholeNumber`, the **first use** of the exemption its header had been
+holding open for years -- a cookie width is not money, never becomes money, and is still a
+string that has to become a JS number in the one file allowed to do it.
+
+**Left** The rail's maximum is derived from the full column tier at a 1920 viewport, which
+is a choice inside a derivation: a viewport-dependent maximum would be more correct and
+would make the bound something only the client knows, handing back the first-paint problem
+the cookie exists to avoid. The drag itself is not covered by an automated test -- vitest
+is node-only here, so the clamp is tested and the pointer arithmetic is not.
 
 ## Unit 58: the two steps nobody connected, and a refusal that was one answer for two causes
 

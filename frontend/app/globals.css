@@ -120,9 +120,12 @@ body {
    of the window.
 
    That distinction is the whole fix. Two rails collapse independently and are also
-   removed by a cookie, so one viewport is several different content widths: 1280px is
-   a 794px container with both rails docked and a 1112px container with the Ask rail
-   put away, measured. A viewport media query cannot tell those apart, and the column
+   removed by a cookie -- and the Ask rail is draggable -- so one viewport is several
+   different content widths: at the default rail, 1280px is a 670px container with both
+   rails docked and a 1090px container with the Ask rail put away, measured with
+   `measure_layout.py --widths 1280`. The figures moved when the rail went from 320 to
+   420 and this sentence did not; they are `lib/rail-width.contentWidthAt` now, which a
+   test derives rather than restates. A viewport media query cannot tell those apart, and the column
    set that fits one does not fit the other. */
 @utility content-column {
   container-type: inline-size;

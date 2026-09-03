@@ -3,8 +3,10 @@
  * the backend sent, output is a display string, and decimal.js does the arithmetic.
  *
  * **The only file allowed `Number()` or `parseFloat`**, enforced by a
- * no-restricted-globals rule. Neither actually appears below: the exemption exists so
- * that a future need has one legal place rather than exemptions scattered around.
+ * no-restricted-globals rule and by a CI grep that reads comments too. The exemption
+ * existed for years with nothing using it, so that a future need would have one legal
+ * place rather than exemptions scattered around; `wholeNumber` below is the first, and it
+ * is deliberately not about money at all.
  *
  * Why that deserves a gate: a JS number is an IEEE 754 double, so `0.1 + 0.2 !== 0.3`. A
  * single `parseFloat` demotes an amount the backend computed with `Decimal` into a float,
@@ -561,4 +563,23 @@ export function fmtRate(s: string | null | undefined): string | null {
   const d = parse(s);
   if (d === null) return null;
   return d.toSignificantDigits(6).toFixed();
+}
+
+/**
+ * A run of digits as a whole number, or `null` for anything else.
+ *
+ * The first use of this file's exemption, and the honest case it was left open for: a
+ * width in whole pixels, read out of a cookie by `lib/rail-width.ts`. It is not money,
+ * never becomes money, and no `Decimal` would improve it -- but it is still a string that
+ * has to become a JS number somewhere, and the whole point of the rule is that
+ * "somewhere" is one file a reviewer can read.
+ *
+ * Deliberately not the built-in integer parser, which reads a **prefix**: `"420px"` and
+ * `"42 shares"` would both succeed and the caller could not tell a width from a mistake.
+ * All digits or nothing, so a corrupted cookie is refused rather than half-believed --
+ * the same shape as `scopeFromParam` testing an id against a pattern before trusting it.
+ */
+export function wholeNumber(raw: string | null | undefined): number | null {
+  if (raw === null || raw === undefined || !/^[0-9]+$/.test(raw)) return null;
+  return Number(raw);
 }

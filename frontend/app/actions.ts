@@ -18,6 +18,7 @@ import {
 } from "../lib/account-form";
 import { LOCALE_COOKIE } from "../lib/locale";
 import { currentLocale } from "../lib/locale";
+import { RAIL_COOKIE, storedRailWidth } from "../lib/rail-width";
 import {
   PANEL_FIELD,
   isPanel,
@@ -122,6 +123,35 @@ export async function togglePanel(formData: FormData): Promise<void> {
     store.delete(name);
   } else {
     store.set(name, next, { path: "/", maxAge: ONE_YEAR, sameSite: "lax" });
+  }
+  refresh();
+}
+
+/**
+ * Remember how wide the reader dragged the chat rail.
+ *
+ * Called directly from `RailResizer` rather than posted from a form, which is the one
+ * cookie writer here that is not a `<form>`. A drag has no submit to enhance: the control
+ * needs a pointer, so there is no no-JavaScript path being given up. What survives with
+ * scripting off is the part that matters -- the width is read on the server and the rail
+ * renders at it, because `app/layout.tsx` puts it in a custom property.
+ *
+ * `refresh()` for the same reason the other three do it, even though the island has
+ * already moved the rail: without it the next client navigation could reuse a payload
+ * rendered at the old width, and the server would stop being where the width comes from.
+ * The value it re-renders is the one already on screen, so the reader sees nothing.
+ *
+ * The clamp is in `lib/rail-width.clampRailWidth` and applied again here, because this is
+ * a server action and its argument arrives from the client -- the browser's copy of the
+ * bounds is not a constraint on what can be posted.
+ */
+export async function setRailWidth(px: number): Promise<void> {
+  const store = await cookies();
+  const next = storedRailWidth(px);
+  if (next === null) {
+    store.delete(RAIL_COOKIE);
+  } else {
+    store.set(RAIL_COOKIE, next, { path: "/", maxAge: ONE_YEAR, sameSite: "lax" });
   }
   refresh();
 }
