@@ -612,8 +612,9 @@ which copy the component uses
 
 ## A live figure on a page that otherwise ships no client JavaScript
 
-Decide it knowingly. `/` and `/holdings` ship none and that is a stated
-property; `/alerts` cannot, because the sustain countdown and the
+Decide it knowingly, and know that the answer has already moved once. `/` and
+`/holdings` shipped none and that was a stated property until Unit 52b;
+`/alerts` never could, because the sustain countdown and the
 queued-notification counter both change with nothing on the server changing, and
 a countdown frozen at 43 seconds reads as a stalled machine rather than a stale
 page. The island owns the **clock and nothing else**: `sustainRemainingSeconds`
@@ -626,7 +627,27 @@ and signals failure with `NaN`, and `Number.isNaN` is blocked everywhere but the
 one module where a number's failure mode is reviewed. It answers `null` rather
 than `0` for an unparseable instant, and is deliberately **signed** -- a
 negative countdown means the window elapsed and nothing has re-evaluated, which
-the caller has a sentence for
+the caller has a sentence for.
+
+**The second island is a refresh clock, and it took that property from all three
+pages.** Every page was `force-dynamic` and correct at the instant it rendered
+while nothing ever re-fetched, so a board left open through a session showed the
+opening price all afternoon under a freshness label that was itself stale.
+`AutoRefresh` runs on `/`, `/holdings` and `/alerts`, and on neither `/reports`
+nor `/settings`, because a frozen report is a frozen report. It owns the clock and
+nothing else, read as narrowly as this row can be: `router.refresh()` re-runs the
+**server** component, so a refreshed figure comes off the same render path as the
+first paint rather than off a second way of computing it -- a client-side fetch
+here would introduce exactly what the layering exists to prevent.
+`REFRESH_SECONDS` and `shouldRefresh` live in `lib/board.ts` and not in the
+island, for both of this file's usual reasons: a condition written in a component
+has no possible test under a node-only `vitest.config.ts`, and a server component
+importing a non-component value from a `"use client"` module gets a client
+reference rather than the value. Both of `shouldRefresh`'s false answers are
+failures that happen rather than failures that could -- a hidden tab does not
+poll, or a dozen forgotten tabs hit the API once a minute each for a reader
+looking at none of them; and a page with a focused form does not refresh
+underneath somebody typing, which is the data loss nobody can report
 
 ## A write on this API, or a form in the frontend
 
@@ -1653,7 +1674,17 @@ times. It is a **200 with a token**, never a 404: the page must tell
 tokens and write different sentences, because "the series could not be drawn for
 NVDA" is wrong on a page about NVDA. Held **nowhere** is not a third kind: the
 reason string hedges with "may be held in another account", which is true either
-way, and the service cannot tell them apart without a scope it was not given
+way, and the service cannot tell them apart without a scope it was not given.
+
+`GET /v1/bars/{symbol}` is a fourth endpoint about a symbol and it keeps only half
+of this. `unknown_symbol` is still a **200 with a token**, for the reason above. But
+it has **no `account` parameter, and that absence is the design**: a price is a fact
+about the instrument, scoping it would imply the series differs by account, and
+`not_held_in_scope` -- the token every other symbol endpoint here can answer -- is
+not something that can be true of a price. The page passes its scope to the *holding*
+read beside it, where it belongs. A test-gate map naming which handlers answer scope
+refusals had to be widened with that written down, because it is a different answer
+from every other handler in the module
 
 ## A row that is one tab stop
 
@@ -1702,7 +1733,7 @@ bar -- and nowhere else, per section 2
 ### A chart with an axis
 
 `plotSeries` replaced `baseline` in Unit 38 and the rename is not cosmetic: it
-returns ticks as well as paths, and three of its rules are ones a later change
+returns ticks as well as paths, and five of its rules are ones a later change
 can quietly undo.
 
 **A daily series and a minute series are two entry points, not one with a
@@ -1739,6 +1770,26 @@ fails its shape check drops the whole series to index positions, and then
 `xTicks` is empty. Labels under an axis that is no longer time assert a spacing
 that is not there -- worse than the unlabelled axis this replaced, because they
 look authoritative. The two halves must move together.
+
+**A mark is projected by the line's own scale, and dropped rather than
+clamped.** `plotSeries` takes an optional `markValue` -- a horizontal reference
+the caller wants drawn across the plot, today a cost basis. It is named that
+because `mark` was already the extreme-label helper and a parameter shadowing it
+broke every importer of the module. It is drawn when it falls inside `min`..`max`,
+the **padded** domain rather than the observed range, so a baseline a hair above
+the high is still drawn; outside that, `markY` is `null` and the caller draws
+nothing, because a line pinned to the top of the box says the cost was the
+window's high.
+
+**And a baseline is withheld where the comparison stops meaning anything.** NVDA's
+10:1 on 2024-06-10 breaks `raw` from 1208.88 to 121.79 while the fold's average
+cost is post-split at 92.39, so the line would cross the series for arithmetic
+reasons. The split is read out of the **ledger** and never inferred from a price
+ratio, because a ratio test catches dividends too. What is withheld is the
+**line**, not the chart. A fully closed position is a different absence -- there is
+no average cost to draw at all -- so that one is `absent` rather than `withheld`,
+and printing "your average cost is 0.00" would break the missing-is-not-zero rule
+on a new channel.
 
 **The chart carries its own numbers, so the text around it must not repeat
 them.** The extremes are marked on the points that produced them -- `extremes`,
@@ -2838,7 +2889,23 @@ rises above 2.0, in both modes. Section 5's `ghost` variant is for table row
 actions only; using it for header chrome is what produced borderless controls in
 the first place, and `secondary` is the brief's stated default. A `<Link>` that
 acts as a control wears `buttonClass()` rather than hand-rolled classes, so
-section 5's numbers have one home
+section 5's numbers have one home.
+
+**Three things decide whether a control reads as one, and only the first is a
+token.** `buttonClass()` composes a `SHARED` string, so an appended utility is a
+**tie on specificity** and not an override: `buttonClass("secondary", "h-7 w-7
+px-0")` rendered an empty box, because `SHARED` carries `px-3` and which of the
+two wins is decided by the order Tailwind emits them -- 28px of button minus 24px
+of padding left 4px for a glyph. The fix is not a heavier override, it is **not
+declaring the property twice**, which is what `iconButtonClass` does. Second,
+Tailwind v4's preflight has no `cursor` rule for a `<button>` where v3's did, so
+half the controls pointed one way and half the other, which reads as some of them
+being dead; the rule is in `@layer base` now. Third, the brief allows one
+`primary` per view, and the defect behind that rule was worse than a wrong hue:
+the entry point to every write this product has -- add a transaction, add an
+instrument, open an account -- was three small underlined phrases in a panel
+header, so a reader could not find where to change a holding. `Button.tsx`'s own
+docstring already recorded that happening once
 
 ## Which provider answers, and for which trigger
 
@@ -2975,6 +3042,15 @@ shed tier needs `(10 + 15 + 10 + 15 + 21 + 14) * 8.4 = 714px` -- so the table is
 that was supposed to turn that into a scrollbar is not producing one. The floor and
 the tier are independent, and a change to one must be measured without assuming the
 other is sound.
+
+**And the tool has a blind spot that no amount of re-measuring closes.**
+`measure_layout.py`'s overlap check **excludes absolutely positioned elements**, on
+the stated reasoning that overlap is what `position` exists for. Every tick label on
+every chart here is absolutely positioned, so it reported a clean page at every width
+in **both** locales while a date label sat on top of the chat rail; a person looking
+at the screen found it. A clean `--fit` run is therefore evidence about the columns it
+measured and about nothing that is positioned, so a layout change that touches a chart
+has to be looked at
 
 ## Hiding a table column
 
