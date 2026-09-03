@@ -17,7 +17,7 @@ import { MISSING, barWidth, fmtPct } from "../../lib/money";
  * here. Uninstalled rather than left as an option nobody was going to take.
  *
  * The width comes from `lib/money.ts`, because a percentage out of a decimal string is
- * the one place this page would otherwise be tempted into `Number()`. `barWidth`
+ * the one place this page would otherwise reach for the `Number` global. `barWidth`
  * returns null for an absent weight rather than "0%": a zero-width bar is
  * indistinguishable from a position that really is 0% of the portfolio, and the whole
  * reason the backend nulls every weight when coverage is incomplete is that a share of

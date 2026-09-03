@@ -2166,7 +2166,7 @@ export interface components {
          *     and for the reason ARCHITECTURE's transaction row states: every amount and both ids
          *     cross this wire as text. It is also what lets the form post them untouched -- the
          *     frontend parses no number outside `lib/money.ts`, and an integer field here would
-         *     have forced a `Number()` in a server action to satisfy the schema.
+         *     have forced a `Number` call in a server action to satisfy the schema.
          *
          *     Every field is a string, including the numbers. `threshold` is typed in the unit
          *     the page prints the figure in, which is a percentage for a drawdown and for four of

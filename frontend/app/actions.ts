@@ -458,7 +458,7 @@ export async function decideProposalAction(formData: FormData): Promise<void> {
  *
  * The two ids are checked as digits and **not parsed**, which is `decideProposalAction`'s
  * rule and `scopeFromParam`'s: an id is opaque, nothing arithmetic ever happens to it,
- * and `Number()` is a restricted global here for reasons that are not only about money.
+ * and `Number` is a restricted global here for reasons that are not only about money.
  * They go over the wire as digit strings and the API converts once, at the point one
  * becomes a database parameter.
  *
@@ -639,7 +639,7 @@ export async function reverseTransaction(formData: FormData): Promise<void> {
   // A submission missing either is a truncated post rather than a choice, and changing
   // nothing is the outcome that cannot write a row nobody meant -- the rule
   // `acknowledgeAlert`, `addTransaction` and `togglePanel` all follow. The id is checked as
-  // digits and never parsed: an id is opaque, and `Number()` is a restricted global here.
+  // digits and never parsed: an id is opaque, and `Number` is a restricted global here.
   if (txnId === null || symbol === null) return;
   if (!/^[0-9]+$/.test(txnId)) return;
 
@@ -711,7 +711,7 @@ export async function addAccount(formData: FormData): Promise<void> {
  *
  * ## The id is checked as digits and never parsed
  *
- * An id is opaque, nothing arithmetic ever happens to it, and `Number()` is a restricted
+ * An id is opaque, nothing arithmetic ever happens to it, and `Number` is a restricted
  * global in this frontend for reasons that are not only about money. It goes into the
  * path as the digit string it arrived as, and the API converts once.
  *

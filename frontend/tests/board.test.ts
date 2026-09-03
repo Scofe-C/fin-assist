@@ -250,7 +250,7 @@ describe("unvaluedSymbols", () => {
     expect(unvaluedSymbols(portfolio)).toEqual(["BTCUSDT"]);
     expect(totalIsAvailable(portfolio)).toBe(false);
     // The count string is never read as a number anywhere. Asserting it stays a
-    // string is the cheapest guard against someone adding a Number() to derive the
+    // string is the cheapest guard against someone adding a `Number` call to derive the
     // same fact the rows already carry.
     expect(typeof portfolio.data_quality.coverage).toBe("string");
   });
@@ -396,7 +396,7 @@ describe("ageParts", () => {
 
 describe("compareAmounts", () => {
   it("orders amounts a float would call equal", () => {
-    // The reason sorting may not go through Number(): these two differ, and as
+    // The reason sorting may not go through the `Number` global: these two differ, and as
     // doubles they do not. A column sorted on floats would settle into an order
     // that is not an order, and nothing on screen would look wrong.
     expect(compareAmounts("0.1", "0.2")).toBe(-1);

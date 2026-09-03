@@ -516,7 +516,7 @@ export type Account = components["schemas"]["AccountOut"];
  * URL should show the whole portfolio rather than an error page, because the combined
  * view is the safe answer -- it omits nothing.
  *
- * The digits check is a `RegExp` and not a parse. `Number()` is banned outside
+ * The digits check is a `RegExp` and not a parse. `Number` is banned outside
  * `lib/money.ts` and would be the wrong tool anyway: this is an opaque identifier that
  * happens to be written in digits, and the only questions asked of it are "is it one of
  * the accounts we were given" and "what goes in the next URL". Both are answered on the
