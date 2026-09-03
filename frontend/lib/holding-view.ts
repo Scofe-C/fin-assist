@@ -86,6 +86,25 @@ export const ROW_STATE_KEYS: Record<RowState, string> = {
  * `pnl-view.UNAVAILABLE_KINDS` so a third spelling cannot appear, and against both message
  * catalogues so a token cannot ship without copy.
  */
+/**
+ * The sentence saying an instrument is switched off, or `null`.
+ *
+ * A **label, not a refusal**, which is the whole decision. Nothing about a deactivated
+ * instrument is uncomputable: the ledger still folds, the stored bars are still there,
+ * and the last price is still the last price. Only new prices stop arriving. So the page
+ * renders every figure it always did and adds a sentence, rather than joining
+ * `SCOPE_REFUSALS` -- where it would hide a position, and make the `/holdings` row that
+ * links here a link to a page denying the thing it came from exists.
+ *
+ * Three-valued input and two-valued output on purpose. `null` means there is no
+ * instrument to say it about, which is the `unknown_symbol` refusal; treating that as
+ * "not inactive" is right for the sentence and would be wrong for anything that asked
+ * the flag a second question, so callers get the tri-state and this gets the answer.
+ */
+export function inactiveNoticeKey(active: boolean | null | undefined): string | null {
+  return active === false ? "holding.inactive" : null;
+}
+
 export const SCOPE_REFUSALS = ["unknown_symbol", "not_held_in_scope"] as const;
 
 export type ScopeRefusal = (typeof SCOPE_REFUSALS)[number];

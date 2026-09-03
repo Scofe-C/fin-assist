@@ -38,10 +38,11 @@ from redis.asyncio import Redis
 
 from app.domain import alert_rules, market_clock, staleness
 from app.domain.alert_engine import (
-    CAPABILITIES,
+    EVALUABILITY_VERDICTS,
     EVALUATED,
     EVALUATED_METRICS,
     GT,
+    INSTRUMENT_INACTIVE,
     NO_CALENDAR_FOR_DAY,
     NO_METRIC_EVALUATOR,
     NO_REFERENCE_EVALUATOR,
@@ -105,14 +106,21 @@ _SKIP_MESSAGES = {
     NO_METRIC_EVALUATOR: "no evaluator for this portfolio metric, skipping",
     REFERENCE_NEEDS_CLOCK: "no captured trading calendar for this exchange, skipping",
     NO_CALENDAR_FOR_DAY: "the captured trading calendar does not reach today, skipping",
+    INSTRUMENT_INACTIVE: "instrument is deactivated, skipping",
 }
 
 # Every refusal must have a sentence. The lookup below happens *inside* the log
 # call, so a missing key raises where the exception has nowhere useful to go and
 # takes the whole evaluation down rather than one target -- a verdict added to
-# `CAPABILITIES` without a line here would turn one unsupported rule into a dead
-# job. Asserted at import rather than left to a test that might not be written.
-assert set(_SKIP_MESSAGES) == set(CAPABILITIES) - {EVALUATED}
+# `EVALUABILITY_VERDICTS` without a line here would turn one unsupported rule into a
+# dead job. Asserted at import rather than left to a test that might not be written.
+#
+# Against `EVALUABILITY_VERDICTS` and not `CAPABILITIES`: `instrument_inactive` is a
+# verdict `evaluability` returns and `capability` cannot, because it is about a column
+# rather than about what the codebase has written. Checking the narrower tuple would
+# have let it arrive here with no sentence -- which is the dead job this line exists
+# to prevent, reached through the one verdict that is not in the set it was checking.
+assert set(_SKIP_MESSAGES) == set(EVALUABILITY_VERDICTS) - {EVALUATED}
 
 # Why a portfolio metric could not be read, when the reason is not one the computation
 # gave. `risk_model.METRIC_UNAVAILABLE_KINDS` covers every way the calculation declines;
@@ -373,7 +381,13 @@ async def evaluate_trend(
         # depending on whether a row happened to be there. `calendar_coverage` is
         # None because a portfolio has no venue -- `evaluability` asserts that
         # rather than accepting a token, so this cannot be got wrong quietly.
-        verdict = evaluability(spec.get("type"), spec.get("ref"), None, metric)
+        # Both Nones are the same fact stated twice: a portfolio-scoped rule has no
+        # instrument, so it has neither an exchange to ask the calendar about nor a
+        # row to be switched off. `evaluability` asserts the pairing rather than
+        # defaulting either.
+        verdict = evaluability(
+            spec.get("type"), spec.get("ref"), None, metric, instrument_active=None
+        )
         if verdict != EVALUATED:
             log.warning(
                 _SKIP_MESSAGES[verdict],
@@ -735,7 +749,12 @@ async def _read(
     # Coverage is asked for the UTC date rather than the trading day, and has to be:
     # `trading_day_of` walks back through `sessions()`, so a day the capture cannot
     # answer for would raise here instead of producing a renderable verdict.
-    verdict = evaluability(kind, ref, market_clock.covers(target.exchange, moment.date()))
+    verdict = evaluability(
+        kind,
+        ref,
+        market_clock.covers(target.exchange, moment.date()),
+        instrument_active=target.is_active,
+    )
     if verdict != EVALUATED:
         log.warning(
             _SKIP_MESSAGES[verdict],
@@ -1630,6 +1649,10 @@ def _alert_row(
             # assertion inside `evaluability` is what makes that unwritable now.
             market_clock.covers(instrument.exchange, today) if instrument else None,
             metric if isinstance(metric, str) else None,
+            # The page and the worker have to reach the same verdict, so this reads
+            # the same flag off the same fan-out. `t1_instruments` stopped filtering
+            # on it precisely so this row can exist and say why it is not moving.
+            instrument_active=instrument.is_active if instrument else None,
         ),
         state=state.state if state else None,
         state_before_insufficient=state.state_before_insufficient if state else None,

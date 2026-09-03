@@ -44,6 +44,9 @@ def refused_holding(kind: str) -> HoldingOut:
         name="Apple Inc." if kind == "not_held_in_scope" else None,
         exchange="XNAS" if kind == "not_held_in_scope" else None,
         asset_class="equity" if kind == "not_held_in_scope" else None,
+        # True where there is an instrument, null where there is not. `unknown_symbol`
+        # has no row to be switched off, and False there would be a claim about one.
+        instrument_active=True if kind == "not_held_in_scope" else None,
         available=False,
         unavailable_kind=kind,
         unavailable_reason="because",

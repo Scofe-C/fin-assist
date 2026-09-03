@@ -493,7 +493,26 @@ USER_SCOPED_ENDPOINTS = {
     # one gets added without anybody re-reading anything. `add_instrument` is the seventh
     # write on this API and takes a **body**, which is what turned the old
     # "no BaseModel anywhere" assertion below into a check over field names.
-    "instruments.py": {"instruments", "venues", "add_instrument"},
+    #
+    # Unit 61 added `deactivate`. Read deliberately, and its answer is different in kind
+    # from every other handler in this map: `instrument` has no `user_id` column, so this
+    # write is not user-scoped at all -- switching an instrument off stops fetching it for
+    # **everybody**. There is no boundary here to cross because there is no per-user row
+    # to cross into, which is not the same as the boundary being safe. It is invisible
+    # while there is one seeded user, and it is the sentence to re-read on the day there
+    # is a second: `DEMO_USER` would not narrow this, and nothing else does either.
+    "instruments.py": {"instruments", "venues", "add_instrument", "deactivate"},
+    # Unit 60. The narrowest module here and the most personal: two handlers over one
+    # column, and that column is where every alert and report mail is addressed. A
+    # `user_id` parameter would be worse than on any read in this map -- it would let a
+    # caller redirect somebody else's notifications to an address of their choosing,
+    # which is a write whose effect is invisible on the page it was made from.
+    #
+    # It is in this map at all because the previous unit added it and the gate could not
+    # see it: the parametrisation is over the modules named here, so a whole new router
+    # is guarded by nothing until somebody writes it down. That is the same shape the map
+    # exists to prevent one handler at a time, one level up.
+    "user.py": {"contact", "put_contact"},
     # Unit 18. `alerts.py` carries the same `DEMO_USER` and the API's **first write**, and a
     # `user_id` parameter is worse on a write than on a read: it would let one caller
     # acknowledge another user's alert, which is a different class of thing from reading one.

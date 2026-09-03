@@ -69,7 +69,14 @@ async def active_currencies(conn: AsyncConnection) -> set[str]:
 
 @dataclass(frozen=True, slots=True)
 class Instrument:
-    """The identifying fields a tool result needs to name an instrument."""
+    """The identifying fields a tool result needs to name an instrument.
+
+    `is_active` is one of them since it gained a writer. It is carried rather than
+    filtered on wherever the caller is describing something that exists -- a position, a
+    holding page, a quote -- because switching an instrument off says we stop *fetching*
+    it, not that it stops being the thing the ledger is about. Only the reads that decide
+    what to fetch, subscribe to or offer for sale still filter.
+    """
 
     id: int
     display_symbol: str
@@ -77,6 +84,7 @@ class Instrument:
     currency: str
     asset_class: str
     name: str | None
+    is_active: bool
 
 
 async def active_instruments(conn: AsyncConnection) -> list[Instrument]:
@@ -97,7 +105,7 @@ async def active_instruments(conn: AsyncConnection) -> list[Instrument]:
     """
     cur = await conn.execute(
         """
-        SELECT id, display_symbol, exchange, currency, asset_class, name
+        SELECT id, display_symbol, exchange, currency, asset_class, name, is_active
         FROM instrument
         WHERE is_active
         ORDER BY display_symbol
@@ -111,13 +119,27 @@ async def active_instruments(conn: AsyncConnection) -> list[Instrument]:
             currency=row["currency"].strip(),
             asset_class=row["asset_class"],
             name=row["name"],
+            is_active=row["is_active"],
         )
         for row in await cur.fetchall()
     ]
 
 
 async def resolve_symbols(conn: AsyncConnection, symbols: Sequence[str]) -> dict[str, Instrument]:
-    """Display symbol -> instrument, for active instruments only.
+    """Display symbol -> instrument, active or not.
+
+    **It filtered on `is_active` until that flag gained a writer, and that would have
+    become a defect the moment it did.** Three endpoints resolve a URL segment through
+    this -- the holding page, the P&L scope and the price series -- and a filter here
+    makes all three answer `unknown_symbol`, "an instrument this deployment has never
+    had", about an instrument somebody is still holding. Worse, `/holdings` goes on
+    listing the position and linking to it, so the row would be a link to a page denying
+    the thing it came from exists. A row that navigates somewhere may only do so if the
+    destination exists.
+
+    So activity is carried on the row and the caller decides. The reads that genuinely
+    mean "what do we fetch" -- `aliases_for`, `active_instruments`, `active_currencies`,
+    `active_exchanges` -- still filter, because that is a different question.
 
     Keyed by the symbol as stored, and matched case-insensitively, because a
     person types `aapl` and the table holds `AAPL`. The returned mapping uses the
@@ -135,9 +157,9 @@ async def resolve_symbols(conn: AsyncConnection, symbols: Sequence[str]) -> dict
     wanted = {s.upper(): s for s in symbols}
     cur = await conn.execute(
         """
-        SELECT id, display_symbol, exchange, currency, asset_class, name
+        SELECT id, display_symbol, exchange, currency, asset_class, name, is_active
         FROM instrument
-        WHERE is_active AND upper(display_symbol) = ANY(%s)
+        WHERE upper(display_symbol) = ANY(%s)
         """,
         (list(wanted),),
     )
@@ -153,6 +175,7 @@ async def resolve_symbols(conn: AsyncConnection, symbols: Sequence[str]) -> dict
             currency=row["currency"],
             asset_class=row["asset_class"],
             name=row["name"],
+            is_active=row["is_active"],
         )
     return found
 
@@ -176,7 +199,7 @@ async def by_ids(conn: AsyncConnection, instrument_ids: Sequence[int]) -> dict[i
         return {}
     cur = await conn.execute(
         """
-        SELECT id, display_symbol, exchange, currency, asset_class, name
+        SELECT id, display_symbol, exchange, currency, asset_class, name, is_active
         FROM instrument
         WHERE id = ANY(%s)
         """,
@@ -190,6 +213,7 @@ async def by_ids(conn: AsyncConnection, instrument_ids: Sequence[int]) -> dict[i
             currency=row["currency"],
             asset_class=row["asset_class"],
             name=row["name"],
+            is_active=row["is_active"],
         )
         for row in await cur.fetchall()
     }
@@ -204,7 +228,8 @@ async def watchlist_for(conn: AsyncConnection, user_id: int) -> list[tuple[Instr
     """
     cur = await conn.execute(
         """
-        SELECT i.id, i.display_symbol, i.exchange, i.currency, i.asset_class, i.name, w.tier
+        SELECT i.id, i.display_symbol, i.exchange, i.currency, i.asset_class, i.name,
+               i.is_active, w.tier
         FROM watchlist w
         JOIN instrument i ON i.id = w.instrument_id AND i.is_active
         WHERE w.user_id = %s
@@ -221,6 +246,7 @@ async def watchlist_for(conn: AsyncConnection, user_id: int) -> list[tuple[Instr
                 currency=row["currency"],
                 asset_class=row["asset_class"],
                 name=row["name"],
+                is_active=row["is_active"],
             ),
             row["tier"],
         )
@@ -284,6 +310,49 @@ async def instrument_id_for(
     )
     row = await cur.fetchone()
     return None if row is None else row["id"]
+
+
+async def instrument_state(
+    conn: AsyncConnection, *, instrument_id: int
+) -> tuple[str, bool] | None:
+    """One instrument's symbol and whether it is switched on, or None if there is no row.
+
+    The read half of a deactivation, which is a read then a write for
+    `services/accounts.deactivate`'s reason: one conditional `UPDATE` returning zero rows
+    cannot say whether the id was wrong or the instrument was already off, and those are
+    two different sentences.
+
+    `is_active` is not filtered here, obviously, since it is the answer.
+    """
+    cur = await conn.execute(
+        "SELECT display_symbol, is_active FROM instrument WHERE id = %s", (instrument_id,)
+    )
+    row = await cur.fetchone()
+    return None if row is None else (row["display_symbol"], row["is_active"])
+
+
+async def deactivate_instrument(conn: AsyncConnection, *, instrument_id: int) -> bool:
+    """Switch one instrument off. True if this statement is what switched it.
+
+    The first writer `instrument.is_active` has ever had. Ten reads have filtered on it
+    since migration 002 and nothing could set it, so every one of those filters was
+    dead in one direction.
+
+    Conditional on `is_active`, so a second concurrent request answers False rather than
+    reporting that it did something -- `deactivate_account`'s shape, and the same reason:
+    the race resolves to the sentence the pre-check would have produced.
+
+    Deliberately **not** a delete, and not cascading anywhere. `txn`, `daily_bar`,
+    `minute_bar`, `watchlist` and `alert_rule` all keep pointing at it, because a
+    position in a delisted instrument is still a position and the ledger it came from
+    does not change. What changes is what gets fetched, which is intent rather than fact
+    -- the same distinction closing an account draws.
+    """
+    cur = await conn.execute(
+        "UPDATE instrument SET is_active = false WHERE id = %s AND is_active RETURNING id",
+        (instrument_id,),
+    )
+    return await cur.fetchone() is not None
 
 
 async def insert_alias(

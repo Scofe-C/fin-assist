@@ -189,6 +189,11 @@ export const CAPABILITY_KEYS: Record<string, string> = {
   no_metric_evaluator: "alerts.capability.no_metric_evaluator",
   reference_needs_clock: "alerts.capability.reference_needs_clock",
   no_calendar_for_day: "alerts.capability.no_calendar_for_day",
+  // Not a `capability` member on the backend: `evaluability` returns it and `capability`
+  // cannot, because it is about a column rather than about what the codebase has
+  // written. It arrives in the same wire field, so it is keyed here beside the other
+  // five -- and the fallback below is what would have swallowed it silently.
+  instrument_inactive: "alerts.capability.instrument_inactive",
 };
 
 export function capabilityLabelKey(row: AlertRow): string | null {

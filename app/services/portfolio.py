@@ -1195,12 +1195,21 @@ class HoldingOut(TypedDict):
     `name` and `asset_class` come from `instrument` and survive a refusal of kind
     `not_held_in_scope`: the instrument is real, and naming it is what lets a page say
     "AAPL is not held in this account" rather than "not found".
+
+    `instrument_active` is a **label, not a refusal**, and that is the decision it
+    records. A deactivated instrument stops being fetched; it does not stop being held,
+    and every figure on this page still folds out of a ledger that has not changed. So
+    the page renders normally and says the instrument is switched off, rather than
+    refusing -- which would hide a position, and would make the `/holdings` row linking
+    here a link to a page denying the thing it came from exists. `null` when there is no
+    instrument to say it about, which is the `unknown_symbol` refusal and nothing else.
     """
 
     symbol: str | None
     name: str | None
     exchange: str | None
     asset_class: str | None
+    instrument_active: bool | None
     available: bool
     unavailable_kind: str | None
     unavailable_reason: str | None
@@ -1216,6 +1225,7 @@ class HoldingResult:
     name: str | None
     exchange: str | None
     asset_class: str | None
+    instrument_active: bool | None
     available: bool
     unavailable_kind: str | None
     unavailable_reason: str | None
@@ -1230,6 +1240,7 @@ class HoldingResult:
             "name": self.name,
             "exchange": self.exchange,
             "asset_class": self.asset_class,
+            "instrument_active": self.instrument_active,
             "available": self.available,
             "unavailable_kind": self.unavailable_kind,
             "unavailable_reason": self.unavailable_reason,
@@ -1324,6 +1335,11 @@ async def _resolve_scope_symbol(
     One helper because three endpoints ask it, matched case-insensitively by
     `resolve_symbols` -- a person types `aapl` and the table holds `AAPL`, and a URL gets
     typed by hand more often than a query parameter does.
+
+    A deactivated instrument resolves. `unknown_symbol` says "this deployment has never
+    had one of these", and answering it about something somebody is holding would send
+    them to hunt a data defect -- while `/holdings` went on listing the position and
+    linking here. The flag rides on the row instead and the page labels it.
     """
     return (await instrument_store.resolve_symbols(conn, [symbol])).get(symbol)
 
@@ -1368,13 +1384,16 @@ async def get_holding(
     instrument = await _resolve_scope_symbol(conn, symbol)
     if instrument is None:
         kind, reason = _scope_refusal(
-            "unknown_symbol", f"no active instrument is called {symbol!r}"
+            "unknown_symbol", f"no instrument is called {symbol!r}"
         )
         return HoldingResult(
             symbol=None,
             name=None,
             exchange=None,
             asset_class=None,
+            # Null, not False. There is no instrument, so "it is switched off" is a claim
+            # about a row that does not exist -- the absent-marker-as-a-value hazard.
+            instrument_active=None,
             available=False,
             unavailable_kind=kind,
             unavailable_reason=reason,
@@ -1408,6 +1427,7 @@ async def get_holding(
             name=instrument.name,
             exchange=instrument.exchange,
             asset_class=instrument.asset_class,
+            instrument_active=instrument.is_active,
             available=False,
             unavailable_kind=kind,
             unavailable_reason=reason,
@@ -1423,6 +1443,7 @@ async def get_holding(
         name=instrument.name,
         exchange=instrument.exchange,
         asset_class=instrument.asset_class,
+        instrument_active=instrument.is_active,
         available=True,
         unavailable_kind=None,
         # `unavailable_reason` at this level is about the **subject**, never about the
@@ -1470,7 +1491,7 @@ async def get_holding_txns(
     instrument = await _resolve_scope_symbol(conn, symbol)
     if instrument is None:
         kind, reason = _scope_refusal(
-            "unknown_symbol", f"no active instrument is called {symbol!r}"
+            "unknown_symbol", f"no instrument is called {symbol!r}"
         )
         return TxnListResult(
             symbol=None,

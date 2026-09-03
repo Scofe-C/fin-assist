@@ -480,6 +480,41 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/instruments/{instrument_id}/deactivate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Stop fetching this instrument, keeping every position it is in
+         * @description Switch it off, or say why not. Three outcomes, and none is a 404.
+         *
+         *     A 200 with a token like every other write here: an id that names nothing answers
+         *     `unknown_instrument`, because a page has a sentence for that and no sentence for a
+         *     status code.
+         *
+         *     **This is not a delete and there is no delete.** `txn`, `daily_bar`, `minute_bar`,
+         *     `watchlist` and `alert_rule` all reference the row, and a position in a delisted
+         *     instrument is still a position -- the holdings page keeps rendering it. What stops is
+         *     fetching: the streamer drops it from its subscription list at the next reconnect, the
+         *     nightly poller drops it immediately, and its currency leaves the FX pairs if it was
+         *     the last one in it. Intent rather than fact, the distinction closing an account draws.
+         *
+         *     Alert rules on it keep being evaluated and are refused as `instrument_inactive`, with
+         *     the reason on the page. Dropping them from the fan-out would freeze their state
+         *     machines silently, and a rule that never fires must not look like one being watched.
+         */
+        post: operations["deactivate_v1_instruments__instrument_id__deactivate_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/pnl": {
         parameters: {
             query?: never;
@@ -1421,6 +1456,14 @@ export interface components {
          *     `name` and `asset_class` come from `instrument` and survive a refusal of kind
          *     `not_held_in_scope`: the instrument is real, and naming it is what lets a page say
          *     "AAPL is not held in this account" rather than "not found".
+         *
+         *     `instrument_active` is a **label, not a refusal**, and that is the decision it
+         *     records. A deactivated instrument stops being fetched; it does not stop being held,
+         *     and every figure on this page still folds out of a ledger that has not changed. So
+         *     the page renders normally and says the instrument is switched off, rather than
+         *     refusing -- which would hide a position, and would make the `/holdings` row linking
+         *     here a link to a page denying the thing it came from exists. `null` when there is no
+         *     instrument to say it about, which is the `unknown_symbol` refusal and nothing else.
          */
         HoldingOut: {
             /** As Of */
@@ -1434,6 +1477,8 @@ export interface components {
             data_quality: components["schemas"]["DataQualityOut"];
             /** Exchange */
             exchange: string | null;
+            /** Instrument Active */
+            instrument_active: boolean | null;
             /** Name */
             name: string | null;
             position: components["schemas"]["PositionRowOut"] | null;
@@ -1495,6 +1540,22 @@ export interface components {
              * @default true
              */
             streamed: boolean;
+        };
+        /**
+         * InstrumentDeactivateOut
+         * @description A 200 with a token, the shape every write on this API uses.
+         *
+         *     `symbol` is the instrument's own, echoed on the two branches that found a row, so a
+         *     page can name what it just switched off without holding a second read. `None` on
+         *     `unknown_instrument`, where there is nothing to name.
+         */
+        InstrumentDeactivateOut: {
+            /** Instrument Id */
+            instrument_id: number | null;
+            /** Outcome */
+            outcome: string;
+            /** Symbol */
+            symbol: string | null;
         };
         /**
          * InstrumentOut
@@ -3090,6 +3151,40 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["InstrumentWriteOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    deactivate_v1_instruments__instrument_id__deactivate_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Internal-Token"?: string | null;
+            };
+            path: {
+                /** @description The instrument's id, as `GET /v1/instruments` gives it. */
+                instrument_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InstrumentDeactivateOut"];
                 };
             };
             /** @description Validation Error */

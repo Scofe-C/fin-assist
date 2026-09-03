@@ -118,6 +118,36 @@ class VenuesOut(TypedDict):
     venues: list[VenueOut]
 
 
+DEACTIVATED = "deactivated"
+ALREADY_INACTIVE = "already_inactive"
+UNKNOWN_INSTRUMENT = "unknown_instrument"
+
+# Its own vocabulary, sharing nothing with `CREATE_OUTCOMES`. Two closed sets over one
+# `outcome` string, the split `WRITE_OUTCOMES` / `PROPOSAL_OUTCOMES` / `DECISION_OUTCOMES`
+# landed on and `CREATE_OUTCOMES` / `DEACTIVATE_OUTCOMES` repeats for accounts: merging
+# them would let the create form render a sentence only a deactivation can produce.
+#
+# There is no `last_active_instrument` here, and the absence is deliberate. Closing the
+# last account is refused because `add_transaction` validates against `accounts_for`,
+# so it would break every later entry; deactivating the last instrument breaks nothing --
+# the ledger keeps every position, the pages keep rendering them, and the txn form simply
+# has nothing to offer, which it already says in its own words.
+DEACTIVATE_OUTCOMES = (DEACTIVATED, ALREADY_INACTIVE, UNKNOWN_INSTRUMENT)
+
+
+class InstrumentDeactivateOut(TypedDict):
+    """A 200 with a token, the shape every write on this API uses.
+
+    `symbol` is the instrument's own, echoed on the two branches that found a row, so a
+    page can name what it just switched off without holding a second read. `None` on
+    `unknown_instrument`, where there is nothing to name.
+    """
+
+    outcome: str
+    instrument_id: int | None
+    symbol: str | None
+
+
 class InstrumentWriteOut(TypedDict):
     """A 200 with a token, the shape every other write on this API uses.
 
@@ -310,3 +340,61 @@ async def create_instrument(
         # the moment a tick alias is written and is what the reader needs told.
         "live_after_restart": streamed,
     }
+
+
+async def deactivate_instrument(
+    conn: AsyncConnection, *, instrument_id: int
+) -> InstrumentDeactivateOut:
+    """Switch one instrument off, or say why not.
+
+    A read then a write, `services/accounts.deactivate`'s shape: one conditional `UPDATE`
+    returning zero rows cannot tell "no such id" from "already off", and those are two
+    sentences. Both statements run in the caller's transaction, so the intermediate state
+    is not observable.
+
+    ## What this changes, which is more than it looks
+
+    `is_active` had ten readers and no writer, so this is the first time any of those
+    filters can be false. Three of them are the point:
+
+    - `aliases_for` **is** the streamer's subscription list, so the socket stops paying
+      for a feed nobody reads -- at the next reconnect, because the aliases are read once
+      per connection. That is the same limitation `live_after_restart` reports on the way
+      in, and it is symmetric on the way out.
+    - `ingest_poll` reads the same function per source, so the nightly daily-bar poll
+      drops it **immediately**; no reconnect is involved.
+    - `active_currencies` narrows the FX poller's pairs, so deactivating the last
+      instrument in a currency stops fetching that rate.
+
+    And one that is not obvious: `alias_count` counts with the same `is_active` filter
+    `aliases_for` uses, deliberately and by its own docstring, so switching an instrument
+    off **frees a slot against the feed's symbol cap**. That is the create door's
+    behaviour changing from the deactivate door, which is why both are one row in
+    section 8.
+
+    ## What it does not change
+
+    `by_ids` does not filter `is_active` and must not: a position in a delisted
+    instrument is still a position, and dropping it would remove a holding the
+    transactions say is held. So the holdings page still renders it, priced or refused on
+    its own merits. `instrument_id_for` does not filter either, so the (venue, symbol)
+    pair stays owned and a create still answers `already_exists`.
+
+    Alert rules on it are **not** dropped from the fan-out. They are evaluated, refused
+    as `instrument_inactive`, and the refusal is logged and rendered -- a rule that
+    silently never fires cannot be told from one being watched.
+    """
+    found = await instrument_store.instrument_state(conn, instrument_id=instrument_id)
+    if found is None:
+        return {"outcome": UNKNOWN_INSTRUMENT, "instrument_id": None, "symbol": None}
+    symbol, active = found
+    if not active:
+        return {"outcome": ALREADY_INACTIVE, "instrument_id": instrument_id, "symbol": symbol}
+
+    switched = await instrument_store.deactivate_instrument(conn, instrument_id=instrument_id)
+    if not switched:
+        # Another request switched it off between the read and the write.
+        # `already_inactive` is the true answer to what this call did, and it is the
+        # sentence the pre-check would have produced -- so the race is invisible.
+        return {"outcome": ALREADY_INACTIVE, "instrument_id": instrument_id, "symbol": symbol}
+    return {"outcome": DEACTIVATED, "instrument_id": instrument_id, "symbol": symbol}

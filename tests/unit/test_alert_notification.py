@@ -148,8 +148,12 @@ def test_every_refusal_has_a_sentence_to_log():
     in production; this is the one that fires in CI, and neither is redundant --
     `python -O` strips the first.
     """
-    from app.domain.alert_engine import CAPABILITIES, EVALUATED
+    from app.domain.alert_engine import CAPABILITIES, EVALUABILITY_VERDICTS, EVALUATED
     from app.services.alerts import _SKIP_MESSAGES
 
-    assert set(_SKIP_MESSAGES) == set(CAPABILITIES) - {EVALUATED}
+    assert set(_SKIP_MESSAGES) == set(EVALUABILITY_VERDICTS) - {EVALUATED}
+    # And against the narrower tuple in the other direction, so the day somebody swaps
+    # this back to `CAPABILITIES` it fails here rather than in the worker: the verdict
+    # that is not in it is exactly the one a page and a log line would lose.
+    assert set(_SKIP_MESSAGES) - set(CAPABILITIES) != set()
 

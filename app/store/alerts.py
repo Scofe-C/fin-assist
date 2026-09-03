@@ -73,6 +73,10 @@ class RuleTarget:
     exchange: str
     display_symbol: str
     currency: str
+    # Carried rather than filtered on. `evaluability` turns it into a verdict with a
+    # sentence; dropping the pair here would freeze the state machine with nothing
+    # saying why.
+    is_active: bool
 
 
 async def minute_rule_targets(conn: AsyncConnection) -> list[RuleTarget]:
@@ -81,6 +85,15 @@ async def minute_rule_targets(conn: AsyncConnection) -> list[RuleTarget]:
     Only `tier = 'position'`. Block 02 section 2: attaching an alert to a
     delayed T2 quote produces false alarms, so the tier filter is a correctness
     control rather than a cost one.
+
+    **`is_active` is selected and not filtered on.** It used to be a join condition,
+    which meant deactivating an instrument removed its rules from this read -- the
+    worker stopped evaluating them, the state machine froze at whatever it last was,
+    and `get_alerts` went on listing them because it is rule-first. A rule that
+    silently never fires cannot be told from one being watched, which is the danger
+    `test_an_unknown_metric_is_refused_rather_than_assumed` names and the reason the
+    account dimension did not narrow this fan-out either. The pair is evaluated,
+    refused as `instrument_inactive`, and the refusal is logged and rendered.
     """
     cur = await conn.execute(
         """
@@ -88,11 +101,11 @@ async def minute_rule_targets(conn: AsyncConnection) -> list[RuleTarget]:
                r.user_id, u.email AS user_email, r.rule_key, r.version,
                r.spec::text AS spec_json,
                i.id   AS instrument_id,
-               i.exchange, i.display_symbol, i.currency
+               i.exchange, i.display_symbol, i.currency, i.is_active
         FROM alert_rule r
         JOIN app_user    u ON u.id = r.user_id
         JOIN watchlist   w ON w.user_id = r.user_id AND w.tier = 'position'
-        JOIN instrument  i ON i.id = w.instrument_id AND i.is_active
+        JOIN instrument  i ON i.id = w.instrument_id
         WHERE r.is_current
           AND r.spec->>'type' = ANY(%s)
         ORDER BY r.id, i.id
@@ -401,30 +414,40 @@ async def current_rules(conn: AsyncConnection, user_id: int) -> list[RuleRow]:
 class InstrumentRow:
     """The instrument fields an alert row needs. Not `store.instruments.Instrument`.
 
-    Four of that type's fields and none of the rest: an alert row names a symbol,
-    says which venue decides its session, and quotes a currency. Reusing the
-    wider type would invite a page to read `is_active` off a row that was
-    filtered on it.
+    Five of that type's fields and none of the rest: an alert row names a symbol,
+    says which venue decides its session, quotes a currency, and says whether the
+    instrument is switched on.
+
+    `is_active` is here **because this read no longer filters on it**. It used to,
+    and the comment in its place warned that reusing the wider type would invite a
+    page to read a flag off a row that had been filtered by it -- true then, and the
+    filter is what has gone.
     """
 
     instrument_id: int
     display_symbol: str
     exchange: str
     currency: str
+    is_active: bool
 
 
 async def t1_instruments(conn: AsyncConnection, user_id: int) -> list[InstrumentRow]:
     """The T1 watchlist, which is the set every instrument-scoped rule fans out over.
 
-    Same filter as `minute_rule_targets` and deliberately a separate read rather
+    Same set as `minute_rule_targets` and deliberately a separate read rather
     than a join onto it: the fan-out itself is a decision (a portfolio-scoped rule
     does **not** fan out) and it belongs where a test can see it, not in SQL.
+
+    Neither read filters `is_active` any more, and the two have to agree: this one
+    decides what `/alerts` lists and that one decides what the worker evaluates, so a
+    filter on one and not the other would be a rule visible on the page that nothing
+    ever looks at, or the reverse.
     """
     cur = await conn.execute(
         """
-        SELECT i.id AS instrument_id, i.display_symbol, i.exchange, i.currency
+        SELECT i.id AS instrument_id, i.display_symbol, i.exchange, i.currency, i.is_active
         FROM watchlist  w
-        JOIN instrument i ON i.id = w.instrument_id AND i.is_active
+        JOIN instrument i ON i.id = w.instrument_id
         WHERE w.user_id = %s AND w.tier = 'position'
         ORDER BY i.display_symbol
         """,
@@ -678,12 +701,18 @@ async def t1_instrument_id(conn: AsyncConnection, user_id: int, symbol: str) -> 
     display_symbol)`, so a dual-listed symbol could match twice -- `ORDER BY` plus
     `LIMIT 1` makes the answer deterministic rather than arbitrary, and the
     ambiguity is recorded here rather than resolved by luck.
+
+    `is_active` is not filtered, and must not be: this resolves the symbol in an
+    `/alerts` URL, and a rule on a deactivated instrument is still listed, still has a
+    state and can still be acknowledged. Filtering here would make that row's own link
+    resolve to nothing -- a tab stop whose activation does nothing, which this page
+    refuses elsewhere.
     """
     cur = await conn.execute(
         """
         SELECT i.id
         FROM watchlist  w
-        JOIN instrument i ON i.id = w.instrument_id AND i.is_active
+        JOIN instrument i ON i.id = w.instrument_id
         WHERE w.user_id = %s AND w.tier = 'position' AND upper(i.display_symbol) = upper(%s)
         ORDER BY i.exchange, i.id
         LIMIT 1

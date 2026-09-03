@@ -16,6 +16,7 @@ import {
   foldEffectKey,
   holdingHref,
   holdingUnavailableKey,
+  inactiveNoticeKey,
   offendingRows,
   priceSeries,
   rowAccessibleName,
@@ -423,5 +424,33 @@ describe("costBaseline, on a position that is not there", () => {
     expect(
       costBaseline({ avgCost: "1", quantity: "0.47", txns: [], from: "2025-01-01" }),
     ).toEqual({ kind: "shown", value: "1" });
+  });
+});
+
+describe("an instrument that is switched off", () => {
+  it("is a label rather than a refusal", () => {
+    // The decision this unit turned on. A refusal would hide a position, and the
+    // /holdings row linking here would link to a page saying the instrument does not
+    // exist -- a row that navigates somewhere its destination denies.
+    expect(inactiveNoticeKey(false)).toBe("holding.inactive");
+    expect(SCOPE_REFUSALS as readonly string[]).not.toContain("instrument_inactive");
+    expect(UNAVAILABLE_KINDS as readonly string[]).not.toContain("instrument_inactive");
+  });
+
+  it("says nothing for an active instrument, or where there is no instrument", () => {
+    // `null` is the `unknown_symbol` refusal: there is no row to be switched off, and a
+    // sentence about one would be a claim about something that does not exist.
+    expect(inactiveNoticeKey(true)).toBeNull();
+    expect(inactiveNoticeKey(null)).toBeNull();
+    expect(inactiveNoticeKey(undefined)).toBeNull();
+  });
+
+  it("has copy in both catalogues", () => {
+    for (const locale of ["en", "zh"]) {
+      const messages = JSON.parse(
+        fs.readFileSync(path.join(__dirname, "..", "messages", `${locale}.json`), "utf8"),
+      ) as Record<string, string>;
+      expect(messages["holding.inactive"], `${locale} holding.inactive`).toBeTruthy();
+    }
   });
 });

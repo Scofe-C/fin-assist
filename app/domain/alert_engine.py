@@ -439,6 +439,27 @@ CAPABILITIES = (
     NO_CALENDAR_FOR_DAY,
 )
 
+# The instrument a rule is about has been switched off, so nothing is fetching a
+# price for it and nothing ever will until somebody switches it back on.
+#
+# **Not a seventh member of `CAPABILITIES`, and the distinction is the reason this
+# constant exists separately.** Capability is a decision table over what the
+# codebase has written: it cannot move without a deploy, which is precisely what
+# lets a caller read it before it reads anything else. `is_active` is a column.
+# Putting this in that tuple would make a rule come back `unsupported` or not
+# depending on the contents of a table, which is the failure `docs/LESSONS.md`
+# records this codebase getting wrong once, when a verdict depended on whether a
+# price happened to be in Redis.
+#
+# So it is a verdict `evaluability` can return and `capability` cannot, and the
+# closed set the two share is this one rather than `CAPABILITIES`.
+INSTRUMENT_INACTIVE = "instrument_inactive"
+
+# Everything `evaluability` may answer: the six code verdicts plus the one that is
+# about data. Every consumer that must handle all of them -- the skip messages, the
+# page's copy -- reads this and not `CAPABILITIES`.
+EVALUABILITY_VERDICTS = (*CAPABILITIES, INSTRUMENT_INACTIVE)
+
 # `market_clock` coverage tokens, mapped onto this vocabulary. A dict rather than
 # a chain of ifs so a coverage token added upstream and forgotten here is a
 # KeyError a test catches, not a branch that silently falls through to
@@ -641,6 +662,8 @@ def evaluability(
     reference: str | None,
     calendar_coverage: str | None,
     metric: str | None = None,
+    *,
+    instrument_active: bool | None = None,
 ) -> str:
     """The whole verdict for one (rule, instrument), in one place.
 
@@ -652,7 +675,25 @@ def evaluability(
     records when a rule came back `unsupported` or `INSUFFICIENT_DATA` depending
     on whether a price happened to be in Redis.
 
-    ## `calendar_coverage` is None exactly when the rule has no venue
+    ## `instrument_active` is asked after the code and before the calendar
+
+    A deactivated instrument is not being polled and is not being streamed, so no
+    price is coming and none will. Asking the calendar first would answer "needs a
+    trading calendar" about an instrument nobody is fetching -- the same shape as
+    blaming a venue for a gap in our own code, one step further in. And asking it
+    before `capability` would blame the reader's switch for a rule this build
+    cannot evaluate on any instrument.
+
+    It is **not** part of `capability`, because `is_active` is a column and
+    capability must not move when data does. See `INSTRUMENT_INACTIVE`.
+
+    The rule is not dropped from the fan-out for this. A rule that silently never
+    fires cannot be told from one that is being watched, which is the danger
+    `test_an_unknown_metric_is_refused_rather_than_assumed` names and the reason the
+    account dimension did not narrow the fan-out either. It is evaluated, refused,
+    and the refusal has a sentence.
+
+    ## `calendar_coverage` and `instrument_active` are both None exactly when the rule has no venue
 
     A portfolio spans exchanges, so a portfolio-scoped rule has no exchange to ask
     `market_clock.covers` about -- which is the same reason
@@ -677,10 +718,23 @@ def evaluability(
             f"coverage token otherwise: rule_type={rule_type!r} "
             f"calendar_coverage={calendar_coverage!r}"
         )
+    # Asserted rather than defaulted, for the reason the line above is: a
+    # portfolio-scoped rule has no instrument, so `True` would be a fabricated
+    # answer about a row that does not exist, and an instrument-scoped rule
+    # silently defaulting to "active" would report a switched-off instrument as
+    # evaluable -- an absent marker read as a value, twice.
+    if scoped_to_portfolio != (instrument_active is None):
+        raise InvalidRuleError(
+            "instrument_active must be None for a portfolio-scoped rule and a "
+            f"bool otherwise: rule_type={rule_type!r} "
+            f"instrument_active={instrument_active!r}"
+        )
 
     verdict = capability(rule_type, reference, metric)
     if verdict != EVALUATED:
         return verdict
+    if instrument_active is False:
+        return INSTRUMENT_INACTIVE
     if calendar_coverage is None:
         return EVALUATED
     return calendar_verdict(calendar_coverage)

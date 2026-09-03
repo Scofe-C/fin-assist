@@ -23,15 +23,19 @@ for every field it returns.
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, Path
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.api.deps import require_internal_token
 from app.services.instruments import (
     AliasConflict,
+    InstrumentDeactivateOut,
     InstrumentWriteOut,
     VenuesOut,
     create_instrument,
+    deactivate_instrument,
     list_venues,
 )
 from app.services.ledger import InstrumentsOut, list_instruments
@@ -43,6 +47,11 @@ router = APIRouter(
 
 # Seeded by migration 012. See the data boundary above.
 DEMO_USER = 1
+
+# The instrument's own id, not its symbol. A symbol needs a venue to identify a row and
+# this route takes one path segment; the create answers with the id it made, so a caller
+# that just added something has it, and `GET /v1/instruments` carries it for the rest.
+_INSTRUMENT_ID = Path(description="The instrument's id, as `GET /v1/instruments` gives it.", ge=1)
 
 
 @router.get("/instruments", summary="Every active instrument, and what a form may enter")
@@ -158,3 +167,30 @@ async def add_instrument(body: InstrumentBody) -> InstrumentWriteOut:
             "streamed": False,
             "live_after_restart": False,
         }
+
+
+@router.post(
+    "/instruments/{instrument_id}/deactivate",
+    summary="Stop fetching this instrument, keeping every position it is in",
+)
+async def deactivate(instrument_id: Annotated[int, _INSTRUMENT_ID]) -> InstrumentDeactivateOut:
+    """Switch it off, or say why not. Three outcomes, and none is a 404.
+
+    A 200 with a token like every other write here: an id that names nothing answers
+    `unknown_instrument`, because a page has a sentence for that and no sentence for a
+    status code.
+
+    **This is not a delete and there is no delete.** `txn`, `daily_bar`, `minute_bar`,
+    `watchlist` and `alert_rule` all reference the row, and a position in a delisted
+    instrument is still a position -- the holdings page keeps rendering it. What stops is
+    fetching: the streamer drops it from its subscription list at the next reconnect, the
+    nightly poller drops it immediately, and its currency leaves the FX pairs if it was
+    the last one in it. Intent rather than fact, the distinction closing an account draws.
+
+    Alert rules on it keep being evaluated and are refused as `instrument_inactive`, with
+    the reason on the page. Dropping them from the fan-out would freeze their state
+    machines silently, and a rule that never fires must not look like one being watched.
+    """
+    pool = get_pool()
+    async with pool.connection() as conn:
+        return await deactivate_instrument(conn, instrument_id=instrument_id)

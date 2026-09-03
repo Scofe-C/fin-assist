@@ -19,7 +19,14 @@ import {
   staleLabelKey,
   type PositionRow,
 } from "../../../lib/board";
-import { HOLDINGS_PATH, costBaseline, holdingUnavailableKey, offendingRows, type TxnList } from "../../../lib/holding-view";
+import {
+  HOLDINGS_PATH,
+  costBaseline,
+  holdingUnavailableKey,
+  inactiveNoticeKey,
+  offendingRows,
+  type TxnList,
+} from "../../../lib/holding-view";
 import {
   outcomeKey,
   parseOutcome,
@@ -211,6 +218,16 @@ export default async function HoldingDetail({
         }
       >
         <div className="space-y-1">
+          {/* Above the identity line, because it changes what the figures below mean:
+              they are still correct and they stop moving. Structural rather than hue --
+              on this page the red/green pair is the direction of money, and the state of
+              a feed is not. `holding-view.inactiveNoticeKey` owns the condition, because
+              `vitest.config.ts` is node-only and a ternary here has no possible test. */}
+          {inactiveNoticeKey(data.instrument_active) === null ? null : (
+            <p className="border-l-2 border-fg-stale py-1 pl-3 text-sm text-fg-muted" role="status">
+              {t(inactiveNoticeKey(data.instrument_active) as string)}
+            </p>
+          )}
           {data.name === null ? null : <p className="text-sm text-fg">{data.name}</p>}
           <p className="label">
             {t("holding.identity", {

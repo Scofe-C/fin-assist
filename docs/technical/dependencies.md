@@ -463,6 +463,47 @@ appears only on the **second** create, which is the one nobody runs by hand
 
 ## A rule type, a reference, or anything that changes what can be evaluated
 
+### A deactivated instrument is a seventh verdict, and it is **not** a seventh capability
+
+`capability` is a decision table over what the codebase has written: it cannot move
+without a deploy, which is precisely what lets a caller read it before it reads anything
+else. `is_active` is a column. Folding the two together would make a rule come back
+`unsupported` or not depending on the contents of a table -- the failure
+`docs/LESSONS.md` records this codebase getting wrong once, when a verdict depended on
+whether a price happened to be in Redis.
+
+So `INSTRUMENT_INACTIVE` is a verdict `evaluability` returns and `capability` never can,
+`CAPABILITIES` stays the closed **six**, and `EVALUABILITY_VERDICTS` is the closed
+**seven** every consumer that must handle all of them reads --
+`services/alerts._SKIP_MESSAGES` asserts against that one at import, and asserting
+against the narrower tuple is what would let the new verdict arrive with no sentence and
+turn one refused rule into a dead job.
+
+**The ordering is code, then the instrument, then the calendar.** Code first for the
+reason it already was: a reference refused on every venue must not blame a venue. The
+instrument before the calendar because a deactivated instrument is not being fetched at
+all, so "needs a trading calendar" would send somebody to capture a calendar for a feed
+nobody is reading. `instrument_active` is asserted `None` **iff** the rule is
+portfolio-scoped, the same iff `calendar_coverage` obeys and for both of its reasons: a
+bool on a portfolio rule is a claim about a row that does not exist, and a default of
+`True` on an instrument rule reports a switched-off instrument as evaluable -- an absent
+marker read as a value, twice.
+
+**The rule is not dropped from the fan-out, and that is the decision.** All three fan-out
+queries in `store/alerts` used to join `AND i.is_active`. Deactivating an instrument
+therefore removed its rules from the worker's result set: evaluation stopped, the state
+machine froze at whatever it last was, and `get_alerts` went on listing the rule because
+it is rule-first. Nothing said anything. A rule that silently never fires cannot be told
+from one being watched, which is what
+`test_an_unknown_metric_is_refused_rather_than_assumed` names and why the account
+dimension did not narrow this fan-out either. The two fan-outs have to agree, because one
+decides what `/alerts` lists and the other what the worker evaluates.
+
+`t1_instrument_id` stopped filtering for the same reason one level out: it resolves the
+symbol in an `/alerts` URL, and a listed rule that cannot be addressed is a tab stop whose
+activation does nothing.
+
+
 `domain/alert_engine.capability` and its closed set of **six**, plus
 `EVALUATED_RULE_TYPES` and `EVALUATED_REFERENCES`. `SESSION_SENSITIVE_REFERENCES`
 is gone: it named `day_open` as the one reference that needed a session, and
@@ -1193,6 +1234,47 @@ unreachable at every one of the seven call sites, and removed. Its comment survi
 person will otherwise re-derive.
 
 ---
+
+### Switching one off is a second door, and it changes what the first one accepts
+
+`is_active` had **ten readers and no writer** from migration 002 until
+`POST /v1/instruments/{id}/deactivate`, so every one of those filters had only ever run
+in the direction where it was true. Three of them are what a deactivation is *for*:
+`aliases_for` **is** the streamer's subscription list, `ingest_poll` reads the same
+function per source, and `active_currencies` narrows the FX pairs. The first takes effect
+at the next reconnect, because aliases are read once per connection -- the same limitation
+`live_after_restart` reports on the way in, symmetric on the way out. The second takes
+effect immediately.
+
+The one nobody would look for is `alias_count`, which counts with the **same `is_active`
+filter** `aliases_for` uses, deliberately and by its own docstring. So switching an
+instrument off **frees a slot against the feed's symbol cap** -- the deactivate door
+changes what the create door will accept. Two doors, one counter, which is why they are
+one row.
+
+**What must not change.** `by_ids` does not filter and must not: a position in a delisted
+instrument is still a position. `instrument_id_for` does not filter either, so the
+(venue, symbol) pair stays owned and a create still answers `already_exists`. And
+`resolve_symbols` **stopped** filtering with this unit -- it backs the holding page, the
+P&L scope and the price series, and a filter there made all three answer `unknown_symbol`,
+"an instrument this deployment has never had", about something the ledger says is held,
+while `/holdings` went on listing the position and linking to it. A row may navigate
+somewhere only if the destination exists.
+
+So the deactivated state is a **label, not a refusal**: `HoldingOut.instrument_active`
+travels and `holding-view.inactiveNoticeKey` renders a sentence. Nothing here is
+uncomputable -- the ledger folds, the stored bars are there, the last price is still the
+last price. Only new prices stop.
+
+`DEACTIVATE_OUTCOMES` shares nothing with `CREATE_OUTCOMES`, the same split accounts make.
+There is deliberately no `last_active_instrument` refusal: closing the last *account* is
+refused because `add_transaction` validates against `accounts_for` and would break every
+later entry, and deactivating the last instrument breaks nothing.
+
+**It is not user-scoped, and that is the sentence to re-read one day.** `instrument` has
+no `user_id`, so this write stops fetching for everybody. There is no boundary to cross
+because there is no per-user row to cross into, which is not the same as the boundary
+being safe; `tests/unit/test_gates.py` records it beside the handler name.
 
 ## An instrument somebody added
 

@@ -31,6 +31,7 @@ and in [layout.md](layout.md); why is in the untracked working notes.
 
 ## Contents
 
+- [Unit 61: the flag with ten readers and no writer, and the rule that would have stopped firing in silence](#unit-61-the-flag-with-ten-readers-and-no-writer-and-the-rule-that-would-have-stopped-firing-in-silence)
 - [Unit 60: the address every notification has been going to, which nothing could see or change](#unit-60-the-address-every-notification-has-been-going-to-which-nothing-could-see-or-change)
 - [Unit 59: the chat rail becomes a reader's choice, and a test that had been green on a rail that no longer existed](#unit-59-the-chat-rail-becomes-a-readers-choice-and-a-test-that-had-been-green-on-a-rail-that-no-longer-existed)
 - [Unit 58: the two steps nobody connected, and a refusal that was one answer for two causes](#unit-58-the-two-steps-nobody-connected-and-a-refusal-that-was-one-answer-for-two-causes)
@@ -100,6 +101,61 @@ and in [layout.md](layout.md); why is in the untracked working notes.
 - [Unit 6d: the seam that keeps reappearing](#unit-6d-the-seam-that-keeps-reappearing)
 - [Unit 6c: verification wired into the turn, and the seam three columns died at](#unit-6c-verification-wired-into-the-turn-and-the-seam-three-columns-died-at)
 - [Unit 6b: numeric_verify with no caller, and two checks that looked like passes](#unit-6b-numeric_verify-with-no-caller-and-two-checks-that-looked-like-passes)
+
+## Unit 61: the flag with ten readers and no writer, and the rule that would have stopped firing in silence
+
+**Built** `POST /v1/instruments/{id}/deactivate`, and the first writer
+`instrument.is_active` has had since migration 002. Ten reads filtered on that flag and
+nothing could set it, so every one of them had only ever run in the direction where it
+was true. Three are what a deactivation is for -- `aliases_for` **is** the streamer's
+subscription list, `ingest_poll` reads the same function, `active_currencies` narrows the
+FX pairs -- and the first takes effect at the next reconnect while the second is
+immediate, which is `live_after_restart`'s limitation on the way in, symmetric on the way
+out.
+
+**Found** The consequence nobody would have looked for is `alias_count`: it counts with
+the *same* filter `aliases_for` uses, deliberately, so switching an instrument off
+**frees a slot against the feed's symbol cap**. The deactivate door changes what the
+create door accepts, which is why they are one section 8 row.
+
+**The defect this unit exists to have prevented** is in the alert fan-out. All three
+queries in `store/alerts` joined `AND i.is_active`, so a deactivation would have removed
+a rule from the worker's result set: evaluation stops, the state machine freezes at
+whatever it last was, and `get_alerts` goes on listing the rule because it is rule-first.
+Nothing anywhere says anything. That is the danger
+`test_an_unknown_metric_is_refused_rather_than_assumed` names and the reason the account
+dimension did not narrow this fan-out either. The rules stay, carry the flag, and are
+refused as `instrument_inactive` with a log line and a sentence on the page.
+
+`INSTRUMENT_INACTIVE` is a verdict `evaluability` returns and `capability` **cannot**.
+Capability is a decision table over what the codebase has written and must not move when
+data does; `is_active` is a column. So `CAPABILITIES` stays the closed six and
+`EVALUABILITY_VERDICTS` is a closed seven -- and `_SKIP_MESSAGES` asserts against the
+second, because asserting against the first is exactly what would let the new verdict
+arrive with no sentence and turn a refused rule into a dead job.
+
+**A plan revision, taken with the user.** The plan said to add a refusal token to
+`SCOPE_UNAVAILABLE_KINDS` where `resolve_symbols` stops resolving. Building it showed that
+would contradict the same decision's other half: those three endpoints back the holding
+page, the P&L scope and the price series, so refusing hides a held position -- while
+`/holdings` goes on listing it and linking there, a row navigating to a page that denies
+the thing it came from exists. Nothing about a deactivated instrument is uncomputable.
+`resolve_symbols` stopped filtering instead, and the state is a **label**:
+`HoldingOut.instrument_active` and `holding-view.inactiveNoticeKey`.
+
+The boundary gate caught something the previous unit left: it is parametrised over a
+declared map of modules, so `user.py` -- the most personal-data-carrying router on this
+API -- was guarded by nothing until it was written down. Both it and `deactivate` are in
+the map now, and `deactivate`'s entry records that this write is **not user-scoped at
+all**: `instrument` has no `user_id`, so switching one off stops fetching it for
+everybody.
+
+**Left** No way back. `is_active` now has one writer and it only writes `false`;
+reactivating is an `UPDATE` by hand, which is the shape re-opening a closed account is
+still in. The frontend has no control for any of it -- the endpoint exists and nothing
+presses it. And a deactivated instrument's price simply ages through the existing
+freshness states rather than saying it has stopped being fetched, so a reader who does
+not open the detail page sees a stale price and not a switched-off feed.
 
 ## Unit 60: the address every notification has been going to, which nothing could see or change
 

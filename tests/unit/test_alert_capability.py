@@ -21,8 +21,10 @@ from app.domain.alert_engine import (
     ACKNOWLEDGED,
     ALREADY_ACKNOWLEDGED,
     CAPABILITIES,
+    EVALUABILITY_VERDICTS,
     EVALUATED,
     EVALUATED_REFERENCES,
+    INSTRUMENT_INACTIVE,
     NO_CALENDAR_FOR_DAY,
     NO_METRIC_EVALUATOR,
     NO_REFERENCE_EVALUATOR,
@@ -142,9 +144,7 @@ def test_the_type_is_asked_about_before_the_reference():
     assert capability("vol_normalized_drop", None) == NO_TYPE_EVALUATOR
     # And the inversion is visible: with the order swapped this would be
     # `no_reference_evaluator`, which is a different sentence and a different fix.
-    assert capability("vol_normalized_drop", None) != (
-        NO_REFERENCE_EVALUATOR
-    )
+    assert capability("vol_normalized_drop", None) != (NO_REFERENCE_EVALUATOR)
 
 
 @pytest.mark.parametrize("ref", ["trailing_high_n", None, "nonsense"])
@@ -156,9 +156,7 @@ def test_an_unimplemented_reference_is_its_own_refusal(ref: str | None):
     account dimension landed, which is the same unit: it is the one reference whose
     answer depends on which account the rule is about.
     """
-    assert capability("drawdown_from_ref", ref) == (
-        NO_REFERENCE_EVALUATOR
-    )
+    assert capability("drawdown_from_ref", ref) == (NO_REFERENCE_EVALUATOR)
 
 
 def test_capability_knows_nothing_about_calendars():
@@ -183,10 +181,16 @@ def test_a_venue_with_no_calendar_is_a_different_refusal_from_a_horizon_reached(
     the other is the same class of mistake as `1H` and `1D` sharing one sentence.
     """
     evaluated = ("drawdown_from_ref", "day_open")
-    assert evaluability(*evaluated, NO_CALENDAR_FOR_EXCHANGE) == REFERENCE_NEEDS_CLOCK
-    assert evaluability(*evaluated, BEYOND_VALID_THROUGH) == NO_CALENDAR_FOR_DAY
-    assert evaluability(*evaluated, BEFORE_VALID_FROM) == NO_CALENDAR_FOR_DAY
-    assert evaluability(*evaluated, COVERED) == EVALUATED
+    assert evaluability(*evaluated, NO_CALENDAR_FOR_EXCHANGE, instrument_active=True) == (
+        REFERENCE_NEEDS_CLOCK
+    )
+    assert evaluability(*evaluated, BEYOND_VALID_THROUGH, instrument_active=True) == (
+        NO_CALENDAR_FOR_DAY
+    )
+    assert evaluability(*evaluated, BEFORE_VALID_FROM, instrument_active=True) == (
+        NO_CALENDAR_FOR_DAY
+    )
+    assert evaluability(*evaluated, COVERED, instrument_active=True) == EVALUATED
 
 
 def test_the_reference_is_asked_about_before_the_calendar():
@@ -198,10 +202,19 @@ def test_the_reference_is_asked_about_before_the_calendar():
     says wait for different work. This is the ordering `evaluability` exists to
     hold in one place instead of in both callers.
     """
-    assert evaluability(
-        "drawdown_from_ref", "trailing_high_n", NO_CALENDAR_FOR_EXCHANGE
-    ) == NO_REFERENCE_EVALUATOR
-    assert evaluability("vol_normalized_drop", None, NO_CALENDAR_FOR_EXCHANGE) == NO_TYPE_EVALUATOR
+    assert (
+        evaluability(
+            "drawdown_from_ref",
+            "trailing_high_n",
+            NO_CALENDAR_FOR_EXCHANGE,
+            instrument_active=True,
+        )
+        == NO_REFERENCE_EVALUATOR
+    )
+    assert (
+        evaluability("vol_normalized_drop", None, NO_CALENDAR_FOR_EXCHANGE, instrument_active=True)
+        == NO_TYPE_EVALUATOR
+    )
 
 
 def test_the_calendar_gates_every_reference_and_not_just_day_open():
@@ -212,10 +225,16 @@ def test_the_calendar_gates_every_reference_and_not_just_day_open():
     NOT NULL and the state machine rolls over on it. A rule evaluated without one
     would have to invent a day, which is the stand-in this unit removes.
     """
-    assert evaluability("drawdown_from_ref", "prev_close", NO_CALENDAR_FOR_EXCHANGE) == (
-        REFERENCE_NEEDS_CLOCK
+    assert (
+        evaluability(
+            "drawdown_from_ref", "prev_close", NO_CALENDAR_FOR_EXCHANGE, instrument_active=True
+        )
+        == REFERENCE_NEEDS_CLOCK
     )
-    assert evaluability("drawdown_from_ref", "prev_close", COVERED) == EVALUATED
+    assert (
+        evaluability("drawdown_from_ref", "prev_close", COVERED, instrument_active=True)
+        == EVALUATED
+    )
 
 
 def test_every_coverage_token_maps_to_a_verdict():
@@ -229,7 +248,7 @@ def test_every_coverage_token_maps_to_a_verdict():
 
 
 def test_every_verdict_is_a_member_of_the_closed_set():
-    """`CAPABILITIES` is what the frontend's catalogue is keyed on.
+    """`EVALUABILITY_VERDICTS` is what the frontend's catalogue is keyed on.
 
     A verdict outside it renders as a key on the page, because `capabilityKey` falls
     back rather than throwing. Asserted over a spread of inputs rather than by reading
@@ -244,24 +263,88 @@ def test_every_verdict_is_a_member_of_the_closed_set():
     coverage token for a portfolio-scoped rule -- so the instrument-scoped sweep
     passes a coverage and the portfolio sweep passes None. Collapsing them would
     mean handing one of the two a value it is not allowed to have, which is the
-    thing the assertion inside `evaluability` exists to prevent.
+    thing the assertion inside `evaluability` exists to prevent. `instrument_active`
+    is the second half of that same iff and sweeps both ways on the first.
+
+    The set is `EVALUABILITY_VERDICTS` and **not** `CAPABILITIES`: `instrument_inactive`
+    is reachable here and from `capability` never, because it is about a column rather
+    than about what the codebase has written.
     """
     instrument_scoped = {
-        evaluability(kind, ref, coverage, metric)
+        evaluability(kind, ref, coverage, metric, instrument_active=active)
         for kind in (None, "", "drawdown_from_ref", "vol_normalized_drop")
         for ref in (None, "prev_close", "day_open", "cost_basis", "trailing_high_n")
         for coverage in CALENDAR_COVERAGE_INPUTS
         for metric in (None, "top1_weight")
+        for active in (True, False)
     }
     portfolio_scoped = {
-        evaluability(kind, ref, None, metric)
+        evaluability(kind, ref, None, metric, instrument_active=None)
         for kind in PORTFOLIO_SCOPED_TYPES
         for ref in (None, "prev_close")
         for metric in (None, "top1_weight", "beta_vs_benchmark", "sharpe_ratio")
     }
     seen = instrument_scoped | portfolio_scoped
-    assert seen <= set(CAPABILITIES)
-    assert seen == set(CAPABILITIES)
+    assert seen <= set(EVALUABILITY_VERDICTS)
+    assert seen == set(EVALUABILITY_VERDICTS)
+    # And the two tuples are not the same tuple. `capability` is a decision table over
+    # what the codebase has written and cannot move without a deploy, which is what lets
+    # a caller read it before it reads anything else; `instrument_inactive` is about a
+    # column. Folding it in would make a verdict depend on the contents of a table --
+    # the failure `docs/LESSONS.md` records, when a rule came back `unsupported` or
+    # `INSUFFICIENT_DATA` depending on whether a price happened to be in Redis.
+    assert INSTRUMENT_INACTIVE not in CAPABILITIES
+    assert set(EVALUABILITY_VERDICTS) - set(CAPABILITIES) == {INSTRUMENT_INACTIVE}
+    assert set(
+        capability(k, r, m)
+        for k in ("drawdown_from_ref", "metric_threshold", None)
+        for r in (None, "prev_close", "trailing_high_n")
+        for m in (None, "hhi", "beta_vs_benchmark")
+    ) <= set(CAPABILITIES)
+
+
+def test_a_switched_off_instrument_is_refused_after_the_code_and_before_the_calendar():
+    """Three orderings, and each one blames the right thing.
+
+    A rule this build cannot evaluate on any instrument is refused on its **type** even
+    when the instrument is also off -- otherwise switching it back on would produce a
+    rule that still does nothing, with the sentence now gone.
+
+    A rule that could be evaluated is refused on the **instrument** even when the venue
+    has no calendar, because a deactivated instrument is not being fetched at all and
+    "needs a trading calendar" would send somebody to capture a calendar for a feed
+    nobody is reading.
+    """
+    off = {"instrument_active": False}
+    assert evaluability("vol_normalized_drop", None, COVERED, **off) == NO_TYPE_EVALUATOR
+    assert (
+        evaluability("drawdown_from_ref", "trailing_high_n", COVERED, **off)
+        == NO_REFERENCE_EVALUATOR
+    )
+    assert (
+        evaluability("drawdown_from_ref", "prev_close", NO_CALENDAR_FOR_EXCHANGE, **off)
+        == INSTRUMENT_INACTIVE
+    )
+    assert evaluability("drawdown_from_ref", "prev_close", COVERED, **off) == INSTRUMENT_INACTIVE
+    # And switching it on changes nothing else.
+    assert (
+        evaluability("drawdown_from_ref", "prev_close", COVERED, instrument_active=True)
+        == EVALUATED
+    )
+
+
+def test_an_instrument_scoped_rule_must_be_told_whether_its_instrument_is_on():
+    """The same iff the calendar answer obeys, and for the same reason.
+
+    A default of `True` would report a switched-off instrument as evaluable -- an absent
+    marker read as a value, which this project has paid for twice. A portfolio-scoped
+    rule has no instrument, so a bool there would be a claim about a row that does not
+    exist.
+    """
+    with pytest.raises(InvalidRuleError):
+        evaluability("drawdown_from_ref", "prev_close", COVERED)
+    with pytest.raises(InvalidRuleError):
+        evaluability("metric_threshold", None, None, "hhi", instrument_active=True)
 
 
 def test_a_portfolio_scoped_rule_is_never_asked_about_a_calendar():
@@ -276,7 +359,7 @@ def test_a_portfolio_scoped_rule_is_never_asked_about_a_calendar():
     assert evaluability("metric_threshold", None, None, "hhi") == EVALUATED
     for coverage in CALENDAR_COVERAGE_INPUTS:
         with pytest.raises(InvalidRuleError):
-            evaluability("metric_threshold", None, coverage, "hhi")
+            evaluability("metric_threshold", None, coverage, "hhi", instrument_active=None)
 
 
 def test_an_instrument_scoped_rule_must_be_given_a_calendar_answer():
