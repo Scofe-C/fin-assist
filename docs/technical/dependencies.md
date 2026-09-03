@@ -605,6 +605,19 @@ ratios writes a rule that fires a hundred times early and a notification that
 correctly says so. `assert set(METRIC_IS_PERCENT) == set(EVALUATED_METRICS)` runs at
 import, and a test asserts it again for the reader who never imports the module.
 
+**The form's copy of that vocabulary is hand-written, and the derivation stops at the
+API.** `frontend/lib/alerts-view.CREATABLE_RULE_TYPES`, `CREATABLE_REFERENCES` and
+`CREATABLE_METRICS` are three lists a reader is shown, and nothing computes them from
+`capability`: there is no resource carrying it. Their own docstring is honest about
+that -- the backend refuses the rest with its own token, so these lists decide what is
+*offered* and not what is *allowed*. The cost is the mirrored-constant shape this file
+tracks everywhere else. A reference gaining an evaluator is **two** edits, and
+`frontend/tests/alerts-view.test.ts` pins the types at length 2 and asserts
+`trailing_high_n` is absent, so that test moves with the list instead of catching it
+standing still. Forgetting the frontend after adding one leaves a control offering less
+than the engine can evaluate, which is the mild direction; forgetting it after removing
+one is a form that writes a rule the worker declines every minute.
+
 Two of the refusals belong to the account -- `account_required` and
 `account_forbidden` -- and they are the write door's copy of what `_account_of` refuses
 over rows already stored. Thresholds and both ids cross the wire as digit strings, so
