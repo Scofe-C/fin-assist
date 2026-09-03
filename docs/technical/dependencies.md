@@ -2284,6 +2284,11 @@ The second claim stands on its own. A run that produced seventeen figures and re
 as *there were no numbers to check*. Missing is not zero, applied to the verifier's own
 column.
 
+The mirror of that argument sits one door over: verification **passes** on an empty
+answer, so running on every exit is necessary and not sufficient. A turn that produced
+no prose has to be refused where the prose is expected rather than where it is checked
+-- see `agent_run.outcome` values.
+
 **The stop reason is composed, never replaced.** Unit 6c's finding was a budget message
 reported where a verification failure had happened; overwriting the reason here would be
 that same defect pointing the other way, sending somebody to a verifier when a wall-clock
@@ -2460,7 +2465,19 @@ is not a limit**, and `max_wall_ms` is the one that binds.
 
 Priced entries rather than absent ones, because `cost_of` raises
 `UnknownModelError` and `Budget` prices the whole fallback chain before the run
-opens. A missing row is a provider that cannot start.
+opens. A missing row is a provider that cannot start -- which also decides the
+**order** this work lands in: pricing first, or there is a commit in the middle of
+the sequence where the provider exists and cannot run.
+
+**For this variable a *value* in `.env.example` is the defect, not the
+documentation.** `OLLAMA_BASE_URL` differs per **process** rather than per deployment:
+from a shell the server is `localhost`, from a container it is
+`host.docker.internal`. One uncommented line meant no container could ever reach
+Ollama, because compose interpolates `.env` **before** its own default can apply and
+`:-` fires only when the variable is unset. Two comments described the split correctly
+and neither could prevent it, because the mechanism that decides is interpolation
+order and neither file is where that is visible. So the line ships commented out, with
+the sentence saying why beside it.
 
 **`TRIGGER_PROVIDERS` gains nothing.** A cold model load is 4.5-5.6s with the
 weights in the file cache and up to 33.5s off disk, against chat's 45,000ms --
@@ -2521,7 +2538,12 @@ pinned by a test rather than by this paragraph.
 The value of `num_ctx` is a VRAM decision and is measured rather than chosen.
 On an 8GB card with a 7B at Q4: 16,384 keeps the model wholly on the GPU at 6.3GB
 resident, and 32,768 needs 8.7GB and leaves a fifth of the layers on the CPU for
-the rest of the session. Hence the 16,384 default -- and the arithmetic that
+the rest of the session. There is a second measured row since Unit 53: `qwen3.5:4b`,
+3.16GB of weights, is **5.98GB resident at 16,384 with 100% in VRAM**, read off
+`/api/ps` -- below the 7B at the same window, so it is the first entry that leaves
+headroom rather than filling the card. Warm it answers a three-tool turn in 19.1s
+against chat's 45,000ms; cold it takes 45.9s and records `budget_exceeded`, which is
+the load and not the model. Hence the 16,384 default -- and the arithmetic that
 follows from it, which is that a prompt at the top of the compact budget (30,000
 estimated, about 17,600 real, since bytes-over-four over-counts this tokenizer by
 roughly 1.7x) is just past the window. That case is a loud refusal, and the ways
@@ -2551,6 +2573,12 @@ each expression with the **next row's** value. Eight recomputations disagreed, t
 repair round ran, and the answer was withheld. That is the check doing exactly what
 it is for -- and it is also a failure mode worth expecting from a small model, which
 assembles a long list of citations less reliably than it writes one.
+
+`qwen3.5:4b` adds a third cost of the same kind: it writes the annotation grammar
+unreliably -- `pct(x)` with one argument where the operator takes two -- so an answer
+carrying several derived figures is withheld by `numeric_verify` rather than
+published. The check is right and the answer is lost either way, which is the trade a
+smaller model is.
 
 ## A provider's request or response shape
 
@@ -2622,11 +2650,28 @@ a blocked correct sentence, which is the trade this module makes on purpose.
 
 ### The product boundary, and why its code is here
 
-`directional_findings` is the first enforcing code on "no direction, no signals,
-no forecasting" anywhere in the codebase, and it landed with the alert narrative
-rather than with chat for one reason: **a mail cannot be recalled.** A chat answer
-is pulled and its adversarial cases belong to Block 08's regime 3, where the doc
-puts them.
+`directional_findings` is the enforcing code on "no direction, no signals, no
+forecasting", and it landed with the alert narrative first for one reason: **a mail
+cannot be recalled.** Leaving chat behind it was wrong, and Unit 54 is the correction:
+`verify()` never called it, so chat -- the one channel where somebody can ask for a
+recommendation, be refused, and ask again -- was the one channel where this boundary
+was carried by the prompt alone, which is the thing this file says a prompt may not be
+asked to do. It runs on a chat answer now, with `mentions_allowed=True`, because a
+refusal has to name what it is refusing and without that flag every correct refusal
+fails.
+
+**What separates an instruction from a mention is measured rather than chosen.** An
+imperative has **nothing in front of the verb**: an auxiliary, an infinitive marker, a
+negation or an article makes it a mention. The alternative was dropping the bare verbs
+altogether, and the two were scored on the sentences this product really produces --
+11/11 and 7/7 for the lead-word rule against 11/11 and 5/7 for dropping them.
+
+**`verdict_findings` is a second function and not a parameter.** One reads the answer
+alone; the other cannot work without the question. A bare "no" is a good answer to "do
+I hold TSLA" and a verdict in answer to "is my portfolio too concentrated", and only
+what was asked tells them apart -- so the question comes off the context the `verify`
+hook already receives and no seam moves. A verdict with arithmetic under it is still a
+verdict.
 
 The list is deliberately narrow, and three of its entries were settled by watching
 it work rather than by choosing them. Two were narrowed by tests that caught them
@@ -2653,7 +2698,9 @@ What it cannot see is the blind spot `verify`'s own docstring names under
 the prose still claimed a `prev_close` drawdown tracked "peak-to-trough" decline
 and pointed the reader at a screen that does not exist. **Nothing checks a
 non-numeric claim**, so the prompt must not ask for one -- see the version bump
-on `alert_enrich@`.
+on `alert_enrich@`. Half of that is enforced now and the other half is still the
+prompt's: a verdict phrased as description is not caught, and the vocabulary of
+evaluation is open.
 
 ## What counts as a timestamp
 
@@ -3181,7 +3228,21 @@ client, and no kind may carry a tool result
 
 `services/chat._status`, which decides whether a run reads as answered,
 withheld, failed or still running. A new outcome that is not `completed` reads
-as `failed` by default, which is right for a stop and wrong for anything else
+as `failed` by default, which is right for a stop and wrong for anything else.
+
+**The vocabulary stayed at six, and Unit 54's empty turn is why that was a
+decision.** A 200 asking for no tool and carrying no content is a model that has
+neither answered nor asked for anything, and the answering branch called it
+`completed`: 537 output tokens, empty content, no `message` row -- a turn that said
+nothing, recorded as a turn that answered briefly. It survived because **verification
+passes on an empty string**: no number is unsourced and no phrase is directional,
+which is exactly what a clean answer looks like, so the one check standing there
+agreed. The resolution is `model_error` with a `reason` and **not** a seventh value,
+for the reason a provider-truncated response is `budget_exceeded`: the question a
+reader has is "did the model fail to answer", `reason` says which way, and a seventh
+member is a migration on this column's CHECK that buys no new answer. What has to
+stay apart is the two ways to reach no prose -- verification took it away, or there
+never was any -- and only the first is a withholding
 
 ## A price source
 
