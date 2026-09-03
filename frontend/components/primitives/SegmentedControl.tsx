@@ -73,12 +73,17 @@ function segmentClass(active: boolean, unavailable: boolean): string {
           // below even the 3:1 large-text allowance -- and it was reported as the two
           // segments not existing: "why are there W M Y but no H and D". They were rendered.
           //
-          // `--fg-subtle` is right where it is used today and is deliberately not raised:
-          // on a greyed row it is intentional de-emphasis of data whose meaning is carried
-          // elsewhere, by an age tag at 4.57:1. On a control the label *is* the identity --
-          // a reader who cannot read `1H` cannot press it, and the dash says only that
-          // something is unavailable, never which range. So this is a call-site fix, and
-          // `--fg-muted` measures 6.48:1 light and 6.72:1 dark.
+          // This is a call-site fix and it stays one. On a control the label *is* the
+          // identity -- a reader who cannot read `1H` cannot press it, and the dash says
+          // only that something is unavailable, never which range -- so the bar here is
+          // 1.4.3's 4.5:1 for text, which `--fg-muted` clears at 6.48:1 light and 6.72:1
+          // dark.
+          //
+          // `--fg-subtle` has since been raised to 3.36:1, and that does **not** make it
+          // usable here: 3.36 is a floor for non-text, and this is text. Two problems
+          // shared one symptom -- the token was below every threshold, and this call site
+          // was reaching for de-emphasis where it needed a label -- and fixing one was
+          // never going to fix the other.
           "border-dashed text-fg-muted"
         : "text-fg hover:text-fg")
   );

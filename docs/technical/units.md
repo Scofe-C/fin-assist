@@ -31,6 +31,7 @@ and in [layout.md](layout.md); why is in the untracked working notes.
 
 ## Contents
 
+- [Unit 62: four decisions taken in August and never carried out, and the premise of one that had rotted](#unit-62-four-decisions-taken-in-august-and-never-carried-out-and-the-premise-of-one-that-had-rotted)
 - [Unit 61: the flag with ten readers and no writer, and the rule that would have stopped firing in silence](#unit-61-the-flag-with-ten-readers-and-no-writer-and-the-rule-that-would-have-stopped-firing-in-silence)
 - [Unit 60: the address every notification has been going to, which nothing could see or change](#unit-60-the-address-every-notification-has-been-going-to-which-nothing-could-see-or-change)
 - [Unit 59: the chat rail becomes a reader's choice, and a test that had been green on a rail that no longer existed](#unit-59-the-chat-rail-becomes-a-readers-choice-and-a-test-that-had-been-green-on-a-rail-that-no-longer-existed)
@@ -101,6 +102,58 @@ and in [layout.md](layout.md); why is in the untracked working notes.
 - [Unit 6d: the seam that keeps reappearing](#unit-6d-the-seam-that-keeps-reappearing)
 - [Unit 6c: verification wired into the turn, and the seam three columns died at](#unit-6c-verification-wired-into-the-turn-and-the-seam-three-columns-died-at)
 - [Unit 6b: numeric_verify with no caller, and two checks that looked like passes](#unit-6b-numeric_verify-with-no-caller-and-two-checks-that-looked-like-passes)
+
+## Unit 62: four decisions taken in August and never carried out, and the premise of one that had rotted
+
+**Built** The four things decided on 2026-08-28 and recorded as done while the code went
+on saying otherwise.
+
+**The chart libraries are gone.** `lightweight-charts` and `recharts` had been
+dependencies for a year with zero imports, kept by three comments saying they would arrive
+"with the first real series". The series arrived -- `daily_bar` holds three years and the
+board draws two line charts -- and they were still unused, because the reasoning was wrong
+about which way the requirement ran: both draw to a `<canvas>`, and these charts have to
+survive `/reports/[id]/print`, a PDF and a mail body. Server-rendered SVG is not the cheap
+substitute, it is the only one that works. All three comments now say that instead.
+
+**`--fg-subtle` clears 3:1.** Measuring settled a disagreement in the record: 2.81 and 2.56
+were both real and were the same colour against `--surface` and against `--page`. Dark was
+already over the line at 3.45, so only light moved -- `#9A9A9A` to `#8C8C8C`, the
+**lightest** grey clearing 3.0 on both, because the token's job is de-emphasis and every
+step darker spends some of it. Two tests guard it now, a floor and a ceiling, because a
+token raised until it satisfies every rule has stopped doing its job.
+
+`SegmentedControl`'s call-site fix stays and its comment stops claiming the token is
+deliberately low. 3.36 is a floor for non-text and a segment label is text: two problems
+shared one symptom, and neither fix was ever going to be the other's.
+
+**Found** The loopback premise had rotted. The plan said `web-ui` was the only service not
+bound to loopback; `web-api` was too, and it is the more serious of the two -- every
+position and transaction behind one shared token. Both are bound now, and to **both
+address families**, which is not tidiness: `0.0.0.0` implicitly binds `[::]` and
+`127.0.0.1` alone does not, so on Windows a v4-only binding takes every client that
+resolves `localhost` through a refused v6 attempt first. That is the defect Unit 41 spent
+ten minutes of contract-suite timeouts on while an IPv4 probe reported the port healthy;
+`postgres` already carried the fix and the comment.
+
+**The `fx_rate` key was the one that needed a decision before a migration.** Putting `src`
+in the primary key lets one `(base, quote, rate_date)` have two legitimate rows -- and all
+three reads ordered by `rate_date DESC` alone, so Postgres would have returned whichever
+it reached first. A wrong exchange rate on the figure section 6 names as the easiest thing
+to get wrong in a multi-currency portfolio, decided by row order, invisible to every test.
+
+So `FX_SOURCES` is a declared preference order rather than "the freshest `as_of`": both
+look deterministic and only one is, since the newest fetch depends on the order the poller
+happened to run. `rates_between` needed more than an `ORDER BY` -- its dict keyed by
+`(pair, day)` keeps whichever row arrives last, which is row order reached through a data
+structure, so it takes `DISTINCT ON` too.
+
+**Left** `FX_SOURCES` has one member and buys nothing today; the measurement in
+`ingest_poll.fx_through` says the collision it guards against has never happened here. It
+is insurance bought before the fire, and the honest description of its value is that the
+next provider is added by editing a tuple rather than by discovering a wrong rate. The
+`--fg-subtle` raise was not re-measured in a browser -- the ratios are computed from the
+token values, which is what the test does too.
 
 ## Unit 61: the flag with ten readers and no writer, and the rule that would have stopped firing in silence
 

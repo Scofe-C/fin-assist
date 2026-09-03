@@ -24,7 +24,7 @@ from decimal import Decimal
 
 from psycopg import AsyncConnection
 
-from app.domain.valuation import FxConversion, FxTable
+from app.domain.valuation import FX_SOURCES, FxConversion, FxTable
 
 
 @dataclass(frozen=True, slots=True)
@@ -50,7 +50,7 @@ class FxRate:
 _UPSERT = """
 INSERT INTO fx_rate (base, quote, rate_date, rate, src, as_of)
 VALUES (%s, %s, %s, %s, %s, %s)
-ON CONFLICT (base, quote, rate_date) DO UPDATE SET
+ON CONFLICT (base, quote, rate_date, src) DO UPDATE SET
     rate  = EXCLUDED.rate,
     src   = EXCLUDED.src,
     as_of = EXCLUDED.as_of
@@ -58,10 +58,15 @@ ON CONFLICT (base, quote, rate_date) DO UPDATE SET
 
 
 async def upsert_rates(conn: AsyncConnection, rates: Sequence[FxRate]) -> int:
-    """Write rates, replacing anything stored for the same pair and date.
+    """Write rates, replacing anything stored for the same pair, date **and source**.
 
     A published daily rate for a past date does not change, so re-polling a
     window is free and the overwrite is what makes the poller idempotent.
+
+    The conflict target moved with migration 031's primary key, and that is the point of
+    the migration rather than a consequence of it: on the narrower key a second provider
+    publishing the same Tuesday **overwrote** the first, so the table could only ever hold
+    one opinion and the `src` column recorded whichever poll ran last.
     """
     if not rates:
         return 0
@@ -81,18 +86,25 @@ async def latest(conn: AsyncConnection) -> FxTable:
 
     `DISTINCT ON` with a matching `ORDER BY` uses the primary key's leading
     columns, so this stays a small index scan as the table grows.
+
+    The `array_position` term is not decoration. Since migration 031 one pair and date may
+    have two rows, and `rate_date DESC` alone leaves the choice between them to whichever
+    Postgres reaches first -- `domain/valuation.FX_SOURCES` is what makes it a decision. An
+    unlisted source gives NULL, which sorts last ascending, so an unrecognised writer loses
+    to every declared one; `src` breaks the remaining tie so two runs agree.
     """
     cur = await conn.execute(
         """
-        SELECT DISTINCT ON (base, quote) base, quote, rate, rate_date
+        SELECT DISTINCT ON (base, quote) base, quote, rate, rate_date, src
         FROM fx_rate
-        ORDER BY base, quote, rate_date DESC
-        """
+        ORDER BY base, quote, rate_date DESC, array_position(%s::text[], src), src
+        """,
+        (list(FX_SOURCES),),
     )
     return FxTable(
         {
             (row["base"], row["quote"]): FxConversion(
-                rate=row["rate"], rate_date=row["rate_date"]
+                rate=row["rate"], rate_date=row["rate_date"], src=row["src"]
             )
             for row in await cur.fetchall()
         }
@@ -113,15 +125,21 @@ async def rates_between(
     "the rate was zero" are different facts, and the caller's day is withheld for the
     first. Note the window a caller asks for should start earlier than the series does, or
     the first days have nothing to carry forward from.
+
+    `DISTINCT ON` rather than letting the dict below overwrite. Since migration 031 a pair
+    and date may have two rows, and a loop keyed by `(pair, date)` keeps whichever arrived
+    **last** -- the same answer as row order, reached through a data structure instead of a
+    query, where it is harder to see. One row per day, chosen by `FX_SOURCES`, so this read
+    and `on_date` cannot disagree about the same Tuesday.
     """
     cur = await conn.execute(
         """
-        SELECT base, quote, rate, rate_date
+        SELECT DISTINCT ON (base, quote, rate_date) base, quote, rate, rate_date
         FROM fx_rate
         WHERE rate_date BETWEEN %s AND %s
-        ORDER BY base, quote, rate_date
+        ORDER BY base, quote, rate_date, array_position(%s::text[], src), src
         """,
-        (start, end),
+        (start, end, list(FX_SOURCES)),
     )
     out: dict[tuple[str, str], dict[date, Decimal]] = {}
     for row in await cur.fetchall():
@@ -140,20 +158,24 @@ async def on_date(conn: AsyncConnection, rate_date: date) -> FxTable:
     `latest` so the choice between them is visible at the point where someone picks
     one, rather than being a function that has to be written under deadline by
     whoever discovers that `latest` gave the wrong answer.
+
+    The source ordering is `latest`'s, and has to be: this is the read that dates a
+    historical conversion, so it is the one where a rate chosen by row order would be wrong
+    quietly. See `domain/valuation.FX_SOURCES`.
     """
     cur = await conn.execute(
         """
-        SELECT DISTINCT ON (base, quote) base, quote, rate, rate_date
+        SELECT DISTINCT ON (base, quote) base, quote, rate, rate_date, src
         FROM fx_rate
         WHERE rate_date <= %s
-        ORDER BY base, quote, rate_date DESC
+        ORDER BY base, quote, rate_date DESC, array_position(%s::text[], src), src
         """,
-        (rate_date,),
+        (rate_date, list(FX_SOURCES)),
     )
     return FxTable(
         {
             (row["base"], row["quote"]): FxConversion(
-                rate=row["rate"], rate_date=row["rate_date"]
+                rate=row["rate"], rate_date=row["rate_date"], src=row["src"]
             )
             for row in await cur.fetchall()
         }

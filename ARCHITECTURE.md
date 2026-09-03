@@ -515,7 +515,7 @@ first is what surfaced that early. **Replay regime A cannot be deferred to the
 end**: it is the precondition for putting chat in front of a user, or every
 subsequent model and prompt change ships unprotected.
 
-Execution is broken into review-gated units, Unit 1 through Unit 61, and every one
+Execution is broken into review-gated units, Unit 1 through Unit 62, and every one
 of them is `done`. What each built, the defects it found and what it deliberately did
 not build is [units.md](docs/technical/units.md), one section per unit and **newest
 first**: the reverse of the order they were done in, so the most recent is the one a
@@ -666,7 +666,7 @@ section instead.
 | **Any endpoint's response shape** | A `TypedDict` beside the `as_json()` that produces it, and the handler annotated with it; the key-set test must **recurse** and is owed even where the only consumer is a *tool*; then regenerate `openapi.json` and `frontend/lib/api-types.ts` | [why](docs/technical/dependencies.md#any-endpoints-response-shape) |
 | **A share of a total** | `weight` and `cost_share` -- two denominators and two withholding conditions, never merged. The numerator is the **converted** cost carried out of `value_positions`' own loop | [why](docs/technical/dependencies.md#a-share-of-a-total) |
 | **Labelling a figure from `PositionRowOut` with a currency** | `cost_basis`, `realized_pnl` and `total_fees` are in the **instrument's** currency; only `market_value` and `unrealized` had a rate applied. The guard belongs on the **priced** branch | [why](docs/technical/dependencies.md#labelling-a-figure-from-positionrowout-with-a-currency) |
-| **A currency conversion reaching a reader** | `domain/valuation.FxConversion` carries the rate **and** its date; ask `is_identity`, never `rate == 1`; no defaults on `PositionValuation`; and `on_date` returns the date it really found | [why](docs/technical/dependencies.md#a-currency-conversion-reaching-a-reader) |
+| **A currency conversion reaching a reader** | `domain/valuation.FxConversion` carries the rate, its date **and its `src`**; ask `is_identity`, never `rate == 1`; no defaults on `PositionValuation`; and `on_date` returns the date it really found. Since migration 031 `src` is in `fx_rate`'s **primary key**, so one pair and date may have two rows: `FX_SOURCES` decides which, never row order and never the freshest `as_of`. **All three reads** order by it -- `rates_between` with `DISTINCT ON`, because a dict keyed by (pair, day) keeps whichever arrived last | [why](docs/technical/dependencies.md#a-currency-conversion-reaching-a-reader) |
 | **Where a price came from** | `PricePoint.source` (the tier) **and** `.provider` (the writer), passed at **all three** tiers of `services/market.price_points`; `data_quality.simulated` has one producer; a replay source marks its ticks at load | [why](docs/technical/dependencies.md#where-a-price-came-from) |
 | **A surface that expands, or a rail that collapses** | A panel's control belongs in its own corner and never inside the panel: `shell/BrandToggle` and `shell/AskHeader`. Both hidden below 1024, and both directions go through `board.scopeHref` | [why](docs/technical/dependencies.md#a-surface-that-expands-or-a-rail-that-collapses) |
 | **Anything a reader can press** | `--control-edge`, never `--border`; `frontend/tests/tokens.test.ts` fails if either leaves 3.0 / 2.0; `ghost` is for table row actions only; a `<Link>` acting as a control wears `buttonClass()` | [why](docs/technical/dependencies.md#anything-a-reader-can-press) |

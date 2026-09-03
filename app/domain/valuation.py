@@ -115,10 +115,19 @@ class FxConversion:
     `is_identity` rather than testing `rate == 1` -- a genuine EUR/USD rate of
     exactly 1.0000 is a rate somebody published, and treating it as "no conversion"
     would hide the one fact that explains the row.
+
+    `src` is here for the same reason `rate_date` is, one step further along. Since
+    migration 031 put `src` in `fx_rate`'s primary key, one pair on one date may have
+    more than one published rate, and "which rate did this figure use" stops being
+    answerable from the pair and the date alone. It is **None for the identity**, and
+    also None where a reader has no need of it -- a rate carried forward across a
+    weekend by `domain/series` is dated by the day it was published, and the source is
+    the source of that publication.
     """
 
     rate: Decimal
     rate_date: date | None
+    src: str | None = None
 
     @property
     def is_identity(self) -> bool:
@@ -127,6 +136,28 @@ class FxConversion:
 
 # The conversion from a currency to itself. Not a rate anybody published.
 IDENTITY = FxConversion(rate=Decimal(1), rate_date=None)
+
+
+# Which provider's rate wins when two have published the same pair for the same date,
+# most preferred first.
+#
+# **A declared order rather than "the most recently fetched".** Both are deterministic
+# on paper; only one of them is deterministic in fact. Taking the freshest `as_of` makes
+# the answer depend on the order the poller happened to run, so the same database
+# produces a different period P&L depending on which provider was polled last -- which
+# is the row-order coin flip the wider key introduced, in slower motion and harder to
+# notice.
+#
+# Frankfurter is alone here and is still written down, because a one-member tuple is
+# where the next provider gets inserted deliberately. Adding one means choosing where it
+# sits, which is a decision somebody makes once rather than a consequence of an
+# `INSERT` order nobody chose.
+#
+# A source **not** in this tuple sorts last rather than raising: an unrecognised writer
+# is a row somebody put in the table by hand, and losing to every declared source is the
+# conservative answer. Two unrecognised sources then tie, and the reads break that tie on
+# `src` itself so the answer is at least stable across two runs.
+FX_SOURCES = ("frankfurter",)
 
 
 @dataclass(frozen=True, slots=True)

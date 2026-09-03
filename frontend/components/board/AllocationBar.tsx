@@ -39,8 +39,8 @@ function fillFor(slice: AllocationSlice, index: number): string {
  *
  * `bar.composition`, and explicitly **not a pie or a donut**: the spec's own reason is that
  * with a typical holding count a pie is a worse bar chart. No chart library either, for the
- * reason `WeightBar` records -- a proportional bar is a `div`, and `recharts` and
- * `lightweight-charts` wait for a real series.
+ * reason `WeightBar` records -- a proportional bar is a `div`, and the two libraries that
+ * were installed for this drew to a canvas that cannot reach a print view or a mail body.
  *
  * ## Hue, and the one thing it may not mean
  *

@@ -4,9 +4,17 @@ import { MISSING, barWidth, fmtPct } from "../../lib/money";
  * One position's share of the portfolio, as a bar and a figure.
  *
  * Not a chart, and not a chart library. Two holdings is not a donut -- a two-slice
- * donut is a worse bar -- and `lightweight-charts` and `recharts` arrive with the
- * first real series, which needs the daily history this database does not have yet.
- * A proportional bar is one `div` and it reads as the same thing.
+ * donut is a worse bar -- and a proportional bar is one `div` that reads as the same
+ * thing.
+ *
+ * `lightweight-charts` and `recharts` were dependencies here for a year, kept on the
+ * reasoning that they would arrive with the first real series. The series arrived --
+ * `daily_bar` holds three years and this page now draws two line charts -- and they were
+ * still not used, because the reasoning was wrong about which way the requirement ran.
+ * Both draw to a `<canvas>`, and this project's charts have to survive
+ * `/reports/[id]/print`, a PDF and a mail body, none of which a canvas reaches. Server
+ * rendered SVG is not the cheap substitute; it is the only one of the two that works
+ * here. Uninstalled rather than left as an option nobody was going to take.
  *
  * The width comes from `lib/money.ts`, because a percentage out of a decimal string is
  * the one place this page would otherwise be tempted into `Number()`. `barWidth`

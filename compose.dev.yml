@@ -208,7 +208,20 @@ services:
     # --reload for development, paired with the source mounts below
     command:
       ["uvicorn", "app.api.main:app", "--host", "0.0.0.0", "--port", "8000", "--reload"]
-    ports: ["8000:8000"]
+    # Loopback, and this is the service that most needed it. `pgweb` and `postgres` were
+    # bound because reaching them owns the database; reaching this owns the same data
+    # through a door that is *supposed* to be open -- every position, every transaction
+    # and the mail address they are sent to, behind one shared token in a `.env`.
+    #
+    # BOTH families, and that is not tidiness: `0.0.0.0` implicitly binds `[::]` as well
+    # and `127.0.0.1` alone does not. On Windows `getaddrinfo("localhost")` returns `::1`
+    # first, so a v4-only binding takes every host-side client that resolves `localhost`
+    # -- the contract suite, `scripts/`, a browser -- through a refused v6 attempt first.
+    # That is the defect Unit 41 spent ten minutes of contract-suite timeouts on while an
+    # IPv4 socket probe reported the port perfectly healthy.
+    ports:
+      - "127.0.0.1:8000:8000"
+      - "[::1]:8000:8000"
     volumes:
       - ./app:/app/app:ro
       - ./migrations:/app/migrations:ro
@@ -415,7 +428,11 @@ services:
     # service-to-service address are internal and must not move. Only the host
     # side varies, so `scripts/measure_layout.py --url` is the one place a
     # different value has to be passed.
-    ports: ["${WEB_UI_PORT:-3000}:3000"]
+    # Loopback, both families, for the reasons spelled out on `web-api` and `postgres`.
+    # There is no authentication in front of this at all: the page is the portfolio.
+    ports:
+      - "127.0.0.1:${WEB_UI_PORT:-3000}:3000"
+      - "[::1]:${WEB_UI_PORT:-3000}:3000"
     volumes:
       # node_modules as a named volume, not a bind mount -- bind mounts are
       # extremely slow on Windows.

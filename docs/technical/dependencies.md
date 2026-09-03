@@ -3032,6 +3032,50 @@ exactly one
 
 ## A currency conversion reaching a reader
 
+### `src` is in the key, so a pair and a date no longer identify a rate
+
+Migration 031 widened `fx_rate`'s primary key to `(base, quote, rate_date, src)`. Two
+providers may publish EUR/USD for the same Tuesday and neither is wrong, and on the
+narrower key the second one was an `ON CONFLICT` update -- the table held one opinion and
+the `src` column recorded whichever poll ran last.
+
+**Today this buys nothing**, and that is worth saying rather than implying otherwise.
+There is one FX provider and it publishes once per pair per TARGET working day, measured
+and recorded in `ingest_poll.fx_through`. The original worry behind the change -- an
+intraday provisional rate colliding with a final one -- was checked and is not real. It is
+made now because the alternative is making it while somebody is trying to add a provider.
+
+**Widening the key is the easy half.** The half that would have been a silent defect is
+what the reads do with the ambiguity it opens. All three answered `DISTINCT ON (base,
+quote)` ordered by `rate_date DESC` alone, so with two rows for one date Postgres returns
+whichever it reaches first -- a wrong exchange rate on the figure section 6 calls the
+single easiest thing to get wrong in a multi-currency portfolio, chosen by row order, with
+nothing in any test able to see it. So the migration lands **with**
+`domain/valuation.FX_SOURCES` and every read sorting by it. A migration without those is
+the defect.
+
+`rates_between` needed more than an `ORDER BY`. It builds a dict keyed by `(pair, day)`,
+so two rows for one day leave whichever arrived **last** -- row order reached through a
+data structure instead of a query, where it is harder to see. It takes `DISTINCT ON (base,
+quote, rate_date)` so that this read and `on_date` cannot disagree about one Tuesday.
+
+**A declared order rather than the freshest `as_of`.** Both look deterministic; only one
+is deterministic in fact. Taking the newest fetch makes the answer depend on the order the
+poller happened to run, so the same database yields a different period P&L depending on
+which provider was polled last. A source **not** in the tuple sorts last rather than
+raising -- an unrecognised writer is a row somebody added by hand, and losing to every
+declared source is the conservative answer -- and `src` breaks the remaining tie so two
+runs agree.
+
+`FxConversion.src` travels for the reason `rate_date` does, one step on: with two possible
+rates, "which rate did this figure use" stops being answerable from the pair and the date.
+`None` for the identity, which is not a missing source -- no conversion happened.
+
+The `ON CONFLICT` target moved with the key. Re-polling one source must still overwrite
+that source, or the table grows a row per poll and the tie-break starts choosing between a
+provider and itself.
+
+
 `domain/valuation.FxConversion` carries the rate **and** its date, and
 `FxTable.rate()` returns that object rather than a `Decimal` -- so the figure a
 page shows is read off the conversion the arithmetic multiplied by, never looked

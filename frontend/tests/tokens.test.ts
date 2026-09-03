@@ -189,6 +189,43 @@ describe("control boundaries are visible", () => {
     ).toBeGreaterThanOrEqual(3);
   });
 
+  it.each(MODES)("--fg-subtle clears 3:1 against both backgrounds in %s mode", (selector) => {
+    // Decision 9, and it took a measurement to settle because the recorded numbers
+    // disagreed: 2.81 and 2.56 were both real and were the same colour against
+    // `--surface` and against `--page`. Dark was already over the line at 3.45, so this
+    // only ever moved light -- from #9A9A9A to #8C8C8C, the **lightest** grey that clears
+    // 3.0 on both, because the token's job is de-emphasis and every step darker spends
+    // some of it.
+    //
+    // Both backgrounds, unlike `--control-edge` above, which asks about `--page` alone.
+    // A greyed table row sits on `--surface` inside a panel and the same ink appears on
+    // the page behind it, so the weaker of the two is the one that has to clear.
+    const tokens = block(selector);
+    for (const bg of ["--page", "--surface"] as const) {
+      const ratio = contrast(tokens[bg], tokens["--fg-subtle"]);
+      expect(
+        ratio,
+        `--fg-subtle ${tokens["--fg-subtle"]} is ${ratio.toFixed(2)}:1 against ` +
+          `${bg} ${tokens[bg]}`,
+      ).toBeGreaterThanOrEqual(3);
+    }
+  });
+
+  it.each(MODES)("--fg-subtle stays de-emphasis and does not become --fg-muted", (selector) => {
+    // The upper bound, and it is the half that keeps the raise honest. `--fg-subtle`
+    // exists to say "this is here and it is not what you are reading"; a token pushed up
+    // until it satisfies every rule is a token that has stopped doing its job, and the
+    // page would have two indistinguishable greys where it wanted a hierarchy.
+    const tokens = block(selector);
+    const subtle = contrast(tokens["--surface"], tokens["--fg-subtle"]);
+    const muted = contrast(tokens["--surface"], tokens["--fg-muted"]);
+    expect(subtle).toBeLessThan(muted);
+    // And it is not `--control-edge` either. Same intent as the `--border` check below:
+    // one hex shared between two tokens reads as one decision, and the next person to
+    // change a control's boundary would move an ink colour with it.
+    expect(tokens["--fg-subtle"]).not.toBe(tokens["--control-edge"]);
+  });
+
   it.each(MODES)("--border stays a hairline in %s mode, well under it", (selector) => {
     // The boring half, and the half that keeps the split honest. If somebody "fixes"
     // contrast by raising `--border`, every pair of table rows gets a heavy grey line and
@@ -256,12 +293,16 @@ describe("an unavailable control still says which control it is", () => {
    * identity. A reader who cannot read `1H` cannot choose it, and the dash says only that
    * something is unavailable, never which range.
    *
-   * `--fg-subtle` is deliberately not raised to satisfy this. Unit 12 measured it and left it
-   * alone on purpose: on a greyed row it is intentional de-emphasis of data whose meaning is
-   * carried by an age tag at 4.57:1. Two jobs, so the fix belongs at the call site -- and this
-   * therefore reads the **primitive** to find which token it really uses, the `globals.css`
-   * trick applied to a component. Naming a token here would keep passing after somebody
-   * changed the class.
+   * This used to add that `--fg-subtle` was deliberately not raised, and that half is now
+   * wrong: the token has been raised to 3.36:1, above. It changes nothing here, which is the
+   * point worth keeping. 3.36 is a floor for non-text and this is text, so the call-site fix
+   * to `--fg-muted` was right on its own terms and stays. Two problems shared one symptom --
+   * a token below every threshold, and a call site reaching for de-emphasis where it needed
+   * a label -- and neither fix was ever going to be the other's.
+   *
+   * This therefore reads the **primitive** to find which token it really uses, the
+   * `globals.css` trick applied to a component. Naming a token here would keep passing after
+   * somebody changed the class.
    */
   const MODES = [
     [":root", "light"],

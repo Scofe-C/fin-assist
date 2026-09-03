@@ -29,9 +29,10 @@ export type Pnl = components["schemas"]["PnlOut"];
  *
  * The geometry is `lib/money.plotSeries`, because turning a decimal string into a coordinate
  * is a number and that file is the only place allowed one. What arrives here is path text
- * and percentages. The alternative -- handing `lightweight-charts` a `number[]` -- would put
+ * and percentages. The alternative -- handing a charting library a `number[]` -- would put
  * every figure on the page outside the one module that can be reasoned about, and would make
- * this the first client component on `/`. `WeightBar` already records the rule for the bar.
+ * this the first client component on `/`. `WeightBar` already records the rule for the bar,
+ * and why the two libraries that were installed for this job were uninstalled unused.
  *
  * ## The axes are HTML, the plot is SVG
  *
