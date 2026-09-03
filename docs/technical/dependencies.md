@@ -576,6 +576,40 @@ built: `services/alerts.create_rule` reads `all_accounts` for the user and answe
 that predates that door still surfaces downstream as a null `account_name`, which is
 the third answer `accountLabel` exists for rather than a silent widening
 
+## A rule somebody wrote, and one that is retired
+
+`/alerts` could list rules and acknowledge them, and every rule in the database had
+been written by a migration: no store function, no service function, no route. The
+page's own docstring said why and named a blocker migration 029 had answered one unit
+earlier, which is the shape of stale rationale this file exists to catch.
+
+**Removing a rule is retiring it, and the schema decided that.** The argument is under
+`A second writer on alert_state`; the consequence for whoever adds the next write is
+here. `retire_rule` returns whether it applied, so a caller ignoring the answer
+reports success for a rule that was already retired or was never this user's. And
+`create_rule` derives `coalesce(max(version), 0) + 1`, so a key written, retired and
+written again is version 3 -- the collision that appears only on the second create,
+which is the one nobody runs by hand.
+
+**Only what can be evaluated may be created, and the list is derived.**
+`CREATABLE_TYPES` is built by calling `capability`, so a type that gains an evaluator
+appears in the form with no edit here and one that loses it disappears. A hand-written
+list puts a control in front of a reader that makes something guaranteed never to
+fire, and renders it as a rule being watched -- the failure `EVALUATED_RULE_TYPES`
+exists to prevent, arriving one layer up.
+
+**The unit a threshold is collected in must equal the unit the page prints.**
+`METRIC_IS_PERCENT` moved into `domain/` for that: the form and the mail both need the
+fact, and a second copy fails silently. A form in percent against an evaluator in
+ratios writes a rule that fires a hundred times early and a notification that
+correctly says so. `assert set(METRIC_IS_PERCENT) == set(EVALUATED_METRICS)` runs at
+import, and a test asserts it again for the reader who never imports the module.
+
+Two of the refusals belong to the account -- `account_required` and
+`account_forbidden` -- and they are the write door's copy of what `_account_of` refuses
+over rows already stored. Thresholds and both ids cross the wire as digit strings, so
+nothing on this path reaches for `Number()`
+
 ## A chip, a state, or any other thing `/alerts` renders
 
 `frontend/lib/alerts-view.ts`, and `frontend/tests/alerts-view.test.ts` must
@@ -3695,6 +3729,45 @@ of this runs. Two bounds, two layers, two different questions -- and a third fam
 since `risk_tolerance` became a number: a range, answering `invalid_value` beside the
 length caps rather than a 422, because it is a rule about preferences and not about
 wire shape.
+
+## A preference that is a number
+
+`risk_tolerance` was one of three words and is a whole percent between `MIN_VALUE` and
+`MAX_VALUE`: the peak-to-trough fall somebody is willing to hold through. Why the
+vocabulary went is under `A preference a person can write`. What a *number* costs is
+here, because it touched four things a word never did.
+
+**Migration 030 translates nothing, and that is the load-bearing decision.** Mapping
+`moderate` to 20 while keeping the row's `source` and `seen_at` would have preserved
+the tier, and a tier is a claim about evidence: `form_active` means this person filled
+in a form saying so, and nobody ever filled in a form saying 20. Active string rows
+are superseded and `ensure_all_defaults` writes the fresh `default` row at the next
+worker boot. Proposed ones are **rejected** rather than carried, because an offer that
+can still be accepted would raise inside a request the day somebody presses the
+button.
+
+**A numeric preference is a figure with no tool transcript behind it.** It reaches the
+model in the system prompt and appears in no transcript, so "your 20% drawdown limit"
+-- correct, and quoting what the reader typed into settings -- harvested as an
+ungrounded number and took the prose down with it. `verification.stated_from` is the
+third whitelist source, under `numeric_verify` rules. Until a preference held a number
+this could not arise: a word is nothing for that module to check.
+
+**`value` admits `int` on the wire, and it is the one shape here that is not a
+string.** Every figure crosses as a string because a `Decimal` does not survive a JS
+number, and a whole percent is not money: `jsonb` round-trips it exactly, so the read
+side types it `str | int | list[str] | null` and the page does not parse what the API
+already knows. The **write** side still takes digits inside a string, and
+`_normalise_number` is what turns one into the other.
+
+**A preference nothing reads is a preference nothing can be wrong about.**
+`alerts-view.drawdownDefault` is the number's first consumer: somebody who said they
+can hold through a 25% fall opens the drawdown rule form with 25 in the box, and the
+form says where that came from instead of pre-filling in silence. Attributable tiers
+only, so a default nobody chose is not handed back as a suggestion, and
+portfolio-scoped rules get nothing because their threshold is a metric's own unit. The
+flow is one way on purpose: editing the threshold writes nothing back to the
+preference it started from
 
 ## A proposal card
 
