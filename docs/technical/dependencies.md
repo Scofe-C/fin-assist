@@ -448,7 +448,18 @@ correcting record. `expect=None` means the caller read **no row**, and
 left alone -- the one place in that file where NULL-not-matching is
 load-bearing. A test asserting the refusal must reach the branch: seeded inside
 its cooldown or past its daily cap, `_renotify` returns the status unchanged, no
-write is attempted, and the test passes having checked nothing
+write is attempted, and the test passes having checked nothing.
+
+**On the rule side there is a second writer now too, and it is not a `DELETE`.**
+`store/alerts.retire_rule` clears `is_current` and the row stays. `alert_state` and
+`alert_event` both reference `alert_rule(id)` with no `ON DELETE`, so deleting a row
+the worker has ever evaluated fails on `alert_state_alert_rule_id_fkey` -- confirmed
+the hard way while cleaning up after a live test -- and `alert_event.rule_version` is
+what says which threshold an alert three months ago fired on, so keeping old versions
+is the point rather than a constraint to work around. Retiring frees the partial
+unique index `(user_id, rule_key) WHERE is_current`, so the same key can be written
+again, and `create_rule` derives `coalesce(max(version), 0) + 1`: a collision that
+appears only on the **second** create, which is the one nobody runs by hand
 
 ## A rule type, a reference, or anything that changes what can be evaluated
 
@@ -485,7 +496,32 @@ questions lives in one place instead of in both callers. Adding a member needs c
 falls back to a sentence nobody wrote, and `frontend/lib/alerts-view.chipKind`
 reads capability **before** state -- reachable not by editing a rule (a new
 version is a new `alert_rule.id`, so no state) but by a **code** change leaving
-a row with its id intact
+a row with its id intact.
+
+**The third reference is what made the account load-bearing.**
+`EVALUATED_REFERENCES` held exactly two until Unit 51 and both were pure price
+comparisons: `prev_close` and `day_open` fire at the same instant under every
+account, so the account was a label. `cost_basis` is folded per account, so one price
+gives two answers -- 90 against an average of 100 is a 10% fall and against 200 it is
+55% -- and the fold runs once per (user, account, day) for a whole run, counted by a
+test rather than trusted, because a cache keyed on the wrong thing still returns the
+right number. A position folded flat keeps a real `avg_cost` and is **dropped** rather
+than compared against, or a holding somebody sold out of reports a drawdown against
+its cost for ever. That is missing-is-not-zero one layer in from where this file
+usually states it.
+
+Adding a third member also exposed how `_read` dispatched: `if ref == "prev_close":
+... else: <day_open>`, correct only while the tuple held exactly two. A third
+reference would have gone down the `day_open` arm and produced a wrong number with no
+error. It is three named branches and a raising fallthrough now, the shape
+`domain/ledger._apply` already had.
+
+The refusals that remain are not all the same kind, and the difference decides who
+gets sent to fix what. `vol_normalized_drop`'s estimator exists
+(`risk_model.estimate_vol`), `trailing_high_n`'s bars are in `daily_bar`, and the two
+benchmark metrics have SPY's two adjustment series -- in all three only the reading
+code is missing. `limit_proximity` is the one still genuinely blocked, on an A-share
+spot feed this build has no code for
 
 ## Which account a rule is about
 
@@ -529,6 +565,16 @@ information. `frontend/lib/alerts-view.accountLabel` therefore returns three ans
 Names come from `store/ledger.all_accounts` and never from `accounts_for`, which filters
 `is_active`. A closed account is still the account a rule is about; losing its name there
 would make a closed account indistinguishable from a deleted one.
+
+**Presence and ownership are two doors, and only the second asks whose account it
+is.** `_account_of` refuses an absent account and a portfolio rule that carries one.
+It does not ask whether the id belongs to this user, because it runs over rows that
+are already stored, and raising there would take down the evaluation of every other
+rule for one bad row. The check that matters sits at the write door, which Unit 52
+built: `services/alerts.create_rule` reads `all_accounts` for the user and answers
+`unknown_account`, so an id that is not theirs never becomes a rule. A foreign id
+that predates that door still surfaces downstream as a null `account_name`, which is
+the third answer `accountLabel` exists for rather than a silent widening
 
 ## A chip, a state, or any other thing `/alerts` renders
 
@@ -598,7 +644,20 @@ already ACKED and the caller appends an event only when it transitioned, which
 is the whole guarantee, because the runtime is at-least-once and `alert_event`
 is append-only. The redirect must carry the scope **and** the selection: this is
 a POST landing back on a filtered view, and losing `?account=` silently changes
-what every figure is about
+what every figure is about.
+
+**The second and third writes on `/alerts` are a create and a retire**, and the
+create's vocabulary is **derived**: `domain/alert_rules.CREATABLE_TYPES` is built by
+calling `capability` rather than by listing types, because a form that could write the
+rest would be a button that makes something guaranteed never to fire and renders it as
+a rule being watched. `METRIC_IS_PERCENT` moved into `domain/` for the reason every
+other mirrored constant here did: the form collects a threshold in the unit the page
+prints, and a second copy fails **silently** -- a form in percent against an evaluator
+in ratios writes a rule that fires a hundred times early and a notification that
+correctly says so. Thresholds and both ids cross the wire as digit strings, so nothing
+on this path reaches for `Number()`. And the empty state has to render **after** the
+create panel: it returned before it, so a reader with no rules -- the one who most
+needs to write one -- had no way forward
 
 ## A transaction somebody typed in
 
@@ -1250,7 +1309,11 @@ has a route of its own -- `POST /v1/alerts/{rule_key}/portfolio/ack`, beside the
 read at `/alerts/{rule_key}/portfolio`. `parseSelection`
 needs both halves for the same reason, and `events_for` matches the NULL
 instrument with `IS NOT DISTINCT FROM`, because `NULL = NULL` returns nothing
-while looking like a query that ran
+while looking like a query that ran.
+
+Retiring a rule does not touch that pair: the row keeps its id and its events, and a
+key written again is a **new** version and therefore a new `alert_rule.id`, so it
+starts with no `alert_state` row at all
 
 ## Which rules a user has, and what state they are in
 
