@@ -663,25 +663,45 @@ than `0` for an unparseable instant, and is deliberately **signed** -- a
 negative countdown means the window elapsed and nothing has re-evaluated, which
 the caller has a sentence for.
 
-**The second island is a refresh clock, and it took that property from all three
-pages.** Every page was `force-dynamic` and correct at the instant it rendered
-while nothing ever re-fetched, so a board left open through a session showed the
-opening price all afternoon under a freshness label that was itself stale.
-`AutoRefresh` runs on `/`, `/holdings` and `/alerts`, and on neither `/reports`
-nor `/settings`, because a frozen report is a frozen report. It owns the clock and
-nothing else, read as narrowly as this row can be: `router.refresh()` re-runs the
-**server** component, so a refreshed figure comes off the same render path as the
-first paint rather than off a second way of computing it -- a client-side fetch
-here would introduce exactly what the layering exists to prevent.
-`REFRESH_SECONDS` and `shouldRefresh` live in `lib/board.ts` and not in the
-island, for both of this file's usual reasons: a condition written in a component
-has no possible test under a node-only `vitest.config.ts`, and a server component
-importing a non-component value from a `"use client"` module gets a client
-reference rather than the value. Both of `shouldRefresh`'s false answers are
-failures that happen rather than failures that could -- a hidden tab does not
-poll, or a dozen forgotten tabs hit the API once a minute each for a reader
-looking at none of them; and a page with a focused form does not refresh
-underneath somebody typing, which is the data loss nobody can report
+**A second island took that property from all three pages**, deliberately, and it
+has a row of its own below. What belongs here is only the consequence for this
+one: two islands now share these pages, they own different clocks, and the
+countdown's arithmetic staying in `lib/alerts-view.ts` is what keeps them from
+being one component with two jobs
+
+## A page that must not go stale while somebody is looking at it
+
+Every page was `force-dynamic` with `cache: "no-store"`, which made every figure
+correct at the instant it rendered and never afterwards. Nothing re-fetched, so a
+board left open through a session showed the opening price all afternoon -- under a
+freshness label that was itself stale. `as_of` said so honestly, which is the only
+reason that was a wart rather than a lie.
+
+**The island owns the clock and nothing else, read as narrowly as it can be.**
+`router.refresh()` re-runs the **server** component, so a refreshed figure comes off
+the same render path as the first paint. A client-side fetch would have introduced a
+second way to compute a figure, which is what the layering in section 3 is spent on
+avoiding. The pages that ship it are `/`, `/holdings` and `/alerts`; `/reports` and
+`/settings` do not, because a frozen report is a frozen report. `/` and `/holdings`
+shipped zero client JavaScript before this, and spending that was a decision rather
+than a drift: a page whose prices move and never change is worse than three kilobytes
+of clock.
+
+**`REFRESH_SECONDS` and `shouldRefresh` are in `lib/` and not in the island**, for
+two reasons this file states elsewhere and that both apply here. A condition written
+inside a component has no possible test under a node-only `vitest.config.ts`. And a
+server component importing a non-component value from a `"use client"` module gets a
+client reference rather than the value, which is `LiveDuration`'s recorded defect.
+
+**Both of `shouldRefresh`'s false answers are failures that happen, not failures that
+could.** A hidden tab does not poll, or a dozen forgotten tabs hit the API once a
+minute each for a reader looking at none of them -- and returning to a tab refreshes
+immediately instead of waiting out the interval, because an hour-old tab is the
+staleness this exists for. A page with a focused form does not refresh either:
+`/holdings` and `/alerts` both carry forms, and a re-render underneath somebody typing
+is the data loss nobody can report -- they typed, it went, and nothing recorded a
+failure. React would probably preserve an uncontrolled input through a patch, and
+probably is not the standard for a half-entered transaction
 
 ## A write on this API, or a form in the frontend
 
@@ -1751,6 +1771,33 @@ portfolio does not hold, and it renders nothing below two -- a chooser with one
 option lies about what is behind it. And a per-subject series must be the **same
 fold over a smaller ledger**, never a second function: the parts summing to the
 whole at every point is asserted, on real data
+
+## An instrument's own price series
+
+`GET /v1/bars/{symbol}` exists because the holding detail page had a chart slot and
+nothing to put in it. Three decisions travel with it.
+
+**The series is `raw`, and that is this endpoint's one real choice.** Valuation marks
+`raw`, returns and indicators read `back`, and a price chart is neither: it shows what
+the instrument traded at, and `back` is continuous across a split precisely because it
+is not a price anybody could have paid. So the wire says which one it is, and
+`daily_closes` takes `adjust_kind` as a required keyword -- the rule under `daily_bar`
+/ `adjust_kind`, arriving at a third reader with its own reason for it.
+
+**No `account` parameter, and the absence is the design.** A price is a fact about the
+instrument; scoping it would imply the series differs by account, and
+`not_held_in_scope` -- the refusal every other symbol endpoint here can answer -- is
+not something that can be true of a price. The page passes its scope to the *holding*
+read beside this one, where it belongs. That makes this the one handler in the module
+that answers no scope refusal, which is why the test-gate map naming them was widened
+with the reason written down and not just the entry.
+
+**What is drawn over the series is a different question from what it returns.** The
+cost baseline is `plotSeries`'s optional mark and both of its rules are under `A chart
+with an axis`. The part that belongs here is where the split comes from: the
+**ledger**, never a ratio test over the prices this endpoint returns. An endpoint
+serving prices cannot tell you what a share cost, and a ratio big enough to look like
+a split catches dividends too
 
 ## A chart of any kind
 
