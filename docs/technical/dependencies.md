@@ -452,7 +452,7 @@ write is attempted, and the test passes having checked nothing
 
 ## A rule type, a reference, or anything that changes what can be evaluated
 
-`domain/alert_engine.capability` and its closed set of **five**, plus
+`domain/alert_engine.capability` and its closed set of **six**, plus
 `EVALUATED_RULE_TYPES` and `EVALUATED_REFERENCES`. `SESSION_SENSITIVE_REFERENCES`
 is gone: it named `day_open` as the one reference that needed a session, and
 since Unit 26a-2 the calendar gates every reference, because `prev_close` needs
@@ -461,19 +461,22 @@ the trading *day* and an uncovered venue cannot supply one either. Deliberately
 `store/alerts.MINUTE_RULE_TYPES`, which answers a different question: that tuple
 says which rules the minute job *selects* and it contains `vol_normalized_drop`,
 which is selected and then skipped -- deriving the page's verdict from it
-reports a rule as evaluated that the worker declines every minute. Three
-refusals, three fixes, three sentences: a type nobody wrote, a reference nobody
-wrote, and a reference that refuses **this instrument** and needs
-`market_clock`. The third makes the verdict per **(rule, instrument)**, because
-one rule is evaluated on BTCUSDT and refused on an uncovered venue in the same
+reports a rule as evaluated that the worker declines every minute. **Five**
+refusals, five fixes, five sentences: a type nobody wrote, a reference nobody
+wrote, a metric nobody wrote, a venue nobody captured, and a capture that has
+reached its horizon. `services/alerts._SKIP_MESSAGES` is asserted equal to
+`CAPABILITIES` minus `evaluated` **at import**, because a verdict added without a
+sentence there raises inside the log call and turns one unsupported rule into a
+dead job. The last two make the verdict per **(rule, instrument)**, because one
+rule is evaluated on BTCUSDT and refused on an uncovered venue in the same
 breath. `day_open` on AAPL used to be that example and is not any more -- XNAS has
 a captured calendar, so it reads the session open; XSHE has none, and
 `exchange_calendars` has no Shenzhen calendar to capture.
 
 Two things about the verdict changed with the calendar and are easy to undo by
-accident. The set is **five**, because a venue nobody captured
-(`reference_needs_clock`) and a capture that has reached its horizon
-(`no_calendar_for_day`) are different fixes. And the calendar answer is composed
+accident. The set is **six**, and two of those members are separate because a
+venue nobody captured (`reference_needs_clock`) and a capture that has reached
+its horizon (`no_calendar_for_day`) are different fixes. And the calendar answer is composed
 with the rule answer by `evaluability` rather than passed into `capability`:
 `capability` must stay a decision table over what the codebase has written, or a
 verdict starts moving when a captured artefact and today's date do. `_read` and
@@ -1242,8 +1245,9 @@ id that does not exist. A `bigserial` is the worse fix and not for REST reasons:
 rule key **requires** a user id, and `WHERE id = %s` looks complete while being
 unscoped. Prefer the key that cannot be used without its scope. The symbol is
 **required** with no encoding for its absence -- an omitted symbol meaning "the
-portfolio-scoped one" makes an absence carry a value, and a portfolio-scoped ack
-gets its own route when `metric_threshold` gains an evaluator. `parseSelection`
+portfolio-scoped one" makes an absence carry a value, so the portfolio-scoped ack
+has a route of its own -- `POST /v1/alerts/{rule_key}/portfolio/ack`, beside the
+read at `/alerts/{rule_key}/portfolio`. `parseSelection`
 needs both halves for the same reason, and `events_for` matches the NULL
 instrument with `IS NOT DISTINCT FROM`, because `NULL = NULL` returns nothing
 while looking like a query that ran
