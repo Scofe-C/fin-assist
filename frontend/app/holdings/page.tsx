@@ -37,7 +37,7 @@ import { readInstruments } from "../../lib/server/ledger";
 import { readPortfolio } from "../../lib/server/portfolio";
 import { CLOSED_PARAM, CREATED_PARAM } from "../../lib/account-form";
 import { readAccounts } from "../../lib/server/accounts";
-import { addHref, panelTitleKey, parseAddForm, parseKind } from "../../lib/txn-form";
+import { addHref, addOpenKey, panelTitleKey, parseAddForm, parseKind } from "../../lib/txn-form";
 
 /**
  * `/holdings` -- the full position list. `page-holdings.md`.
@@ -135,13 +135,13 @@ export default async function Holdings({
         addForm === null ? (
           <div className="flex flex-wrap gap-2">
             <Link className={buttonClass("primary")} href={addHref(PATH, scope, "txn")}>
-              {t("txn.add.open")}
+              {t(addOpenKey("txn"))}
             </Link>
             <Link className={buttonClass()} href={addHref(PATH, scope, "instrument")}>
-              {t("instrument.add.open")}
+              {t(addOpenKey("instrument"))}
             </Link>
             <Link className={buttonClass()} href={addHref(PATH, scope, "account")}>
-              {t("account.add.open")}
+              {t(addOpenKey("account"))}
             </Link>
           </div>
         ) : (

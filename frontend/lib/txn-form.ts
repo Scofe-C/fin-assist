@@ -105,12 +105,12 @@ export function parseAddForm(params: SearchParams): AddForm | null {
 }
 
 /**
- * What the panel is called, which is not a constant because the panel holds two forms.
+ * What the panel is called, which is not a constant because the panel holds three forms.
  *
- * Closed, it offers both, so it is titled for neither -- a panel headed "Add a
- * transaction" with an "add an instrument" link under it names one of its two controls
- * and hides the other. Open, it takes the title of the form that is showing, because at
- * that point the heading is the only thing saying which of the two a reader is looking
+ * Closed, it offers all three, so it is titled for none of them -- a panel headed "Add a
+ * transaction" with an "add an instrument" link under it names one of its controls and
+ * hides the others. Open, it takes the title of the form that is showing, because at
+ * that point the heading is the only thing saying which of the three a reader is looking
  * at.
  *
  * Here rather than in the page for the reason everything else on this page is: the
@@ -130,6 +130,74 @@ export function addHref(basePath: string, scope: number | null, form: AddForm | 
   if (scope !== null) parts.push(`account=${scope}`);
   if (form !== null) parts.push(`${ADD_PARAM}=${form}`);
   return parts.length === 0 ? basePath : `${basePath}?${parts.join("&")}`;
+}
+
+/**
+ * The label the control that opens a form wears.
+ *
+ * One mapping, because two things now name it: the panel's own row of buttons, and the
+ * way out of a form that cannot be drawn. Spelling `` `${form}.add.open` `` at each call
+ * site would be a template literal inside JSX, which is a decision `vitest.config.ts`
+ * cannot reach -- and the failure it hides is silent, since a key with no catalogue entry
+ * renders as itself and reads as a deliberate abbreviation.
+ *
+ * Deliberately the **same words** as the button on the closed panel, rather than a
+ * second phrasing of the same offer. A reader who has already seen "Add an instrument"
+ * and then meets "create a new instrument" has to work out whether those are one control
+ * or two.
+ */
+export function addOpenKey(form: AddForm): string {
+  return `${form}.add.open`;
+}
+
+/**
+ * What the panel says when the transaction form cannot be drawn, and where it points.
+ *
+ * `null` means it can be drawn. Everything else is a dead end, and a dead end has to name
+ * its own way out.
+ *
+ * ## Three answers, because there are three situations
+ *
+ * This was one sentence -- "There are no instruments or no accounts to enter a
+ * transaction against" -- which is the shape this codebase refuses everywhere else: a
+ * refusal is not one answer. It collapsed two independent causes into an `or` a reader
+ * cannot resolve, and it named neither remedy, so the one control that would have fixed
+ * either was not on the page at the moment it was needed.
+ *
+ * The two counts stay separate in the signature for the same reason. A boolean argument
+ * -- "can this draw" -- would be the merge that produced the single sentence, taken one
+ * step earlier where no test could see it.
+ *
+ * The empty-instrument case is not hypothetical the way the both-empty case is: accounts
+ * and instruments are both seeded, but an instrument catalogue that fails to load is
+ * handled a layer up (`txn.add.catalogue_unreachable`), and **an empty list is not an
+ * unreachable one**. This branch is what an empty list gets, and it must not borrow the
+ * unreachable sentence, which would send somebody to check a network that was fine.
+ */
+export type NothingToEnter = {
+  messageKey: string;
+  /** Which forms would fix it, in the order a reader should take them. */
+  forms: readonly AddForm[];
+};
+
+export function nothingToEnter({
+  instruments,
+  accounts,
+}: {
+  instruments: number;
+  accounts: number;
+}): NothingToEnter | null {
+  const noInstruments = instruments === 0;
+  const noAccounts = accounts === 0;
+  if (!noInstruments && !noAccounts) return null;
+  if (noInstruments && noAccounts) {
+    // Instrument first: it is the step the reader is more likely to be missing, and the
+    // account form is the one the panel offers last.
+    return { messageKey: "txn.add.nothing.both", forms: ["instrument", "account"] };
+  }
+  return noInstruments
+    ? { messageKey: "txn.add.nothing.instruments", forms: ["instrument"] }
+    : { messageKey: "txn.add.nothing.accounts", forms: ["account"] };
 }
 
 /**

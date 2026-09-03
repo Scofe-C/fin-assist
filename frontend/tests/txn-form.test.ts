@@ -10,10 +10,12 @@ import {
   UNREACHABLE,
   WRITE_OUTCOMES,
   addHref,
+  addOpenKey,
   fieldsFor,
   instrumentLabel,
   kindHref,
   kindKey,
+  nothingToEnter,
   outcomeKey,
   panelTitleKey,
   parseAddForm,
@@ -308,5 +310,94 @@ describe("the selector row", () => {
 
   it("renders an instrument with no name without a trailing separator", () => {
     expect(instrumentLabel({ ...base, name: null })).toBe("AAPL (XNAS, USD)");
+  });
+});
+
+describe("the way out of a form that cannot be drawn", () => {
+  it("draws nothing when both lists have something in them", () => {
+    expect(nothingToEnter({ instruments: 3, accounts: 2 })).toBeNull();
+    expect(nothingToEnter({ instruments: 1, accounts: 1 })).toBeNull();
+  });
+
+  it("answers the two causes separately, and points each at its own remedy", () => {
+    // The whole of this unit. One sentence for both causes is an `or` the reader cannot
+    // resolve, and it named neither remedy.
+    const noInstruments = nothingToEnter({ instruments: 0, accounts: 2 });
+    const noAccounts = nothingToEnter({ instruments: 3, accounts: 0 });
+
+    expect(noInstruments?.messageKey).not.toBe(noAccounts?.messageKey);
+    expect(noInstruments?.forms).toEqual(["instrument"]);
+    expect(noAccounts?.forms).toEqual(["account"]);
+  });
+
+  it("has a third answer when both are empty, not one of the other two", () => {
+    const both = nothingToEnter({ instruments: 0, accounts: 0 });
+    const keys = [
+      nothingToEnter({ instruments: 0, accounts: 2 })?.messageKey,
+      nothingToEnter({ instruments: 3, accounts: 0 })?.messageKey,
+      both?.messageKey,
+    ];
+    expect(new Set(keys).size).toBe(3);
+    // Both remedies, instrument first: an account with nothing to hold is not a state
+    // this form can be entered from either.
+    expect(both?.forms).toEqual(["instrument", "account"]);
+  });
+
+  it("has copy in both catalogues for every sentence it can produce", () => {
+    const cases = [
+      { instruments: 0, accounts: 2 },
+      { instruments: 3, accounts: 0 },
+      { instruments: 0, accounts: 0 },
+    ];
+    for (const { keys, locale } of MESSAGES) {
+      for (const counts of cases) {
+        const answer = nothingToEnter(counts);
+        expect(answer, `${JSON.stringify(counts)} draws nothing`).not.toBeNull();
+        expect(keys.has(answer!.messageKey), `${locale} ${answer!.messageKey}`).toBe(true);
+        // A way out with no label is a button reading as its own key.
+        for (const form of answer!.forms) {
+          expect(keys.has(addOpenKey(form)), `${locale} ${addOpenKey(form)}`).toBe(true);
+        }
+      }
+    }
+  });
+
+  it("names a form the panel can actually open", () => {
+    // A link to a form `parseAddForm` does not recognise lands on the closed panel, which
+    // is a dead end whose only control does nothing -- the defect this unit exists to fix,
+    // one step further along.
+    for (const counts of [
+      { instruments: 0, accounts: 2 },
+      { instruments: 3, accounts: 0 },
+      { instruments: 0, accounts: 0 },
+    ]) {
+      for (const form of nothingToEnter(counts)!.forms) {
+        expect(ADD_FORMS as readonly string[]).toContain(form);
+        expect(parseAddForm({ [ADD_PARAM]: form })).toBe(form);
+      }
+    }
+  });
+});
+
+describe("the label a disclosure control wears", () => {
+  it("has copy in both catalogues for every form the panel offers", () => {
+    for (const { keys, locale } of MESSAGES) {
+      for (const form of ADD_FORMS) {
+        expect(keys.has(addOpenKey(form)), `${locale} ${addOpenKey(form)}`).toBe(true);
+      }
+    }
+  });
+
+  it("gives each form its own label", () => {
+    expect(new Set(ADD_FORMS.map(addOpenKey)).size).toBe(ADD_FORMS.length);
+  });
+
+  it("points a reader who cannot find their symbol at the step that adds one", () => {
+    // The sentence under the selector, and the link beside it. Both catalogues, because
+    // the whole complaint was that nothing said the two steps were connected.
+    for (const { keys, locale } of MESSAGES) {
+      expect(keys.has("txn.add.not_listed"), `${locale} txn.add.not_listed`).toBe(true);
+      expect(keys.has(addOpenKey("instrument")), locale).toBe(true);
+    }
   });
 });

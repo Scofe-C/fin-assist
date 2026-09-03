@@ -31,6 +31,7 @@ and in [layout.md](layout.md); why is in the untracked working notes.
 
 ## Contents
 
+- [Unit 58: the two steps nobody connected, and a refusal that was one answer for two causes](#unit-58-the-two-steps-nobody-connected-and-a-refusal-that-was-one-answer-for-two-causes)
 - [Unit 57: a preference that is a number, and the one figure no tool transcript can vouch for](#unit-57-a-preference-that-is-a-number-and-the-one-figure-no-tool-transcript-can-vouch-for)
 - [Unit 56: four rounds of reader feedback, and three defects the layout tool cannot see](#unit-56-four-rounds-of-reader-feedback-and-three-defects-the-layout-tool-cannot-see)
 - [Unit 55: the price chart, and the baseline that cannot always be drawn over it](#unit-55-the-price-chart-and-the-baseline-that-cannot-always-be-drawn-over-it)
@@ -97,6 +98,37 @@ and in [layout.md](layout.md); why is in the untracked working notes.
 - [Unit 6d: the seam that keeps reappearing](#unit-6d-the-seam-that-keeps-reappearing)
 - [Unit 6c: verification wired into the turn, and the seam three columns died at](#unit-6c-verification-wired-into-the-turn-and-the-seam-three-columns-died-at)
 - [Unit 6b: numeric_verify with no caller, and two checks that looked like passes](#unit-6b-numeric_verify-with-no-caller-and-two-checks-that-looked-like-passes)
+
+## Unit 58: the two steps nobody connected, and a refusal that was one answer for two causes
+
+**Built** A link from the open transaction form to the instrument form, and three
+separate answers where the form cannot be drawn at all. Buying something the dropdown
+does not offer has always been two steps; nothing on the page said so, and the only
+sentence about the pair pointed backwards -- `instrument.add.outcome.created` tells you
+*afterwards* that you can now pick it. `addOpenKey` is the one spelling of a disclosure
+control's label, so the way out of a dead end wears the same words as the button on the
+closed panel rather than a second phrasing of the same offer.
+
+**Found** The complaint was "the dropdown only offers what you already bought", which is
+literally untrue -- it offers twenty instruments including five nobody holds -- and the
+structural half behind the feeling is worse than the copy. The panel's three buttons are
+replaced by a single close link the moment any form opens, so the control that adds an
+instrument is **off screen at exactly the moment a reader scrolls the selector and does
+not find their symbol**. No amount of wording fixes a control that is not on the page.
+
+The second defect was in the same file and had the same shape one level down. "There are
+no instruments or no accounts to enter a transaction against" is one sentence for two
+independent causes, joined by an `or` a reader cannot resolve, naming neither remedy --
+this codebase's own rule that a refusal is not one answer, broken in miniature.
+`nothingToEnter` is three answers, each pointing at the form that fixes it, and the two
+counts stay separate in its signature because a boolean argument would be the same merge
+taken one step earlier, where no test could see it.
+
+**Left** The dead-end branch was not driven live. Producing it means emptying the
+development catalogue, and the both-empty case is unreachable with seeded data at all;
+the decision is covered by unit tests and five mutations, its rendering is not. The
+transaction form still cannot be reached from the holding detail page pre-filled with
+that symbol, which is its own entry in [status.md](status.md).
 
 ## Unit 57: a preference that is a number, and the one figure no tool transcript can vouch for
 

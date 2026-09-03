@@ -4,17 +4,20 @@ import { addTransaction } from "../../app/actions";
 import type { Account } from "../../lib/board";
 import type { Translate } from "../../lib/i18n";
 import {
+  addHref,
+  addOpenKey,
   fieldsFor,
   instrumentLabel,
   kindHref,
   kindKey,
+  nothingToEnter,
   outcomeKey,
   kindNoteKey,
   priceLabelKey,
   wroteRow,
 } from "../../lib/txn-form";
 import type { Catalogue } from "../../lib/txn-form";
-import { Button } from "../primitives/Button";
+import { Button, buttonClass } from "../primitives/Button";
 
 /**
  * Append one transaction. The first control in this product that changes what the user
@@ -71,12 +74,35 @@ export function TxnForm({
 }) {
   const fields = fieldsFor(kind);
   const noteKey = kindNoteKey(kind);
+  const nothing = nothingToEnter({
+    instruments: catalogue.instruments.length,
+    accounts: accounts.length,
+  });
 
-  if (catalogue.instruments.length === 0 || accounts.length === 0) {
+  if (nothing !== null) {
     // Not an empty form. A selector with nothing in it is a control whose activation
     // cannot succeed, which this repo has now refused twice -- once for a row that
     // linked nowhere and once for the `1H` range.
-    return <p className="text-sm text-fg-muted">{t("txn.add.nothing_to_enter")}</p>;
+    //
+    // Which sentence, and which way out, is `txn-form.nothingToEnter`'s: this was one
+    // sentence for two causes and it named neither remedy, so the panel's own buttons --
+    // the only controls that fix it -- were off screen at the moment they were wanted.
+    //
+    // `buttonClass` and not the underline used for the hint below, because these are the
+    // only way forward from a dead end rather than an aside beside a working control.
+    // `Button.tsx` records what a bare text link cost in exactly that position.
+    return (
+      <div className="flex flex-col gap-2">
+        <p className="text-sm text-fg-muted">{t(nothing.messageKey)}</p>
+        <div className="flex flex-wrap gap-2">
+          {nothing.forms.map((form) => (
+            <Link key={form} className={buttonClass()} href={addHref("/holdings", scope, form)}>
+              {t(addOpenKey(form))}
+            </Link>
+          ))}
+        </div>
+      </div>
+    );
   }
 
   return (
@@ -128,6 +154,27 @@ export function TxnForm({
                 </option>
               ))}
             </select>
+            {/* Buying something not in the list is two steps, and this is the only place
+                that says so. The panel's "add an instrument" button is replaced by the
+                close link the moment this form opens, so the control is off screen at
+                precisely the moment a reader scrolls the selector and does not find their
+                symbol. The one existing sentence about the pair pointed the other way --
+                `instrument.add.outcome.created` tells you afterwards that you can now
+                pick it.
+
+                An underline rather than `buttonClass`, unlike the dead-end branch above:
+                this sits beside a control that works, and a second button here would
+                compete with the submit. Same idiom as the empty-filter sentence on this
+                page. */}
+            <p className="text-sm text-fg-muted">
+              {t("txn.add.not_listed")}{" "}
+              <Link
+                className="underline hover:text-fg"
+                href={addHref("/holdings", scope, "instrument")}
+              >
+                {t(addOpenKey("instrument"))}
+              </Link>
+            </p>
           </Field>
 
           <Field label={t("txn.add.field.account")} name="account_id">
