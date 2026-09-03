@@ -8,7 +8,7 @@ files hold what neither of those should carry.
 |---|---|
 | [status.md](status.md) | What runs today and what does not, per area, with the blocking reason named |
 | [operations.md](operations.md) | Running the stack, configuration, backups, the walking-skeleton acceptance |
-| [checks.md](checks.md) | The sixteen gates and what each one forbids |
+| [checks.md](checks.md) | The seventeen gates and what each one forbids |
 | [layout.md](layout.md) | Annotated directory tree |
 | [units.md](units.md) | What each review-gated unit built, found, and deliberately skipped |
 | [dependencies.md](dependencies.md) | The reasoning behind each row of ARCHITECTURE's cross-block index |

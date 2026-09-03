@@ -205,6 +205,12 @@ def main() -> int:
     results.append(
         run("frontend token", [uv, "run", "python", "scripts/check_frontend_token.py"])
     )
+    # A text scan, so it needs no node_modules and belongs here rather than in the
+    # frontend section: it must not be skippable. It lived only in ci.yml until
+    # 2026-09-03 and was red on main for two units while this file printed 16/0/0.
+    results.append(
+        run("frontend money", [uv, "run", "python", "scripts/check_frontend_money.py"])
+    )
     # Not skippable and not behind --fast: it reads two small JSON files, needs no
     # services, and guards the one directory the ASCII gate deliberately does not
     # scan. A missing zh key falls back to English silently, so nothing else fails.

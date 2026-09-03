@@ -27,8 +27,9 @@ are untracked working notes, so the rules a clone must not break are restated in
 
 - `frontend/lib/money.ts` is the only module allowed a JS number. No `parseFloat`,
   `Number()` or `toNumber()` elsewhere, including for bar widths, chart inputs and
-  sort comparators. eslint and a CI grep both enforce it; the grep reads comments
-  too, so those literals cannot appear in a docstring either.
+  sort comparators. eslint and `scripts/check_frontend_money.py` both enforce it,
+  the second in CI and in `check_all.py`; the scan reads comments too, so those
+  literals cannot appear in a docstring either -- write `Number` for the global.
 - No hex literals in components. All colour comes from `frontend/styles/tokens.css`
   by semantic name, and every component works in light and dark.
 - The **red/green pair means gain and loss and may mean nothing else**. Freshness,

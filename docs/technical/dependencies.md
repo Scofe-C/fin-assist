@@ -806,8 +806,9 @@ The work was arranging the code so none of that is restated somewhere it can dri
 ### The frontend may not put a minus sign on a quantity
 
 `sign_out` requires `quantity < 0` for a `sell`. Negating a decimal string is arithmetic,
-and `frontend/lib/money.ts` is the only module allowed one -- an eslint rule and a CI grep
-both say so, and the grep reads comments, so the literal cannot hide in a docstring.
+and `frontend/lib/money.ts` is the only module allowed one -- an eslint rule and
+`scripts/check_frontend_money.py` both say so, and the scan reads comments, so the
+literal cannot hide in a docstring.
 
 So the form submits an **unsigned magnitude** plus a kind, and `domain/ledger.signed_quantity`
 applies the sign. Not the route, and not `money.ts` with a new `negate()`: that would open a

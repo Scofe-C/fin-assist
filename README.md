@@ -112,7 +112,7 @@ walking-skeleton acceptance are in
 | [ARCHITECTURE.md](ARCHITECTURE.md) | The design: topology, layering, the sixteen components, and the invariants that hold across the codebase |
 | [docs/technical/status.md](docs/technical/status.md) | What runs today and what does not, per area |
 | [docs/technical/operations.md](docs/technical/operations.md) | Running it, configuration, backups, the acceptance runbook |
-| [docs/technical/checks.md](docs/technical/checks.md) | The sixteen gates and what each one forbids |
+| [docs/technical/checks.md](docs/technical/checks.md) | The seventeen gates and what each one forbids |
 | [docs/technical/layout.md](docs/technical/layout.md) | Annotated directory tree |
 | [docs/technical/units.md](docs/technical/units.md) | What each review-gated unit built and what it found |
 | [docs/technical/dependencies.md](docs/technical/dependencies.md) | The reasoning behind each row of ARCHITECTURE's cross-block index |

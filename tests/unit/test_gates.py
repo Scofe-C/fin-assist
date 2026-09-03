@@ -71,6 +71,87 @@ def test_gate_script_itself_would_pass():
     assert hits(source) == []
 
 
+# -- check_frontend_money -----------------------------------------------------
+#
+# The sibling of the gate above, and the opposite trade: it reads text rather
+# than an AST, so it does see comments -- which is the point, since a literal in
+# a docstring is how the rule gets restated and then followed. That makes the
+# word boundary on `Number` load-bearing in both directions, and both directions
+# are asserted here. This file is not under frontend/ and so is not scanned by
+# it, so the cases can be written as plain literals.
+
+
+def run_frontend_money(root: Path, monkeypatch) -> int:
+    import check_frontend_money
+
+    monkeypatch.setattr(check_frontend_money, "FRONTEND", root)
+    return check_frontend_money.main()
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        'const a = Number("1");',
+        "const b = parseFloat(raw);",
+        "const c = new Decimal(s).toNumber();",
+    ],
+)
+def test_frontend_money_catches_every_way_into_a_float(line: str):
+    from check_frontend_money import BANNED
+
+    assert BANNED.search(line) is not None
+
+
+@pytest.mark.parametrize("line", ["asNumber(pref)", "wholeNumber(cookieValue)", "d.toNumberish(x)"])
+def test_frontend_money_is_about_the_global_and_not_the_substring(line: str):
+    """Without the word boundary these were six false hits and the gate stayed red."""
+    from check_frontend_money import BANNED
+
+    assert BANNED.search(line) is None
+
+
+def test_frontend_money_gate_fails_on_a_real_parse(tmp_path: Path, monkeypatch, capsys):
+    (tmp_path / "lib").mkdir()
+    (tmp_path / "lib" / "widget.ts").write_text('export const w = Number("1");\n', encoding="utf-8")
+    assert run_frontend_money(tmp_path, monkeypatch) == 1
+    assert "lib/widget.ts:1" in capsys.readouterr().out
+
+
+def test_frontend_money_gate_passes_the_two_allowed_files(tmp_path: Path, monkeypatch):
+    """`money.ts` is the one module allowed one; `eslint.config.mjs` names the rule."""
+    (tmp_path / "lib").mkdir()
+    (tmp_path / "lib" / "money.ts").write_text("export const n = Number(s);\n", encoding="utf-8")
+    (tmp_path / "eslint.config.mjs").write_text("// no Number( here\n", encoding="utf-8")
+    (tmp_path / "lib" / "ok.ts").write_text("export const v = asNumber(p);\n", encoding="utf-8")
+    assert run_frontend_money(tmp_path, monkeypatch) == 0
+
+
+def test_frontend_money_gate_skips_generated_directories(tmp_path: Path, monkeypatch):
+    """A build output is not source, and `.next` holds compiled copies of every page.
+
+    The real source beside them is load-bearing: with only pruned directories the scan
+    is empty, and the pass would be the vacuous one the test below refuses.
+    """
+    (tmp_path / "lib").mkdir()
+    (tmp_path / "lib" / "ok.ts").write_text("export const v = asNumber(p);\n", encoding="utf-8")
+    for skipped in ("node_modules", ".next"):
+        (tmp_path / skipped).mkdir()
+        (tmp_path / skipped / "x.ts").write_text("parseFloat(s)\n", encoding="utf-8")
+    assert run_frontend_money(tmp_path, monkeypatch) == 0
+
+
+def test_frontend_money_gate_fails_rather_than_passing_over_nothing(tmp_path: Path, monkeypatch):
+    """A gate pointed at nothing reports a pass otherwise, and there are two ways there.
+
+    An absent directory is the loud one. An empty scan is the quiet one and fails open:
+    a suffix set or a prune rule that stops matching leaves every real parse unread.
+    """
+    assert run_frontend_money(tmp_path / "gone", monkeypatch) == 1
+    (tmp_path / ".next").mkdir()
+    (tmp_path / ".next" / "x.ts").write_text("parseFloat(s)\n", encoding="utf-8")
+    assert run_frontend_money(tmp_path, monkeypatch) == 1
+
+
 # -- check_ascii_source -------------------------------------------------------
 #
 # These need non-ASCII input, and this file is itself scanned by the gate --

@@ -16,13 +16,22 @@
 # which rows run here and which do not.
 #
 #   Runs here:  ruff, no-float-money, ascii source, import-linter, openapi
-#               drift, doc links, frontend token, the parseFloat grep, skill
+#               drift, doc links, frontend token, frontend money, skill
 #               format, eslint + next build, unit (Linux + Windows), contract
 #               (with Postgres AND Redis), regime A eval.
 #   Does NOT:   scripts/check_message_catalogues.py, vitest, api-types drift,
 #               tests/e2e. Four rows scripts/check_all.py has and this file
 #               does not, which is why that script is still what guards a
 #               commit locally.
+#   Only here:  next build; the alembic up/down/up round-trip; and the two
+#               lockfile freshness checks that ride on `uv sync --frozen` and
+#               `pnpm install --frozen-lockfile`. Each needs something
+#               check_all.py does not have -- node_modules, a live Postgres, a
+#               clean checkout -- so that asymmetry is deliberate. It was not
+#               for the money scan: that one was a step nobody could run before
+#               pushing, and it stayed red on main for two units while
+#               check_all.py reported everything green. A belt with no local
+#               caller fails after the fact, at somebody who is not looking.
 #
 # Redis arrived with the eval job and not before it, because the two were one
 # hole: 35 contract tests take a `redis_client` fixture that skips when Redis is
@@ -106,21 +115,12 @@ jobs:
       - name: the internal token is read in one place
         run: uv run python scripts/check_frontend_token.py
 
-      # Second belt alongside the eslint rules (Block 06). Both are needed:
-      # eslint only sees files it can parse, while grep also catches comments
-      # and template strings. `.toNumber(` is here because it is decimal.js's own
-      # way into a float and neither belt saw it before.
-      - name: frontend has no parseFloat / Number() / toNumber()
-        run: |
-          if grep -rEn "parseFloat|Number\(|\.toNumber\(" frontend \
-               --include="*.ts" --include="*.tsx" --include="*.mjs" \
-               --exclude-dir=node_modules --exclude-dir=.next \
-             | grep -v "^frontend/lib/money.ts:" \
-             | grep -v "^frontend/eslint.config.mjs:"; then
-            echo "::error::money is always decimal.js; formatting goes through lib/money.ts"
-            exit 1
-          fi
-          echo "OK no parseFloat / Number() / toNumber() in the frontend"
+      # Second belt alongside the eslint rules (Block 06), and a script rather
+      # than an inline grep so that scripts/check_all.py runs the same belt: as
+      # a CI-only step it was red on main for two units while the local suite
+      # reported everything green.
+      - name: frontend parses no number outside lib/money.ts
+        run: uv run python scripts/check_frontend_money.py
 
   frontend:
     name: frontend

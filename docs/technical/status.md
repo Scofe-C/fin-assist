@@ -556,7 +556,7 @@ true, the answer is a search resource rather than an optional `q` on a catalogue
 
 ## Evaluation and CI
 
-`scripts/check_all.py` runs sixteen checks locally in about 70 seconds. They are
+`scripts/check_all.py` runs seventeen checks locally in about 85 seconds. They are
 described in [checks.md](checks.md).
 
 Replay regime A runs the real tool loop over the real tools with a recorded model,

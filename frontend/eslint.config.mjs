@@ -2,8 +2,10 @@ import next from "eslint-config-next";
 
 /**
  * CI gate (Block 06):
- *   `grep -rE "parseFloat|Number\(" frontend/` must be empty except for
- *   lib/money.ts -- enforced by both an eslint rule and a grep, on purpose.
+ *   `parseFloat`, `Number(` and `.toNumber(` must not appear in frontend/
+ *   except in lib/money.ts -- enforced by both an eslint rule and a text scan,
+ *   on purpose. The scan is `scripts/check_frontend_money.py`, which owns the
+ *   patterns; this file is exempt from it because it names the literals.
  *
  * Why this warrants a dedicated gate: a JS number is an IEEE 754 double, so
  * 0.1 + 0.2 !== 0.3. Any single parseFloat quietly demotes an amount the
