@@ -31,6 +31,7 @@ and in [layout.md](layout.md); why is in the untracked working notes.
 
 ## Contents
 
+- [Unit 63: the cap the crash path never reached](#unit-63-the-cap-the-crash-path-never-reached)
 - [Unit 62: four decisions taken in August and never carried out, and the premise of one that had rotted](#unit-62-four-decisions-taken-in-august-and-never-carried-out-and-the-premise-of-one-that-had-rotted)
 - [Unit 61: the flag with ten readers and no writer, and the rule that would have stopped firing in silence](#unit-61-the-flag-with-ten-readers-and-no-writer-and-the-rule-that-would-have-stopped-firing-in-silence)
 - [Unit 60: the address every notification has been going to, which nothing could see or change](#unit-60-the-address-every-notification-has-been-going-to-which-nothing-could-see-or-change)
@@ -102,6 +103,19 @@ and in [layout.md](layout.md); why is in the untracked working notes.
 - [Unit 6d: the seam that keeps reappearing](#unit-6d-the-seam-that-keeps-reappearing)
 - [Unit 6c: verification wired into the turn, and the seam three columns died at](#unit-6c-verification-wired-into-the-turn-and-the-seam-three-columns-died-at)
 - [Unit 6b: numeric_verify with no caller, and two checks that looked like passes](#unit-6b-numeric_verify-with-no-caller-and-two-checks-that-looked-like-passes)
+
+## Unit 63: the cap the crash path never reached
+
+**Built** `reap_stale` buries a job with `REAPED_ERROR` once `attempts` reaches
+`max_attempts`, and returns `Reaped(requeued, dead)`; the reaper logs the second at ERROR.
+
+**Found** The retry cap lived only in `mark_failed`, and a job that kills its worker -- out of
+memory, a native crash -- never reaches `mark_failed`. It reaches the reaper, which requeued
+unconditionally, so `attempts` climbed past five and the job ran for ever. `dequeue` does not
+filter on the cap either, so nothing downstream would have stopped it.
+
+**Left** Nothing. The test drives three claim-expire-reap cycles at `max_attempts=3` and fails
+if the reaper's `CASE` is removed.
 
 ## Unit 62: four decisions taken in August and never carried out, and the premise of one that had rotted
 

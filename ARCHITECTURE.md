@@ -515,7 +515,7 @@ first is what surfaced that early. **Replay regime A cannot be deferred to the
 end**: it is the precondition for putting chat in front of a user, or every
 subsequent model and prompt change ships unprotected.
 
-Execution is broken into review-gated units, Unit 1 through Unit 62, and every one
+Execution is broken into review-gated units, Unit 1 through Unit 63, and every one
 of them is `done`. What each built, the defects it found and what it deliberately did
 not build is [units.md](docs/technical/units.md), one section per unit and **newest
 first**: the reverse of the order they were done in, so the most recent is the one a

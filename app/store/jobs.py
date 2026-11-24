@@ -179,8 +179,18 @@ async def mark_failed(
     return row["state"] if row else "dead"
 
 
-async def reap_stale(conn: AsyncConnection, older_than: timedelta = STALE_LOCK) -> int:
-    """Return jobs whose worker died back to the queue. Crash recovery, entire.
+REAPED_ERROR = "lease expired: the worker died or outran STALE_LOCK"
+
+
+@dataclass(frozen=True, slots=True)
+class Reaped:
+    requeued: int
+    dead: int
+
+
+async def reap_stale(conn: AsyncConnection, older_than: timedelta = STALE_LOCK) -> Reaped:
+    """Take back jobs whose lease expired: requeue them, or bury them once
+    max_attempts is spent. Crash recovery, entire.
 
     attempts is not incremented here: the attempt was already counted at
     dequeue, and counting it twice would burn through max_attempts on a single
@@ -188,13 +198,18 @@ async def reap_stale(conn: AsyncConnection, older_than: timedelta = STALE_LOCK) 
     """
     cur = await conn.execute(
         """
-        UPDATE job SET state='queued', locked_by=NULL, locked_at=NULL
+        UPDATE job
+        SET state = CASE WHEN attempts >= max_attempts THEN 'dead' ELSE 'queued' END,
+            last_error = %s,
+            locked_by = NULL,
+            locked_at = NULL
         WHERE state='running' AND locked_at < now() - %s
-        RETURNING id
+        RETURNING state
         """,
-        (older_than,),
+        (REAPED_ERROR, older_than),
     )
-    return len(await cur.fetchall())
+    states = [row["state"] for row in await cur.fetchall()]
+    return Reaped(requeued=states.count("queued"), dead=states.count("dead"))
 
 
 async def queue_depth(conn: AsyncConnection) -> dict[str, int]:

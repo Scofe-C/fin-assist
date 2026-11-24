@@ -178,10 +178,14 @@ async def drain(worker: str, max_jobs: int = 32) -> int:
     return done
 
 
-async def reap(older_than: timedelta = job_store.STALE_LOCK) -> int:
+async def reap(older_than: timedelta = job_store.STALE_LOCK) -> job_store.Reaped:
     async with connection() as conn:
-        reclaimed = await job_store.reap_stale(conn, older_than)
+        reaped = await job_store.reap_stale(conn, older_than)
         await conn.commit()
-    if reclaimed:
-        log.warning("reclaimed stale jobs", extra={"count": reclaimed})
-    return reclaimed
+    if reaped.requeued:
+        log.warning("reclaimed stale jobs", extra={"count": reaped.requeued})
+    if reaped.dead:
+        log.error(
+            "stale jobs out of attempts, now dead", extra={"count": reaped.dead}
+        )
+    return reaped

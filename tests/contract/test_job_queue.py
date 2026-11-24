@@ -244,7 +244,7 @@ async def test_reaper_reclaims_a_lock_left_by_a_dead_worker(
         "UPDATE job SET locked_at = now() - interval '10 minutes' WHERE id=%s", (job_id,)
     )
 
-    assert await job_store.reap_stale(conn) == 1
+    assert await job_store.reap_stale(conn) == job_store.Reaped(requeued=1, dead=0)
     cur = await conn.execute("SELECT state, attempts, locked_by FROM job WHERE id=%s", (job_id,))
     row = await cur.fetchone()
     assert row["state"] == "queued"
@@ -262,7 +262,38 @@ async def test_reaper_leaves_a_freshly_locked_job_alone(
     worse than reclaiming it late."""
     await _enqueue(conn, idempotency_key="fresh")
     await job_store.dequeue(conn, "worker-a")
-    assert await job_store.reap_stale(conn) == 0
+    assert await job_store.reap_stale(conn) == job_store.Reaped(requeued=0, dead=0)
+
+
+async def _expire(conn: psycopg.AsyncConnection, job_id: int) -> None:
+    await conn.execute(
+        "UPDATE job SET locked_at = now() - interval '10 minutes' WHERE id=%s", (job_id,)
+    )
+
+
+async def test_reaper_buries_a_job_that_keeps_killing_its_worker(
+    conn: psycopg.AsyncConnection,
+) -> None:
+    """A job that crashes its worker never reaches mark_failed, so the reaper is the
+    only place the cap can bite. Without it this loops for ever."""
+    job_id = await _enqueue(conn, idempotency_key="poison", max_attempts=3)
+
+    outcomes = []
+    for _ in range(3):
+        assert await job_store.dequeue(conn, "worker-that-dies") is not None
+        await _expire(conn, job_id)
+        outcomes.append(await job_store.reap_stale(conn))
+
+    assert outcomes == [
+        job_store.Reaped(requeued=1, dead=0),
+        job_store.Reaped(requeued=1, dead=0),
+        job_store.Reaped(requeued=0, dead=1),
+    ]
+    cur = await conn.execute("SELECT state, attempts, last_error FROM job WHERE id=%s", (job_id,))
+    row = await cur.fetchone()
+    assert row["state"] == "dead" and row["attempts"] == 3
+    assert row["last_error"] == job_store.REAPED_ERROR
+    assert await job_store.dequeue(conn, "worker-a") is None
 
 
 # -- observability ------------------------------------------------------------
