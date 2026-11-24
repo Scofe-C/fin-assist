@@ -269,6 +269,10 @@ carried by structure, never by hue, because hue is the direction of money.
   backlog, so there is no missed-run bookkeeping that could be wrong.
 - **`UNIQUE (kind, idempotency_key)`**, not a global unique -- a prefix naming
   convention promoted into a structural constraint.
+- **A job's lease is two columns, not a lock.** Every write that ends a run is
+  fenced on `locked_by` and `state` and the caller acts on the return; a worker
+  that lost the lease rolls back. Every path back to `queued` honours
+  `max_attempts`, the reaper's included.
 - **Every enqueued job payload carries `traceparent`**, enforced by a `NOT NULL`
   column. One `X-Trace-Id` must grep out the full chain across every process.
 - **Errors are RFC 9457 `application/problem+json`.**
@@ -515,7 +519,7 @@ first is what surfaced that early. **Replay regime A cannot be deferred to the
 end**: it is the precondition for putting chat in front of a user, or every
 subsequent model and prompt change ships unprotected.
 
-Execution is broken into review-gated units, Unit 1 through Unit 63, and every one
+Execution is broken into review-gated units, Unit 1 through Unit 64, and every one
 of them is `done`. What each built, the defects it found and what it deliberately did
 not build is [units.md](docs/technical/units.md), one section per unit and **newest
 first**: the reverse of the order they were done in, so the most recent is the one a
@@ -700,6 +704,7 @@ section instead.
 | **An instrument in a currency nobody held before** | `daily_fx` starts doing work; `coverage_by_cost` goes null until the first rate; `total_cost` becomes a partial sum, and `total_realized` / `total_fees` are summed **unconverted** | [why](docs/technical/dependencies.md#an-instrument-in-a-currency-nobody-held-before) |
 | **Adding any job** | The Block 01 job list, and whether the kind carries `trading_day` -- `store/jobs.is_kind_done` filters on that column. An **event-driven** kind leaves it NULL on purpose and takes its `idempotency_key` from the row it is about (`report:{id}`); `validate_schedule` does not see it. A payload model is a **wire contract between two deploys**: `extra="forbid"`, the runner calls an invalid payload permanent, and `dead` is not undone by re-deploying. Give the field a default, and drain the kind before deploying | [why](docs/technical/dependencies.md#adding-any-job) |
 | **A job with a prerequisite** | Raise `PrerequisiteNotReady`, never a bare exception -- `runner` splits failures **three** ways. Both kinds must stamp `trading_day` with the **same** function, or `is_kind_done` never matches | [why](docs/technical/dependencies.md#a-job-with-a-prerequisite) |
+| **A write that ends a job run, or a new path back to `queued`** | `store/jobs.mark_done` / `mark_failed` / `renew_lease` fence on `locked_by` **and** `state = 'running'`, and the caller **acts on the return** -- `False` or `None` rolls tx2 back. Every path that requeues honours `max_attempts`, **the reaper's included**. `runner._keep_lease` renews on its **own** connection and stops at `MAX_LEASE_SECONDS` | [why](docs/technical/dependencies.md#a-write-that-ends-a-job-run) |
 | A new prompt purpose | Register the `prompt_version` namespace | -- |
 | **A new `DOMAIN`** | Confirm the name does not collide with a `pg_catalog` type | -- |
 | Health endpoint contract | Compose `healthcheck` and `depends_on`. If `/healthz` starts checking dependencies, one dependency failure becomes a cascading restart | -- |

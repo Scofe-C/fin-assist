@@ -31,6 +31,7 @@ and in [layout.md](layout.md); why is in the untracked working notes.
 
 ## Contents
 
+- [Unit 64: a lease that was two columns, and a fence that would have turned a duplicate into a job that never finishes](#unit-64-a-lease-that-was-two-columns-and-a-fence-that-would-have-turned-a-duplicate-into-a-job-that-never-finishes)
 - [Unit 63: the cap the crash path never reached](#unit-63-the-cap-the-crash-path-never-reached)
 - [Unit 62: four decisions taken in August and never carried out, and the premise of one that had rotted](#unit-62-four-decisions-taken-in-august-and-never-carried-out-and-the-premise-of-one-that-had-rotted)
 - [Unit 61: the flag with ten readers and no writer, and the rule that would have stopped firing in silence](#unit-61-the-flag-with-ten-readers-and-no-writer-and-the-rule-that-would-have-stopped-firing-in-silence)
@@ -103,6 +104,35 @@ and in [layout.md](layout.md); why is in the untracked working notes.
 - [Unit 6d: the seam that keeps reappearing](#unit-6d-the-seam-that-keeps-reappearing)
 - [Unit 6c: verification wired into the turn, and the seam three columns died at](#unit-6c-verification-wired-into-the-turn-and-the-seam-three-columns-died-at)
 - [Unit 6b: numeric_verify with no caller, and two checks that looked like passes](#unit-6b-numeric_verify-with-no-caller-and-two-checks-that-looked-like-passes)
+
+## Unit 64: a lease that was two columns, and a fence that would have turned a duplicate into a job that never finishes
+
+**Built** The writes that end a job run are fenced. `mark_done` and `mark_failed` filter
+on `locked_by` and `state = 'running'` as well as `id`, and report whether this worker
+still owned the job; when it did not, the runner rolls tx2 back and the handler's writes
+go with it. `renew_lease` plus `runner._keep_lease` renew the lease every `STALE_LOCK / 5`
+on a connection of their own, up to `MAX_LEASE_SECONDS`.
+
+**Found** The module docstring said the claimed row was "locked". It is not: tx1's commit
+releases the row lock, and from then on ownership is two columns nobody checked. A handler
+outliving the lease was reaped, claimed again, and then both runs wrote a final state.
+
+The fence was the requested fix, and on its own it was a regression. A job that legitimately
+outruns the lease would be thrown away on every attempt and buried -- duplicate execution
+traded for no execution. The heartbeat is what makes the fence safe, and its ceiling is what
+makes the heartbeat safe: without one, a hung handler's job stays `running` for ever.
+
+The longest run in 2,917 logged completions is `daily_bars` at 3,479ms. That sample has no
+`backfill_instrument` at all, and neither model-calling handler made a model call in it, so it
+does not show that nothing runs long, and was not used to argue the heartbeat away.
+
+Five tests guard the fence -- three on the store, two through the real runner with real
+commits, where worker A is reaped and taken over mid-handler and then finishes -- and two
+guard the lease, one slow and one hung. Each was confirmed by reverting the code it guards.
+
+**Left** tx2 still holds a transaction across SMTP and model calls. `send_outbox` now rolls
+back "sent" when it loses the lease, so mail SMTP accepted is sent again: at-least-once,
+unreachable at 193ms. Both are in [dependencies.md](dependencies.md#a-write-that-ends-a-job-run).
 
 ## Unit 63: the cap the crash path never reached
 

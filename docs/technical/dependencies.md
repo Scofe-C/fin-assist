@@ -4605,6 +4605,46 @@ carries `trading_day`. `store/jobs.is_kind_done` filters on that column, so a
 kind leaving it NULL cannot be another kind's prerequisite -- which was true of
 every scheduled kind until Unit 11 gave `Periodic` a `trading_day` callable
 
+## A write that ends a job run
+
+**A job's lease is two columns, not a lock.** `dequeue` commits in tx1, and the
+commit releases the row lock, so from then on "this worker owns the job" is
+`locked_by` plus `locked_at` and nothing else. Before Unit 64 the writes that end a
+run -- `mark_done`, `mark_failed` -- filtered on `id` alone. A handler that outlived
+`STALE_LOCK` was reaped, claimed by a second worker, and then both of them wrote a
+final state; the first one's late failure could overwrite the second one's
+`running`. The fence is `AND locked_by = worker AND state = 'running'`, and its
+return is the whole point: `False` or `None` means the caller rolls tx2 back, so the
+handler's writes go with it. `state` is in the fence as well as `locked_by` because
+between the reap and the next claim the row is `queued` with no owner, and the old
+worker must not finish it in that gap.
+
+**The fence alone turns a duplicate into a job that never completes.** A job that
+legitimately runs longer than the lease would be discarded on every attempt and then
+go `dead`. So `runner._keep_lease` renews `locked_at` every `STALE_LOCK / 5`, on its
+**own** connection, because an update inside tx2 is invisible until tx2 commits. And
+it stops at `MAX_LEASE_SECONDS`: a heartbeat with no ceiling keeps a hung handler's
+job `running` for ever, which is the failure the reaper exists to prevent. The
+heartbeat runs on the event loop, so a handler that blocks the loop starves it and
+is reclaimed -- correctly, since nothing else can tell a blocked loop from a dead one.
+
+**Every path back to `queued` honours `max_attempts`.** Unit 63: the cap lived only
+in `mark_failed`, and a job that kills its worker never reaches `mark_failed` -- it
+reaches the reaper, which requeued unconditionally. `attempts` is counted at
+`dequeue`, so the reaper compares without incrementing, and buries the job with
+`REAPED_ERROR` once the budget is spent.
+
+**What the fence changes for `send_outbox`.** Its rows are claimed with `FOR UPDATE
+SKIP LOCKED` and marked sent inside tx2. A worker that lost its lease now rolls back
+"sent" for mail SMTP already accepted, and the next run sends it again. That is
+inside at-least-once, and unreachable at a measured 193ms against a five-minute
+lease, but it is a change in which side of the race wins.
+
+**Accepted, not fixed:** tx2 holds a transaction and a pool connection across every
+SMTP and model call. At one user and a pool of four that is a trade, not a defect;
+it becomes one when a handler's external call is long enough to matter for
+`idle in transaction` and vacuum.
+
 ## Evaluation rhythm
 
 The state machine is rhythm-independent and Unit 27 is the first thing to check it

@@ -8,13 +8,17 @@ than by testing (Block 01 section 2).
 
 Delivery is at-least-once with idempotent handlers, not exactly-once:
 
-    tx 1   dequeue, commit -- the row is now 'running' and locked
+    tx 1   dequeue, commit -- the row is 'running' with locked_by set; the commit
+           releases the row lock, so ownership is the columns and nothing else
     tx 2   handler does its work AND marks the job done, atomically
 
 A crash between the two leaves a 'running' row that the reaper returns to
 'queued', and the job runs again. That is why handler side effects must be
 idempotent (outbox.dedup_key is what makes the email case safe). Trying to make
 delivery exactly-once instead would require distributed consensus for no gain.
+
+Every write that ends a run is fenced on `locked_by` and `state`: dependencies.md,
+"A write that ends a job run".
 """
 
 from __future__ import annotations
@@ -26,9 +30,7 @@ from typing import Any
 from psycopg import AsyncConnection
 from psycopg.types.json import Jsonb
 
-# The reaper's idea of "this worker is gone". Deliberately much longer than any
-# expected handler runtime: reclaiming a job that is merely slow would run it
-# twice concurrently, which is worse than reclaiming it late.
+# How long a lease lives without renewal; the runner renews it every STALE_LOCK / 5.
 STALE_LOCK = timedelta(minutes=5)
 
 TERMINAL_STATES = ("done", "dead")
@@ -117,11 +119,24 @@ async def dequeue(conn: AsyncConnection, worker_id: str) -> Job | None:
     return _job_from_row(row) if row else None
 
 
-async def mark_done(conn: AsyncConnection, job_id: int) -> None:
-    await conn.execute(
-        "UPDATE job SET state='done', locked_by=NULL, locked_at=NULL WHERE id=%s",
-        (job_id,),
+async def mark_done(conn: AsyncConnection, job_id: int, worker: str) -> bool:
+    """Mark a claimed job done. False means this worker no longer owns it, and the
+    caller must roll back."""
+    cur = await conn.execute(
+        "UPDATE job SET state='done', locked_by=NULL, locked_at=NULL "
+        "WHERE id=%s AND locked_by=%s AND state='running'",
+        (job_id, worker),
     )
+    return cur.rowcount == 1
+
+
+async def renew_lease(conn: AsyncConnection, job_id: int, worker: str) -> bool:
+    """Push locked_at forward for a job this worker still runs. False means it lost it."""
+    cur = await conn.execute(
+        "UPDATE job SET locked_at=now() WHERE id=%s AND locked_by=%s AND state='running'",
+        (job_id, worker),
+    )
+    return cur.rowcount == 1
 
 
 async def note_partial_failure(conn: AsyncConnection, job_id: int, note: str) -> None:
@@ -143,9 +158,15 @@ async def note_partial_failure(conn: AsyncConnection, job_id: int, note: str) ->
 
 
 async def mark_failed(
-    conn: AsyncConnection, job_id: int, error: str, *, retry_at: datetime | None
-) -> str:
-    """Record a failure. Returns the resulting state.
+    conn: AsyncConnection,
+    job_id: int,
+    error: str,
+    *,
+    worker: str,
+    retry_at: datetime | None,
+) -> str | None:
+    """Record a failure. Returns the resulting state, or None when this worker no
+    longer owns the job -- in which case nothing was written.
 
     retry_at=None means do not retry -- the job goes straight to 'dead'. That is
     for permanent failures such as a payload that no longer validates: retrying
@@ -154,29 +175,25 @@ async def mark_failed(
 
     Otherwise the job returns to 'queued' unless it has exhausted max_attempts.
     """
-    if retry_at is None:
-        await conn.execute(
-            "UPDATE job SET state='dead', last_error=%s, locked_by=NULL, locked_at=NULL "
-            "WHERE id=%s",
-            (error, job_id),
-        )
-        return "dead"
-
     cur = await conn.execute(
         """
         UPDATE job
-        SET state = CASE WHEN attempts >= max_attempts THEN 'dead' ELSE 'queued' END,
-            run_after = %s,
-            last_error = %s,
+        SET state = CASE
+                WHEN %(permanent)s OR attempts >= max_attempts THEN 'dead'
+                ELSE 'queued'
+            END,
+            run_after = COALESCE(%(retry_at)s, run_after),
+            last_error = %(error)s,
             locked_by = NULL,
             locked_at = NULL
-        WHERE id = %s
+        WHERE id = %(id)s AND locked_by = %(worker)s AND state = 'running'
         RETURNING state
         """,
-        (retry_at, error, job_id),
+        {"permanent": retry_at is None, "retry_at": retry_at, "error": error,
+         "id": job_id, "worker": worker},
     )
     row = await cur.fetchone()
-    return row["state"] if row else "dead"
+    return row["state"] if row else None
 
 
 REAPED_ERROR = "lease expired: the worker died or outran STALE_LOCK"

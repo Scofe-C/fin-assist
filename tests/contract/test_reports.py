@@ -550,7 +550,7 @@ async def _mark_metrics_done(conn: psycopg.AsyncConnection, day: date) -> None:
         trading_day=day,
     )
     assert job_id is not None
-    await job_store.mark_done(conn, job_id)
+    await conn.execute("UPDATE job SET state='done' WHERE id=%s", (job_id,))
 
 
 # The window `CATCHUP_DAY` can produce, and the bound every query below carries.

@@ -21,14 +21,16 @@ a broken one, which is the same error one step further in.
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import logging
 import socket
 from datetime import UTC, datetime, timedelta
 
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 from app.logging_setup import get_logger
-from app.services.jobs.registry import JobMeta, PrerequisiteNotReady, lookup
+from app.services.jobs.registry import JobMeta, PrerequisiteNotReady, Registration, lookup
 from app.store import jobs as job_store
 from app.store.db import connection
 from app.tracing import set_current
@@ -41,6 +43,12 @@ log = get_logger(__name__)
 # outage, short enough that a recovered dependency is picked up the same hour.
 BACKOFF_BASE_SECONDS = 60
 MAX_BACKOFF = timedelta(hours=1)
+
+# Five beats per STALE_LOCK, so one or two missed renewals do not cost the lease.
+HEARTBEAT_SECONDS = job_store.STALE_LOCK.total_seconds() / 5
+# Longest observed run is daily_bars at 3.5s (worker logs, 2026-11-24); the report
+# agent's wall budget is 180s. One hour is a hang, not a slow job.
+MAX_LEASE_SECONDS = 3600.0
 
 
 def worker_id() -> str:
@@ -80,13 +88,13 @@ async def run_one(worker: str) -> bool:
 
     if registration is None:
         # Not transient: no amount of retrying registers a handler.
-        await _fail(job, f"no handler registered for kind {job.kind!r}", retry=False)
+        await _fail(job, worker, f"no handler registered for kind {job.kind!r}", retry=False)
         return True
 
     try:
         payload = registration.payload_model.model_validate(job.payload)
     except ValidationError as exc:
-        await _fail(job, f"payload failed validation: {exc}", retry=False)
+        await _fail(job, worker, f"payload failed validation: {exc}", retry=False)
         return True
 
     meta = JobMeta(
@@ -99,20 +107,21 @@ async def run_one(worker: str) -> bool:
 
     started = datetime.now(UTC)
     try:
-        async with connection() as conn:
-            await registration.handler(conn, payload, meta)
-            await job_store.mark_done(conn, job.id)
-            await conn.commit()
+        owned = await _run_leased(job, worker, registration, payload, meta)
     except PrerequisiteNotReady as waiting:
         # Before the generic clause, or it would never be reached. The job row's
         # own bookkeeping is identical to a transient failure -- back to 'queued'
         # with the same backoff, and 'dead' after `max_attempts` -- because a chain
         # that never completes does need to alert eventually. Only what an operator
         # reads differs.
-        await _fail(job, str(waiting), retry=True, waiting=True)
+        await _fail(job, worker, str(waiting), retry=True, waiting=True)
         return True
     except Exception as exc:  # noqa: BLE001  any handler failure is a job failure
-        await _fail(job, f"{type(exc).__name__}: {exc}", retry=True)
+        await _fail(job, worker, f"{type(exc).__name__}: {exc}", retry=True)
+        return True
+
+    if not owned:
+        _log_lost_lease(job, "done")
         return True
 
     elapsed_ms = int((datetime.now(UTC) - started).total_seconds() * 1000)
@@ -124,13 +133,81 @@ async def run_one(worker: str) -> bool:
     return True
 
 
+async def _run_leased(
+    job: job_store.Job,
+    worker: str,
+    registration: Registration,
+    payload: BaseModel,
+    meta: JobMeta,
+) -> bool:
+    """Run the handler in tx2 under a renewed lease. Returns whether this worker
+    still owned the job at mark_done; if not, tx2 is rolled back."""
+    beat = asyncio.create_task(_keep_lease(job, worker))
+    try:
+        async with connection() as conn:
+            await registration.handler(conn, payload, meta)
+            owned = await job_store.mark_done(conn, job.id, worker)
+            if owned:
+                await conn.commit()
+            else:
+                await conn.rollback()
+        return owned
+    finally:
+        beat.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await beat
+
+
+async def _keep_lease(job: job_store.Job, worker: str) -> None:
+    """Renew the lease on its own connection until MAX_LEASE_SECONDS, then stop.
+
+    Its own connection because tx2's writes are invisible until commit.
+    """
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + MAX_LEASE_SECONDS
+    while True:
+        await asyncio.sleep(HEARTBEAT_SECONDS)
+        if loop.time() >= deadline:
+            log.error(
+                "job outran MAX_LEASE_SECONDS; lease no longer renewed",
+                extra={"job_id": job.id, "kind": job.kind},
+            )
+            return
+        try:
+            async with connection() as conn:
+                owned = await job_store.renew_lease(conn, job.id, worker)
+                await conn.commit()
+        except Exception as exc:  # noqa: BLE001  a missed beat is retried next interval
+            log.warning(
+                "lease renewal failed",
+                extra={"job_id": job.id, "kind": job.kind, "error": repr(exc)},
+            )
+            continue
+        if not owned:
+            return
+
+
+def _log_lost_lease(job: job_store.Job, outcome: str) -> None:
+    log.error(
+        "job lost its lease; outcome discarded",
+        extra={"job_id": job.id, "kind": job.kind, "attempts": job.attempts,
+               "discarded": outcome},
+    )
+
+
 async def _fail(
-    job: job_store.Job, error: str, *, retry: bool, waiting: bool = False
+    job: job_store.Job, worker: str, error: str, *, retry: bool, waiting: bool = False
 ) -> None:
     retry_at = datetime.now(UTC) + backoff_for(job.attempts) if retry else None
     async with connection() as conn:
-        state = await job_store.mark_failed(conn, job.id, error, retry_at=retry_at)
+        state = await job_store.mark_failed(
+            conn, job.id, error, worker=worker, retry_at=retry_at
+        )
         await conn.commit()
+
+    if state is None:
+        _log_lost_lease(job, f"failure: {error}")
+        return
 
     # Three outcomes, and the level and the sentence are chosen together because
     # they have to agree: an operator who greps for WARNING and one who reads the

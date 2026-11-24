@@ -143,7 +143,7 @@ async def test_two_workers_never_claim_the_same_job(db_url: str) -> None:
 async def test_mark_done_clears_the_lock(conn: psycopg.AsyncConnection) -> None:
     job_id = await _enqueue(conn, idempotency_key="done")
     await job_store.dequeue(conn, "worker-a")
-    await job_store.mark_done(conn, job_id)
+    assert await job_store.mark_done(conn, job_id, "worker-a") is True
 
     cur = await conn.execute(
         "SELECT state, locked_by, locked_at FROM job WHERE id=%s", (job_id,)
@@ -160,7 +160,9 @@ async def test_transient_failure_requeues_with_a_later_run_after(
     await job_store.dequeue(conn, "worker-a")
     retry_at = datetime.now(UTC) + timedelta(minutes=2)
 
-    state = await job_store.mark_failed(conn, job_id, "boom", retry_at=retry_at)
+    state = await job_store.mark_failed(
+        conn, job_id, "boom", worker="worker-a", retry_at=retry_at
+    )
     assert state == "queued"
 
     cur = await conn.execute(
@@ -187,7 +189,7 @@ async def test_a_partial_failure_is_readable_on_a_job_that_still_succeeded(
     await job_store.dequeue(conn, "worker-a")
 
     await job_store.note_partial_failure(conn, job_id, "partial: 12 bars written; ['x']")
-    await job_store.mark_done(conn, job_id)
+    assert await job_store.mark_done(conn, job_id, "worker-a") is True
 
     cur = await conn.execute(
         "SELECT state, attempts, last_error, locked_by FROM job WHERE id=%s", (job_id,)
@@ -210,7 +212,9 @@ async def test_permanent_failure_goes_straight_to_dead(
     job_id = await _enqueue(conn, idempotency_key="permanent")
     await job_store.dequeue(conn, "worker-a")
 
-    state = await job_store.mark_failed(conn, job_id, "bad payload", retry_at=None)
+    state = await job_store.mark_failed(
+        conn, job_id, "bad payload", worker="worker-a", retry_at=None
+    )
     assert state == "dead"
 
     cur = await conn.execute("SELECT attempts, last_error FROM job WHERE id=%s", (job_id,))
@@ -226,10 +230,14 @@ async def test_exhausting_max_attempts_turns_the_job_dead(
     retry_at = datetime.now(UTC) - timedelta(seconds=1)
 
     await job_store.dequeue(conn, "worker-a")
-    assert await job_store.mark_failed(conn, job_id, "1", retry_at=retry_at) == "queued"
+    assert await job_store.mark_failed(
+        conn, job_id, "1", worker="worker-a", retry_at=retry_at
+    ) == "queued"
 
     await job_store.dequeue(conn, "worker-a")
-    assert await job_store.mark_failed(conn, job_id, "2", retry_at=retry_at) == "dead"
+    assert await job_store.mark_failed(
+        conn, job_id, "2", worker="worker-a", retry_at=retry_at
+    ) == "dead"
 
 
 # -- reaper -------------------------------------------------------------------
@@ -296,6 +304,60 @@ async def test_reaper_buries_a_job_that_keeps_killing_its_worker(
     assert await job_store.dequeue(conn, "worker-a") is None
 
 
+async def _taken_over(conn: psycopg.AsyncConnection) -> int:
+    """worker-a claims a job, its lease expires, worker-b claims it again."""
+    job_id = await _enqueue(conn, idempotency_key="fence")
+    await job_store.dequeue(conn, "worker-a")
+    await _expire(conn, job_id)
+    await job_store.reap_stale(conn)
+    claimed = await job_store.dequeue(conn, "worker-b")
+    assert claimed is not None and claimed.id == job_id
+    return job_id
+
+
+async def _row(conn: psycopg.AsyncConnection, job_id: int):
+    cur = await conn.execute(
+        "SELECT state, locked_by, last_error FROM job WHERE id=%s", (job_id,)
+    )
+    return await cur.fetchone()
+
+
+async def test_mark_done_from_a_worker_that_lost_the_lease_writes_nothing(
+    conn: psycopg.AsyncConnection,
+) -> None:
+    job_id = await _taken_over(conn)
+    assert await job_store.mark_done(conn, job_id, "worker-a") is False
+    row = await _row(conn, job_id)
+    assert row["state"] == "running" and row["locked_by"] == "worker-b"
+
+
+async def test_mark_failed_from_a_worker_that_lost_the_lease_writes_nothing(
+    conn: psycopg.AsyncConnection,
+) -> None:
+    job_id = await _taken_over(conn)
+    retry_at = datetime.now(UTC) + timedelta(minutes=2)
+    for at in (retry_at, None):
+        assert await job_store.mark_failed(
+            conn, job_id, "late", worker="worker-a", retry_at=at
+        ) is None
+    row = await _row(conn, job_id)
+    assert row["state"] == "running" and row["locked_by"] == "worker-b"
+    assert row["last_error"] == job_store.REAPED_ERROR
+
+
+async def test_a_lease_revoked_but_not_yet_reclaimed_is_still_lost(
+    conn: psycopg.AsyncConnection,
+) -> None:
+    """Between the reap and the next claim the row is 'queued' with no owner; the
+    old worker must not be able to finish it in that gap either."""
+    job_id = await _enqueue(conn, idempotency_key="gap")
+    await job_store.dequeue(conn, "worker-a")
+    await _expire(conn, job_id)
+    await job_store.reap_stale(conn)
+    assert await job_store.mark_done(conn, job_id, "worker-a") is False
+    assert (await _row(conn, job_id))["state"] == "queued"
+
+
 # -- observability ------------------------------------------------------------
 
 async def test_queue_depth_zero_fills_every_state(conn: psycopg.AsyncConnection) -> None:
@@ -326,7 +388,8 @@ async def test_is_kind_done_is_the_daily_chain_prerequisite_check(
     job_id = await _enqueue(conn, kind="daily_bars", idempotency_key="chain", trading_day=day)
 
     assert await job_store.is_kind_done(conn, "daily_bars", day) is False
-    await job_store.mark_done(conn, job_id)
+    await job_store.dequeue(conn, "worker-a")
+    await job_store.mark_done(conn, job_id, "worker-a")
     assert await job_store.is_kind_done(conn, "daily_bars", day) is True
     assert await job_store.is_kind_done(conn, "daily_bars", day - timedelta(days=1)) is False
 
