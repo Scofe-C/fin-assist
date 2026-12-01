@@ -30,17 +30,26 @@ from psycopg.rows import dict_row
 from redis.asyncio import Redis
 
 from evals.harness import World, seed
-from tests.conftest import missing_service
+from tests.conftest import missing_service, unreachable
 from tests.contract.conftest import target_redis_url, target_url
 
 WORLD_ID = "demo-2026-08"
 
+# A backstop behind the TCP probe: psycopg's async connect has no default bound.
+CONNECT_TIMEOUT_SECONDS = 5
+
 
 @pytest_asyncio.fixture
 async def world_conn(pytestconfig: pytest.Config) -> AsyncIterator[psycopg.AsyncConnection]:
+    why = unreachable(target_url(), 5432)
+    if why is not None:
+        missing_service(pytestconfig, f"Postgres unreachable: {why}")
     try:
         connection = await psycopg.AsyncConnection.connect(
-            target_url(), row_factory=dict_row, autocommit=False
+            target_url(),
+            row_factory=dict_row,
+            autocommit=False,
+            connect_timeout=CONNECT_TIMEOUT_SECONDS,
         )
     except psycopg.OperationalError as exc:
         missing_service(pytestconfig, f"Postgres unreachable: {exc}")
@@ -63,6 +72,10 @@ async def world_redis(pytestconfig: pytest.Config) -> AsyncIterator[Redis]:
     # tool fault and is not one. The contract fixture carries the same two calls
     # for the same reason; this one learned it the slower way.
     from app.store.lastprice import reset_script_cache
+
+    why = unreachable(target_redis_url(), 6379)
+    if why is not None:
+        missing_service(pytestconfig, f"the eval tier needs Redis at {target_redis_url()}: {why}")
 
     # Database 15 in the URL rather than through a later SELECT, which is the
     # contract fixture's own reasoning: SELECT binds one connection and a pooled
