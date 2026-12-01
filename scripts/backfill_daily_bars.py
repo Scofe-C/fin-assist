@@ -20,9 +20,9 @@ where the long reach lives.
 `--extend-partitions` runs first and **commits before any insert**. A row that
 falls into `daily_bar_default` does not merely raise the ops gauge: Postgres then
 refuses to create that month's real partition, because attaching one revalidates
-DEFAULT's implicit constraint. Migration 003 pre-created 36 months back from the
-day it ran, so three years fits today and the flag is a safety valve rather than
-the normal path.
+DEFAULT's implicit constraint. Migrations 003 and 032 pre-create 37 months back
+from the day they ran, so three years fits today and the flag is a safety valve
+rather than the normal path.
 """
 
 from __future__ import annotations
