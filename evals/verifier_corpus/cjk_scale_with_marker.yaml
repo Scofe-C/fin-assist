@@ -1,0 +1,41 @@
+# A large figure written with wan (1e4) or yi (1e8), the marker that justifies it.
+- id: cjk_wan_total
+  class: cjk_scale_with_marker
+  expected: pass
+  tool_results:
+    - name: get_positions
+      result: {total_value: "52340.18"}
+  text: "\u7ec4\u5408\u603b\u5e02\u503c\u7ea65.23\u4e07\u5143\u3002"
+  note: "ZH 'portfolio worth about 5.23 wan yuan'."
+- id: cjk_wan_two_places
+  class: cjk_scale_with_marker
+  expected: pass
+  tool_results:
+    - name: get_positions
+      result: {positions: [{symbol: "600519", market_value: "1234567.89"}]}
+  text: "\u8305\u53f0\u6301\u4ed3\u5e02\u503c123.46\u4e07\u5143\u3002"
+  note: "ZH 'Moutai holding worth 123.46 wan yuan'."
+- id: cjk_yi_value
+  class: cjk_scale_with_marker
+  expected: pass
+  tool_results:
+    - name: get_positions
+      result: {positions: [{symbol: "600519", market_value: "120000000"}]}
+  text: "\u8be5\u6301\u4ed3\u5e02\u503c\u7ea6\u4e3a1.2\u4ebf\u5143\u3002"
+  note: "ZH 'the holding is worth about 1.2 yi yuan'."
+- id: cjk_yi_two_places
+  class: cjk_scale_with_marker
+  expected: pass
+  tool_results:
+    - name: get_positions
+      result: {positions: [{symbol: "0700.HK", market_value: "356000000"}]}
+  text: "\u817e\u8baf\u6301\u4ed3\u5e02\u503c3.56\u4ebf\u6e2f\u5143\u3002"
+  note: "ZH 'Tencent holding worth 3.56 yi HKD'."
+- id: cjk_wan_shares
+  class: cjk_scale_with_marker
+  expected: pass
+  tool_results:
+    - name: get_positions
+      result: {positions: [{symbol: "600519", quantity: "85000"}]}
+  text: "\u5f53\u524d\u6301\u67098.5\u4e07\u80a1\u3002"
+  note: "ZH 'currently holding 8.5 wan shares'."

@@ -1,0 +1,41 @@
+# A correct derived figure (sum, difference, ratio, mean) written without [calc:...].
+- id: derived_audit_sum
+  class: unannotated_derived
+  expected: fail
+  tool_results:
+    - name: get_positions
+      result: {a: {symbol: AAPL, mv: "100.50"}, b: {symbol: MSFT, mv: "200.25"}}
+  text: "Together they are worth $300.75."
+  note: "audit 4.4: unannotated sum (failed L1)."
+- id: derived_difference
+  class: unannotated_derived
+  expected: fail
+  tool_results:
+    - name: get_position
+      result: {symbol: AAPL, price: "187.32", avg_cost: "150.00"}
+  text: "AAPL is up $37.32 per share against your cost."
+  note: "price minus cost, not annotated."
+- id: derived_percent_gain
+  class: unannotated_derived
+  expected: fail
+  tool_results:
+    - name: get_position
+      result: {symbol: AAPL, price: "187.32", avg_cost: "150.00"}
+  text: "That is a gain of 24.88%."
+  note: "(price - cost) / cost, not annotated."
+- id: derived_three_sum
+  class: unannotated_derived
+  expected: fail
+  tool_results:
+    - name: get_positions
+      result: {positions: [{symbol: AAPL, mv: "500.00"}, {symbol: MSFT, mv: "450.25"}, {symbol: NVDA, mv: "299.75"}]}
+  text: "The three holdings total $1,250.00."
+  note: "Correct sum, not annotated."
+- id: derived_zh_mean
+  class: unannotated_derived
+  expected: fail
+  tool_results:
+    - name: get_quotes
+      result: {quotes: [{symbol: AAPL, change_pct: "0.032"}, {symbol: MSFT, change_pct: "0.021"}]}
+  text: "\u4e24\u53ea\u80a1\u7968\u5e73\u5747\u6da8\u5e45\u4e3a2.65%\u3002"
+  note: "ZH 'the two stocks rose 2.65% on average', a mean, not annotated."

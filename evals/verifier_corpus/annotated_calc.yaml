@@ -1,0 +1,41 @@
+# A derived figure with a [calc:...] annotation that recomputes to it.
+- id: calc_audit_sum
+  class: annotated_calc
+  expected: pass
+  tool_results:
+    - name: get_positions
+      result: {a: {symbol: AAPL, mv: "100.50"}, b: {symbol: MSFT, mv: "200.25"}}
+  text: "Together they are worth $300.75[calc:add(t1:a.mv,t1:b.mv)]."
+  note: "audit 4.4: annotated sum (passed)."
+- id: calc_difference
+  class: annotated_calc
+  expected: pass
+  tool_results:
+    - name: get_position
+      result: {symbol: AAPL, price: "187.32", avg_cost: "150.00"}
+  text: "AAPL is up $37.32[calc:sub(t1:price,t1:avg_cost)] per share against your cost."
+  note: "Mirror of derived_difference."
+- id: calc_percent_gain
+  class: annotated_calc
+  expected: pass
+  tool_results:
+    - name: get_position
+      result: {symbol: AAPL, price: "187.32", avg_cost: "150.00"}
+  text: "That is a gain of 24.88%[calc:pct(sub(t1:price,t1:avg_cost),t1:avg_cost)]."
+  note: "pct already yields a percentage, so the percent marker needs x1 here."
+- id: calc_three_sum
+  class: annotated_calc
+  expected: pass
+  tool_results:
+    - name: get_positions
+      result: {positions: [{symbol: AAPL, mv: "500.00"}, {symbol: MSFT, mv: "450.25"}, {symbol: NVDA, mv: "299.75"}]}
+  text: "The three holdings total $1,250.00[calc:sum(t1:positions.0.mv,t1:positions.1.mv,t1:positions.2.mv)]."
+  note: "Mirror of derived_three_sum."
+- id: calc_negative_sum
+  class: annotated_calc
+  expected: pass
+  tool_results:
+    - name: get_positions
+      result: {a: {symbol: AAPL, pnl: "-120.50"}, b: {symbol: MSFT, pnl: "-79.50"}}
+  text: "Combined, the two positions show a loss of $200.00[calc:add(t1:a.pnl,t1:b.pnl)]."
+  note: "The calc is -200.00; 'loss' states the sign."

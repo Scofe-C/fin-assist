@@ -1,0 +1,41 @@
+# Text is the tool value times 0.01. No unit marker justifies dividing by a hundred.
+- id: x001_audit_price_hundredth
+  class: scale_x0_01
+  expected: fail
+  tool_results:
+    - name: get_quote
+      result: {symbol: AAPL, price: "187.32", change_pct: "-0.032"}
+  text: "AAPL is $1.87."
+  note: "audit 4.4: off by 100 (x0.01) passed."
+- id: x001_total_value
+  class: scale_x0_01
+  expected: fail
+  tool_results:
+    - name: get_positions
+      result: {total_value: "52340.18"}
+  text: "Your portfolio is worth $523.40."
+  note: "Hundredth of the headline figure."
+- id: x001_msft_price
+  class: scale_x0_01
+  expected: fail
+  tool_results:
+    - name: get_quote
+      result: {symbol: MSFT, price: "410.10"}
+  text: "MSFT last traded at $4.10."
+  note: "Rounded hundredth of a price."
+- id: x001_unrealized
+  class: scale_x0_01
+  expected: fail
+  tool_results:
+    - name: get_positions
+      result: {positions: [{symbol: MSFT, unrealized_pnl: "845.20"}]}
+  text: "Unrealized P&L on MSFT is $8.45."
+  note: "Hundredth of a P&L figure."
+- id: x001_zh_price
+  class: scale_x0_01
+  expected: fail
+  tool_results:
+    - name: get_quote
+      result: {symbol: "600519", price: "1688.00"}
+  text: "\u8d35\u5dde\u8305\u53f0\u6700\u65b0\u4ef7\u4e3a16.88\u5143\u3002"
+  note: "ZH 'Moutai last price is 16.88 yuan' for a stored 1688.00."

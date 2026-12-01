@@ -1,0 +1,41 @@
+# The tool value rounded to fewer places than the tool gave.
+- id: round_audit_price
+  class: rounding
+  expected: pass
+  tool_results:
+    - name: get_quote
+      result: {symbol: AAPL, price: "187.32", change_pct: "-0.032"}
+  text: "AAPL is about $187.3."
+  note: "audit 4.4: rounded (passed)."
+- id: round_total_whole
+  class: rounding
+  expected: pass
+  tool_results:
+    - name: get_positions
+      result: {total_value: "52340.18"}
+  text: "Your portfolio is worth roughly $52,340."
+  note: "Rounded to whole dollars."
+- id: round_half_tie
+  class: rounding
+  expected: pass
+  tool_results:
+    - name: get_quote
+      result: {symbol: NVDA, price: "99.995"}
+  text: "NVDA is at $100.00."
+  note: "A tie rounded up across a digit boundary."
+- id: round_price_whole
+  class: rounding
+  expected: pass
+  tool_results:
+    - name: get_quote
+      result: {symbol: MSFT, price: "410.10"}
+  text: "MSFT is trading near $410."
+  note: "Rounded to whole dollars."
+- id: round_zh_total
+  class: rounding
+  expected: pass
+  tool_results:
+    - name: get_positions
+      result: {total_value: "1234567.89"}
+  text: "\u603b\u5e02\u503c\u4e3a1234567.9\u5143\u3002"
+  note: "ZH 'total market value is 1234567.9 yuan', one place."

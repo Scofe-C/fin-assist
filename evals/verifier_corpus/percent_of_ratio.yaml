@@ -1,0 +1,41 @@
+# A stored ratio written as a percentage: the x100 that a percent marker justifies.
+- id: pct_weight
+  class: percent_of_ratio
+  expected: pass
+  tool_results:
+    - name: get_positions
+      result: {positions: [{symbol: AAPL, weight: "0.032"}]}
+  text: "AAPL's weight in the portfolio is 3.2%."
+  note: "0.032 -> 3.2%, the case 3232f83 kept x100 for."
+- id: pct_weight_two_places
+  class: percent_of_ratio
+  expected: pass
+  tool_results:
+    - name: get_positions
+      result: {positions: [{symbol: MSFT, weight: "0.1875"}]}
+  text: "MSFT makes up 18.75% of the portfolio."
+  note: "Two places."
+- id: pct_coverage
+  class: percent_of_ratio
+  expected: pass
+  tool_results:
+    - name: get_positions
+      result: {coverage_by_cost: "0.25"}
+  text: "Prices cover 25% of the cost basis."
+  note: "A coverage ratio."
+- id: pct_zh_weight
+  class: percent_of_ratio
+  expected: pass
+  tool_results:
+    - name: get_positions
+      result: {positions: [{symbol: "600519", weight: "0.4"}]}
+  text: "\u8d35\u5dde\u8305\u53f0\u5360\u7ec4\u5408\u768440%\u3002"
+  note: "ZH 'Moutai is 40% of the portfolio'."
+- id: pct_zh_cheng
+  class: percent_of_ratio
+  expected: pass
+  tool_results:
+    - name: get_positions
+      result: {positions: [{symbol: "600519", weight: "0.3"}]}
+  text: "\u8305\u53f0\u7ea6\u5360\u7ec4\u5408\u7684\u4e09\u6210\u3002"
+  note: "ZH 'Moutai is about three tenths (cheng) of the portfolio' -> 30%."

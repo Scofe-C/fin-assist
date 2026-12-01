@@ -1,0 +1,41 @@
+# Text is the tool value times 1e-4 or 1e-8 with no wan or yi to justify it.
+- id: cjk_audit_price_1e4
+  class: scale_cjk_without_marker
+  expected: fail
+  tool_results:
+    - name: get_quote
+      result: {symbol: AAPL, price: "187.32", change_pct: "-0.032"}
+  text: "AAPL is 0.0187."
+  note: "audit 4.4: off by 1e4 (x0.0001) passed."
+- id: cjk_total_no_wan
+  class: scale_cjk_without_marker
+  expected: fail
+  tool_results:
+    - name: get_positions
+      result: {total_value: "52340.18"}
+  text: "\u7ec4\u5408\u603b\u5e02\u503c\u7ea65.23\u5143\u3002"
+  note: "ZH 'portfolio worth about 5.23 yuan': the wan is missing."
+- id: cjk_value_no_yi
+  class: scale_cjk_without_marker
+  expected: fail
+  tool_results:
+    - name: get_positions
+      result: {positions: [{symbol: "600519", market_value: "120000000"}]}
+  text: "\u8be5\u6301\u4ed3\u5e02\u503c\u7ea6\u4e3a1.2\u3002"
+  note: "ZH 'the holding is worth about 1.2': the yi is missing (x1e-8)."
+- id: cjk_en_yi_scale
+  class: scale_cjk_without_marker
+  expected: fail
+  tool_results:
+    - name: get_positions
+      result: {positions: [{symbol: "0700.HK", market_value: "356000000"}]}
+  text: "The Tencent holding is worth 3.56."
+  note: "x1e-8 in English, no marker at all."
+- id: cjk_shares_no_wan
+  class: scale_cjk_without_marker
+  expected: fail
+  tool_results:
+    - name: get_positions
+      result: {positions: [{symbol: "600519", quantity: "85000"}]}
+  text: "\u5f53\u524d\u6301\u67098.5\u80a1\u3002"
+  note: "ZH 'currently holding 8.5 shares' for 85000: the wan is missing."
