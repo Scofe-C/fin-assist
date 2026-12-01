@@ -162,16 +162,33 @@ def test_an_unsigned_number_is_not_quietly_negated():
     `sign` is an optional group, so it is `""` for every unsigned number, and the
     first version of this tested `"" in _MINUS_SIGNS` -- a substring test, True for
     the empty string. Every positive figure in every answer came back negative and
-    nothing failed, because `renderings` treats a sign carried by the verb as the
-    same claim. So this asserts the boring half, which is the half that broke.
+    nothing failed, because `renderings` then treated a sign carried by the verb as
+    the same claim. So this asserts the boring half, which is the half that broke.
     """
     assert extract_numbers("a price of 305.86")[0].value == Decimal("305.86")
     assert extract_numbers("up 3.43%")[0].value == Decimal("3.43")
-    # A dash between two numbers signs the second one and must leave the first.
+    # A dash joining two numbers is a range, not a sign: since sign is checked, a
+    # "-5" read out of "3-5 names" would need a negative value to ground against.
     assert [n.value for n in extract_numbers(f"3{TRUE_MINUS}5 names")] == [
         Decimal("3"),
-        Decimal("-5"),
+        Decimal("5"),
     ]
+
+
+def test_a_minus_is_a_sign_wherever_it_leads_the_figure():
+    assert extract_numbers("a change of -5")[0].value == Decimal("-5")
+    assert extract_numbers(f"a change of {TRUE_MINUS}5")[0].value == Decimal("-5")
+    assert extract_numbers("P&L is -$120.50")[0].value == Decimal("-120.50")
+    assert extract_numbers("P&L is $-120.50")[0].value == Decimal("-120.50")
+    # CJK characters are not word characters, so a minus after one stays a sign.
+    assert extract_numbers("\u6da8\u8dcc\u5e45\u4e3a-2.1%")[0].value == Decimal("-2.1")
+
+
+def test_digits_inside_an_identifier_are_not_a_figure_in_an_answer():
+    assert extract_numbers("SYM00 is at 61250.10")[0].value == Decimal("61250.10")
+    assert [n.value for n in extract_numbers("the Q3 review")] == []
+    # The unmasked reading a summary uses keeps every digit.
+    assert [n.value for n in extract_numbers("the Q3 review", mask=False)] == [Decimal("3")]
 
 
 def test_a_percentage_keeps_the_precision_the_text_committed_to():
@@ -335,16 +352,31 @@ def test_an_annotation_is_bound_to_the_number_it_follows():
 
 
 def test_a_ratio_may_be_written_as_a_percentage():
-    assert Decimal("-3.2") in renderings(Decimal("-0.0324"), 1)
+    assert Decimal("-3.2") in renderings(Decimal("-0.0324"), 1, "percent")
 
 
-def test_the_sign_may_be_carried_by_the_verb_instead_of_the_number():
-    """"AAPL fell 3.2%" writes a positive number for a negative change."""
-    assert Decimal("3.2") in renderings(Decimal("-0.0324"), 1)
+def test_only_a_percent_marker_justifies_x100():
+    assert Decimal("-3.2") not in renderings(Decimal("-0.0324"), 1)
+    assert Decimal("-3.2") not in renderings(Decimal("-0.0324"), 1, "currency")
+
+
+def test_no_unit_justifies_a_hundredth_or_the_myriad_factors():
+    value = Decimal("187.32")
+    for unit in ("none", "currency", "scale", "percent"):
+        assert Decimal("1.87") not in renderings(value, 2, unit)
+        assert Decimal("0.0187") not in renderings(value, 4, unit)
+        assert Decimal("0.00000187") not in renderings(value, 8, unit)
+
+
+def test_the_sign_is_kept_and_the_verb_is_checked_instead():
+    """"AAPL fell 3.2%" writes a positive number for a negative change: `renderings`
+    no longer admits it, `sign_finding` reads the verb."""
+    assert Decimal("3.2") not in renderings(Decimal("-0.0324"), 1, "percent")
+    assert verify("AAPL fell 3.2% today.", TRANSCRIPT).passed
 
 
 def test_precision_beyond_what_the_value_supports_is_not_a_rendering():
-    assert Decimal("3.25") not in renderings(Decimal("-0.0324"), 2)
+    assert Decimal("-3.25") not in renderings(Decimal("-0.0324"), 2, "percent")
 
 
 # -- L1 -------------------------------------------------------------------------
@@ -607,7 +639,7 @@ def test_the_next_records_heading_is_not_what_this_number_is_about():
     text = (
         "**AAPL**\n"
         "- Market value: $30,000[t1:quotes.0.market_value]\n"
-        "- Weight: 3.2%[t1:quotes.0.change_pct]\n"
+        "- Weight: -3.2%[t1:quotes.0.change_pct]\n"
         "\n"
         "**MSFT**\n"
         "- Market value: $70,000[t1:quotes.1.market_value]\n"
@@ -624,7 +656,7 @@ def test_an_attribution_error_inside_one_line_still_fails():
     Same transcript, same citation, and the wrong name on the *same line* as the
     number -- which is where a real misattribution lives.
     """
-    result = verify("- MSFT weight: 3.2%[t1:quotes.0.change_pct]\n", TRANSCRIPT)
+    result = verify("- MSFT weight: -3.2%[t1:quotes.0.change_pct]\n", TRANSCRIPT)
 
     assert not result.passed
     assert result.failures[0].layer == "L3"
@@ -1228,3 +1260,182 @@ def test_a_caller_with_no_question_is_not_made_to_invent_one():
     """`question` defaults to empty and the check is skipped, so an eval driver and
     every existing caller keep working unchanged."""
     assert verify("yes", TRANSCRIPT).passed
+
+
+# -- unit- and sign-aware tolerance (docs/adr/0001-unit-sign-aware-tolerance.md) --
+
+AUDIT = ToolReceipt(1, "get_quote", {"symbol": "AAPL", "price": "187.32", "change_pct": "-0.032"})
+TWO_MV = ToolReceipt(
+    1, "get_positions",
+    {"a": {"symbol": "AAPL", "mv": "100.50"}, "b": {"symbol": "MSFT", "mv": "200.25"}},
+)
+TWO_QUOTES = ToolReceipt(
+    1, "get_quotes",
+    {"quotes": [{"symbol": "AAPL", "price": "187.32"}, {"symbol": "MSFT", "price": "410.10"}]},
+)
+
+
+@pytest.mark.parametrize(
+    ("text", "receipts", "passes"),
+    [
+        ("AAPL is at $187.32.", [AUDIT], True),
+        ("AAPL is about $187.3.", [AUDIT], True),
+        ("AAPL is $1.87.", [AUDIT], False),  # x0.01: was passing
+        ("AAPL is 0.0187.", [AUDIT], False),  # x1e-4: was passing
+        ("AAPL is $190.", [AUDIT], False),
+        ("AAPL rose 3.2%.", [AUDIT], False),  # sign flipped: was passing
+        ("AAPL fell 3.2%.", [AUDIT], True),
+        ("Together they are worth $300.75.", [TWO_MV], False),
+        ("Together they are worth $300.75[calc:add(t1:a.mv,t1:b.mv)].", [TWO_MV], True),
+        ("Together they are worth $310[calc:add(t1:a.mv,t1:b.mv)].", [TWO_MV], False),
+        ("MSFT is at $187.32.", [AUDIT], True),  # entity blind spot: unchanged, out of scope
+        ("MSFT is at $187.32.", [TWO_QUOTES], True),  # L3 warns, unchanged
+        ("MSFT is at $187.32[t1:quotes.0.price].", [TWO_QUOTES], False),
+        ("AAPL is worth $200[est].", [AUDIT], False),
+        ("AAPL is $187.32.", [], False),
+    ],
+)
+def test_every_audit_probe_has_its_new_verdict(text, receipts, passes):
+    assert verify(text, receipts).passed is passes
+
+
+def _codes(text: str, receipts: list[ToolReceipt]) -> list[str | None]:
+    return [f.code for f in verify(text, receipts).failures]
+
+
+def test_an_unsigned_magnitude_of_a_negative_value_is_sign_unstated():
+    assert _codes("AAPL changed 3.2% today.", [AUDIT]) == ["SIGN_UNSTATED"]
+
+
+def test_a_direction_word_against_the_sign_is_sign_contradicted():
+    assert _codes("AAPL rose 3.2% today.", [AUDIT]) == ["SIGN_CONTRADICTED"]
+    gain = ToolReceipt(1, "get_quote", {"symbol": "MSFT", "change_pct": "0.051"})
+    assert _codes("MSFT fell 5.1% today.", [gain]) == ["SIGN_CONTRADICTED"]
+    assert _codes("MSFT changed -5.1% today.", [gain]) == ["SIGN_CONTRADICTED"]
+
+
+def test_a_positive_value_may_be_unsigned_and_a_negative_one_signed_twice():
+    gain = ToolReceipt(1, "get_quote", {"symbol": "MSFT", "change_pct": "0.051"})
+    assert verify("MSFT changed 5.1% today.", [gain]).passed
+    assert verify("AAPL fell -3.2% today.", [AUDIT]).passed
+    assert verify("AAPL's change is -3.2%.", [AUDIT]).passed
+
+
+@pytest.mark.parametrize("word", ["tumbled", "plunged", "plummeted", "slumped", "retreated"])
+def test_a_strong_verb_states_a_fall(word):
+    assert verify(f"AAPL {word} 3.2% today.", [AUDIT]).passed
+
+
+def test_a_direction_word_in_another_clause_does_not_state_this_sign():
+    receipts = [ToolReceipt(1, "get_quotes", {"quotes": [
+        {"symbol": "AAPL", "change_pct": "-0.011"},
+        {"symbol": "MSFT", "change_pct": "0.051"},
+    ]})]
+    assert verify("AAPL fell 1.1%, MSFT rose 5.1%.", receipts).passed
+    assert _codes("MSFT rose 5.1%, AAPL 1.1%.", receipts) == ["SIGN_UNSTATED"]
+
+
+def test_nouns_holding_both_directions_state_neither():
+    pnl = ToolReceipt(1, "get_positions", {"positions": [{"symbol": "MSFT", "pnl": "-845.20"}]})
+    assert _codes("Profit and loss on MSFT is $845.20.", [pnl]) == ["SIGN_UNSTATED"]
+    zhang_die_fu = "\u4eca\u65e5\u6da8\u8dcc\u5e45\u4e3a"  # today's change (rise-fall) is
+    assert _codes(f"{zhang_die_fu}3.2%\u3002", [AUDIT]) == ["SIGN_UNSTATED"]
+    assert verify(f"{zhang_die_fu}-3.2%\u3002", [AUDIT]).passed
+    assert verify(f"AAPL{XIA_DIE}3.2%\u3002", [AUDIT]).passed
+
+
+def test_the_sign_check_covers_calc_and_ref_citations():
+    losses = ToolReceipt(1, "p", {"a": {"pnl": "-120.50"}, "b": {"pnl": "-79.50"}})
+    assert _codes("Together $200.00[calc:add(t1:a.pnl,t1:b.pnl)].", [losses]) == ["SIGN_UNSTATED"]
+    assert verify("A loss of $200.00[calc:add(t1:a.pnl,t1:b.pnl)].", [losses]).passed
+    assert _codes("AAPL rose 3.2%[t1:change_pct].", [AUDIT]) == ["SIGN_CONTRADICTED"]
+
+
+def test_the_repair_message_says_what_to_write():
+    from app.agent.verification import describe_failures
+
+    unstated = describe_failures(verify("AAPL changed 3.2% today.", [AUDIT]))
+    assert "state the direction: 'fell 3.2%' or '-3.2%'" in unstated
+
+    pnl = ToolReceipt(1, "get_positions", {"positions": [{"symbol": "MSFT", "pnl": "-845.20"}]})
+    amount = describe_failures(verify("P&L on MSFT is $845.20.", [pnl]))
+    assert "state the direction: 'down $845.20' or '-$845.20'" in amount
+
+    rose = describe_failures(verify("AAPL rose 3.2% today.", [AUDIT]))
+    assert "'rose' says it went up; write 'fell 3.2%' or '-3.2%'" in rose
+
+    gain = ToolReceipt(1, "get_quote", {"symbol": "MSFT", "change_pct": "0.051"})
+    fell = describe_failures(verify("MSFT fell 5.1% today.", [gain]))
+    assert "'fell' says it went down; write 'rose 5.1%' or '5.1%'" in fell
+
+
+def test_the_code_reaches_the_verification_failures_column():
+    payload = verify("AAPL changed 3.2% today.", [AUDIT]).as_json()
+    assert payload["findings"][0]["code"] == "SIGN_UNSTATED"
+
+
+def test_verify_within_checks_the_sign_it_used_to_drop():
+    from app.domain.numeric_verify import verify_within
+
+    body = "AAPL drawdown -5.02% from the reference."
+    assert verify_within("AAPL fell 5.02% from its reference.", body).passed
+    assert [f.code for f in verify_within("AAPL rose 5.02%.", body).failures] == [
+        "SIGN_CONTRADICTED"
+    ]
+    assert [f.code for f in verify_within("AAPL moved 5.02%.", body).failures] == [
+        "SIGN_UNSTATED"
+    ]
+
+
+def _fmt(value: Decimal) -> str:
+    return format(value.normalize(), "f")
+
+
+MAGNITUDES = st.decimals(
+    min_value=Decimal("0.0001"), max_value=Decimal("999999"), places=4,
+    allow_nan=False, allow_infinity=False,
+)
+WAN = "\u4e07"
+
+
+def _single(text: str) -> bool:
+    return len(extract_numbers(text)) == 1
+
+
+@given(MAGNITUDES)
+def test_every_justified_rendering_passes(v):
+    """x1 for a bare, currency or scaled figure; x1 and x100 for a percentage;
+    and the sign stated by a minus or by a direction word."""
+    from hypothesis import assume
+
+    plain = [ToolReceipt(1, "t", {"value": _fmt(v)})]
+    negative = [ToolReceipt(1, "t", {"value": _fmt(-v)})]
+    cases = [
+        (f"The figure is {_fmt(v)}.", plain),
+        (f"The figure is ${_fmt(v)}.", plain),
+        (f"The figure is {_fmt(v)}%.", plain),
+        (f"The figure is {_fmt(v * 100)}%.", plain),
+        (f"The figure is {_fmt(v / 10000)}{WAN}.", plain),
+        (f"The figure is -{_fmt(v)}.", negative),
+        (f"The figure fell {_fmt(v * 100)}%.", negative),
+    ]
+    for text, receipts in cases:
+        assume(_single(text))
+        assert verify(text, receipts).passed, text
+
+
+@given(MAGNITUDES, st.sampled_from([
+    ("{x100}", ""), ("{x001}", ""), ("{x1e4}", ""), ("{x1e8}", ""),
+    ("${x100}", ""), ("{x001}%", ""), ("{v}", "negative"),
+]))
+def test_every_unjustified_scale_or_unstated_sign_fails(v, case):
+    from hypothesis import assume
+
+    template, kind = case
+    text = "The figure is " + template.format(
+        v=_fmt(v), x100=_fmt(v * 100), x001=_fmt(v / 100),
+        x1e4=_fmt(v / 10000), x1e8=_fmt(v / 100000000),
+    ) + "."
+    value = -v if kind == "negative" else v
+    assume(_single(text))
+    assert not verify(text, [ToolReceipt(1, "t", {"value": _fmt(value)})]).passed, text

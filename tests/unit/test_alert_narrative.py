@@ -86,9 +86,8 @@ def test_a_rounded_figure_is_refused_even_though_it_is_true():
 
 
 def test_a_rescaled_figure_is_refused():
-    """`verify`'s `renderings` would admit this -- 0.2731 is 27.31% x 0.01, and
-    for a chat answer read off JSON that is correct. Here the body already
-    committed to a rendering, so the other one is a different number.
+    """0.2731 is 27.31% as a ratio. The body already committed to a rendering, so
+    the other one is a different number.
 
     Asserted against a body without a `Reason` line, for the reason the next
     test gives."""

@@ -18,11 +18,10 @@ having nowhere to write one.
 The first draft of this format had no golden-value assertion, on the argument that
 `verification: passed` already asserts the recording agrees with the service for
 every number at once. That argument is half right and the missing half was
-measured, not reasoned about: `numeric_verify.renderings` admits x1, x100, x0.01,
-x1e-4 and x1e-8 and both signs -- it has to, because a model writing 3.2% for a
-stored 0.032 is right -- so a world whose prices all moved by a factor of a
-hundred grounds every figure a recording quotes. A test moves one price by exactly
-that factor and watched the case stay green.
+measured, not reasoned about: `numeric_verify.renderings` admitted x1, x100, x0.01,
+x1e-4 and x1e-8 and both signs, so a world whose prices all moved by a factor of a
+hundred grounded every figure a recording quotes. Since docs/adr/0001 a currency
+figure matches at x1 only, but a percentage still admits x100, so `values` stays.
 
 So `values` pins a tool result **at a path**, exactly, with no tolerance at all.
 It is not typed from memory: `scripts/show_eval_world.py` prints the world's own
