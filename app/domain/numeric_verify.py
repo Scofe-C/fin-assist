@@ -119,12 +119,17 @@ class TextNumber:
     unit: Literal["none", "percent", "scale", "currency"] = "none"
 
 
+FindingCode = Literal["SIGN_UNSTATED", "SIGN_CONTRADICTED"]
+
+
 @dataclass(frozen=True, slots=True)
 class Finding:
     layer: Layer
     severity: Severity
     claim: str
     detail: str
+    # Set only where a caller branches on the kind of failure; `detail` is for the model.
+    code: FindingCode | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -174,6 +179,7 @@ class VerificationResult:
                     "severity": f.severity,
                     "claim": f.claim,
                     "detail": f.detail,
+                    "code": f.code,
                 }
                 for f in self.findings
             ],
@@ -430,12 +436,6 @@ _MINUS_SIGNS = "\u2212\uff0d"  # true minus, full-width hyphen-minus
 # "<two chars>"` is True, because that is a substring test. Written against the
 # string, this function returned "-" for every number in every answer, flipping
 # the sign of every positive figure in the codebase.
-#
-# Nothing failed. `renderings` tolerates a sign carried by the verb, so 305.86 and
-# -305.86 are the same claim to it, and 706 tests passed with every number negated.
-# Found by extracting from "a range of 3-5 names" and noticing the 3 came back as
-# -3. The lesson is the one Unit 9 already paid for: a test that passes for a
-# reason unrelated to what it checks is worse than one that fails.
 _MINUS_SET = frozenset(_MINUS_SIGNS)
 
 
@@ -445,6 +445,8 @@ def _ascii_sign(sign: str) -> str:
 
 
 _NUMBER_RE = re.compile(
+    # A sign may sit before the currency mark ("-$120.50") or after it ("$-120.50").
+    f"(?P<lead>[-+{_MINUS_SIGNS}])?"
     f"(?P<currency>[{re.escape(CURRENCY)}]\\s*)?"
     f"(?P<sign>[-+{_MINUS_SIGNS}]?)"
     r"(?P<digits>\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)"
@@ -486,8 +488,18 @@ def extract_numbers(text: str, *, mask: bool = True) -> list[TextNumber]:
 
     for match in _NUMBER_RE.finditer(masked):
         digits = match.group("digits").replace(",", "")
+        sign = match.group("sign") or match.group("lead") or ""
+        # A hyphen after a letter or digit joins words ("3-5", "COVID-19"); it is not a sign.
+        before = masked[match.start() - 1] if match.start() > 0 else " "
+        word_char = before.isascii() and before.isalnum()
+        # Digits continuing a word ("SYM00", "Q3") are part of an identifier -- in an
+        # answer. The unmasked reading keeps them: a summary may carry no digit at all.
+        if mask and word_char and not sign and not match.group("currency"):
+            continue
+        if sign and word_char:
+            sign = ""
         try:
-            value = Decimal(_ascii_sign(match.group("sign")) + digits)
+            value = Decimal(_ascii_sign(sign) + digits)
         except InvalidOperation:  # pragma: no cover - the regex forbids it
             continue
         places = len(digits.partition(".")[2])
@@ -551,38 +563,32 @@ def _apply_unit(
 
 # -- tolerance ------------------------------------------------------------------
 
-# Every unit transform a tool value may legitimately undergo on its way into a
-# sentence. A ratio written as a percentage is the common one and is worth 100x;
-# the myriad scales are the Chinese equivalent.
-_TRANSFORMS = (
-    Decimal(1),
-    Decimal(100),
-    Decimal("0.01"),
-    Decimal("0.0001"),
-    Decimal("0.00000001"),
-)
+# The scale factors a text unit justifies: docs/adr/0001-unit-sign-aware-tolerance.md.
+# A percent marker admits x1 (the tool value is already a percentage, as `pct`
+# returns) and x100 (a ratio). wan and yi are folded in by `_apply_unit`, so a
+# scaled number compares at x1. A bare number or a currency amount compares at x1.
+SCALES_BY_UNIT: Mapping[str, tuple[Decimal, ...]] = {
+    "none": (Decimal(1),),
+    "currency": (Decimal(1),),
+    "scale": (Decimal(1),),
+    "percent": (Decimal(1), Decimal(100)),
+}
 
 
-def renderings(raw: Decimal, places: int) -> set[Decimal]:
-    """Every value `raw` may legitimately appear as, at a stated precision.
+def renderings(raw: Decimal, places: int, unit: str = "none") -> set[Decimal]:
+    """Every signed value `raw` may appear as in text of `unit`, at a stated precision.
 
-    Both roundings are admitted. Half-even is what Python does and half-up is
-    what a person does, and a verifier is not the place to litigate which the
-    model used -- the difference only ever shows up on an exact tie, and
-    rejecting a correct sentence over one is the expensive mistake.
-
-    The sign is dropped as well as kept. "AAPL fell 3.2%" carries the direction
-    in the verb, so a stored -0.032 is faithfully written as a positive 3.2.
+    Both roundings are admitted: they differ only on an exact tie. Sign is kept;
+    whether the prose stated it is `sign_finding`'s question.
     """
     out: set[Decimal] = set()
-    for factor in _TRANSFORMS:
+    for factor in SCALES_BY_UNIT[unit]:
         try:
             scaled = raw * factor
         except (InvalidOperation, DivisionByZero):  # pragma: no cover
             continue
-        for value in (scaled, -scaled):
-            for rounding in (ROUND_HALF_UP, ROUND_HALF_EVEN):
-                out.add(_quantize(value, places, rounding))
+        for rounding in (ROUND_HALF_UP, ROUND_HALF_EVEN):
+            out.add(_quantize(scaled, places, rounding))
     return out
 
 
@@ -594,9 +600,149 @@ def _quantize(value: Decimal, places: int, rounding: str) -> Decimal:
         return value
 
 
+def matching(number: TextNumber, values: Iterable[Decimal]) -> list[Decimal]:
+    """The values whose magnitude `number` writes, under the scales its unit justifies."""
+    target = abs(_quantize(number.value, number.places, ROUND_HALF_UP))
+    return sorted(
+        value
+        for value in values
+        if target in {abs(r) for r in renderings(value, number.places, number.unit)}
+    )
+
+
 def grounded(number: TextNumber, values: Iterable[Decimal]) -> bool:
-    target = _quantize(number.value, number.places, ROUND_HALF_UP)
-    return any(target in renderings(value, number.places) for value in values)
+    """Magnitude only; a caller that publishes also asks `sign_finding`."""
+    return bool(matching(number, values))
+
+
+# -- sign -----------------------------------------------------------------------
+
+# Direction words, longest first so an alternation prefers the compound.
+_NEGATIVE_WORDS = (
+    "fell", "falls", "falling", "fall", "down", "dropped", "drops", "drop",
+    "declined", "declines", "declining", "decline", "decreased", "decreases",
+    "decrease", "losses", "loss", "lost", "lower", "slid", "slipped", "sank",
+    "shed", "negative", "drawdown", "tumbled", "plunged", "plummeted", "slumped",
+    "retreated",
+    "\u4e0b\u8dcc",  # xiadie, fell
+    "\u4e0b\u964d",  # xiajiang, declined
+    "\u51cf\u5c11",  # jianshao, decreased
+    "\u4e8f\u635f",  # kuisun, loss
+    "\u56de\u843d",  # huiluo, fell back
+    "\u4e0b\u6ed1",  # xiahua, slid
+    "\u8dcc",  # die, fall
+)
+_POSITIVE_WORDS = (
+    "rose", "rises", "rising", "rise", "up", "gained", "gains", "gain",
+    "increased", "increases", "increase", "higher", "climbed", "jumped", "grew",
+    "advanced", "positive", "profits", "profit", "surged", "soared", "rallied",
+    "\u4e0a\u6da8",  # shangzhang, rose
+    "\u4e0a\u5347",  # shangsheng, rose
+    "\u589e\u52a0",  # zengjia, increased
+    "\u589e\u957f",  # zengzhang, grew
+    "\u76c8\u5229",  # yingli, profit
+    "\u6da8",  # zhang, rise
+)
+# Nouns that hold both directions and state neither: they are blanked before matching.
+_NEUTRAL_RE = re.compile(
+    r"\bprofit\s*(?:and|&|/)\s*loss\b|\bgains?\s*(?:and|&|/)\s*loss(?:es)?\b"
+    r"|\bups?\s+and\s+downs?\b"
+    "|\u6da8\u8dcc"  # zhangdie, change (rise-fall)
+    "|\u76c8\u4e8f",  # yingkui, profit-and-loss
+    re.IGNORECASE,
+)
+
+
+def _word_re(words: Sequence[str]) -> re.Pattern[str]:
+    # ASCII words need word boundaries; CJK has none to need.
+    parts = [rf"\b{w}\b" if w.isascii() else w for w in words]
+    return re.compile("|".join(parts), re.IGNORECASE)
+
+
+_NEGATIVE_RE = _word_re(_NEGATIVE_WORDS)
+_POSITIVE_RE = _word_re(_POSITIVE_WORDS)
+# A clause ends at sentence or clause punctuation, ASCII or full-width. A comma or
+# a point followed by a digit is a separator inside a number.
+_CLAUSE_END = re.compile("[;:!?\\n\u3002\uff0c\uff1b\uff1a\uff01\uff1f]|[.,](?!\\d)")
+
+
+def direction_of(text: str, number: TextNumber) -> tuple[int, str] | None:
+    """The direction word nearest `number` in its clause: (+1 or -1, the word), or None."""
+    start = 0
+    for end in _CLAUSE_END.finditer(text, 0, number.start):
+        start = end.end()
+    stop_match = _CLAUSE_END.search(text, number.end)
+    stop = stop_match.start() if stop_match else len(text)
+    clause = _NEUTRAL_RE.sub(lambda m: " " * len(m.group(0)), text[start:stop])
+    best: tuple[int, int, str] | None = None
+    for polarity, pattern in ((-1, _NEGATIVE_RE), (1, _POSITIVE_RE)):
+        for m in pattern.finditer(clause):
+            m_start, m_end = start + m.start(), start + m.end()
+            if m_end <= number.start:
+                distance = (number.start - m_end) * 2  # before the number wins a tie
+            elif m_start >= number.end:
+                distance = (m_start - number.end) * 2 + 1
+            else:
+                continue
+            if best is None or distance < best[0]:
+                best = (distance, polarity, m.group(0))
+    return None if best is None else (best[1], best[2])
+
+
+def _sign_consistent(number: TextNumber, value: Decimal, polarity: int) -> bool:
+    if value == 0 or number.value == 0:
+        return True
+    if number.value < 0:
+        return value < 0 and polarity != 1
+    if value < 0:
+        return polarity == -1
+    return polarity != -1
+
+
+def sign_finding(
+    text: str, number: TextNumber, matches: Sequence[Decimal], layer: Layer
+) -> Finding | None:
+    """None when the prose states the sign of some matching value, else a sign finding.
+
+    Negative values need a minus or a negative direction word in the clause; positive
+    values may be unsigned, and any direction word that contradicts the sign fails.
+    """
+    direction = direction_of(text, number)
+    polarity, word = direction if direction else (0, "")
+    if any(_sign_consistent(number, value, polarity) for value in matches):
+        return None
+
+    negatives = [v for v in matches if v < 0]
+    value = negatives[0] if negatives and number.value >= 0 else matches[0]
+    magnitude = number.raw.lstrip("-+" + _MINUS_SIGNS)
+    if magnitude[:1] in CURRENCY:
+        magnitude = magnitude[0] + magnitude[1:].lstrip("-+" + _MINUS_SIGNS)
+    down, up = ("fell", "rose") if number.unit == "percent" else ("down", "up")
+    shown = serialize(value)
+
+    if value < 0 and number.value >= 0 and polarity == 0:
+        return Finding(
+            layer, "fail", number.raw,
+            f"this value is negative ({shown}) and the sentence does not say so; "
+            f"state the direction: '{down} {magnitude}' or '-{magnitude}'",
+            code="SIGN_UNSTATED",
+        )
+    if value < 0:
+        detail = (
+            f"this value is negative ({shown}) but '{word}' says it went up; "
+            f"write '{down} {magnitude}' or '-{magnitude}'"
+        )
+    elif number.value < 0:
+        detail = (
+            f"the sentence writes {number.raw} but this value is positive ({shown}); "
+            f"write '{magnitude}' or '{up} {magnitude}'"
+        )
+    else:
+        detail = (
+            f"this value is positive ({shown}) but '{word}' says it went down; "
+            f"write '{up} {magnitude}' or '{magnitude}'"
+        )
+    return Finding(layer, "fail", number.raw, detail, code="SIGN_CONTRADICTED")
 
 
 # -- L2: recomputation ----------------------------------------------------------
@@ -1078,7 +1224,7 @@ def _check_one(
 
     for annotation in annotations:
         if annotation.kind == "calc":
-            yield from _check_calc(number, annotation, receipts, values)
+            yield from _check_calc(text, number, annotation, receipts, values)
         elif annotation.kind == "ref":
             yield from _check_ref(text, number, annotation, receipts, values, known_entities)
 
@@ -1099,11 +1245,16 @@ def _check_one(
             else:
                 detail = "no tool result contains this value"
             yield Finding("L1", "fail", number.raw, detail)
-        else:
-            yield from _proximity_warning(text, number, values, receipts, known_entities)
+            return
+        sign = sign_finding(text, number, matching(number, values), "L1")
+        if sign is not None:
+            yield sign
+            return
+        yield from _proximity_warning(text, number, values, receipts, known_entities)
 
 
 def _check_calc(
+    text: str,
     number: TextNumber,
     annotation: Annotation,
     receipts: Sequence[ToolReceipt],
@@ -1121,6 +1272,10 @@ def _check_calc(
             number.raw,
             f"recomputing {annotation.payload} gives {computed}, not {number.value}",
         )
+        return
+    sign = sign_finding(text, number, (computed,), "L2")
+    if sign is not None:
+        yield sign
 
 
 def _check_ref(
@@ -1145,6 +1300,10 @@ def _check_ref(
             f"{annotation.payload} holds {referenced}, not {number.value}"
             f"{_where_it_lives(number, values)}",
         )
+        return
+    sign = sign_finding(text, number, (referenced,), "L1")
+    if sign is not None:
+        yield sign
         return
 
     owner = entity_of(annotation.payload, receipts)
@@ -1277,11 +1436,10 @@ def _known_entities(receipts: Sequence[ToolReceipt]) -> list[str]:
 # smaller.
 #
 # The two are not interchangeable, and the difference is the tolerance. `grounded`
-# admits x100, x0.01 and the myriad scales, both signs and both roundings, which
-# is right when the model read a ratio out of JSON and wrote it as a percentage.
-# Here the source is already formatted for a person, so a scale change is not a
-# rendering choice -- it is a different number. 0.2731 against a body reading
-# 27.31% is refused.
+# admits x100 on a percentage and both roundings, which is right when the model read
+# a ratio out of JSON and wrote it as a percentage. Here the source is already
+# formatted for a person, so a scale change is a different number: 0.2731 against a
+# body reading 27.31% is refused. Both read the sign the same way, via `sign_finding`.
 
 # Phrasings that would make a notification an instruction. Deliberately narrow:
 # imperative and predictive forms, not a sentiment list.
@@ -1566,18 +1724,21 @@ def verify_within(
     clean, annotations = split_annotations(text)
     numbers = extract_numbers(clean)
 
-    # Sign dropped, scale kept. A body reading "-5.02%" makes "fell 5.02%" true,
-    # because the direction is in the verb -- the same reasoning `renderings`
-    # gives. Nothing else is admitted: Decimal equality means "5.0" and "5" both
-    # fail against 5.02, and they should, because neither is what the reader is
-    # looking at.
-    allowed = {abs(number.value) for number in extract_numbers(source)}
+    # Decimal equality on the magnitude, so "5.0" and "5" both fail against 5.02; the
+    # sign is then `sign_finding`'s, so "fell 5.02%" is true of "-5.02%" and "rose" is not.
+    allowed = [number.value for number in extract_numbers(source)]
 
-    findings: list[Finding] = [
-        Finding("L1", "fail", number.raw, f"this figure is not in the {source_name}")
-        for number in numbers
-        if abs(number.value) not in allowed
-    ]
+    findings: list[Finding] = []
+    for number in numbers:
+        matches = sorted(v for v in allowed if abs(v) == abs(number.value))
+        if not matches:
+            findings.append(
+                Finding("L1", "fail", number.raw, f"this figure is not in the {source_name}")
+            )
+            continue
+        sign = sign_finding(clean, number, matches, "L1")
+        if sign is not None:
+            findings.append(sign)
     if annotations:
         findings.append(
             Finding(

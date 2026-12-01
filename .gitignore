@@ -18,6 +18,7 @@
 # by construction rather than by remembering to list each one.
 docs/*
 !docs/technical/
+!docs/adr/
 MEMORY.md
 
 # Python

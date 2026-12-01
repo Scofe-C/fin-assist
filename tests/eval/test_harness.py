@@ -62,18 +62,11 @@ async def test_a_case_whose_expectation_is_wrong_is_observed_failing(
 async def test_a_price_moved_by_a_hundred_fails_the_case(
     world: World, world_conn: psycopg.AsyncConnection, world_redis: Redis
 ):
-    """The tier's falsifiability, and the reason prose grounding is not enough on
-    its own.
+    """The tier's falsifiability: a price moved by a hundred must break the case.
 
-    `numeric_verify.renderings` admits x1, x100, x0.01, x1e-4 and x1e-8, and both
-    signs, because a model writing 3.2% for a stored 0.032 is right. The cost of
-    that tolerance is exactly this: a world scaled by a hundred would ground every
-    figure a recording quotes. So the world has to be *the* world -- and a price
-    that moves must break a case rather than slide through the tolerance.
-
-    A hundred is the specific factor to test, not an arbitrary one: it is the one
-    `_TRANSFORMS` would forgive. Unit 29a's real defect was a denominator wrong by
-    a factor of ten, which is the same family.
+    Until docs/adr/0001-unit-sign-aware-tolerance.md, `renderings` forgave x100 on
+    any figure, so only the golden `values` assertion caught this. A currency figure
+    now matches at x1 only, so the verifier rejects the scaled answer itself.
     """
     case = load_case(PASSING)
     assert check(case, await run(case, world, world_conn, world_redis)) == []
@@ -88,28 +81,11 @@ async def test_a_price_moved_by_a_hundred_fails_the_case(
         ),
         3600,
     )
-    failures = check(case, await run(case, world, world_conn, world_redis))
-    assert failures, "a price moved by a factor of a hundred did not fail any assertion"
-
-    # And here is the whole argument, as an assertion rather than a paragraph: the
-    # **golden** assertion catches it and the **prose** one does not. The recording
-    # still says $1,500, the tool now says 150000, and `renderings` grounds the one
-    # in the other because a factor of a hundred is a rendering choice for a ratio.
-    # Only the untoleranced ref comparison sees the world move.
-    #
-    # The second half is asserted against the verifier's own verdict rather than
-    # against the wording of `check`'s sentences. Matching on the substring
-    # "verification" would make this claim -- the load-bearing one, the reason the
-    # golden tier exists at all -- quietly vacuous the first time somebody reworded
-    # a failure message.
-    assert any("t1:quotes.0.price" in f for f in failures)
-    scaled = await run(case, world, world_conn, world_redis)
-    assert scaled.result.verification is not None
-    assert scaled.result.verification.passed, (
-        "prose grounding no longer forgives a x100 world. That is good news and it "
-        "makes this test the record of why the golden tier was added, so read the "
-        "docstring before deleting either half"
-    )
+    # The recording still says $1,500 and the tool now says 150000. Verification fails,
+    # the loop asks for its one repair turn, and a two-turn recording has none to give:
+    # the case cannot pass, and it fails for the verifier's reason rather than check's.
+    with pytest.raises(ReplayExhaustedError, match="model turn 3"):
+        await run(case, world, world_conn, world_redis)
 
 
 async def test_a_recording_the_loop_outgrows_says_so(

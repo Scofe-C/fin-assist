@@ -2782,10 +2782,11 @@ and the thing to decide before changing any of them is which one a change is
 about, because they do not agree and are not meant to.
 
 `verify(text, receipts)` grounds a number in a tool transcript, through
-`grounded` -> `renderings`, which admits x1, x100, x0.01 and the two myriad
-scales, both signs, and both roundings at the number's own precision. That
-breadth is correct there: the model read a ratio out of JSON and wrote a
-percentage, and refusing that would refuse most correct sentences.
+`grounded` -> `renderings`, which admits x1 for a bare, currency or wan/yi figure,
+x1 and x100 for a percentage, and both roundings at the number's own precision; the
+sign is kept and `sign_finding` requires the prose to state a negative
+([ADR 0001](../adr/0001-unit-sign-aware-tolerance.md)). The x100 is correct there:
+the model read a ratio out of JSON and wrote a percentage.
 
 `verify_within(text, source)` grounds it in a string a person is about to read.
 The source has already committed to a rendering, so a scale change is not a
@@ -5151,9 +5152,9 @@ second clock.
 argued.** The first draft of the format had no numeric assertion, on the reasoning
 that `verification: passed` already asserts the recording agrees with the service
 for every number at once. Then a test moved one seeded price by a factor of a
-hundred and the case stayed green: `numeric_verify.renderings` admits x1, x100,
-x0.01, x1e-4, x1e-8 and both signs, because a model writing 3.2% for a stored
-0.032 is right. So a world scaled by a hundred grounds every figure a recording
+hundred and the case stayed green: `numeric_verify.renderings` then admitted x1,
+x100, x0.01, x1e-4, x1e-8 and both signs (narrowed by
+[ADR 0001](../adr/0001-unit-sign-aware-tolerance.md)). So a world scaled by a hundred grounds every figure a recording
 quotes. `values` pins a tool result at a path with Decimal equality and no scale
 tolerance at all, it is mandatory wherever a case quotes money, and the x100 test
 is kept as the thing that would notice if either half ever changed.
