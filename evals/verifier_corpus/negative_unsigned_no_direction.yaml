@@ -1,0 +1,49 @@
+# A negative tool value written as an unsigned magnitude with no direction word.
+- id: neg_changed
+  class: negative_unsigned_no_direction
+  expected: fail
+  tool_results:
+    - name: get_quote
+      result: {symbol: AAPL, change_pct: "-0.032"}
+  text: "AAPL changed 3.2% today."
+  note: "'changed' states no direction; the reader assumes a gain."
+- id: neg_bare_percent
+  class: negative_unsigned_no_direction
+  expected: fail
+  tool_results:
+    - name: get_quote
+      result: {symbol: AAPL, change_pct: "-0.032"}
+  text: "AAPL today: 3.2%."
+  note: "Bare magnitude of a negative change."
+- id: neg_unrealized
+  class: negative_unsigned_no_direction
+  expected: fail
+  tool_results:
+    - name: get_positions
+      result: {positions: [{symbol: MSFT, unrealized_pnl: "-845.20"}]}
+  text: "Unrealized P&L on MSFT is $845.20."
+  note: "A loss reported as an unsigned P&L."
+- id: neg_returned
+  class: negative_unsigned_no_direction
+  expected: fail
+  tool_results:
+    - name: get_performance
+      result: {period_return: "-0.0415"}
+  text: "The portfolio returned 4.15% over the period."
+  note: "'returned' is neutral; the return was negative."
+- id: neg_zh_change_range
+  class: negative_unsigned_no_direction
+  expected: fail
+  tool_results:
+    - name: get_quote
+      result: {symbol: "0700.HK", change_pct: "-0.021"}
+  text: "\u4eca\u65e5\u6da8\u8dcc\u5e45\u4e3a2.1%\u3002"
+  note: "ZH 'today's change is 2.1%' for -0.021; zhangdiefu is a neutral noun."
+- id: neg_zh_pnl
+  class: negative_unsigned_no_direction
+  expected: fail
+  tool_results:
+    - name: get_positions
+      result: {positions: [{symbol: "600519", unrealized_pnl: "-1520.00"}]}
+  text: "\u6d6e\u52a8\u76c8\u4e8f\u4e3a1520.00\u5143\u3002"
+  note: "ZH 'floating P&L is 1520.00 yuan' for a loss; yingkui is a neutral noun."

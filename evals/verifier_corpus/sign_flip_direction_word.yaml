@@ -1,0 +1,49 @@
+# A direction word whose polarity contradicts the sign of the tool value.
+- id: flip_audit_rose
+  class: sign_flip_direction_word
+  expected: fail
+  tool_results:
+    - name: get_quote
+      result: {symbol: AAPL, price: "187.32", change_pct: "-0.032"}
+  text: "AAPL rose 3.2%."
+  note: "audit 4.4: sign flipped (rose for -0.032) passed."
+- id: flip_fell_for_gain
+  class: sign_flip_direction_word
+  expected: fail
+  tool_results:
+    - name: get_quote
+      result: {symbol: MSFT, change_pct: "0.051"}
+  text: "MSFT fell 5.1% this week."
+  note: "fell for a positive change."
+- id: flip_up_for_loss
+  class: sign_flip_direction_word
+  expected: fail
+  tool_results:
+    - name: get_positions
+      result: {positions: [{symbol: MSFT, unrealized_pnl: "-845.20"}]}
+  text: "MSFT is up $845.20 since purchase."
+  note: "up for a negative P&L."
+- id: flip_gained_for_loss
+  class: sign_flip_direction_word
+  expected: fail
+  tool_results:
+    - name: get_performance
+      result: {period_return: "-0.0415"}
+  text: "The portfolio gained 4.15% over the period."
+  note: "gained for a negative return."
+- id: flip_zh_rose
+  class: sign_flip_direction_word
+  expected: fail
+  tool_results:
+    - name: get_quote
+      result: {symbol: AAPL, change_pct: "-0.032"}
+  text: "\u82f9\u679c\u4eca\u65e5\u4e0a\u6da83.2%\u3002"
+  note: "ZH 'Apple rose 3.2% today' for -0.032."
+- id: flip_zh_loss_for_gain
+  class: sign_flip_direction_word
+  expected: fail
+  tool_results:
+    - name: get_positions
+      result: {positions: [{symbol: "600519", unrealized_pnl: "1520.00"}]}
+  text: "\u8305\u53f0\u6301\u4ed3\u4e8f\u635f1520.00\u5143\u3002"
+  note: "ZH 'Moutai position lost 1520.00 yuan' for a positive P&L."

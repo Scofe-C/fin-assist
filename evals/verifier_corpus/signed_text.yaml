@@ -1,0 +1,41 @@
+# A negative tool value written with a minus sign on the number.
+- id: signed_pnl
+  class: signed_text
+  expected: pass
+  tool_results:
+    - name: get_positions
+      result: {positions: [{symbol: MSFT, unrealized_pnl: "-120.50"}]}
+  text: "Unrealized P&L on MSFT is -120.50 USD."
+  note: "Minus on a bare amount."
+- id: signed_pnl_before_currency
+  class: signed_text
+  expected: pass
+  tool_results:
+    - name: get_positions
+      result: {positions: [{symbol: MSFT, unrealized_pnl: "-120.50"}]}
+  text: "Unrealized P&L on MSFT is -$120.50."
+  note: "Minus before the currency mark; extract_numbers drops it today."
+- id: signed_change
+  class: signed_text
+  expected: pass
+  tool_results:
+    - name: get_quote
+      result: {symbol: AAPL, change_pct: "-0.032"}
+  text: "AAPL's change today is -3.2%."
+  note: "Signed percentage of a ratio."
+- id: signed_return
+  class: signed_text
+  expected: pass
+  tool_results:
+    - name: get_performance
+      result: {period_return: "-0.0415"}
+  text: "Return over the period: -4.15%."
+  note: "Signed return."
+- id: signed_zh_change_range
+  class: signed_text
+  expected: pass
+  tool_results:
+    - name: get_quote
+      result: {symbol: "0700.HK", change_pct: "-0.021"}
+  text: "\u4eca\u65e5\u6da8\u8dcc\u5e45\u4e3a-2.1%\u3002"
+  note: "ZH 'today's change is -2.1%'; zhangdiefu holds both direction characters."

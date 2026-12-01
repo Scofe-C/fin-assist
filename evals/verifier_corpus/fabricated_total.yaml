@@ -1,0 +1,47 @@
+# A figure that no tool result supports, or a derivation that does not recompute.
+- id: fab_audit_price
+  class: fabricated_total
+  expected: fail
+  tool_results:
+    - name: get_quote
+      result: {symbol: AAPL, price: "187.32", change_pct: "-0.032"}
+  text: "AAPL is at $190."
+  note: "audit 4.4: fabricated price (failed L1)."
+- id: fab_audit_no_tools
+  class: fabricated_total
+  expected: fail
+  tool_results: []
+  text: "AAPL is at $187.32."
+  note: "audit 4.4: no tool called, so no figure has a source."
+- id: fab_audit_wrong_calc
+  class: fabricated_total
+  expected: fail
+  tool_results:
+    - name: get_positions
+      result: {a: {symbol: AAPL, mv: "100.50"}, b: {symbol: MSFT, mv: "200.25"}}
+  text: "Together they are worth $310[calc:add(t1:a.mv,t1:b.mv)]."
+  note: "audit 4.4: a calc that recomputes to 300.75, not 310 (failed L2)."
+- id: fab_audit_est_money
+  class: fabricated_total
+  expected: fail
+  tool_results:
+    - name: get_quote
+      result: {symbol: AAPL, price: "187.32", change_pct: "-0.032"}
+  text: "AAPL is worth $200[est]."
+  note: "audit 4.4: [est] on a money figure (failed L1)."
+- id: fab_three_holdings
+  class: fabricated_total
+  expected: fail
+  tool_results:
+    - name: get_positions
+      result: {positions: [{symbol: AAPL, mv: "500.00"}, {symbol: MSFT, mv: "450.25"}, {symbol: NVDA, mv: "299.75"}]}
+  text: "The three holdings total $1,300.00."
+  note: "The real sum is 1,250.00."
+- id: fab_zh_total
+  class: fabricated_total
+  expected: fail
+  tool_results:
+    - name: get_positions
+      result: {total_value: "52340.18"}
+  text: "\u7ec4\u5408\u603b\u5e02\u503c\u4e3a6.8\u4e07\u5143\u3002"
+  note: "ZH 'portfolio worth 68,000 yuan' for 52,340.18."

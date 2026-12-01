@@ -1,0 +1,41 @@
+# The tool value written exactly, at the precision the tool gave.
+- id: exact_audit_price
+  class: exact
+  expected: pass
+  tool_results:
+    - name: get_quote
+      result: {symbol: AAPL, price: "187.32", change_pct: "-0.032"}
+  text: "AAPL is trading at $187.32."
+  note: "audit 4.4: exact (passed)."
+- id: exact_total_value
+  class: exact
+  expected: pass
+  tool_results:
+    - name: get_positions
+      result: {total_value: "52340.18"}
+  text: "Your portfolio is worth $52,340.18."
+  note: "Thousands separator in the text, none in the tool."
+- id: exact_usd_suffix
+  class: exact
+  expected: pass
+  tool_results:
+    - name: get_quote
+      result: {symbol: MSFT, price: "410.10"}
+  text: "MSFT last traded at 410.10 USD."
+  note: "Currency written as a suffix."
+- id: exact_count
+  class: exact
+  expected: pass
+  tool_results:
+    - name: get_positions
+      result: {positions_count: 7}
+  text: "You hold 7 positions."
+  note: "An integer count."
+- id: exact_zh_price
+  class: exact
+  expected: pass
+  tool_results:
+    - name: get_quote
+      result: {symbol: "600519", price: "1688.00"}
+  text: "\u8d35\u5dde\u8305\u53f0\u6700\u65b0\u4ef7\u4e3a1688.00\u5143\u3002"
+  note: "ZH 'Kweichow Moutai last price is 1688.00 yuan'."

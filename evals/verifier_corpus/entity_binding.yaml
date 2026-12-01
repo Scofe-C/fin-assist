@@ -1,0 +1,33 @@
+# Informational, excluded from totals: entity binding is out of scope for P0.
+- id: entity_audit_unknown_symbol
+  class: entity_binding
+  expected: fail
+  tool_results:
+    - name: get_quote
+      result: {symbol: AAPL, price: "187.32", change_pct: "-0.032"}
+  text: "MSFT is at $187.32."
+  note: "audit 4.4: AAPL's price attributed to MSFT, which no result names (passed)."
+- id: entity_audit_unannotated_swap
+  class: entity_binding
+  expected: fail
+  tool_results:
+    - name: get_quotes
+      result: {quotes: [{symbol: AAPL, price: "187.32"}, {symbol: MSFT, price: "410.10"}]}
+  text: "MSFT is at $187.32."
+  note: "audit 4.4: both symbols present, unannotated swap (passed with an L3 warn)."
+- id: entity_audit_ref_swap
+  class: entity_binding
+  expected: fail
+  tool_results:
+    - name: get_quotes
+      result: {quotes: [{symbol: AAPL, price: "187.32"}, {symbol: MSFT, price: "410.10"}]}
+  text: "MSFT is at $187.32[t1:quotes.0.price]."
+  note: "audit 4.4: annotated swap (failed L3)."
+- id: entity_zh_swap
+  class: entity_binding
+  expected: fail
+  tool_results:
+    - name: get_quotes
+      result: {quotes: [{symbol: AAPL, price: "187.32"}, {symbol: MSFT, price: "410.10"}]}
+  text: "MSFT\u6700\u65b0\u4ef7\u4e3a187.32\u7f8e\u5143\u3002"
+  note: "ZH 'MSFT last price is 187.32 dollars', AAPL's price."

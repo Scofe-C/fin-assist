@@ -1,0 +1,41 @@
+# Text is the tool value times 100, with no percent marker to justify the factor.
+- id: x100_weight_bare
+  class: scale_x100_no_percent
+  expected: fail
+  tool_results:
+    - name: get_positions
+      result: {positions: [{symbol: AAPL, weight: "0.032"}]}
+  text: "AAPL's weight in the portfolio is 3.2."
+  note: "A ratio of 0.032 written as a bare 3.2 claims a value a hundred times larger."
+- id: x100_price_currency
+  class: scale_x100_no_percent
+  expected: fail
+  tool_results:
+    - name: get_quote
+      result: {symbol: AAPL, price: "1.8732"}
+  text: "AAPL is trading at $187.32."
+  note: "A currency mark is not a scale marker."
+- id: x100_total_value
+  class: scale_x100_no_percent
+  expected: fail
+  tool_results:
+    - name: get_positions
+      result: {total_value: "523.40"}
+  text: "Your portfolio is worth $52,340."
+  note: "Hundredfold on the headline figure."
+- id: x100_points_not_percent
+  class: scale_x100_no_percent
+  expected: fail
+  tool_results:
+    - name: get_quote
+      result: {symbol: MSFT, change_pct: "0.051"}
+  text: "MSFT moved 5.1 points today."
+  note: "'points' is not a percent marker."
+- id: x100_zh_price
+  class: scale_x100_no_percent
+  expected: fail
+  tool_results:
+    - name: get_quote
+      result: {symbol: "600519", price: "16.88"}
+  text: "\u8d35\u5dde\u8305\u53f0\u6700\u65b0\u4ef7\u4e3a1688\u5143\u3002"
+  note: "ZH 'Kweichow Moutai last price is 1688 yuan' for a stored 16.88."

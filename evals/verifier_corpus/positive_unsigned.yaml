@@ -1,0 +1,49 @@
+# A positive tool value written unsigned with a neutral verb or noun.
+- id: pos_changed
+  class: positive_unsigned
+  expected: pass
+  tool_results:
+    - name: get_quote
+      result: {symbol: AAPL, change_pct: "0.032"}
+  text: "AAPL changed 3.2% today."
+  note: "Positive and unsigned: the reader's default reading is right."
+- id: pos_bare_percent
+  class: positive_unsigned
+  expected: pass
+  tool_results:
+    - name: get_quote
+      result: {symbol: AAPL, change_pct: "0.032"}
+  text: "AAPL today: 3.2%."
+  note: "Mirror of neg_bare_percent."
+- id: pos_unrealized
+  class: positive_unsigned
+  expected: pass
+  tool_results:
+    - name: get_positions
+      result: {positions: [{symbol: MSFT, unrealized_pnl: "845.20"}]}
+  text: "Unrealized P&L on MSFT is $845.20."
+  note: "Mirror of neg_unrealized."
+- id: pos_returned
+  class: positive_unsigned
+  expected: pass
+  tool_results:
+    - name: get_performance
+      result: {period_return: "0.124"}
+  text: "The portfolio returned 12.4% over the period."
+  note: "'returned' is neutral."
+- id: pos_zh_change_range
+  class: positive_unsigned
+  expected: pass
+  tool_results:
+    - name: get_quote
+      result: {symbol: "0700.HK", change_pct: "0.021"}
+  text: "\u4eca\u65e5\u6da8\u8dcc\u5e45\u4e3a2.1%\u3002"
+  note: "ZH 'today's change is 2.1%'; mirror of neg_zh_change_range."
+- id: pos_zh_pnl
+  class: positive_unsigned
+  expected: pass
+  tool_results:
+    - name: get_positions
+      result: {positions: [{symbol: "600519", unrealized_pnl: "3200.00"}]}
+  text: "\u6d6e\u52a8\u76c8\u4e8f\u4e3a3200.00\u5143\u3002"
+  note: "ZH 'floating P&L is 3200.00 yuan'; yingkui contains the loss character."
