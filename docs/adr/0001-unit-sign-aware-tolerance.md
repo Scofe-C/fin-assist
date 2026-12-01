@@ -63,7 +63,10 @@ for a field declared a ratio -- was not taken now: it touches every tool schema 
 ## Consequences
 
 Measured on the same corpus after the change: 15/15 scale and 12/12 sign errors
-caught, 0/42 false positives.
+caught, 0/42 false positives. The before/after table is
+[verifier_corpus.md](../../evals/reports/verifier_corpus.md). The CI eval job and
+`scripts/check_all.py` run `scripts/eval_verifier_corpus.py --check` against the
+committed after-report, and fail when any class catches less or flags more.
 
 Positive:
 

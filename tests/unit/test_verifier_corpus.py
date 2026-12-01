@@ -89,6 +89,54 @@ def test_an_empty_directory_is_refused(tmp_path: Path) -> None:
         corpus.load(tmp_path)
 
 
+def _report(fail_count: int, pass_count: int, n: int = 5) -> dict:
+    return {"classes": [
+        {"class": "scale_x0_01", "expected": "fail", "n": n, "count": fail_count,
+         "rate": corpus.rate(fail_count, n)},
+        {"class": "exact", "expected": "pass", "n": n, "count": pass_count,
+         "rate": corpus.rate(pass_count, n)},
+    ]}
+
+
+def test_an_unchanged_or_better_report_is_no_regression() -> None:
+    assert corpus.regressions(_report(4, 1), _report(4, 1)) == []
+    assert corpus.regressions(_report(5, 0), _report(4, 1)) == []
+
+
+def test_a_lower_catch_rate_is_a_regression() -> None:
+    assert corpus.regressions(_report(3, 0), _report(4, 0)) == [
+        "scale_x0_01: catch rate 60.0% < committed 80.0%"
+    ]
+
+
+def test_a_higher_false_positive_rate_is_a_regression() -> None:
+    assert corpus.regressions(_report(5, 1), _report(5, 0)) == [
+        "exact: false-positive rate 20.0% > committed 0.0%"
+    ]
+
+
+def test_rates_are_compared_as_fractions_when_a_class_grows() -> None:
+    """4/5 caught, then 5/6 caught: a larger share, so no regression -- and 4/6 is."""
+    assert corpus.regressions(_report(5, 0, n=6), _report(4, 0, n=5)) == []
+    assert corpus.regressions(_report(4, 0, n=6), _report(4, 0, n=5)) != []
+
+
+def test_a_class_missing_from_the_run_is_a_regression() -> None:
+    current = _report(5, 0)
+    current["classes"] = current["classes"][:1]
+    assert corpus.regressions(current, _report(5, 0)) == [
+        "exact: in the committed report, absent now"
+    ]
+
+
+def test_the_report_tabulates_before_and_after() -> None:
+    report = corpus.run(corpus.load())
+    markdown = corpus.to_markdown(report, "t", baseline=report)
+    assert "## Before and after" in markdown
+    assert "| `scale_x0_01` | catch_rate |" in markdown
+    assert "## Before and after" not in corpus.to_markdown(report, "t")
+
+
 def test_rates_are_decimal_percentages() -> None:
     assert corpus.rate(1, 3) == "33.3%"
     assert corpus.rate(5, 5) == "100.0%"

@@ -226,6 +226,14 @@ def main() -> int:
     results.append(
         run("doc links", [uv, "run", "python", "scripts/check_doc_links.py"])
     )
+    # Pure, and the same command as the CI eval job, so a regression is red here first.
+    results.append(
+        run(
+            "verifier corpus",
+            [uv, "run", "python", "scripts/eval_verifier_corpus.py",
+             "--check", "evals/reports/verifier_corpus.json"],
+        )
+    )
     presupplied = decide_skills_gate(REPO_ROOT)
     if presupplied is not None:
         results.append(presupplied)
