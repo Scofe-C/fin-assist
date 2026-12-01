@@ -245,12 +245,11 @@ async def test_ensure_months_creates_what_is_missing_and_nothing_else(conn):
 async def test_the_three_year_backfill_window_is_already_covered(conn):
     """`--extend-partitions` is a safety valve, not the normal path.
 
-    Migration 003 pre-created 36 months back from the day it *ran*, so coverage
-    starts at a fixed month while the backfill's own start slides forward with
-    today. That is why the claim holds and keeps holding -- the window can only
-    move further inside the covered range, never out of it. Measured rather than
-    asserted from the migration's docstring: the first covered month is the one
-    the migration ran in, minus 36.
+Migrations 003 and 032 pre-create 37 months back from the day they *ran*, so
+    coverage starts at a fixed month while the backfill's own start slides forward
+    with today. That is why the claim holds and keeps holding -- the window can only
+    move further inside the covered range, never out of it. Measured here against
+    the real table; `tests/unit/test_daily_bar_coverage.py` checks every day.
     """
     through = datetime.now(UTC).date() - timedelta(days=1)
     start = days_back(through, 3)
