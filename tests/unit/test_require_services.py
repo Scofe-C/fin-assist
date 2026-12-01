@@ -82,3 +82,41 @@ def test_an_unregistered_option_reads_as_lenient() -> None:
     on the command line explains."""
     assert services_required(_Config(strict=True, registered=False)) is False
     assert services_required(_Config(strict=True)) is True
+
+
+def _free_port() -> int:
+    import socket
+
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+def test_unreachable_is_none_for_a_listening_port_and_says_why_otherwise() -> None:
+    import socket
+    import time
+
+    from tests import conftest
+
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        port = listener.getsockname()[1]
+        assert conftest.unreachable(f"postgresql://u@127.0.0.1:{port}/db", 5432) is None
+
+    closed = _free_port()
+    started = time.monotonic()
+    why = conftest.unreachable(f"redis://127.0.0.1:{closed}/0", 6379)
+    assert why is not None and f"127.0.0.1:{closed}" in why
+    assert time.monotonic() - started < 3 * conftest.PROBE_TIMEOUT_SECONDS
+
+
+def test_unreachable_probes_a_host_and_port_once_per_session() -> None:
+    from tests import conftest
+
+    closed = _free_port()
+    url = f"postgresql://u@127.0.0.1:{closed}/db"
+    first = conftest.unreachable(url, 5432)
+    conftest._reachability[("127.0.0.1", closed)] = "cached"
+    assert first is not None
+    assert conftest.unreachable(url, 5432) == "cached"

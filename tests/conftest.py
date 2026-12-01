@@ -12,12 +12,20 @@ and local development both hit it.
 from __future__ import annotations
 
 import asyncio
+import socket
 import sys
 from typing import NoReturn
+from urllib.parse import urlparse
 
 import pytest
 
 REQUIRE_SERVICES = "--require-services"
+
+# Per address. Windows answers a closed localhost port only after SYN retries, so
+# without a bound the probe waits ~2s for each of ::1 and 127.0.0.1.
+PROBE_TIMEOUT_SECONDS = 1.0
+
+_reachability: dict[tuple[str, int], str | None] = {}
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
@@ -66,6 +74,22 @@ def missing_service(config: pytest.Config, message: str) -> NoReturn:
     if services_required(config):
         pytest.fail(message + f" ({REQUIRE_SERVICES} was passed)")
     pytest.skip(message)
+
+
+def unreachable(url: str, default_port: int) -> str | None:
+    """None if a TCP connection to the URL's host and port opens, else the error.
+
+    Cached per (host, port) for the session, so a stopped service costs one probe.
+    """
+    parsed = urlparse(url)
+    key = (parsed.hostname or "localhost", parsed.port or default_port)
+    if key not in _reachability:
+        try:
+            socket.create_connection(key, timeout=PROBE_TIMEOUT_SECONDS).close()
+            _reachability[key] = None
+        except OSError as exc:
+            _reachability[key] = f"{key[0]}:{key[1]}: {type(exc).__name__}: {exc}"
+    return _reachability[key]
 
 
 @pytest.fixture(scope="session")
