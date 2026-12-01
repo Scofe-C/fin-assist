@@ -1,11 +1,13 @@
 """The unit tier answers to no configuration, and this is what makes that true.
 
-`Settings(_env_file=None, ...)` reads no `.env` and still reads `os.environ`, so a
-helper that looks isolated is not: with `WEB_UI_PORT=3100` exported,
-`test_report_mail` asserted the 3000 default and failed, and with a real key exported
-`test_llm_factory`'s missing-credential case stopped raising. Both are correct code
-meeting a leaking environment, and both pass in a shell that happens to be empty --
-which is the shape that gets discovered by somebody else.
+Two sources feed `Settings`, and both are shut per test: every variable it would read
+is removed from `os.environ`, and `model_config["env_file"]` is set to None so no
+`.env` is read either. With only the first, a developer's `.env` supplied
+`DATABASE_URL` and `REDIS_URL`, eighteen tests passed on every machine that had one,
+and failed in CI, which has none.
+
+The two required URLs are then set to placeholders that point at port 1 on loopback,
+where nothing listens. A test that needs another value passes it explicitly.
 
 The names come from `Settings.model_fields` rather than a list here, so a new setting
 is covered without an edit. `TEST_DATABASE_URL` and its siblings are not settings
@@ -23,10 +25,13 @@ from app.settings import Settings, get_settings
 # `case_sensitive=False` on Settings, so a field matches a variable of any casing.
 _SETTING_NAMES = frozenset(name.upper() for name in Settings.model_fields)
 
+PLACEHOLDER_DATABASE_URL = "postgresql://unit:unit@127.0.0.1:1/unit_no_io"
+PLACEHOLDER_REDIS_URL = "redis://127.0.0.1:1/0"
+
 
 @pytest.fixture(autouse=True)
 def _no_ambient_settings(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Remove every variable `Settings` would read, for the duration of one test.
+    """Remove every variable and dotenv file `Settings` would read, for one test.
 
     `get_settings` is `lru_cache`d, so clearing the names is not enough on its own --
     a cached instance built before this fixture ran would answer from the environment
@@ -35,6 +40,9 @@ def _no_ambient_settings(monkeypatch: pytest.MonkeyPatch) -> None:
     for name in list(os.environ):
         if name.upper() in _SETTING_NAMES:
             monkeypatch.delenv(name, raising=False)
+    monkeypatch.setitem(Settings.model_config, "env_file", None)
+    monkeypatch.setenv("DATABASE_URL", PLACEHOLDER_DATABASE_URL)
+    monkeypatch.setenv("REDIS_URL", PLACEHOLDER_REDIS_URL)
     get_settings.cache_clear()
     yield
     get_settings.cache_clear()
