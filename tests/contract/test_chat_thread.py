@@ -133,6 +133,8 @@ async def api(
     await open_pool()
     await open_client()
     api_main.app.state.chat_turns = set()
+    # A test that never calls use_model must still not build the real client.
+    use_model([])
 
     transport = httpx.ASGITransport(app=api_main.app)
     client = httpx.AsyncClient(transport=transport, base_url="http://api", timeout=30.0)
