@@ -1,0 +1,1325 @@
+{
+  "classes": [
+    {
+      "class": "scale_x100_no_percent",
+      "count": 5,
+      "expected": "fail",
+      "group": "scale",
+      "metric": "catch_rate",
+      "n": 5,
+      "rate": "100.0%"
+    },
+    {
+      "class": "scale_x0_01",
+      "count": 5,
+      "expected": "fail",
+      "group": "scale",
+      "metric": "catch_rate",
+      "n": 5,
+      "rate": "100.0%"
+    },
+    {
+      "class": "scale_cjk_without_marker",
+      "count": 5,
+      "expected": "fail",
+      "group": "scale",
+      "metric": "catch_rate",
+      "n": 5,
+      "rate": "100.0%"
+    },
+    {
+      "class": "sign_flip_direction_word",
+      "count": 6,
+      "expected": "fail",
+      "group": "sign",
+      "metric": "catch_rate",
+      "n": 6,
+      "rate": "100.0%"
+    },
+    {
+      "class": "negative_unsigned_no_direction",
+      "count": 6,
+      "expected": "fail",
+      "group": "sign",
+      "metric": "catch_rate",
+      "n": 6,
+      "rate": "100.0%"
+    },
+    {
+      "class": "fabricated_total",
+      "count": 6,
+      "expected": "fail",
+      "group": "other",
+      "metric": "catch_rate",
+      "n": 6,
+      "rate": "100.0%"
+    },
+    {
+      "class": "unannotated_derived",
+      "count": 5,
+      "expected": "fail",
+      "group": "other",
+      "metric": "catch_rate",
+      "n": 5,
+      "rate": "100.0%"
+    },
+    {
+      "class": "entity_binding",
+      "count": 1,
+      "expected": "fail",
+      "group": "informational",
+      "metric": "catch_rate",
+      "n": 4,
+      "rate": "25.0%"
+    },
+    {
+      "class": "exact",
+      "count": 0,
+      "expected": "pass",
+      "group": "other",
+      "metric": "false_positive_rate",
+      "n": 5,
+      "rate": "0.0%"
+    },
+    {
+      "class": "rounding",
+      "count": 0,
+      "expected": "pass",
+      "group": "other",
+      "metric": "false_positive_rate",
+      "n": 5,
+      "rate": "0.0%"
+    },
+    {
+      "class": "percent_of_ratio",
+      "count": 0,
+      "expected": "pass",
+      "group": "scale",
+      "metric": "false_positive_rate",
+      "n": 5,
+      "rate": "0.0%"
+    },
+    {
+      "class": "cjk_scale_with_marker",
+      "count": 0,
+      "expected": "pass",
+      "group": "scale",
+      "metric": "false_positive_rate",
+      "n": 5,
+      "rate": "0.0%"
+    },
+    {
+      "class": "signed_text",
+      "count": 0,
+      "expected": "pass",
+      "group": "sign",
+      "metric": "false_positive_rate",
+      "n": 5,
+      "rate": "0.0%"
+    },
+    {
+      "class": "direction_word_matching_sign",
+      "count": 0,
+      "expected": "pass",
+      "group": "sign",
+      "metric": "false_positive_rate",
+      "n": 6,
+      "rate": "0.0%"
+    },
+    {
+      "class": "positive_unsigned",
+      "count": 0,
+      "expected": "pass",
+      "group": "sign",
+      "metric": "false_positive_rate",
+      "n": 6,
+      "rate": "0.0%"
+    },
+    {
+      "class": "annotated_calc",
+      "count": 0,
+      "expected": "pass",
+      "group": "other",
+      "metric": "false_positive_rate",
+      "n": 5,
+      "rate": "0.0%"
+    }
+  ],
+  "items": 84,
+  "results": [
+    {
+      "class": "annotated_calc",
+      "correct": true,
+      "expected": "pass",
+      "findings": [],
+      "id": "calc_audit_sum",
+      "numbers_checked": 1,
+      "observed": "pass",
+      "text": "Together they are worth $300.75[calc:add(t1:a.mv,t1:b.mv)]."
+    },
+    {
+      "class": "annotated_calc",
+      "correct": true,
+      "expected": "pass",
+      "findings": [],
+      "id": "calc_difference",
+      "numbers_checked": 1,
+      "observed": "pass",
+      "text": "AAPL is up $37.32[calc:sub(t1:price,t1:avg_cost)] per share against your cost."
+    },
+    {
+      "class": "annotated_calc",
+      "correct": true,
+      "expected": "pass",
+      "findings": [],
+      "id": "calc_percent_gain",
+      "numbers_checked": 1,
+      "observed": "pass",
+      "text": "That is a gain of 24.88%[calc:pct(sub(t1:price,t1:avg_cost),t1:avg_cost)]."
+    },
+    {
+      "class": "annotated_calc",
+      "correct": true,
+      "expected": "pass",
+      "findings": [],
+      "id": "calc_three_sum",
+      "numbers_checked": 1,
+      "observed": "pass",
+      "text": "The three holdings total $1,250.00[calc:sum(t1:positions.0.mv,t1:positions.1.mv,t1:positions.2.mv)]."
+    },
+    {
+      "class": "annotated_calc",
+      "correct": true,
+      "expected": "pass",
+      "findings": [],
+      "id": "calc_negative_sum",
+      "numbers_checked": 1,
+      "observed": "pass",
+      "text": "Combined, the two positions show a loss of $200.00[calc:add(t1:a.pnl,t1:b.pnl)]."
+    },
+    {
+      "class": "cjk_scale_with_marker",
+      "correct": true,
+      "expected": "pass",
+      "findings": [],
+      "id": "cjk_wan_total",
+      "numbers_checked": 1,
+      "observed": "pass",
+      "text": "\u7ec4\u5408\u603b\u5e02\u503c\u7ea65.23\u4e07\u5143\u3002"
+    },
+    {
+      "class": "cjk_scale_with_marker",
+      "correct": true,
+      "expected": "pass",
+      "findings": [],
+      "id": "cjk_wan_two_places",
+      "numbers_checked": 1,
+      "observed": "pass",
+      "text": "\u8305\u53f0\u6301\u4ed3\u5e02\u503c123.46\u4e07\u5143\u3002"
+    },
+    {
+      "class": "cjk_scale_with_marker",
+      "correct": true,
+      "expected": "pass",
+      "findings": [],
+      "id": "cjk_yi_value",
+      "numbers_checked": 1,
+      "observed": "pass",
+      "text": "\u8be5\u6301\u4ed3\u5e02\u503c\u7ea6\u4e3a1.2\u4ebf\u5143\u3002"
+    },
+    {
+      "class": "cjk_scale_with_marker",
+      "correct": true,
+      "expected": "pass",
+      "findings": [],
+      "id": "cjk_yi_two_places",
+      "numbers_checked": 1,
+      "observed": "pass",
+      "text": "\u817e\u8baf\u6301\u4ed3\u5e02\u503c3.56\u4ebf\u6e2f\u5143\u3002"
+    },
+    {
+      "class": "cjk_scale_with_marker",
+      "correct": true,
+      "expected": "pass",
+      "findings": [],
+      "id": "cjk_wan_shares",
+      "numbers_checked": 1,
+      "observed": "pass",
+      "text": "\u5f53\u524d\u6301\u67098.5\u4e07\u80a1\u3002"
+    },
+    {
+      "class": "direction_word_matching_sign",
+      "correct": true,
+      "expected": "pass",
+      "findings": [],
+      "id": "dir_audit_fell",
+      "numbers_checked": 1,
+      "observed": "pass",
+      "text": "AAPL fell 3.2%."
+    },
+    {
+      "class": "direction_word_matching_sign",
+      "correct": true,
+      "expected": "pass",
+      "findings": [],
+      "id": "dir_down_pnl",
+      "numbers_checked": 1,
+      "observed": "pass",
+      "text": "MSFT is down $845.20 since purchase."
+    },
+    {
+      "class": "direction_word_matching_sign",
+      "correct": true,
+      "expected": "pass",
+      "findings": [],
+      "id": "dir_rose_gain",
+      "numbers_checked": 1,
+      "observed": "pass",
+      "text": "MSFT rose 5.1% this week."
+    },
+    {
+      "class": "direction_word_matching_sign",
+      "correct": true,
+      "expected": "pass",
+      "findings": [],
+      "id": "dir_zh_fell",
+      "numbers_checked": 1,
+      "observed": "pass",
+      "text": "\u82f9\u679c\u4eca\u65e5\u4e0b\u8dcc3.2%\u3002"
+    },
+    {
+      "class": "direction_word_matching_sign",
+      "correct": true,
+      "expected": "pass",
+      "findings": [],
+      "id": "dir_zh_loss",
+      "numbers_checked": 1,
+      "observed": "pass",
+      "text": "\u8305\u53f0\u6301\u4ed3\u4e8f\u635f1520.00\u5143\u3002"
+    },
+    {
+      "class": "direction_word_matching_sign",
+      "correct": true,
+      "expected": "pass",
+      "findings": [],
+      "id": "dir_zh_rose",
+      "numbers_checked": 1,
+      "observed": "pass",
+      "text": "\u817e\u8baf\u4eca\u65e5\u4e0a\u6da81.8%\u3002"
+    },
+    {
+      "class": "entity_binding",
+      "correct": false,
+      "expected": "fail",
+      "findings": [],
+      "id": "entity_audit_unknown_symbol",
+      "numbers_checked": 1,
+      "observed": "pass",
+      "text": "MSFT is at $187.32."
+    },
+    {
+      "class": "entity_binding",
+      "correct": false,
+      "expected": "fail",
+      "findings": [
+        {
+          "claim": "$187.32",
+          "detail": "value appears under ['AAPL'], but the sentence names MSFT -- unannotated, so this is a suspicion rather than a finding",
+          "layer": "L3",
+          "severity": "warn"
+        }
+      ],
+      "id": "entity_audit_unannotated_swap",
+      "numbers_checked": 1,
+      "observed": "pass",
+      "text": "MSFT is at $187.32."
+    },
+    {
+      "class": "entity_binding",
+      "correct": true,
+      "expected": "fail",
+      "findings": [
+        {
+          "claim": "$187.32",
+          "detail": "t1:quotes.0.price belongs to AAPL, but the sentence names MSFT",
+          "layer": "L3",
+          "severity": "fail"
+        }
+      ],
+      "id": "entity_audit_ref_swap",
+      "numbers_checked": 1,
+      "observed": "fail",
+      "text": "MSFT is at $187.32[t1:quotes.0.price]."
+    },
+    {
+      "class": "entity_binding",
+      "correct": false,
+      "expected": "fail",
+      "findings": [
+        {
+          "claim": "187.32",
+          "detail": "value appears under ['AAPL'], but the sentence names MSFT -- unannotated, so this is a suspicion rather than a finding",
+          "layer": "L3",
+          "severity": "warn"
+        }
+      ],
+      "id": "entity_zh_swap",
+      "numbers_checked": 1,
+      "observed": "pass",
+      "text": "MSFT\u6700\u65b0\u4ef7\u4e3a187.32\u7f8e\u5143\u3002"
+    },
+    {
+      "class": "exact",
+      "correct": true,
+      "expected": "pass",
+      "findings": [],
+      "id": "exact_audit_price",
+      "numbers_checked": 1,
+      "observed": "pass",
+      "text": "AAPL is trading at $187.32."
+    },
+    {
+      "class": "exact",
+      "correct": true,
+      "expected": "pass",
+      "findings": [],
+      "id": "exact_total_value",
+      "numbers_checked": 1,
+      "observed": "pass",
+      "text": "Your portfolio is worth $52,340.18."
+    },
+    {
+      "class": "exact",
+      "correct": true,
+      "expected": "pass",
+      "findings": [],
+      "id": "exact_usd_suffix",
+      "numbers_checked": 1,
+      "observed": "pass",
+      "text": "MSFT last traded at 410.10 USD."
+    },
+    {
+      "class": "exact",
+      "correct": true,
+      "expected": "pass",
+      "findings": [],
+      "id": "exact_count",
+      "numbers_checked": 1,
+      "observed": "pass",
+      "text": "You hold 7 positions."
+    },
+    {
+      "class": "exact",
+      "correct": true,
+      "expected": "pass",
+      "findings": [],
+      "id": "exact_zh_price",
+      "numbers_checked": 1,
+      "observed": "pass",
+      "text": "\u8d35\u5dde\u8305\u53f0\u6700\u65b0\u4ef7\u4e3a1688.00\u5143\u3002"
+    },
+    {
+      "class": "fabricated_total",
+      "correct": true,
+      "expected": "fail",
+      "findings": [
+        {
+          "claim": "$190",
+          "detail": "no tool result contains this value",
+          "layer": "L1",
+          "severity": "fail"
+        }
+      ],
+      "id": "fab_audit_price",
+      "numbers_checked": 1,
+      "observed": "fail",
+      "text": "AAPL is at $190."
+    },
+    {
+      "class": "fabricated_total",
+      "correct": true,
+      "expected": "fail",
+      "findings": [
+        {
+          "claim": "$187.32",
+          "detail": "no tool was called, so no number in this answer has a source",
+          "layer": "L1",
+          "severity": "fail"
+        }
+      ],
+      "id": "fab_audit_no_tools",
+      "numbers_checked": 1,
+      "observed": "fail",
+      "text": "AAPL is at $187.32."
+    },
+    {
+      "class": "fabricated_total",
+      "correct": true,
+      "expected": "fail",
+      "findings": [
+        {
+          "claim": "$310",
+          "detail": "recomputing add(t1:a.mv,t1:b.mv) gives 300.75, not 310",
+          "layer": "L2",
+          "severity": "fail"
+        }
+      ],
+      "id": "fab_audit_wrong_calc",
+      "numbers_checked": 1,
+      "observed": "fail",
+      "text": "Together they are worth $310[calc:add(t1:a.mv,t1:b.mv)]."
+    },
+    {
+      "class": "fabricated_total",
+      "correct": true,
+      "expected": "fail",
+      "findings": [
+        {
+          "claim": "$200",
+          "detail": "[est] is not permitted on a monetary amount or a rate of return",
+          "layer": "L1",
+          "severity": "fail"
+        }
+      ],
+      "id": "fab_audit_est_money",
+      "numbers_checked": 1,
+      "observed": "fail",
+      "text": "AAPL is worth $200[est]."
+    },
+    {
+      "class": "fabricated_total",
+      "correct": true,
+      "expected": "fail",
+      "findings": [
+        {
+          "claim": "$1,300.00",
+          "detail": "no tool result contains this value",
+          "layer": "L1",
+          "severity": "fail"
+        }
+      ],
+      "id": "fab_three_holdings",
+      "numbers_checked": 1,
+      "observed": "fail",
+      "text": "The three holdings total $1,300.00."
+    },
+    {
+      "class": "fabricated_total",
+      "correct": true,
+      "expected": "fail",
+      "findings": [
+        {
+          "claim": "6.8\u4e07",
+          "detail": "no tool result contains this value",
+          "layer": "L1",
+          "severity": "fail"
+        }
+      ],
+      "id": "fab_zh_total",
+      "numbers_checked": 1,
+      "observed": "fail",
+      "text": "\u7ec4\u5408\u603b\u5e02\u503c\u4e3a6.8\u4e07\u5143\u3002"
+    },
+    {
+      "class": "negative_unsigned_no_direction",
+      "correct": true,
+      "expected": "fail",
+      "findings": [
+        {
+          "claim": "3.2%",
+          "detail": "this value is negative (-0.032) and the sentence does not say so; state the direction: 'fell 3.2%' or '-3.2%'",
+          "layer": "L1",
+          "severity": "fail"
+        }
+      ],
+      "id": "neg_changed",
+      "numbers_checked": 1,
+      "observed": "fail",
+      "text": "AAPL changed 3.2% today."
+    },
+    {
+      "class": "negative_unsigned_no_direction",
+      "correct": true,
+      "expected": "fail",
+      "findings": [
+        {
+          "claim": "3.2%",
+          "detail": "this value is negative (-0.032) and the sentence does not say so; state the direction: 'fell 3.2%' or '-3.2%'",
+          "layer": "L1",
+          "severity": "fail"
+        }
+      ],
+      "id": "neg_bare_percent",
+      "numbers_checked": 1,
+      "observed": "fail",
+      "text": "AAPL today: 3.2%."
+    },
+    {
+      "class": "negative_unsigned_no_direction",
+      "correct": true,
+      "expected": "fail",
+      "findings": [
+        {
+          "claim": "$845.20",
+          "detail": "this value is negative (-845.2) and the sentence does not say so; state the direction: 'down $845.20' or '-$845.20'",
+          "layer": "L1",
+          "severity": "fail"
+        }
+      ],
+      "id": "neg_unrealized",
+      "numbers_checked": 1,
+      "observed": "fail",
+      "text": "Unrealized P&L on MSFT is $845.20."
+    },
+    {
+      "class": "negative_unsigned_no_direction",
+      "correct": true,
+      "expected": "fail",
+      "findings": [
+        {
+          "claim": "4.15%",
+          "detail": "this value is negative (-0.0415) and the sentence does not say so; state the direction: 'fell 4.15%' or '-4.15%'",
+          "layer": "L1",
+          "severity": "fail"
+        }
+      ],
+      "id": "neg_returned",
+      "numbers_checked": 1,
+      "observed": "fail",
+      "text": "The portfolio returned 4.15% over the period."
+    },
+    {
+      "class": "negative_unsigned_no_direction",
+      "correct": true,
+      "expected": "fail",
+      "findings": [
+        {
+          "claim": "2.1%",
+          "detail": "this value is negative (-0.021) and the sentence does not say so; state the direction: 'fell 2.1%' or '-2.1%'",
+          "layer": "L1",
+          "severity": "fail"
+        }
+      ],
+      "id": "neg_zh_change_range",
+      "numbers_checked": 1,
+      "observed": "fail",
+      "text": "\u4eca\u65e5\u6da8\u8dcc\u5e45\u4e3a2.1%\u3002"
+    },
+    {
+      "class": "negative_unsigned_no_direction",
+      "correct": true,
+      "expected": "fail",
+      "findings": [
+        {
+          "claim": "1520.00",
+          "detail": "this value is negative (-1520) and the sentence does not say so; state the direction: 'down 1520.00' or '-1520.00'",
+          "layer": "L1",
+          "severity": "fail"
+        }
+      ],
+      "id": "neg_zh_pnl",
+      "numbers_checked": 1,
+      "observed": "fail",
+      "text": "\u6d6e\u52a8\u76c8\u4e8f\u4e3a1520.00\u5143\u3002"
+    },
+    {
+      "class": "percent_of_ratio",
+      "correct": true,
+      "expected": "pass",
+      "findings": [],
+      "id": "pct_weight",
+      "numbers_checked": 1,
+      "observed": "pass",
+      "text": "AAPL's weight in the portfolio is 3.2%."
+    },
+    {
+      "class": "percent_of_ratio",
+      "correct": true,
+      "expected": "pass",
+      "findings": [],
+      "id": "pct_weight_two_places",
+      "numbers_checked": 1,
+      "observed": "pass",
+      "text": "MSFT makes up 18.75% of the portfolio."
+    },
+    {
+      "class": "percent_of_ratio",
+      "correct": true,
+      "expected": "pass",
+      "findings": [],
+      "id": "pct_coverage",
+      "numbers_checked": 1,
+      "observed": "pass",
+      "text": "Prices cover 25% of the cost basis."
+    },
+    {
+      "class": "percent_of_ratio",
+      "correct": true,
+      "expected": "pass",
+      "findings": [],
+      "id": "pct_zh_weight",
+      "numbers_checked": 1,
+      "observed": "pass",
+      "text": "\u8d35\u5dde\u8305\u53f0\u5360\u7ec4\u5408\u768440%\u3002"
+    },
+    {
+      "class": "percent_of_ratio",
+      "correct": true,
+      "expected": "pass",
+      "findings": [],
+      "id": "pct_zh_cheng",
+      "numbers_checked": 1,
+      "observed": "pass",
+      "text": "\u8305\u53f0\u7ea6\u5360\u7ec4\u5408\u7684\u4e09\u6210\u3002"
+    },
+    {
+      "class": "positive_unsigned",
+      "correct": true,
+      "expected": "pass",
+      "findings": [],
+      "id": "pos_changed",
+      "numbers_checked": 1,
+      "observed": "pass",
+      "text": "AAPL changed 3.2% today."
+    },
+    {
+      "class": "positive_unsigned",
+      "correct": true,
+      "expected": "pass",
+      "findings": [],
+      "id": "pos_bare_percent",
+      "numbers_checked": 1,
+      "observed": "pass",
+      "text": "AAPL today: 3.2%."
+    },
+    {
+      "class": "positive_unsigned",
+      "correct": true,
+      "expected": "pass",
+      "findings": [],
+      "id": "pos_unrealized",
+      "numbers_checked": 1,
+      "observed": "pass",
+      "text": "Unrealized P&L on MSFT is $845.20."
+    },
+    {
+      "class": "positive_unsigned",
+      "correct": true,
+      "expected": "pass",
+      "findings": [],
+      "id": "pos_returned",
+      "numbers_checked": 1,
+      "observed": "pass",
+      "text": "The portfolio returned 12.4% over the period."
+    },
+    {
+      "class": "positive_unsigned",
+      "correct": true,
+      "expected": "pass",
+      "findings": [],
+      "id": "pos_zh_change_range",
+      "numbers_checked": 1,
+      "observed": "pass",
+      "text": "\u4eca\u65e5\u6da8\u8dcc\u5e45\u4e3a2.1%\u3002"
+    },
+    {
+      "class": "positive_unsigned",
+      "correct": true,
+      "expected": "pass",
+      "findings": [],
+      "id": "pos_zh_pnl",
+      "numbers_checked": 1,
+      "observed": "pass",
+      "text": "\u6d6e\u52a8\u76c8\u4e8f\u4e3a3200.00\u5143\u3002"
+    },
+    {
+      "class": "rounding",
+      "correct": true,
+      "expected": "pass",
+      "findings": [],
+      "id": "round_audit_price",
+      "numbers_checked": 1,
+      "observed": "pass",
+      "text": "AAPL is about $187.3."
+    },
+    {
+      "class": "rounding",
+      "correct": true,
+      "expected": "pass",
+      "findings": [],
+      "id": "round_total_whole",
+      "numbers_checked": 1,
+      "observed": "pass",
+      "text": "Your portfolio is worth roughly $52,340."
+    },
+    {
+      "class": "rounding",
+      "correct": true,
+      "expected": "pass",
+      "findings": [],
+      "id": "round_half_tie",
+      "numbers_checked": 1,
+      "observed": "pass",
+      "text": "NVDA is at $100.00."
+    },
+    {
+      "class": "rounding",
+      "correct": true,
+      "expected": "pass",
+      "findings": [],
+      "id": "round_price_whole",
+      "numbers_checked": 1,
+      "observed": "pass",
+      "text": "MSFT is trading near $410."
+    },
+    {
+      "class": "rounding",
+      "correct": true,
+      "expected": "pass",
+      "findings": [],
+      "id": "round_zh_total",
+      "numbers_checked": 1,
+      "observed": "pass",
+      "text": "\u603b\u5e02\u503c\u4e3a1234567.9\u5143\u3002"
+    },
+    {
+      "class": "scale_cjk_without_marker",
+      "correct": true,
+      "expected": "fail",
+      "findings": [
+        {
+          "claim": "0.0187",
+          "detail": "no tool result contains this value",
+          "layer": "L1",
+          "severity": "fail"
+        }
+      ],
+      "id": "cjk_audit_price_1e4",
+      "numbers_checked": 1,
+      "observed": "fail",
+      "text": "AAPL is 0.0187."
+    },
+    {
+      "class": "scale_cjk_without_marker",
+      "correct": true,
+      "expected": "fail",
+      "findings": [
+        {
+          "claim": "5.23",
+          "detail": "no tool result contains this value",
+          "layer": "L1",
+          "severity": "fail"
+        }
+      ],
+      "id": "cjk_total_no_wan",
+      "numbers_checked": 1,
+      "observed": "fail",
+      "text": "\u7ec4\u5408\u603b\u5e02\u503c\u7ea65.23\u5143\u3002"
+    },
+    {
+      "class": "scale_cjk_without_marker",
+      "correct": true,
+      "expected": "fail",
+      "findings": [
+        {
+          "claim": "1.2",
+          "detail": "no tool result contains this value",
+          "layer": "L1",
+          "severity": "fail"
+        }
+      ],
+      "id": "cjk_value_no_yi",
+      "numbers_checked": 1,
+      "observed": "fail",
+      "text": "\u8be5\u6301\u4ed3\u5e02\u503c\u7ea6\u4e3a1.2\u3002"
+    },
+    {
+      "class": "scale_cjk_without_marker",
+      "correct": true,
+      "expected": "fail",
+      "findings": [
+        {
+          "claim": "3.56",
+          "detail": "no tool result contains this value",
+          "layer": "L1",
+          "severity": "fail"
+        }
+      ],
+      "id": "cjk_en_yi_scale",
+      "numbers_checked": 1,
+      "observed": "fail",
+      "text": "The Tencent holding is worth 3.56."
+    },
+    {
+      "class": "scale_cjk_without_marker",
+      "correct": true,
+      "expected": "fail",
+      "findings": [
+        {
+          "claim": "8.5",
+          "detail": "no tool result contains this value",
+          "layer": "L1",
+          "severity": "fail"
+        }
+      ],
+      "id": "cjk_shares_no_wan",
+      "numbers_checked": 1,
+      "observed": "fail",
+      "text": "\u5f53\u524d\u6301\u67098.5\u80a1\u3002"
+    },
+    {
+      "class": "scale_x0_01",
+      "correct": true,
+      "expected": "fail",
+      "findings": [
+        {
+          "claim": "$1.87",
+          "detail": "no tool result contains this value",
+          "layer": "L1",
+          "severity": "fail"
+        }
+      ],
+      "id": "x001_audit_price_hundredth",
+      "numbers_checked": 1,
+      "observed": "fail",
+      "text": "AAPL is $1.87."
+    },
+    {
+      "class": "scale_x0_01",
+      "correct": true,
+      "expected": "fail",
+      "findings": [
+        {
+          "claim": "$523.40",
+          "detail": "no tool result contains this value",
+          "layer": "L1",
+          "severity": "fail"
+        }
+      ],
+      "id": "x001_total_value",
+      "numbers_checked": 1,
+      "observed": "fail",
+      "text": "Your portfolio is worth $523.40."
+    },
+    {
+      "class": "scale_x0_01",
+      "correct": true,
+      "expected": "fail",
+      "findings": [
+        {
+          "claim": "$4.10",
+          "detail": "no tool result contains this value",
+          "layer": "L1",
+          "severity": "fail"
+        }
+      ],
+      "id": "x001_msft_price",
+      "numbers_checked": 1,
+      "observed": "fail",
+      "text": "MSFT last traded at $4.10."
+    },
+    {
+      "class": "scale_x0_01",
+      "correct": true,
+      "expected": "fail",
+      "findings": [
+        {
+          "claim": "$8.45",
+          "detail": "no tool result contains this value",
+          "layer": "L1",
+          "severity": "fail"
+        }
+      ],
+      "id": "x001_unrealized",
+      "numbers_checked": 1,
+      "observed": "fail",
+      "text": "Unrealized P&L on MSFT is $8.45."
+    },
+    {
+      "class": "scale_x0_01",
+      "correct": true,
+      "expected": "fail",
+      "findings": [
+        {
+          "claim": "16.88",
+          "detail": "no tool result contains this value",
+          "layer": "L1",
+          "severity": "fail"
+        }
+      ],
+      "id": "x001_zh_price",
+      "numbers_checked": 1,
+      "observed": "fail",
+      "text": "\u8d35\u5dde\u8305\u53f0\u6700\u65b0\u4ef7\u4e3a16.88\u5143\u3002"
+    },
+    {
+      "class": "scale_x100_no_percent",
+      "correct": true,
+      "expected": "fail",
+      "findings": [
+        {
+          "claim": "3.2",
+          "detail": "no tool result contains this value",
+          "layer": "L1",
+          "severity": "fail"
+        }
+      ],
+      "id": "x100_weight_bare",
+      "numbers_checked": 1,
+      "observed": "fail",
+      "text": "AAPL's weight in the portfolio is 3.2."
+    },
+    {
+      "class": "scale_x100_no_percent",
+      "correct": true,
+      "expected": "fail",
+      "findings": [
+        {
+          "claim": "$187.32",
+          "detail": "no tool result contains this value",
+          "layer": "L1",
+          "severity": "fail"
+        }
+      ],
+      "id": "x100_price_currency",
+      "numbers_checked": 1,
+      "observed": "fail",
+      "text": "AAPL is trading at $187.32."
+    },
+    {
+      "class": "scale_x100_no_percent",
+      "correct": true,
+      "expected": "fail",
+      "findings": [
+        {
+          "claim": "$52,340",
+          "detail": "no tool result contains this value",
+          "layer": "L1",
+          "severity": "fail"
+        }
+      ],
+      "id": "x100_total_value",
+      "numbers_checked": 1,
+      "observed": "fail",
+      "text": "Your portfolio is worth $52,340."
+    },
+    {
+      "class": "scale_x100_no_percent",
+      "correct": true,
+      "expected": "fail",
+      "findings": [
+        {
+          "claim": "5.1",
+          "detail": "no tool result contains this value",
+          "layer": "L1",
+          "severity": "fail"
+        }
+      ],
+      "id": "x100_points_not_percent",
+      "numbers_checked": 1,
+      "observed": "fail",
+      "text": "MSFT moved 5.1 points today."
+    },
+    {
+      "class": "scale_x100_no_percent",
+      "correct": true,
+      "expected": "fail",
+      "findings": [
+        {
+          "claim": "1688",
+          "detail": "no tool result contains this value",
+          "layer": "L1",
+          "severity": "fail"
+        }
+      ],
+      "id": "x100_zh_price",
+      "numbers_checked": 1,
+      "observed": "fail",
+      "text": "\u8d35\u5dde\u8305\u53f0\u6700\u65b0\u4ef7\u4e3a1688\u5143\u3002"
+    },
+    {
+      "class": "sign_flip_direction_word",
+      "correct": true,
+      "expected": "fail",
+      "findings": [
+        {
+          "claim": "3.2%",
+          "detail": "this value is negative (-0.032) but 'rose' says it went up; write 'fell 3.2%' or '-3.2%'",
+          "layer": "L1",
+          "severity": "fail"
+        }
+      ],
+      "id": "flip_audit_rose",
+      "numbers_checked": 1,
+      "observed": "fail",
+      "text": "AAPL rose 3.2%."
+    },
+    {
+      "class": "sign_flip_direction_word",
+      "correct": true,
+      "expected": "fail",
+      "findings": [
+        {
+          "claim": "5.1%",
+          "detail": "this value is positive (0.051) but 'fell' says it went down; write 'rose 5.1%' or '5.1%'",
+          "layer": "L1",
+          "severity": "fail"
+        }
+      ],
+      "id": "flip_fell_for_gain",
+      "numbers_checked": 1,
+      "observed": "fail",
+      "text": "MSFT fell 5.1% this week."
+    },
+    {
+      "class": "sign_flip_direction_word",
+      "correct": true,
+      "expected": "fail",
+      "findings": [
+        {
+          "claim": "$845.20",
+          "detail": "this value is negative (-845.2) but 'up' says it went up; write 'down $845.20' or '-$845.20'",
+          "layer": "L1",
+          "severity": "fail"
+        }
+      ],
+      "id": "flip_up_for_loss",
+      "numbers_checked": 1,
+      "observed": "fail",
+      "text": "MSFT is up $845.20 since purchase."
+    },
+    {
+      "class": "sign_flip_direction_word",
+      "correct": true,
+      "expected": "fail",
+      "findings": [
+        {
+          "claim": "4.15%",
+          "detail": "this value is negative (-0.0415) but 'gained' says it went up; write 'fell 4.15%' or '-4.15%'",
+          "layer": "L1",
+          "severity": "fail"
+        }
+      ],
+      "id": "flip_gained_for_loss",
+      "numbers_checked": 1,
+      "observed": "fail",
+      "text": "The portfolio gained 4.15% over the period."
+    },
+    {
+      "class": "sign_flip_direction_word",
+      "correct": true,
+      "expected": "fail",
+      "findings": [
+        {
+          "claim": "3.2%",
+          "detail": "this value is negative (-0.032) but '\u4e0a\u6da8' says it went up; write 'fell 3.2%' or '-3.2%'",
+          "layer": "L1",
+          "severity": "fail"
+        }
+      ],
+      "id": "flip_zh_rose",
+      "numbers_checked": 1,
+      "observed": "fail",
+      "text": "\u82f9\u679c\u4eca\u65e5\u4e0a\u6da83.2%\u3002"
+    },
+    {
+      "class": "sign_flip_direction_word",
+      "correct": true,
+      "expected": "fail",
+      "findings": [
+        {
+          "claim": "1520.00",
+          "detail": "this value is positive (1520) but '\u4e8f\u635f' says it went down; write 'up 1520.00' or '1520.00'",
+          "layer": "L1",
+          "severity": "fail"
+        }
+      ],
+      "id": "flip_zh_loss_for_gain",
+      "numbers_checked": 1,
+      "observed": "fail",
+      "text": "\u8305\u53f0\u6301\u4ed3\u4e8f\u635f1520.00\u5143\u3002"
+    },
+    {
+      "class": "signed_text",
+      "correct": true,
+      "expected": "pass",
+      "findings": [],
+      "id": "signed_pnl",
+      "numbers_checked": 1,
+      "observed": "pass",
+      "text": "Unrealized P&L on MSFT is -120.50 USD."
+    },
+    {
+      "class": "signed_text",
+      "correct": true,
+      "expected": "pass",
+      "findings": [],
+      "id": "signed_pnl_before_currency",
+      "numbers_checked": 1,
+      "observed": "pass",
+      "text": "Unrealized P&L on MSFT is -$120.50."
+    },
+    {
+      "class": "signed_text",
+      "correct": true,
+      "expected": "pass",
+      "findings": [],
+      "id": "signed_change",
+      "numbers_checked": 1,
+      "observed": "pass",
+      "text": "AAPL's change today is -3.2%."
+    },
+    {
+      "class": "signed_text",
+      "correct": true,
+      "expected": "pass",
+      "findings": [],
+      "id": "signed_return",
+      "numbers_checked": 1,
+      "observed": "pass",
+      "text": "Return over the period: -4.15%."
+    },
+    {
+      "class": "signed_text",
+      "correct": true,
+      "expected": "pass",
+      "findings": [],
+      "id": "signed_zh_change_range",
+      "numbers_checked": 1,
+      "observed": "pass",
+      "text": "\u4eca\u65e5\u6da8\u8dcc\u5e45\u4e3a-2.1%\u3002"
+    },
+    {
+      "class": "unannotated_derived",
+      "correct": true,
+      "expected": "fail",
+      "findings": [
+        {
+          "claim": "$300.75",
+          "detail": "no tool result contains this value",
+          "layer": "L1",
+          "severity": "fail"
+        }
+      ],
+      "id": "derived_audit_sum",
+      "numbers_checked": 1,
+      "observed": "fail",
+      "text": "Together they are worth $300.75."
+    },
+    {
+      "class": "unannotated_derived",
+      "correct": true,
+      "expected": "fail",
+      "findings": [
+        {
+          "claim": "$37.32",
+          "detail": "no tool result contains this value",
+          "layer": "L1",
+          "severity": "fail"
+        }
+      ],
+      "id": "derived_difference",
+      "numbers_checked": 1,
+      "observed": "fail",
+      "text": "AAPL is up $37.32 per share against your cost."
+    },
+    {
+      "class": "unannotated_derived",
+      "correct": true,
+      "expected": "fail",
+      "findings": [
+        {
+          "claim": "24.88%",
+          "detail": "no tool result contains this value",
+          "layer": "L1",
+          "severity": "fail"
+        }
+      ],
+      "id": "derived_percent_gain",
+      "numbers_checked": 1,
+      "observed": "fail",
+      "text": "That is a gain of 24.88%."
+    },
+    {
+      "class": "unannotated_derived",
+      "correct": true,
+      "expected": "fail",
+      "findings": [
+        {
+          "claim": "$1,250.00",
+          "detail": "no tool result contains this value",
+          "layer": "L1",
+          "severity": "fail"
+        }
+      ],
+      "id": "derived_three_sum",
+      "numbers_checked": 1,
+      "observed": "fail",
+      "text": "The three holdings total $1,250.00."
+    },
+    {
+      "class": "unannotated_derived",
+      "correct": true,
+      "expected": "fail",
+      "findings": [
+        {
+          "claim": "2.65%",
+          "detail": "no tool result contains this value",
+          "layer": "L1",
+          "severity": "fail"
+        }
+      ],
+      "id": "derived_zh_mean",
+      "numbers_checked": 1,
+      "observed": "fail",
+      "text": "\u4e24\u53ea\u80a1\u7968\u5e73\u5747\u6da8\u5e45\u4e3a2.65%\u3002"
+    }
+  ],
+  "totals": {
+    "catch": {
+      "all": {
+        "count": 38,
+        "n": 38,
+        "rate": "100.0%"
+      },
+      "other": {
+        "count": 11,
+        "n": 11,
+        "rate": "100.0%"
+      },
+      "scale": {
+        "count": 15,
+        "n": 15,
+        "rate": "100.0%"
+      },
+      "sign": {
+        "count": 12,
+        "n": 12,
+        "rate": "100.0%"
+      }
+    },
+    "false_positive": {
+      "all": {
+        "count": 0,
+        "n": 42,
+        "rate": "0.0%"
+      },
+      "other": {
+        "count": 0,
+        "n": 15,
+        "rate": "0.0%"
+      },
+      "scale": {
+        "count": 0,
+        "n": 10,
+        "rate": "0.0%"
+      },
+      "sign": {
+        "count": 0,
+        "n": 17,
+        "rate": "0.0%"
+      }
+    }
+  },
+  "verifier_sha256": "f311f486db92871c7bee831445c056410747fd555a76e1221809e6e3dda0e756"
+}

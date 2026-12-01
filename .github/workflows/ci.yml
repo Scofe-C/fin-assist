@@ -18,7 +18,7 @@
 #   Runs here:  ruff, no-float-money, ascii source, import-linter, openapi
 #               drift, doc links, frontend token, frontend money, skill
 #               format, eslint + next build, unit (Linux + Windows), contract
-#               (with Postgres AND Redis), regime A eval.
+#               (with Postgres AND Redis), regime A eval, verifier corpus.
 #   Does NOT:   scripts/check_message_catalogues.py, vitest, api-types drift,
 #               tests/e2e. Four rows scripts/check_all.py has and this file
 #               does not, which is why that script is still what guards a
@@ -249,6 +249,11 @@ jobs:
           version: ${{ env.UV_VERSION }}
           enable-cache: true
       - run: uv sync --frozen --all-groups
+
+      # Pure, so first: no service has to be up for it to go red. It fails when any
+      # corpus class catches less, or flags more, than the committed report.
+      - name: verifier corpus has not regressed
+        run: uv run python scripts/eval_verifier_corpus.py --check evals/reports/verifier_corpus.json
 
       # `upgrade head` and nothing else. The world owns its user, its accounts,
       # its instruments, its bars and its Redis keys -- everything except the
