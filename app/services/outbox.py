@@ -5,8 +5,9 @@ due rows, tries to send them, and records what happened -- there is no queue in
 memory, no retry timer, and no state that survives the process. Everything the
 sender knows is in the table, which is what makes a SIGKILL mid-send survivable:
 the transaction rolls back, the row is unlocked, and the next pass tries again.
-At-least-once, with `dedup_key` upstream making the duplicate impossible to
-observe.
+
+At-least-once. `dedup_key` prevents duplicate rows, not duplicate sends: a mail is
+sent again if SMTP accepted it before the commit, or if the job lost its lease mid-send.
 
 ## Two failure kinds, not one
 

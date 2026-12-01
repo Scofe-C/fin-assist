@@ -1,10 +1,9 @@
 """Job queue SQL. No business logic lives here -- only statements.
 
 Postgres is the queue rather than Celery because the outbox has to share its
-transaction: a single user has no need for horizontal scaling, but alert email
-must be exactly-once, and co-locating the queue with the outbox erases the
-"the task ran but the email was never queued" window by construction rather
-than by testing (Block 01 section 2).
+transaction: a single user has no need for horizontal scaling, and co-locating the
+queue with the outbox erases the "the task ran but the email was never queued"
+window by construction rather than by testing (Block 01 section 2).
 
 Delivery is at-least-once with idempotent handlers, not exactly-once:
 
@@ -231,6 +230,8 @@ async def reap_stale(conn: AsyncConnection, older_than: timedelta = STALE_LOCK) 
 
 async def queue_depth(conn: AsyncConnection) -> dict[str, int]:
     """Row count per state. Every state is present, zero-filled.
+
+    'failed' is reserved: the CHECK admits it and no code writes it, so it reads 0.
 
     Zero-filling matters for /metrics: a series that disappears when the count
     reaches zero is indistinguishable from a series that was never exported,

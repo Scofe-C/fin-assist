@@ -17,7 +17,7 @@ from decimal import Decimal
 
 import pytest
 
-from app.api.metrics import _heartbeat_ages, _render, _stream_series
+from app.api.metrics import COUNTERS, _heartbeat_ages, _render, _stream_series
 from app.health.heartbeat import beat
 from app.health.stream_status import StreamStatus, publish
 
@@ -143,6 +143,15 @@ async def test_one_help_line_per_metric_however_many_instances_report():
     ):
         assert output.count(f"# HELP {name} ") == 1, name
         assert output.count(f"# TYPE {name} ") == 1, name
+
+
+def test_the_tick_series_is_a_counter_and_everything_else_a_gauge():
+    """`fin_stream_ticks_total` only grows within a streamer's lifetime, so it is a
+    counter; declared as a gauge, `rate()` would not handle its restart resets."""
+    sample = [({}, 3)]
+    assert "# TYPE fin_stream_ticks_total counter" in _render("fin_stream_ticks_total", "h", sample)
+    assert "# TYPE fin_outbox_pending gauge" in _render("fin_outbox_pending", "h", sample)
+    assert COUNTERS == {"fin_stream_ticks_total"}
 
 
 @pytest.mark.asyncio
