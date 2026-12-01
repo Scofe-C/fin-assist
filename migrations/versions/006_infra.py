@@ -5,10 +5,11 @@ Design doc: Block 02 section 6, Block 01 section 2.
 Must run after 005: outbox.alert_event_id has an FK to alert_event.
 
 Postgres doubles as the job queue instead of pulling in Celery. The
-deciding reason is that alert email must be exactly-once: putting the
-outbox and the queue in the same database and the same transaction erases
-the entire class of "the task ran but the email was never queued" and
-"the email went out twice" bugs.
+deciding reason is that the alert and its outbox row commit atomically:
+"the alert fired but no email was ever queued" cannot happen. Delivery is
+at-least-once -- dedup_key prevents duplicate rows, not duplicate sends.
+A mail is resent if SMTP accepted it before the commit, or if the sender
+lost its job lease mid-send.
 
 Two idempotency mechanisms, both nothing more than a unique constraint:
 
@@ -30,6 +31,8 @@ insert.)
 
 The two partial indexes are hot paths: job is scanned every minute, outbox
 every 30 seconds.
+
+job.state 'failed' is reserved: the CHECK admits it and no code writes it.
 
 Revision ID: 006_infra
 Revises: 005_alerts

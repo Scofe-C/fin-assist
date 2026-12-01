@@ -596,7 +596,7 @@ async def _queue_enrichment(
     `idempotency_key` is the outbox id and not None. A NULL key is how an event-driven
     job usually enqueues, but NULL never conflicts, so a replayed evaluation would queue
     a second job writing the same paragraph into the same row. The outbox row is already
-    the unit of exactly-once here.
+    the unit of deduplication here.
 
     `trading_day` is NULL, which `store/jobs.is_kind_done` filters on, so this kind can
     never be another job's prerequisite: nothing may wait on a step allowed to be

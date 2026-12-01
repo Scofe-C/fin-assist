@@ -1,12 +1,12 @@
 """GET /metrics -- Prometheus text exposition format, hand-rolled.
 
 No `prometheus_client` dependency: the format is a handful of lines and the export is a
-fixed set of gauges, so a library would add a dependency and an in-process registry to
+fixed set of series, so a library would add a dependency and an in-process registry to
 manage in exchange for nothing.
 
-Everything is queried live rather than accumulated in memory. These are gauges over
-database state, so there is no counter to lose across a restart and a scrape reflects
-reality rather than what this process happened to observe.
+Everything is queried live rather than accumulated in this process. Every series is a
+gauge except `fin_stream_ticks_total`, a counter: the streamer only increments it, and
+it resets when that process restarts, which `rate()` handles.
 
 What is worth alerting on, and why each one exists:
 
@@ -77,12 +77,16 @@ def _text(value: int | Decimal) -> str:
     return str(value) if isinstance(value, int) else format(value.normalize(), "f")
 
 
+COUNTERS: frozenset[str] = frozenset({"fin_stream_ticks_total"})
+
+
 def _render(
     name: str, help_text: str, samples: list[tuple[dict[str, str], int | Decimal]]
 ) -> list[str]:
     if not samples:
         return []
-    lines = [f"# HELP {name} {help_text}", f"# TYPE {name} gauge"]
+    kind = "counter" if name in COUNTERS else "gauge"
+    lines = [f"# HELP {name} {help_text}", f"# TYPE {name} {kind}"]
     for labels, raw in samples:
         value = _text(raw)
         if not labels:

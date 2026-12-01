@@ -36,7 +36,7 @@ storing it: two fields that can disagree eventually do.
 | Service | Role | Status |
 |---|---|---|
 | `postgres` | System of record, job queue, transactional outbox | built |
-| `redis` | Last price and rate-limit token bucket only; `--save ""`, no persistence | built |
+| `redis` | Last price, heartbeats and stream status only; `--save ""`, no persistence. A rate-limit token bucket was planned and is **not implemented** | built |
 | `migrate` | One-shot `alembic upgrade head`, runs before anything else | built |
 | `web-api` | FastAPI. REST plus chat SSE. Runs no scheduled work | partial (three answers to what a resource's identity is now coexist -- the natural key, a caller-supplied surrogate id and a row id -- and `user_preference` answers to two of them) |
 | `web-ui` | Next.js App Router. Thin BFF, no business logic | built (seven pages: the six of section 7's list plus `/settings`, which the brief never covered and `docs/blocks/06-frontend.md` counts instead. Nine `page.tsx` files -- the holdings detail and the two `/reports/[id]` sub-routes count with their page) |
@@ -152,7 +152,7 @@ built, and what the rest is waiting on, area by area, is
 | `valuation` | Value positions, period P&L, FX conversion at historical rates | partial (realized P&L at each transaction's own rate remains; period P&L, in `domain/series.py`, already converts each day at that day's rate) |
 | `risk_model` | Volatility, drawdown, anomaly scoring. Three components, zero prediction | partial (EWMA volatility, the anomaly score and six of eight portfolio metrics, persisted daily. No GARCH, no drawdown, and no benchmark evaluator) |
 | `alert_engine` | The alert state machine, its rule evaluation, and what this build can evaluate at all | partial (the machine is complete and `ACKED` has a producer; two of four rule types are evaluated, `drawdown_from_ref` on three of its four references, and `capability` says which of three reasons refuses the rest) |
-| `outbox` | Transactional outbox; exactly-once-observable notification | built (two channels and two windows, sized independently) |
+| `outbox` | Transactional outbox: the alert and its notification commit atomically; at-least-once email delivery | built (two channels and two windows, sized independently) |
 | `report` | Deterministic facts plus regenerable narrative | partial (facts, narrative, surface, delivery, preferences and backfill all built; five facts carry a reason token because this build has no producer for them) |
 | `agent_tools` | Validate, call, serialize. No calculation | partial (four tools over data that exists, plus `context_retrieve` and `load_skill`, the two written-down exceptions to the result envelope. `get_instrument_history`, `get_news`, `get_user_preferences` and `search_instruments` remain) |
 | `agent_runtime` | Tool loop, budget, context assembly, compaction, replay, and the nine prompt segments | partial (loop, budget, context, replay regime A, verification, run persistence, all three compaction layers, skill tiers 1 and 2 with tier 3 refused by the design, and three provider clients behind one unchanged seam, chosen per `trigger`. What is absent is **persistence** -- the summary lives for one turn, so a long thread is compressible rather than cheap) |
@@ -260,7 +260,10 @@ carried by structure, never by hue, because hue is the direction of money.
 
 ### Jobs and delivery
 
-- **At-least-once delivery, idempotent handlers.** Exactly-once is not pursued.
+- **At-least-once delivery, idempotent handlers.** Exactly-once is not pursued. The
+  outbox's `dedup_key` prevents duplicate rows, not duplicate sends: a mail is resent if
+  SMTP accepted it before the commit, or if the sender lost its job lease mid-send.
+- **`job.state = 'failed'` is reserved.** The CHECK admits it and no code writes it.
 - **Failures split two ways**: transient failures back off and retry; permanent
   failures (invalid payload, no registered handler) go straight to dead without
   consuming the retry budget.

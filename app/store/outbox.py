@@ -104,7 +104,7 @@ async def enqueue(
     None is the normal, expected outcome of a replayed evaluation, not an error.
     The job runner is at-least-once, so the same alert transition can be
     processed twice; the second insert collides on `dedup_key` and no second
-    mail exists. That is the entire exactly-once-observable mechanism.
+    row exists. This dedups rows, not sends: the sender is at-least-once.
     """
     cur = await conn.execute(
         """
