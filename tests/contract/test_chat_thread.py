@@ -38,6 +38,7 @@ from app.domain import threads
 from app.domain.ticks import Tick
 from app.settings import get_settings
 from app.store import lastprice
+from app.store import preferences as pref_store
 from app.store.db import close_pool, open_pool
 from app.store.redis import close_client, open_client
 from tests.contract.conftest import target_redis_url, target_url
@@ -357,6 +358,13 @@ async def test_a_preference_changed_mid_thread_does_not_reach_the_second_turn(
     not worked around.
     """
     await seed_price(redis_client)
+    conn = await fresh()
+    try:
+        # What web-api and worker do at startup, which ASGITransport does not run.
+        await pref_store.ensure_defaults(conn, user_id=DEMO_USER)
+    finally:
+        await conn.close()
+
     use_model(FIRST)
     thread_id = answer_of(await ask(api, "how is BTC"))["conversation_id"]
 
