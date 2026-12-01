@@ -263,3 +263,23 @@ jobs:
       # existed -- so `--require-services` costs nothing today and is what stops
       # a dead service from reading as a green tier tomorrow.
       - run: uv run pytest tests/eval -q --require-services
+
+  # The one check the main ruleset requires. A job that a failed `needs` skips
+  # reports `skipped`, which GitHub counts as passing, so this runs `if: always()`
+  # and fails unless every job it names succeeded. Required by this single name,
+  # a renamed matrix leg cannot leave the ruleset waiting for a check forever.
+  ci-ok:
+    name: ci-ok
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    if: always()
+    needs: [unit, gates, frontend, contract, eval]
+    steps:
+      - name: every job succeeded
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "needs results: $RESULTS"
+          for result in $RESULTS; do
+            [ "$result" = "success" ] || exit 1
+          done
