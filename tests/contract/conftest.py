@@ -14,7 +14,7 @@ not resolve from the host.
 from __future__ import annotations
 
 import os
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator
 from urllib.parse import urlparse, urlunparse
 
 import psycopg
@@ -24,7 +24,9 @@ import redis.exceptions
 from psycopg.rows import dict_row
 from redis.asyncio import Redis
 
+from app.settings import get_settings
 from tests.conftest import missing_service
+from tests.hermetic import isolate_settings
 
 DEFAULT_URL = "postgresql://fin:fin@localhost:5432/fin"
 DEFAULT_REDIS_URL = "redis://localhost:6379/0"
@@ -36,6 +38,17 @@ def target_url() -> str:
 
 def target_redis_url() -> str:
     return os.environ.get("TEST_REDIS_URL") or DEFAULT_REDIS_URL
+
+
+@pytest.fixture(autouse=True)
+def _no_ambient_settings(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """`Settings` answers from the test services and nothing else: no `.env`, no shell.
+
+    A fixture that needs another value, such as the scratch Redis database, sets it after.
+    """
+    isolate_settings(monkeypatch, database_url=target_url(), redis_url=target_redis_url())
+    yield
+    get_settings.cache_clear()
 
 
 @pytest_asyncio.fixture(scope="session")
